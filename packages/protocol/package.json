@@ -1,0 +1,36 @@
+{
+  "name": "@gram/protocol",
+  "version": "0.0.0",
+  "private": true,
+  "description": "gram wire types and envelope codec (SPEC §6, §11.3)",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src test"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "eslint": "9.39.5",
+    "fast-check": "4.11.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "5.1.2"
+  }
+}

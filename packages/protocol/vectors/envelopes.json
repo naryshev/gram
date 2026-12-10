@@ -1,0 +1,101 @@
+{
+  "description": "Valid §6.1 envelope payloads. hex is the raw HCS message (not base64url). JSON APIs carry unpadded base64url of these bytes.",
+  "vectors": [
+    {
+      "name": "mls-app-hi",
+      "hex": "010100006869",
+      "ver": 1,
+      "kind": 1,
+      "offchain": false,
+      "bodyHex": "6869"
+    },
+    {
+      "name": "mls-app-empty",
+      "hex": "01010000",
+      "ver": 1,
+      "kind": 1,
+      "offchain": false,
+      "bodyHex": ""
+    },
+    {
+      "name": "mls-commit-byte",
+      "hex": "01020000aa",
+      "ver": 1,
+      "kind": 2,
+      "offchain": false,
+      "bodyHex": "aa"
+    },
+    {
+      "name": "mls-welcome-byte",
+      "hex": "0103000000",
+      "ver": 1,
+      "kind": 3,
+      "offchain": false,
+      "bodyHex": "00"
+    },
+    {
+      "name": "key-binding-byte",
+      "hex": "011000007b",
+      "ver": 1,
+      "kind": 16,
+      "offchain": false,
+      "bodyHex": "7b"
+    },
+    {
+      "name": "key-revoke-byte",
+      "hex": "0111000061",
+      "ver": 1,
+      "kind": 17,
+      "offchain": false,
+      "bodyHex": "61"
+    },
+    {
+      "name": "offchain-app-size-1",
+      "hex": "0101010011111111111111111111111111111111111111111111111111111111111111110000000161",
+      "ver": 1,
+      "kind": 1,
+      "offchain": true,
+      "bodyHex": "11111111111111111111111111111111111111111111111111111111111111110000000161"
+    },
+    {
+      "name": "offchain-app-cap",
+      "hex": "01010100222222222222222222222222222222222222222222222222222222222222222200040000626c6f62",
+      "ver": 1,
+      "kind": 1,
+      "offchain": true,
+      "bodyHex": "222222222222222222222222222222222222222222222222222222222222222200040000626c6f62"
+    },
+    {
+      "name": "offchain-commit-cap",
+      "hex": "0102010033333333333333333333333333333333333333333333333333333333333333330080000074726565",
+      "ver": 1,
+      "kind": 2,
+      "offchain": true,
+      "bodyHex": "33333333333333333333333333333333333333333333333333333333333333330080000074726565"
+    },
+    {
+      "name": "offchain-welcome-cap",
+      "hex": "010301004444444444444444444444444444444444444444444444444444444444444444008000005a",
+      "ver": 1,
+      "kind": 3,
+      "offchain": true,
+      "bodyHex": "4444444444444444444444444444444444444444444444444444444444444444008000005a"
+    },
+    {
+      "name": "offchain-binding-cap",
+      "hex": "011001005555555555555555555555555555555555555555555555555555555555555555000400006b",
+      "ver": 1,
+      "kind": 16,
+      "offchain": true,
+      "bodyHex": "5555555555555555555555555555555555555555555555555555555555555555000400006b"
+    },
+    {
+      "name": "offchain-revoke-cap",
+      "hex": "0111010066666666666666666666666666666666666666666666666666666666666666660004000072",
+      "ver": 1,
+      "kind": 17,
+      "offchain": true,
+      "bodyHex": "66666666666666666666666666666666666666666666666666666666666666660004000072"
+    }
+  ]
+}

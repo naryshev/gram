@@ -1,0 +1,26 @@
+{
+  "description": "Canonical link and revoke texts. device-id is SHA-256(raw key) prefix 139e3940e64b5491. The §4.3/§4.9 illustrations use 3f9a1c2b7d4e5f60, which does not match, and are rejected.",
+  "link": {
+    "network": "testnet",
+    "account": "0.0.12345",
+    "deviceId": "139e3940e64b5491",
+    "deviceSigningKeyHex": "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29",
+    "inboxTopic": "0.0.67890",
+    "dirTopic": "0.0.11111",
+    "issuedAt": "2026-12-10T18:00:00Z",
+    "expiresAt": "2027-06-08T18:00:00Z",
+    "nonce": "9f2c1d0e5a7b4c3d8e6f1a2b3c4d5e6f",
+    "text": "gram: link device\nv: 1\nnetwork: testnet\naccount: 0.0.12345\ndevice-id: 139e3940e64b5491\ndevice-signing-key-ed25519: 3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29\ninbox-topic: 0.0.67890\ndir-topic: 0.0.11111\nissued-at: 2026-12-10T18:00:00Z\nexpires-at: 2027-06-08T18:00:00Z\nnonce: 9f2c1d0e5a7b4c3d8e6f1a2b3c4d5e6f\n\nSigning this message links the device key above to your account for messaging. It does not move funds or authorize any transaction."
+  },
+  "revoke": {
+    "network": "testnet",
+    "account": "0.0.12345",
+    "deviceId": "139e3940e64b5491",
+    "deviceSigningKeyHex": "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29",
+    "dirTopic": "0.0.11111",
+    "issuedAt": "2026-12-11T18:00:00Z",
+    "nonce": "1a2b3c4d5e6f70819f2c1d0e5a7b4c3d",
+    "text": "gram: revoke device\nv: 1\nnetwork: testnet\naccount: 0.0.12345\ndevice-id: 139e3940e64b5491\ndevice-signing-key-ed25519: 3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29\ndir-topic: 0.0.11111\nissued-at: 2026-12-11T18:00:00Z\nnonce: 1a2b3c4d5e6f70819f2c1d0e5a7b4c3d\n\nSigning this message revokes the device above. It does not move funds or authorize any transaction."
+  },
+  "illustrativeLinkRejected": "gram: link device\nv: 1\nnetwork: testnet\naccount: 0.0.12345\ndevice-id: 3f9a1c2b7d4e5f60\ndevice-signing-key-ed25519: 3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29\ninbox-topic: 0.0.67890\ndir-topic: 0.0.11111\nissued-at: 2026-12-10T18:00:00Z\nexpires-at: 2027-06-08T18:00:00Z\nnonce: 9f2c1d0e5a7b4c3d8e6f1a2b3c4d5e6f\n\nSigning this message links the device key above to your account for messaging. It does not move funds or authorize any transaction."
+}
