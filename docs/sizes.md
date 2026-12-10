@@ -22,4 +22,6 @@
 
 The §6.4 estimates (KeyPackage 300–450 B, 500-leaf Welcome 60–150 KB, 2,500-leaf tree 0.3–0.8 MB) match these measurements. The 500-leaf commit estimate of 0.2–1.2 MB is high versus the measured 184 KB; the message is still too big to inline.
 
-Handshake commits in this run are private messages. A public commit is available via `wireAsPublicMessage: true` and is covered by the functional test.
+Handshake commits in this run are private messages. ts-mls can emit a public commit; gram rejects it.
+
+Minified browser bundle of `@gram/crypto` plus `ts-mls` (esbuild): 157,274 bytes, gzip 43,610.

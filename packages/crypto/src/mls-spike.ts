@@ -57,13 +57,27 @@ export const SUITE_NAME = "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519" as cons
 /** Private-use GroupContext extension id from §6.2. */
 export const POLICY_EXTENSION_TYPE = 0xff01;
 
-const IDENTITY =
-  /^hedera:(mainnet|testnet|previewnet):(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\/dev:[0-9a-f]{16}$/;
+/**
+ * Signed int64 with no leading zeros. `9223372036854775807` is the last accepted
+ * value; a 19-digit overflow and anything longer fail this pattern.
+ */
+const INT64_COMPONENT =
+  "0|[1-9]\\d{0,17}|[1-8]\\d{18}|9[01]\\d{17}|92[01]\\d{16}|922[0-2]\\d{15}|9223[0-2]\\d{14}|92233[0-6]\\d{13}|922337[01]\\d{12}|92233720[0-2]\\d{10}|922337203[0-5]\\d{9}|9223372036[0-7]\\d{8}|92233720368[0-4]\\d{7}|922337203685[0-3]\\d{6}|9223372036854[0-6]\\d{5}|92233720368547[0-6]\\d{4}|922337203685477[0-4]\\d{3}|9223372036854775[0-7]\\d{2}|922337203685477580[0-7]";
+
+const IDENTITY = new RegExp(
+  `^hedera:(mainnet|testnet|previewnet):(${INT64_COMPONENT})\\.(${INT64_COMPONENT})\\.(${INT64_COMPONENT})/dev:([0-9a-f]{16})$`,
+);
+
+export interface DeviceBinding {
+  account: string;
+  deviceId: string;
+}
 
 export interface SpikeContext {
   cipherSuite: CiphersuiteImpl;
   authService: AuthenticationService;
-  allowedKeys: Set<string>;
+  /** Signature key hex → the single (account, device-id) pair it is bound to. */
+  bindings: Map<string, DeviceBinding>;
 }
 
 export interface DeviceMaterial {
@@ -78,9 +92,9 @@ export function loadSuite(): Promise<CiphersuiteImpl> {
   return getCiphersuiteImpl(SUITE_NAME);
 }
 
-/** §4.6 stand-in: basic credential, gram identity, signature key on the allow-list. */
+/** §4.6 stand-in: basic credential, and the signature key bound to that exact (account, device-id). */
 export function createSpikeContext(cipherSuite: CiphersuiteImpl): SpikeContext {
-  const allowedKeys = new Set<string>();
+  const bindings = new Map<string, DeviceBinding>();
   const authService: AuthenticationService = {
     batchSize: 128,
     async validateCredentialBatch(batches) {
@@ -90,23 +104,51 @@ export function createSpikeContext(cipherSuite: CiphersuiteImpl): SpikeContext {
           if (!identityBytes) {
             return { kind: "error", error: "credential type is not basic" };
           }
-          const identity = new TextDecoder().decode(identityBytes);
-          if (!IDENTITY.test(identity)) {
+          const parsed = parseGramIdentity(new TextDecoder().decode(identityBytes));
+          if (!parsed) {
             return { kind: "error", error: "credential identity is not a gram device id" };
           }
-          if (!allowedKeys.has(bytesToHex(item.signaturePublicKey))) {
+          const bound = bindings.get(bytesToHex(item.signaturePublicKey));
+          if (!bound) {
             return { kind: "error", error: "leaf signature key has no active binding" };
+          }
+          if (bound.account !== parsed.account || bound.deviceId !== parsed.deviceId) {
+            return {
+              kind: "error",
+              error: "leaf signature key is not bound to this account and device-id",
+            };
           }
         }
       }
       return { kind: "ok" };
     },
   };
-  return { cipherSuite, authService, allowedKeys };
+  return { cipherSuite, authService, bindings };
+}
+
+export function parseGramIdentity(
+  identity: string,
+): { network: string; account: string; deviceId: string } | null {
+  const match = IDENTITY.exec(identity);
+  if (!match) return null;
+  const network = match[1];
+  const shard = match[2];
+  const realm = match[3];
+  const num = match[4];
+  const deviceId = match[5];
+  if (!network || !shard || !realm || !num || !deviceId) return null;
+  return { network, account: `${shard}.${realm}.${num}`, deviceId };
 }
 
 export function registerDevice(ctx: SpikeContext, material: DeviceMaterial): void {
-  ctx.allowedKeys.add(bytesToHex(material.publicPackage.leafNode.signaturePublicKey));
+  const parsed = parseGramIdentity(material.identity);
+  if (!parsed || parsed.account !== material.account || parsed.deviceId !== material.deviceId) {
+    throw new Error("device material identity does not match its account and device-id");
+  }
+  ctx.bindings.set(bytesToHex(material.publicPackage.leafNode.signaturePublicKey), {
+    account: material.account,
+    deviceId: material.deviceId,
+  });
 }
 
 export function deviceIdentity(account: string, deviceId: string): string {
@@ -359,14 +401,32 @@ export function envelopeKindMatchesMls(kind: EnvelopeKind, body: Bytes): boolean
     );
   }
   if (kind === EnvelopeKind.MLS_COMMIT) {
-    if (message.wireformat === wireformats.mls_private_message) {
-      return message.privateMessage.contentType === contentTypes.commit;
-    }
-    if (message.wireformat === wireformats.mls_public_message) {
-      return message.publicMessage.content.contentType === contentTypes.commit;
-    }
+    return (
+      message.wireformat === wireformats.mls_private_message &&
+      message.privateMessage.contentType === contentTypes.commit
+    );
   }
   return false;
+}
+
+/** Public-message commits are rejected. Private handshake is what this suite emits. */
+export async function processInbound(params: {
+  ctx: SpikeContext;
+  state: ClientState;
+  message: Parameters<typeof processMessage>[0]["message"];
+}): Promise<Awaited<ReturnType<typeof processMessage>>> {
+  const message = params.message;
+  if (
+    message.wireformat === wireformats.mls_public_message &&
+    message.publicMessage.content.contentType === contentTypes.commit
+  ) {
+    throw new Error("public-message commits are rejected");
+  }
+  return processMessage({
+    context: mlsContext(params.ctx),
+    state: params.state,
+    message,
+  });
 }
 
 function capabilitiesWithPolicy(): Capabilities {

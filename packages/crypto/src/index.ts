@@ -13,6 +13,8 @@ export {
   exportedRatchetTree,
   encryptApplication,
   envelopeKindMatchesMls,
+  parseGramIdentity,
+  processInbound,
   frameMlsControl,
   SPIKE_BLOB_ID,
   generateDevice,
@@ -25,6 +27,13 @@ export {
   policyExtension,
   registerDevice,
   removeProposals,
+  type DeviceBinding,
   type DeviceMaterial,
   type SpikeContext,
 } from "./mls-spike.js";
+export {
+  exportWrappedState,
+  importWrappedState,
+  memoryKeyStore,
+  type KeyStore,
+} from "./keystore.js";

@@ -65,3 +65,9 @@ export {
   decodeKeyRevokeBody,
 } from "./key-body.js";
 export { encodeWelcomeBody, decodeWelcomeBody } from "./welcome.js";
+export {
+  RATCHET_TREE_REFERENCE_BYTES,
+  classifyRatchetTree,
+  encodeRatchetTreeReference,
+  type RatchetTreeField,
+} from "./ratchet-tree.js";

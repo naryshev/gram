@@ -1,0 +1,32 @@
+{
+  "trees": [
+    {
+      "leaves": 2,
+      "file": "leaves-2.bin",
+      "bytes": 549,
+      "firstByte": 66,
+      "sha256": "b180ab118ec889214eb7a036444f4cb7cc8345a371e206ec8955d72105aa808c"
+    },
+    {
+      "leaves": 8,
+      "file": "leaves-8.bin",
+      "bytes": 2187,
+      "firstByte": 72,
+      "sha256": "7b57af7b96c57b2c16ccc14e6c5e5c6c0d351ffe9385d2363a69ed25f5342963"
+    },
+    {
+      "leaves": 500,
+      "file": "leaves-500.bin",
+      "bytes": 136659,
+      "firstByte": 128,
+      "sha256": "ca83cc5fc545fae7c52e581592f25ebd4e33f0c74e104d0908bf837a88880391"
+    },
+    {
+      "leaves": 2500,
+      "file": "leaves-2500.bin",
+      "bytes": 685995,
+      "firstByte": 128,
+      "sha256": "aa67a84da3ce18ed63bb0938eff0873d64c156108be37ebc27aa95bed0dc096d"
+    }
+  ]
+}

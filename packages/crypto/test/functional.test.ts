@@ -18,6 +18,7 @@ import {
   encryptApplication,
   SPIKE_BLOB_ID,
   envelopeKindMatchesMls,
+  processInbound,
   frameMlsControl,
   generateDevice,
   joinFromWelcome,
@@ -132,6 +133,11 @@ describe("ts-mls functional spike", () => {
       wireAsPublicMessage: true,
     });
     expect(committed.commit.wireformat).toBe(wireformats.mls_public_message);
+    const publicCommit = encode(mlsMessageEncoder, committed.commit);
+    expect(envelopeKindMatchesMls(EnvelopeKind.MLS_COMMIT, publicCommit)).toBe(false);
+    await expect(processInbound({ ctx, state, message: committed.commit })).rejects.toThrow(
+      /public-message commits are rejected/,
+    );
 
     const welcomeBytes = encode(mlsMessageEncoder, committed.welcome!);
     const padded = new Uint8Array(MAX_ENVELOPE_BYTES);
@@ -157,7 +163,7 @@ describe("ts-mls functional spike", () => {
     expect(decodeEnvelope(inline)?.offchain).toBe(false);
     expect(
       envelopeKindMatchesMls(EnvelopeKind.MLS_COMMIT, encode(mlsMessageEncoder, committed.commit)),
-    ).toBe(true);
+    ).toBe(false);
     expect(
       envelopeKindMatchesMls(EnvelopeKind.MLS_APP, encode(mlsMessageEncoder, committed.commit)),
     ).toBe(false);

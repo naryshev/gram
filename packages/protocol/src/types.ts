@@ -161,8 +161,8 @@ export interface WelcomeBody {
   /** Opaque MLSMessage(Welcome) bytes. Not parsed here. */
   welcome: Bytes;
   /**
-   * Opaque remainder. §8.5 tree-by-reference (`0x01 ‖ …`) is not interpreted;
-   * the TLS presentation is a Day-1 confirmation.
+   * Raw remainder. A by-reference pointer is only the exact 59-byte form;
+   * {@link classifyRatchetTree} makes that distinction. This field stays the bytes.
    */
   ratchetTree: Bytes;
 }

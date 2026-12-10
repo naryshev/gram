@@ -26,3 +26,7 @@ Encoders throw `ProtocolError`. Decoders return `null`.
 The package root exports the `AppMessage` type, which `CryptoEngine.encrypt` and `ProcessResult` use (§11.3).
 
 `encodeAppMessage` and `decodeAppMessage` stay inside the package. They are not part of the public entry. The §6.3 codec ships later, with its own amendment.
+
+## Welcome ratchet tree (v0.3.3)
+
+`classifyRatchetTree` is public. A reference is only the exact 59-byte form with `size` ≥ 1 and a canonical 22-character blob id. Every other byte string is inline TLS. `WelcomeBody.ratchetTree` stays the raw bytes.
