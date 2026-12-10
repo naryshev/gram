@@ -5,8 +5,9 @@ import { MAX_BLOB_MLS } from "./types.js";
 
 /**
  * Kind `0x03` body: `u8 topicLen ‖ topicId ASCII ‖ u32 welcomeLen ‖ MLSMessage ‖ ratchetTree`.
- * The ratchet tree is returned as raw bytes. A leading `0x01` is not treated as
- * tree-by-reference (§8.5 defers the TLS presentation to Day 1).
+ * Spec v0.3.3: `ratchetTree` is by-reference only for the exact 59-byte form
+ * `0x01 ‖ sha256[32] ‖ u32be size ‖ 22-char blobId`. Anything else is inline TLS.
+ * The field is one or the other, never both. Call {@link classifyRatchetTree}.
  * The whole body must fit in the 8 MB MLS control cap. It may exceed 6 HCS chunks;
  * the envelope `OFFCHAIN_BODY` flag is what puts it in a blob.
  */

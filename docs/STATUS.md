@@ -4,17 +4,14 @@
 
 Done:
 
-- Monorepo skeleton (pnpm workspaces, Turborepo, `@gram/*`, build / test / typecheck / lint).
-- `@gram/protocol`: envelope codec, off-chain pointer, binding and revocation text, key-binding / key-revoke JSON bodies, Welcome framing, base64url. Unit tests and committed golden vectors. `packages/protocol/vectors/wallets/` is an empty directory with a README for Chain.
+- Monorepo skeleton and `@gram/protocol`, rebased onto spec v0.3.3 (`92a0f4d`). PR #1 head `82aebc0`.
+- Day-1 ts-mls spike: functional path, Node and Chrome 500-leaf and 2,500-leaf benchmarks. **GO.** See `docs/perf-500.md`.
+- Q10 ratchet-tree classification, KeyStore-wrapped state, and `(account, device-id)` binding.
 
 Next:
 
-- ts-mls spike and the 500-account / 2,500-leaf benchmark. Not started.
+- Production `CryptoEngine`.
 
 Blocked:
 
-- Nothing in this package. Chain, Client, and Backend can build on the skeleton after this lands.
-
-Questions:
-
-- Listed in the protocol PR under "Open questions for gram".
+- Nothing on the protocol contract for the other streams, once PR #1 merges.
