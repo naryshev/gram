@@ -1,5 +1,14 @@
 import type { Bytes } from "./types.js";
 
+/**
+ * Copy bytes out of the input. `Uint8Array.prototype.slice` is required because a
+ * Node Buffer's own `slice` shares the pool. The outer `Uint8Array` constructor
+ * drops Buffer's species so the result is not itself a Buffer.
+ */
+export function copyBytes(input: Uint8Array, start = 0, end = input.length): Uint8Array {
+  return new Uint8Array(Uint8Array.prototype.slice.call(input, start, end) as Uint8Array);
+}
+
 export function readU32be(b: Bytes, offset: number): number | null {
   if (offset < 0 || offset + 4 > b.length) return null;
   const b0 = b[offset];
@@ -58,23 +67,26 @@ export function decodeUtf8(bytes: Bytes): string | null {
   }
 }
 
-/** Printable ASCII, no space and no controls: 0x21–0x7E. */
+/** ASCII bytes of a 22-character unpadded-base64url blob id. */
 export function isBlobIdBytes(bytes: Bytes): boolean {
-  if (bytes.length === 0) return false;
+  if (bytes.length !== 22) return false;
   for (let i = 0; i < bytes.length; i++) {
     const byte = bytes[i];
-    if (byte === undefined || byte < 0x21 || byte > 0x7e) return false;
+    if (byte === undefined) return false;
+    const ok =
+      (byte >= 0x41 && byte <= 0x5a) ||
+      (byte >= 0x61 && byte <= 0x7a) ||
+      (byte >= 0x30 && byte <= 0x39) ||
+      byte === 0x2d ||
+      byte === 0x5f;
+    if (!ok) return false;
   }
   return true;
 }
 
+/** 22 unpadded-base64url characters: a 128-bit id. Alphabet check only; callers also decode. */
 export function isBlobIdString(s: string): boolean {
-  if (s.length === 0) return false;
-  for (let i = 0; i < s.length; i++) {
-    const code = s.charCodeAt(i);
-    if (code < 0x21 || code > 0x7e) return false;
-  }
-  return true;
+  return s.length === 22 && /^[A-Za-z0-9_-]+$/.test(s);
 }
 
 /** Newline or printable ASCII (0x20–0x7E). Rejects CR, tab, and non-ASCII. */
@@ -87,10 +99,17 @@ export function isBindingAscii(s: string): boolean {
   return true;
 }
 
-const HEDERA_ID = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/;
+const INT64_MAX = 9223372036854775807n;
 
+/** `shard.realm.num`, no leading zeros, each component a signed int64. */
 export function isHederaId(s: string): boolean {
-  return HEDERA_ID.test(s);
+  const parts = s.split(".");
+  if (parts.length !== 3) return false;
+  return parts.every((part) => {
+    if (!/^(0|[1-9][0-9]*)$/.test(part)) return false;
+    const value = BigInt(part);
+    return value <= INT64_MAX;
+  });
 }
 
 const TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$/;

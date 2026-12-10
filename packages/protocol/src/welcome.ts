@@ -1,4 +1,4 @@
-import { decodeUtf8, encodeUtf8, isHederaId, readU32be, writeU32be } from "./bytes.js";
+import { copyBytes, decodeUtf8, encodeUtf8, isHederaId, readU32be, writeU32be } from "./bytes.js";
 import { ProtocolError } from "./errors.js";
 import type { Bytes, WelcomeBody } from "./types.js";
 import { MAX_BLOB_MLS } from "./types.js";
@@ -25,8 +25,8 @@ export function decodeWelcomeBody(bytes: Bytes): WelcomeBody | null {
     if (welcomeLen === null || welcomeLen < 1) return null;
     const welcomeStart = welcomeLenOffset + 4;
     if (welcomeStart + welcomeLen > bytes.length) return null;
-    const welcome = bytes.slice(welcomeStart, welcomeStart + welcomeLen);
-    const ratchetTree = bytes.slice(welcomeStart + welcomeLen);
+    const welcome = copyBytes(bytes, welcomeStart, welcomeStart + welcomeLen);
+    const ratchetTree = copyBytes(bytes, welcomeStart + welcomeLen);
     return { topicId, welcome, ratchetTree };
   } catch {
     return null;

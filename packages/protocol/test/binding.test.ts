@@ -41,7 +41,7 @@ describe("device id", () => {
 });
 
 describe("binding text", () => {
-  it("round-trips the corrected §4.3 example and rejects the illustrative device-id", () => {
+  it("round-trips the spec v0.3.1 example and rejects a mismatched device-id", () => {
     expect(buildBindingText(input())).toBe(bindings.link.text);
     expect(parseBindingText(bindings.link.text)).toEqual(input());
     expect(bindings.link.text.endsWith("\n")).toBe(false);
@@ -97,6 +97,14 @@ describe("binding text", () => {
     for (const [index, variant] of cases.entries()) {
       expect(parseBindingText(variant), `case ${index}`).toBeNull();
     }
+  });
+
+  it("caps each Hedera id component at int64", () => {
+    const max = buildBindingText(input({ account: "0.0.9223372036854775807" }));
+    expect(parseBindingText(max)?.account).toBe("0.0.9223372036854775807");
+    expect(() => buildBindingText(input({ account: "0.0.9223372036854775808" }))).toThrow(
+      ProtocolError,
+    );
   });
 
   it("accepts mainnet, previewnet, and a leap-year date", () => {

@@ -16,7 +16,13 @@ export default tseslint.config(
     },
   },
   {
-    files: ["packages/*/src/**/*.ts", "apps/*/src/**/*.ts"],
+    files: [
+      "packages/protocol/src/**/*.ts",
+      "packages/crypto/src/**/*.ts",
+      "packages/core/src/**/*.ts",
+      "packages/api-client/src/**/*.ts",
+      "apps/web/src/**/*.ts",
+    ],
     rules: {
       "no-restricted-imports": [
         "error",
@@ -25,7 +31,7 @@ export default tseslint.config(
             {
               group: ["node:*"],
               message:
-                "Library source stays isomorphic. Node built-ins belong in apps/api or packages/chain (node-only), not in shared src.",
+                "This package runs in the browser. Node built-ins belong in apps/api or packages/chain.",
             },
           ],
         },

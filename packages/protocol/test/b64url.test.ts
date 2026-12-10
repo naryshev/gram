@@ -14,15 +14,15 @@ describe("base64url", () => {
     }
   });
 
-  it("rejects padding, standard base64, and empty input", () => {
+  it("round-trips the empty payload and rejects padding", () => {
     const bytes = new Uint8Array([0, 1, 2, 3, 250, 251, 252, 253]);
     const encoded = encodeBase64Url(bytes);
     expect(encoded).toBe("AAECA_r7_P0");
     expect(decodeBase64Url(`${encoded}=`)).toBeNull();
     expect(decodeBase64Url(encoded.replaceAll("_", "/"))).toBeNull();
-    expect(decodeBase64Url("")).toBeNull();
     expect(decodeBase64Url("A")).toBeNull();
     expect(encodeBase64Url(new Uint8Array())).toBe("");
+    expect(decodeBase64Url("")).toEqual(new Uint8Array());
   });
 
   it("round-trips 10k random payloads", () => {

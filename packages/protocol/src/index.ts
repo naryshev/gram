@@ -18,6 +18,7 @@ export type {
   KeyRevokeBody,
   WelcomeBody,
   OffchainPointer,
+  OffchainKind,
 } from "./types.js";
 
 export {
@@ -34,13 +35,21 @@ export {
   CHUNK_SIZE,
   MAX_CHUNKS,
   MAX_ENVELOPE_BYTES,
+  MAX_INLINE_BODY_BYTES,
   DEVICE_REVOKE_DOMAIN,
 } from "./types.js";
 
 export { encodeBase64Url, decodeBase64Url, decodeSignatureBase64Url } from "./b64url.js";
 export { deriveDeviceId } from "./device-id.js";
-export { isEnvelopeKind } from "./kind.js";
-export { encodeOffchainPointer, decodeOffchainPointer, maxOffchainBlobSize } from "./offchain.js";
+export { isEnvelopeKind, isOffchainKind } from "./kind.js";
+export {
+  encodeOffchainPointer,
+  decodeOffchainPointer,
+  maxOffchainBlobSize,
+  verifyOffchainBlob,
+} from "./offchain.js";
+export { isValidLedgerSpan } from "./ledger.js";
+export { CtlOp, encodeAppMessage, decodeAppMessage, type AppMessage } from "./app-message.js";
 export { encodeEnvelope, decodeEnvelope } from "./envelope.js";
 export {
   buildBindingText,

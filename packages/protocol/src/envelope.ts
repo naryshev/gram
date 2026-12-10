@@ -1,5 +1,6 @@
+import { copyBytes } from "./bytes.js";
 import { ProtocolError } from "./errors.js";
-import { isEnvelopeKind } from "./kind.js";
+import { isEnvelopeKind, isOffchainKind } from "./kind.js";
 import { assertOffchainBody, decodeOffchainPointer, maxOffchainBlobSize } from "./offchain.js";
 import type { Bytes, Envelope } from "./types.js";
 import { ENVELOPE_VERSION, FLAG_OFFCHAIN_BODY, MAX_ENVELOPE_BYTES } from "./types.js";
@@ -32,10 +33,13 @@ export function decodeEnvelope(bytes: Bytes): Envelope | null {
     if (!isEnvelopeKind(kindByte)) return null;
     if ((flags & ~FLAG_OFFCHAIN_BODY) !== 0) return null;
     const offchain = (flags & FLAG_OFFCHAIN_BODY) === FLAG_OFFCHAIN_BODY;
-    const body = bytes.slice(4);
+    const body = copyBytes(bytes, 4);
     if (offchain) {
+      if (!isOffchainKind(kindByte)) return null;
       const pointer = decodeOffchainPointer(body);
       if (!pointer || pointer.size > maxOffchainBlobSize(kindByte)) return null;
+    } else if (body.length === 0) {
+      return null;
     }
     return { ver: ENVELOPE_VERSION, kind: kindByte, offchain, body };
   } catch {
@@ -54,7 +58,14 @@ export function encodeEnvelope(envelope: Envelope): Bytes {
   if (!(envelope.body instanceof Uint8Array)) {
     throw new ProtocolError("malformed", "envelope body must be bytes");
   }
-  if (envelope.offchain) assertOffchainBody(envelope.kind, envelope.body);
+  if (envelope.offchain) {
+    if (!isOffchainKind(envelope.kind)) {
+      throw new ProtocolError("malformed", "KEY_BINDING and KEY_REVOKE are inline-only");
+    }
+    assertOffchainBody(envelope.kind, envelope.body);
+  } else if (envelope.body.length === 0) {
+    throw new ProtocolError("malformed", "inline body must be non-empty");
+  }
   const total = 4 + envelope.body.length;
   if (total > MAX_ENVELOPE_BYTES) {
     throw new ProtocolError("oversize", "envelope exceeds 6144 bytes (6 HCS chunks)");

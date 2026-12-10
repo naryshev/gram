@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import bindings from "../vectors/bindings.json" with { type: "json" };
 import {
   EnvelopeKind,
-  MAX_BLOB_BODY,
+  MAX_INLINE_BODY_BYTES,
   decodeEnvelope,
   decodeKeyBindingBody,
   decodeKeyRevokeBody,
@@ -16,7 +16,7 @@ const walletSig = encodeBase64Url(new Uint8Array([0, 1, 2, 3, 250, 251, 252, 253
 const deviceSig = encodeBase64Url(new Uint8Array(64).map((_, index) => (index * 3 + 1) & 0xff));
 
 describe("KEY_BINDING body", () => {
-  it("round-trips canonical JSON and accepts reordered keys", () => {
+  it("round-trips canonical JSON and rejects reordered keys, whitespace, and a BOM", () => {
     const body = {
       v: 1 as const,
       kt: "ed25519" as const,
@@ -30,9 +30,13 @@ describe("KEY_BINDING body", () => {
     expect(decodeKeyBindingBody(bytes)).toEqual(body);
 
     const reordered = JSON.stringify({ sig: body.sig, text: body.text, kt: body.kt, v: body.v });
-    expect(decodeKeyBindingBody(new TextEncoder().encode(reordered))).toEqual(body);
+    expect(decodeKeyBindingBody(new TextEncoder().encode(reordered))).toBeNull();
     const pretty = JSON.stringify({ v: 1, kt: "ecdsa", text: body.text, sig: body.sig }, null, 2);
-    expect(decodeKeyBindingBody(new TextEncoder().encode(pretty))?.kt).toBe("ecdsa");
+    expect(decodeKeyBindingBody(new TextEncoder().encode(pretty))).toBeNull();
+    const bom = new Uint8Array(bytes.length + 3);
+    bom.set([0xef, 0xbb, 0xbf]);
+    bom.set(bytes, 3);
+    expect(decodeKeyBindingBody(bom)).toBeNull();
   });
 
   it("rejects duplicate keys, unknown keys, bad signatures, and a bad text", () => {
@@ -89,7 +93,7 @@ describe("KEY_BINDING body", () => {
       ),
     ).toBeNull();
     expect(decodeKeyBindingBody(new Uint8Array([0xff, 0xfe]))).toBeNull();
-    expect(decodeKeyBindingBody(new Uint8Array(MAX_BLOB_BODY + 1))).toBeNull();
+    expect(decodeKeyBindingBody(new Uint8Array(MAX_INLINE_BODY_BYTES + 1))).toBeNull();
   });
 
   it("survives envelope framing", () => {

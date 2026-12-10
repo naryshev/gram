@@ -11,6 +11,7 @@ import {
   MAX_DEVICES_PER_ACCOUNT,
   MAX_ENVELOPE_BYTES,
   MAX_GROUP_ACCOUNTS,
+  MAX_INLINE_BODY_BYTES,
   MAX_LEAVES,
   ProtocolError,
   CHUNK_SIZE,
@@ -18,9 +19,14 @@ import {
   encodeEnvelope,
   encodeOffchainPointer,
   decodeOffchainPointer,
+  isValidLedgerSpan,
   maxOffchainBlobSize,
+  verifyOffchainBlob,
 } from "../src/index.js";
 import { bytesToHex, hexToBytes } from "./hex.js";
+import { Buffer } from "node:buffer";
+
+const BLOB_ID = "A".repeat(22);
 
 describe("envelope constants", () => {
   it("matches the spec caps", () => {
@@ -34,11 +40,10 @@ describe("envelope constants", () => {
     expect(CHUNK_SIZE).toBe(1024);
     expect(MAX_CHUNKS).toBe(6);
     expect(MAX_ENVELOPE_BYTES).toBe(6144);
+    expect(MAX_INLINE_BODY_BYTES).toBe(6140);
     expect(maxOffchainBlobSize(EnvelopeKind.MLS_APP)).toBe(MAX_BLOB_BODY);
     expect(maxOffchainBlobSize(EnvelopeKind.MLS_COMMIT)).toBe(MAX_BLOB_MLS);
     expect(maxOffchainBlobSize(EnvelopeKind.MLS_WELCOME)).toBe(MAX_BLOB_MLS);
-    expect(maxOffchainBlobSize(EnvelopeKind.KEY_BINDING)).toBe(MAX_BLOB_BODY);
-    expect(maxOffchainBlobSize(EnvelopeKind.KEY_REVOKE)).toBe(MAX_BLOB_BODY);
   });
 });
 
@@ -77,6 +82,15 @@ describe("envelope framing", () => {
     expect(decoded?.body[0]).toBe(0x68);
   });
 
+  it("copies the body out of a Node Buffer", () => {
+    const raw = Buffer.from("010100006869", "hex");
+    const decoded = decodeEnvelope(raw);
+    expect(decoded?.body).toEqual(Uint8Array.from([0x68, 0x69]));
+    expect(Buffer.isBuffer(decoded?.body)).toBe(false);
+    raw[4] = 0;
+    expect(decoded?.body[0]).toBe(0x68);
+  });
+
   it("accepts exactly 6144 bytes and rejects 6145", () => {
     const exact = new Uint8Array(MAX_ENVELOPE_BYTES);
     exact[0] = 0x01;
@@ -102,22 +116,22 @@ describe("envelope framing", () => {
     const bodyCap = encodeOffchainPointer({
       sha256: new Uint8Array(32).fill(0xab),
       size: MAX_BLOB_BODY,
-      blobId: "body",
+      blobId: BLOB_ID,
     });
     const overBody = encodeOffchainPointer({
       sha256: new Uint8Array(32).fill(0xab),
       size: MAX_BLOB_BODY + 1,
-      blobId: "body",
+      blobId: BLOB_ID,
     });
     const mlsCap = encodeOffchainPointer({
       sha256: new Uint8Array(32).fill(0xcd),
       size: MAX_BLOB_MLS,
-      blobId: "mls",
+      blobId: BLOB_ID,
     });
     const overMls = encodeOffchainPointer({
       sha256: new Uint8Array(32).fill(0xcd),
       size: MAX_BLOB_MLS + 1,
-      blobId: "mls",
+      blobId: BLOB_ID,
     });
 
     expect(
@@ -134,25 +148,43 @@ describe("envelope framing", () => {
     expect(decodeEnvelope(wrap(EnvelopeKind.MLS_WELCOME, mlsCap))).not.toBeNull();
     expect(decodeEnvelope(wrap(EnvelopeKind.MLS_COMMIT, overMls))).toBeNull();
     expect(decodeEnvelope(wrap(EnvelopeKind.MLS_APP, mlsCap))).toBeNull();
+    expect(() =>
+      encodeEnvelope({
+        ver: 1,
+        kind: EnvelopeKind.KEY_BINDING,
+        offchain: true,
+        body: bodyCap,
+      }),
+    ).toThrow(ProtocolError);
   });
 
-  it("rejects a zero-size pointer and a non-ascii blob id at the pointer layer", () => {
+  it("rejects a zero-size pointer and a blob id that is not 22 base64url chars", () => {
     expect(() =>
-      encodeOffchainPointer({ sha256: new Uint8Array(32), size: 0, blobId: "a" }),
+      encodeOffchainPointer({ sha256: new Uint8Array(32), size: 0, blobId: BLOB_ID }),
+    ).toThrow(ProtocolError);
+    expect(() =>
+      encodeOffchainPointer({ sha256: new Uint8Array(32), size: 1, blobId: "a" }),
     ).toThrow(ProtocolError);
     expect(decodeOffchainPointer(new Uint8Array(36))).toBeNull();
     const high = encodeOffchainPointer({
       sha256: new Uint8Array(32).fill(1),
       size: 4,
-      blobId: "ok",
+      blobId: BLOB_ID,
     });
     high[high.length - 1] = 0x80;
     expect(decodeOffchainPointer(high)).toBeNull();
     const decoded = decodeOffchainPointer(
-      encodeOffchainPointer({ sha256: new Uint8Array(32).fill(2), size: 9, blobId: "Ab-_" }),
+      encodeOffchainPointer({ sha256: new Uint8Array(32).fill(2), size: 9, blobId: BLOB_ID }),
     );
     expect(decoded?.size).toBe(9);
-    expect(decoded?.blobId).toBe("Ab-_");
+    expect(decoded?.blobId).toBe(BLOB_ID);
+    expect(verifyOffchainBlob(new Uint8Array(9), decoded!)).toBe(false);
+    const blob = new Uint8Array(9).fill(7);
+    const digest = new Uint8Array(32);
+    // sha256 is filled with 2 above, so a real digest will not match. Length mismatch already failed.
+    expect(verifyOffchainBlob(blob, { sha256: digest, size: blob.length, blobId: BLOB_ID })).toBe(
+      false,
+    );
   });
 
   it("throws when encoding an off-chain body that is not a pointer", () => {
@@ -167,23 +199,28 @@ describe("envelope framing", () => {
   });
 
   it("round-trips 10k random valid envelopes", () => {
-    const kind = fc.constantFrom(
+    const inlineKind = fc.constantFrom(
       EnvelopeKind.MLS_APP,
       EnvelopeKind.MLS_COMMIT,
       EnvelopeKind.MLS_WELCOME,
       EnvelopeKind.KEY_BINDING,
       EnvelopeKind.KEY_REVOKE,
     );
-    const blobId = fc.stringMatching(/^[A-Za-z0-9_-]{1,24}$/);
+    const offchainKind = fc.constantFrom(
+      EnvelopeKind.MLS_APP,
+      EnvelopeKind.MLS_COMMIT,
+      EnvelopeKind.MLS_WELCOME,
+    );
+    const blobId = fc.constant(BLOB_ID);
     const inline = fc.record({
       ver: fc.constant(1 as const),
-      kind,
+      kind: inlineKind,
       offchain: fc.constant(false),
-      body: fc.uint8Array({ minLength: 0, maxLength: 120 }),
+      body: fc.uint8Array({ minLength: 1, maxLength: 120 }),
     });
     const offchain = fc
       .record({
-        kind,
+        kind: offchainKind,
         sha256: fc.uint8Array({ minLength: 32, maxLength: 32 }),
         size: fc.integer({ min: 1, max: 10_000 }),
         blobId,
@@ -222,6 +259,14 @@ describe("envelope framing", () => {
       }),
       { numRuns: 10_000 },
     );
+  });
+
+  it("checks a ledger span without accepting zero or an inverted range", () => {
+    expect(isValidLedgerSpan(2, 4)).toBe(true);
+    expect(isValidLedgerSpan(4, 4)).toBe(true);
+    expect(isValidLedgerSpan(0, 1)).toBe(false);
+    expect(isValidLedgerSpan(3, 2)).toBe(false);
+    expect(isValidLedgerSpan(1.5, 2)).toBe(false);
   });
 });
 

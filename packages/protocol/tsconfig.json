@@ -4,7 +4,7 @@
     "noEmit": true,
     "rootDir": ".",
     "lib": ["ES2022", "DOM"],
-    "types": [],
+    "types": ["node"],
     "resolveJsonModule": true
   },
   "include": ["src", "test"]

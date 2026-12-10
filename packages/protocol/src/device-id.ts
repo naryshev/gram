@@ -5,7 +5,8 @@ import type { Bytes, DeviceId } from "./types.js";
 
 /**
  * `device-id` = first 16 lowercase hex characters of SHA-256(raw 32-byte key). §4.3 B1.
- * The worked examples in §4.3 and §4.9 do not satisfy this; verifiers recompute it.
+ * Sixteen lowercase hex characters (8 bytes of the digest). Spec v0.3.1's example
+ * `139e3940e64b5491` is this value for the printed key, not 32 hex characters.
  */
 export function deriveDeviceId(rawSigningKey: Bytes): DeviceId {
   if (!(rawSigningKey instanceof Uint8Array) || rawSigningKey.length !== 32) {

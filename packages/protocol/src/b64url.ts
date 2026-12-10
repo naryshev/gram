@@ -63,12 +63,13 @@ export function encodeBase64Url(bytes: Bytes): string {
 }
 
 /**
- * Unpadded base64url. Returns null for empty input, `=`, `+`, `/`, other alphabets,
- * and a length mod 4 of 1. Does not apply the signature-field hex rejection;
- * use {@link decodeSignatureBase64Url} for `sig`.
+ * Unpadded base64url. Empty input round-trips to an empty byte string.
+ * Returns null for `=`, `+`, `/`, other alphabets, and a length mod 4 of 1.
+ * Does not apply the signature-field hex rejection; use {@link decodeSignatureBase64Url} for `sig`.
  */
 export function decodeBase64Url(s: string): Bytes | null {
-  if (typeof s !== "string" || s.length === 0 || s.length % 4 === 1) return null;
+  if (typeof s !== "string" || s.length % 4 === 1) return null;
+  if (s.length === 0) return new Uint8Array();
   for (let i = 0; i < s.length; i++) {
     if (alphabetValue(s.charCodeAt(i)) === null) return null;
   }

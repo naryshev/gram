@@ -50,6 +50,10 @@ export const EnvelopeKind = {
 
 export type EnvelopeKind = (typeof EnvelopeKind)[keyof typeof EnvelopeKind];
 
+/** Kinds that may set OFFCHAIN_BODY. KEY_BINDING and KEY_REVOKE are inline-only. */
+export type OffchainKind =
+  typeof EnvelopeKind.MLS_APP | typeof EnvelopeKind.MLS_COMMIT | typeof EnvelopeKind.MLS_WELCOME;
+
 /** Wire byte `ver` is `0x01`. The field is the integer 1. */
 export const ENVELOPE_VERSION = 1 as const;
 
@@ -80,6 +84,9 @@ export const MAX_BLOB_ATTACHMENT = 8 * 1024 * 1024;
 export const CHUNK_SIZE = 1024;
 export const MAX_CHUNKS = 6;
 export const MAX_ENVELOPE_BYTES = MAX_CHUNKS * CHUNK_SIZE;
+
+/** Inline body after the 4-byte header. Also the cap for KEY_BINDING and KEY_REVOKE. */
+export const MAX_INLINE_BODY_BYTES = MAX_ENVELOPE_BYTES - 4;
 
 export const BlobPurpose = {
   body: "body",

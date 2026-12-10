@@ -11,7 +11,7 @@ import type {
   KeyRevokeBody,
   WalletKeyRevokeBody,
 } from "./types.js";
-import { MAX_BLOB_BODY } from "./types.js";
+import { MAX_INLINE_BODY_BYTES } from "./types.js";
 
 const DEVICE_ID = /^[0-9a-f]{16}$/;
 
@@ -42,15 +42,14 @@ export function encodeKeyBindingBody(body: KeyBindingBody): Bytes {
   }
   const json = JSON.stringify({ v: body.v, kt: body.kt, text: body.text, sig: body.sig });
   const bytes = encodeUtf8(json);
-  if (bytes.length > MAX_BLOB_BODY) {
-    throw new ProtocolError("oversize", "key binding body exceeds 256 KB");
+  if (bytes.length > MAX_INLINE_BODY_BYTES) {
+    throw new ProtocolError("oversize", "key binding body exceeds 6140 bytes");
   }
   return bytes;
 }
 
 export function decodeKeyBindingBody(bytes: Bytes): KeyBindingBody | null {
-  if (!(bytes instanceof Uint8Array) || bytes.length === 0 || bytes.length > MAX_BLOB_BODY)
-    return null;
+  if (!isInlineKeyBody(bytes)) return null;
   const text = decodeUtf8(bytes);
   if (text === null) return null;
   const parsed = parseJsonValue(text);
@@ -58,7 +57,9 @@ export function decodeKeyBindingBody(bytes: Bytes): KeyBindingBody | null {
   if (parsed.v !== 1 || !isKeyType(parsed.kt)) return null;
   if (typeof parsed.text !== "string" || !parseBindingText(parsed.text)) return null;
   if (!signatureOk(parsed.sig)) return null;
-  return { v: 1, kt: parsed.kt, text: parsed.text, sig: parsed.sig };
+  const body: KeyBindingBody = { v: 1, kt: parsed.kt, text: parsed.text, sig: parsed.sig };
+  if (!sameBytes(bytes, encodeUtf8(JSON.stringify(body)))) return null;
+  return body;
 }
 
 export function encodeKeyRevokeBody(body: KeyRevokeBody): Bytes {
@@ -88,15 +89,14 @@ export function encodeKeyRevokeBody(body: KeyRevokeBody): Bytes {
     throw new ProtocolError("malformed", `key revoke by ${(exhaustive as KeyRevokeBody).by}`);
   }
   const bytes = encodeUtf8(json);
-  if (bytes.length > MAX_BLOB_BODY) {
-    throw new ProtocolError("oversize", "key revoke body exceeds 256 KB");
+  if (bytes.length > MAX_INLINE_BODY_BYTES) {
+    throw new ProtocolError("oversize", "key revoke body exceeds 6140 bytes");
   }
   return bytes;
 }
 
 export function decodeKeyRevokeBody(bytes: Bytes): KeyRevokeBody | null {
-  if (!(bytes instanceof Uint8Array) || bytes.length === 0 || bytes.length > MAX_BLOB_BODY)
-    return null;
+  if (!isInlineKeyBody(bytes)) return null;
   const text = decodeUtf8(bytes);
   if (text === null) return null;
   const parsed = parseJsonValue(text);
@@ -113,6 +113,7 @@ export function decodeKeyRevokeBody(bytes: Bytes): KeyRevokeBody | null {
       text: parsed.text,
       sig: parsed.sig,
     };
+    if (!sameBytes(bytes, encodeUtf8(JSON.stringify(body)))) return null;
     return body;
   }
   if (parsed.by === "device") {
@@ -128,7 +129,27 @@ export function decodeKeyRevokeBody(bytes: Bytes): KeyRevokeBody | null {
       text: parsed.text,
       sig: parsed.sig,
     };
+    if (!sameBytes(bytes, encodeUtf8(JSON.stringify(body)))) return null;
     return body;
   }
   return null;
+}
+
+function isInlineKeyBody(bytes: Bytes): boolean {
+  if (
+    !(bytes instanceof Uint8Array) ||
+    bytes.length === 0 ||
+    bytes.length > MAX_INLINE_BODY_BYTES
+  ) {
+    return false;
+  }
+  return !(bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf);
+}
+
+function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
 }
