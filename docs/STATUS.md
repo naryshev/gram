@@ -4,7 +4,7 @@
 
 Done:
 
-- Monorepo skeleton and `@gram/protocol`, including the v0.3.1 review (inline-only directory envelopes, canonical key JSON, 22-char blob ids).
+- Monorepo skeleton and `@gram/protocol`, rebased onto spec v0.3.2 (`2abe96d`).
 - Day-1 ts-mls spike: functional path, 500-leaf and 2,500-leaf benchmark. **GO.** See `docs/perf-500.md`.
 
 Next:

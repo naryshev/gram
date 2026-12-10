@@ -38,6 +38,8 @@ ts-mls does **not** prefix the ratchet tree with a fixed 4-byte length. It uses 
 
 `0x01` means “1-byte length, payload length 1”. Nothing we built starts with `0x01`. The smallest tree here is 537 bytes, already in the 2-byte form (`0x40`–`0x7f`).
 
+Spec v0.3.2 (`2abe96d`) still says that leading `0x01` would be the high byte of a huge 4-byte vector length. That sentence does not match ts-mls: the library uses a variable-length integer, and the trees below never start with `0x01`.
+
 **Proposal, no wire change:** in a `MLS_WELCOME` body, the `ratchetTree` field is by-reference only when it is exactly
 
 `0x01 ‖ sha256[32] ‖ u32be size ‖ blobId`
