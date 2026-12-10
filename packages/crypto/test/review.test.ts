@@ -554,8 +554,12 @@ describe("welcome carriage and keystore (W, H, R, Z)", () => {
         return true;
       },
     });
-    await Promise.all([exportWrappedState(tab(), state), exportWrappedState(tab(), state)]);
-    await expect(importWrappedState(tab())).resolves.toBeTruthy();
+    for (let i = 0; i < 30; i++) {
+      backing.bytes.clear();
+      backing.keys.clear();
+      await Promise.all([exportWrappedState(tab(), state), exportWrappedState(tab(), state)]);
+      await expect(importWrappedState(tab())).resolves.toBeTruthy();
+    }
     const key = await tab().getKey("mls-wrap-key");
     expect(key?.extractable).toBe(false);
     const wrapped = await tab().get("mls-state");
@@ -610,11 +614,11 @@ describe("welcome carriage and keystore (W, H, R, Z)", () => {
     }
     const ivs = new Set<string>();
     const writer = fresh();
-    for (let i = 0; i < 64; i++) {
+    for (let i = 0; i < 2000; i++) {
       const exported = await exportWrappedState(writer, state);
       ivs.add(Buffer.from(exported.subarray(1, 13)).toString("hex"));
     }
-    expect(ivs.size).toBe(64);
+    expect(ivs.size).toBe(2000);
     expect(await writer.get("mls-wrap-key")).toBeUndefined();
     expect(zeroDetachedKey).toBeTypeOf("function");
     const root = await import("../src/index.js");
