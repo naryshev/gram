@@ -34,6 +34,8 @@ describe("Welcome ratchetTree field", () => {
 
     const atCap = encodeRatchetTreeReference({ sha256: digest, size: MAX_BLOB_MLS, blobId });
     expect(classifyRatchetTree(atCap)?.form).toBe("reference");
+    const over = encodeRatchetTreeReference({ sha256: digest, size: MAX_BLOB_MLS + 1, blobId });
+    expect(classifyRatchetTree(over)?.form).toBe("invalid");
   });
 
   it("matches the committed near-miss vectors", () => {

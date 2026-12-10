@@ -8,24 +8,26 @@ import {
   createSpikeContext,
   decodeState,
   decryptApplication,
-  deviceIdFor,
   encodeKeyPackage,
   encodeState,
   encryptApplication,
   exportedRatchetTree,
   SPIKE_BLOB_ID,
+  buildWelcomeBody,
   frameMlsControl,
+  frameWelcome,
   generateDevice,
   joinFromWelcome,
-  leafIndicesMatching,
+  leafIndicesForAccount,
   loadSuite,
   mlsContext,
   offchainPointerMatches,
   openGroup,
+  releasePrivateKey,
   removeProposals,
   type DeviceMaterial,
   type SpikeContext,
-} from "../src/index.js";
+} from "../src/mls-spike.js";
 
 export interface HostInfo {
   runtime: string;
@@ -106,8 +108,9 @@ export async function runScale(options: {
   const devices: DeviceMaterial[] = [];
   const keygenStart = performance.now();
   for (let account = 1; account <= accounts; account++) {
-    for (let device = 0; device < devicesPerAccount; device++) {
-      const material = await generateDevice(ctx, `0.0.${account}`, deviceIdFor(account, device));
+    for (let device = 0; device < devicesPerAccount; device += 1) {
+      void device;
+      const material = await generateDevice(ctx, "testnet", `0.0.${account}`);
       devices.push(material);
     }
   }
@@ -120,9 +123,7 @@ export async function runScale(options: {
 
   const keyPackageBytes = encodeKeyPackage(sampleJoiner.publicPackage).length;
   for (const device of joiners) {
-    if (device !== sampleJoiner) {
-      device.privatePackage = emptyPrivate();
-    }
+    if (device !== sampleJoiner) releasePrivateKey(device.publicPackage);
   }
 
   const created = await time(() => openGroup(ctx, creator, false));
@@ -195,7 +196,7 @@ export async function runScale(options: {
   );
   const updateCommitBytes = encode(mlsMessageEncoder, updated.value.commit).length;
 
-  const victim = leafIndicesMatching(updated.value.newState, "0.0.2/");
+  const victim = leafIndicesForAccount(updated.value.newState, "testnet", "0.0.2");
   const removed = await time(() =>
     createCommit({
       context: mlsContext(ctx),
@@ -205,13 +206,26 @@ export async function runScale(options: {
   );
 
   const commitBody = encode(mlsMessageEncoder, committed.value.commit);
-  const welcomeBody = encode(mlsMessageEncoder, welcome);
+  const welcomeBody = buildWelcomeBody({
+    topicId: "0.0.1",
+    welcome: encode(mlsMessageEncoder, welcome),
+    tree: treeBytesEncoded,
+    blobId: SPIKE_BLOB_ID,
+  });
   const commitFramed = frameMlsControl(EnvelopeKind.MLS_COMMIT, commitBody, SPIKE_BLOB_ID);
-  const welcomeFramed = frameMlsControl(EnvelopeKind.MLS_WELCOME, welcomeBody, SPIKE_BLOB_ID);
+  const welcomeFramed = welcomeBody
+    ? frameWelcome({
+        topicId: "0.0.1",
+        welcome: encode(mlsMessageEncoder, welcome),
+        tree: treeBytesEncoded,
+        blobId: SPIKE_BLOB_ID,
+      })
+    : null;
   const offchainRoundTrip =
     (commitBytes <= MAX_ENVELOPE_BYTES ||
       (commitFramed !== null && offchainPointerMatches(commitFramed, commitBody))) &&
-    (welcomeBytes <= MAX_ENVELOPE_BYTES ||
+    welcomeBody !== null &&
+    (4 + welcomeBody.length <= MAX_ENVELOPE_BYTES ||
       (welcomeFramed !== null && offchainPointerMatches(welcomeFramed, welcomeBody)));
 
   let incrementalReport: ScaleReport["incremental"];
@@ -272,18 +286,16 @@ async function runIncremental(
   const baseAccounts = accounts - 100;
   const base: DeviceMaterial[] = [];
   for (let account = 1; account <= baseAccounts; account++) {
-    for (let device = 0; device < devicesPerAccount; device++) {
-      base.push(
-        await generateDevice(ctx, `0.0.${10_000 + account}`, deviceIdFor(10_000 + account, device)),
-      );
+    for (let device = 0; device < devicesPerAccount; device += 1) {
+      void device;
+      base.push(await generateDevice(ctx, "testnet", `0.0.${10_000 + account}`));
     }
   }
   const extra: DeviceMaterial[] = [];
   for (let account = 1; account <= 100; account++) {
-    for (let device = 0; device < devicesPerAccount; device++) {
-      extra.push(
-        await generateDevice(ctx, `0.0.${20_000 + account}`, deviceIdFor(20_000 + account, device)),
-      );
+    for (let device = 0; device < devicesPerAccount; device += 1) {
+      void device;
+      extra.push(await generateDevice(ctx, "testnet", `0.0.${20_000 + account}`));
     }
   }
   const creator = base[0];
@@ -355,14 +367,6 @@ async function runIncremental(
     processMs: processed.ms,
     commitBytes: encode(mlsMessageEncoder, committed.value.commit).length,
     welcomeBytes,
-  };
-}
-
-function emptyPrivate(): DeviceMaterial["privatePackage"] {
-  return {
-    initPrivateKey: new Uint8Array(),
-    hpkePrivateKey: new Uint8Array(),
-    signaturePrivateKey: new Uint8Array(),
   };
 }
 

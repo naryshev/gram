@@ -1,74 +1,119 @@
-import { decodeState, encodeState } from "./mls-spike.js";
 import type { ClientState } from "ts-mls";
+import { decodeState, encodeState } from "./mls-spike.js";
 
-/** §11.3. Production stores this in IndexedDB. The spike uses memory. */
+/** §11.3, plus additive CryptoKey slots. Production stores both in IndexedDB. */
 export interface KeyStore {
   get(key: string): Promise<Uint8Array | undefined>;
   put(key: string, value: Uint8Array): Promise<void>;
   del(key: string): Promise<void>;
+  getKey(key: string): Promise<CryptoKey | undefined>;
+  putKey(key: string, value: CryptoKey): Promise<void>;
 }
 
-const WRAP_KEY = "wrap-key";
+const WRAP_KEY = "mls-wrap-key";
 const STATE_KEY = "mls-state";
+const VERSION = 0x01;
+const AAD = new TextEncoder().encode("gram/mls-state/v1");
+
+const inflight = new WeakMap<KeyStore, Promise<CryptoKey>>();
 
 export function memoryKeyStore(): KeyStore {
-  const map = new Map<string, Uint8Array>();
+  const bytes = new Map<string, Uint8Array>();
+  const keys = new Map<string, CryptoKey>();
   return {
     async get(key) {
-      const value = map.get(key);
+      const value = bytes.get(key);
       return value ? new Uint8Array(value) : undefined;
     },
     async put(key, value) {
-      map.set(key, new Uint8Array(value));
+      bytes.set(key, new Uint8Array(value));
     },
     async del(key) {
-      map.delete(key);
+      bytes.delete(key);
+      keys.delete(key);
+    },
+    async getKey(key) {
+      return keys.get(key);
+    },
+    async putKey(key, value) {
+      keys.set(key, value);
     },
   };
 }
 
 /**
- * AES-256-GCM wrap of the MLS client state. The raw key bytes live in the
- * KeyStore; the CryptoKey imported from them is non-extractable. The returned
- * bytes are `iv ‖ ciphertext`, also stored under `mls-state`.
+ * AES-256-GCM wrap. The CryptoKey is non-extractable and lives in the store.
+ * Wire form is `version ‖ iv[12] ‖ ciphertext`, with a fixed AAD.
  */
 export async function exportWrappedState(store: KeyStore, state: ClientState): Promise<Uint8Array> {
   const raw = encodeState(state);
-  const key = await wrappingKey(store);
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const cipher = new Uint8Array(
-    await crypto.subtle.encrypt({ name: "AES-GCM", iv: bufferOf(iv) }, key, bufferOf(raw)),
-  );
-  const wrapped = new Uint8Array(iv.length + cipher.length);
-  wrapped.set(iv, 0);
-  wrapped.set(cipher, iv.length);
-  await store.put(STATE_KEY, wrapped);
-  return wrapped;
+  const plain = bufferOf(raw);
+  try {
+    const key = await wrappingKey(store);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const cipher = new Uint8Array(
+      await crypto.subtle.encrypt(
+        { name: "AES-GCM", iv: bufferOf(iv), additionalData: bufferOf(AAD) },
+        key,
+        plain,
+      ),
+    );
+    const wrapped = new Uint8Array(1 + iv.length + cipher.length);
+    wrapped[0] = VERSION;
+    wrapped.set(iv, 1);
+    wrapped.set(cipher, 1 + iv.length);
+    await store.put(STATE_KEY, wrapped);
+    return wrapped;
+  } finally {
+    new Uint8Array(plain).fill(0);
+  }
 }
 
-/** Read the wrapped state back. A second call with the same store is a reload. */
+/** Read-only. Does not create a wrapping key. */
 export async function importWrappedState(store: KeyStore): Promise<ClientState> {
+  const key = await store.getKey(WRAP_KEY);
+  if (!key) throw new Error("wrapping key missing");
   const wrapped = await store.get(STATE_KEY);
-  if (!wrapped || wrapped.length <= 12) throw new Error("no wrapped mls state");
-  const key = await wrappingKey(store);
-  const raw = new Uint8Array(
+  if (!wrapped || wrapped[0] !== VERSION || wrapped.length <= 1 + 12) {
+    throw new Error("wrapped mls state is missing or has a bad version");
+  }
+  const plain = new Uint8Array(
     await crypto.subtle.decrypt(
-      { name: "AES-GCM", iv: bufferOf(wrapped.subarray(0, 12)) },
+      {
+        name: "AES-GCM",
+        iv: bufferOf(wrapped.subarray(1, 13)),
+        additionalData: bufferOf(AAD),
+      },
       key,
-      bufferOf(wrapped.subarray(12)),
+      bufferOf(wrapped.subarray(13)),
     ),
   );
-  return decodeState(raw);
+  const owned = new Uint8Array(plain);
+  plain.fill(0);
+  return decodeState(owned);
 }
 
 async function wrappingKey(store: KeyStore): Promise<CryptoKey> {
-  const existing = await store.get(WRAP_KEY);
-  const raw = existing ?? crypto.getRandomValues(new Uint8Array(32));
-  if (!existing) await store.put(WRAP_KEY, raw);
-  return crypto.subtle.importKey("raw", bufferOf(raw), { name: "AES-GCM" }, false, [
-    "encrypt",
-    "decrypt",
-  ]);
+  const existing = await store.getKey(WRAP_KEY);
+  if (existing) return existing;
+  const pending = inflight.get(store);
+  if (pending) return pending;
+  const created = (async () => {
+    const again = await store.getKey(WRAP_KEY);
+    if (again) return again;
+    const key = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+      "encrypt",
+      "decrypt",
+    ]);
+    await store.putKey(WRAP_KEY, key);
+    return key;
+  })();
+  inflight.set(store, created);
+  try {
+    return await created;
+  } finally {
+    inflight.delete(store);
+  }
 }
 
 function bufferOf(bytes: Uint8Array): ArrayBuffer {

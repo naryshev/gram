@@ -2,7 +2,7 @@ import { decodeUtf8, encodeUtf8 } from "./bytes.js";
 import { decodeBase64Url } from "./b64url.js";
 import { hasExactKeys, isRecord, parseJsonValue } from "./json-object.js";
 import { ProtocolError } from "./errors.js";
-import type { Bytes } from "./types.js";
+import type { AppMessage, Bytes } from "./types.js";
 import { MAX_BLOB_ATTACHMENT } from "./types.js";
 
 /** Closed §6.3 `ctl` op list. */
@@ -12,29 +12,9 @@ export const CtlOp = {
   policyUpdate: "policy.update",
 } as const;
 
-export type CtlOp = (typeof CtlOp)[keyof typeof CtlOp];
+type CtlOp = (typeof CtlOp)[keyof typeof CtlOp];
 
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-
-export type AppMessage =
-  | { v: 1; t: "text"; id: string; body: string; re: string | null }
-  | { v: 1; t: "edit"; id: string; target: string; body: string }
-  | { v: 1; t: "delete"; id: string; target: string }
-  | { v: 1; t: "react"; id: string; target: string; emoji: string }
-  | {
-      v: 1;
-      t: "attach";
-      id: string;
-      blob: string;
-      key: string;
-      nonce: string;
-      ct_sha256: string;
-      size: number;
-      mime: string;
-      name: string;
-      caption?: string;
-    }
-  | { v: 1; t: "ctl"; id: string; op: CtlOp };
 
 const PAD = 128;
 

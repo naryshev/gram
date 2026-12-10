@@ -55,7 +55,9 @@ async function main(): Promise<void> {
     { name: "2500x1", accounts: 500, devices: 5, incremental: false },
   ];
   const only = process.argv.find((arg) => arg.startsWith("--only="))?.slice("--only=".length);
-  const selected = only ? cases.filter((item) => item.name === only) : cases.filter((item) => item.name !== "smoke");
+  const selected = only
+    ? cases.filter((item) => item.name === only)
+    : cases.filter((item) => item.name !== "smoke");
   if (selected.length === 0) throw new Error(`no case named ${only}`);
 
   const server = await serve(bundle.js);
@@ -204,8 +206,7 @@ async function runCase(
   await page.waitForFunction(
     () =>
       (window as unknown as { __GRAM_REPORT?: unknown; __GRAM_ERROR?: string }).__GRAM_REPORT !==
-        undefined ||
-      (window as unknown as { __GRAM_ERROR?: string }).__GRAM_ERROR !== undefined,
+        undefined || (window as unknown as { __GRAM_ERROR?: string }).__GRAM_ERROR !== undefined,
     { timeout: 30 * 60 * 1000, polling: 1000 },
   );
   const outcome = await page.evaluate(() => {
@@ -214,7 +215,9 @@ async function runCase(
   });
   await page.close();
   if (outcome.error || !outcome.report) {
-    throw new Error(`chrome ${item.name} failed: ${outcome.error ?? "no report"}\n${logs.join("\n")}`);
+    throw new Error(
+      `chrome ${item.name} failed: ${outcome.error ?? "no report"}\n${logs.join("\n")}`,
+    );
   }
   return outcome.report;
 }

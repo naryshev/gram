@@ -10,7 +10,6 @@ import { createCommit } from "ts-mls";
 import {
   addProposals,
   createSpikeContext,
-  deviceIdFor,
   exportedRatchetTree,
   generateDevice,
   loadSuite,
@@ -25,7 +24,7 @@ async function treeFor(leaves: number): Promise<{ bytes: Uint8Array; firstByte: 
   const ctx = createSpikeContext(suite);
   const devices = [];
   for (let i = 1; i <= leaves; i++) {
-    devices.push(await generateDevice(ctx, `0.0.${i}`, deviceIdFor(i, 0)));
+    devices.push(await generateDevice(ctx, "testnet", `0.0.${i}`));
   }
   const creator = devices[0];
   if (!creator) throw new Error("no creator");

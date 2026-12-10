@@ -9,17 +9,20 @@ import {
 } from "./bytes.js";
 import { ProtocolError } from "./errors.js";
 import type { Bytes } from "./types.js";
+import { MAX_BLOB_MLS } from "./types.js";
 
 /** `0x01 ‖ sha256[32] ‖ u32be size ‖ blobId[22]`. §6.1, spec v0.3.3. */
 export const RATCHET_TREE_REFERENCE_BYTES = 59;
 
 export type RatchetTreeField =
-  { form: "reference"; sha256: Bytes; size: number; blobId: string } | { form: "tls" };
+  | { form: "reference"; sha256: Bytes; size: number; blobId: string }
+  | { form: "tls" }
+  | { form: "invalid" };
 
 /**
- * By-reference only for the exact 59-byte form with `size` ≥ 1 and a canonical
- * 22-character blob id. Every other byte string, including a real ts-mls tree
- * and a `0x01` prefix of the wrong length, is an inline TLS tree.
+ * By-reference only for the exact 59-byte form with `size` ≥ 1, `size` ≤ 8 MB,
+ * and a canonical 22-character blob id. The same shape with `size` > 8 MB is
+ * `invalid` and the caller rejects it. Every other byte string is inline TLS.
  */
 export function classifyRatchetTree(bytes: Bytes): RatchetTreeField | null {
   if (!(bytes instanceof Uint8Array)) return null;
@@ -27,7 +30,9 @@ export function classifyRatchetTree(bytes: Bytes): RatchetTreeField | null {
     const size = readU32be(bytes, 33);
     const blobId = decodeUtf8(bytes.subarray(37));
     if (size !== null && size >= 1 && blobId !== null && isCanonicalBlobId(blobId)) {
-      return { form: "reference", sha256: copyBytes(bytes, 1, 33), size, blobId };
+      const sha256 = copyBytes(bytes, 1, 33);
+      if (size > MAX_BLOB_MLS) return { form: "invalid" };
+      return { form: "reference", sha256, size, blobId };
     }
   }
   return { form: "tls" };

@@ -7,6 +7,8 @@ export type {
   Bytes,
   DeviceId,
   DeviceRef,
+  VerifiedDevice,
+  DirectoryResolver,
   LedgerMessage,
   Envelope,
   AccountKeyType,
@@ -17,6 +19,7 @@ export type {
   DeviceKeyRevokeBody,
   KeyRevokeBody,
   WelcomeBody,
+  AppMessage,
   OffchainPointer,
   OffchainKind,
 } from "./types.js";
@@ -49,7 +52,6 @@ export {
   verifyOffchainBlob,
 } from "./offchain.js";
 export { isValidLedgerSpan } from "./ledger.js";
-export type { AppMessage } from "./app-message.js";
 export { encodeEnvelope, decodeEnvelope } from "./envelope.js";
 export {
   buildBindingText,

@@ -6,20 +6,20 @@ import {
   encodeEnvelope,
   EnvelopeKind,
 } from "@gram/protocol";
-import { createCommit, encode, mlsMessageEncoder, processMessage, wireformats } from "ts-mls";
+import { createCommit, encode, mlsMessageEncoder, wireformats } from "ts-mls";
+import { decodeWelcomeBody, encodeWelcomeBody } from "@gram/protocol";
 import {
   POLICY_EXTENSION_TYPE,
   addProposals,
+  buildWelcomeBody,
   createSpikeContext,
-  decodeState,
   decryptApplication,
-  deviceIdFor,
-  encodeState,
   encryptApplication,
   SPIKE_BLOB_ID,
   envelopeKindMatchesMls,
   processInbound,
   frameMlsControl,
+  frameWelcome,
   generateDevice,
   joinFromWelcome,
   leafIndicesMatching,
@@ -29,14 +29,15 @@ import {
   openGroup,
   removeProposals,
 } from "../src/index.js";
+import { decodeState, encodeState, exportedRatchetTree } from "../src/mls-spike.js";
 
 describe("ts-mls functional spike", () => {
   it("runs generate → group → add → welcome → join → app → remove", async () => {
     const suite = await loadSuite();
     const ctx = createSpikeContext(suite);
-    const alice = await generateDevice(ctx, "0.0.1", deviceIdFor(1, 0));
-    const bob = await generateDevice(ctx, "0.0.2", deviceIdFor(2, 0));
-    const carol = await generateDevice(ctx, "0.0.3", deviceIdFor(3, 0));
+    const alice = await generateDevice(ctx, "testnet", "0.0.1");
+    const bob = await generateDevice(ctx, "testnet", "0.0.2");
+    const carol = await generateDevice(ctx, "testnet", "0.0.3");
 
     let aliceState = await openGroup(ctx, alice, true);
     expect(
@@ -55,8 +56,8 @@ describe("ts-mls functional spike", () => {
     expect(committed.welcome).toBeDefined();
 
     const restored = decodeState(before);
-    const processed = await processMessage({
-      context: mlsContext(ctx),
+    const processed = await processInbound({
+      ctx,
       state: restored,
       message: committed.commit,
     });
@@ -83,7 +84,18 @@ describe("ts-mls functional spike", () => {
     const bobRead = await decryptApplication(ctx, bobState, sent.ciphertext);
     expect(new TextDecoder().decode(bobRead.plaintext)).toBe("hello");
 
-    const carolLeaves = leafIndicesMatching(aliceState, "0.0.3/");
+    const carolLeaves = leafIndicesMatching(aliceState, {
+      network: "testnet",
+      account: carol.account,
+      deviceId: carol.deviceId,
+    });
+    expect(
+      leafIndicesMatching(aliceState, {
+        network: "testnet",
+        account: "0.0.12",
+        deviceId: carol.deviceId,
+      }),
+    ).toEqual([]);
     expect(carolLeaves.length).toBe(1);
     const removed = await createCommit({
       context: mlsContext(ctx),
@@ -91,8 +103,8 @@ describe("ts-mls functional spike", () => {
       extraProposals: removeProposals(carolLeaves),
     });
     aliceState = removed.newState;
-    const bobAfter = await processMessage({
-      context: mlsContext(ctx),
+    const bobAfter = await processInbound({
+      ctx,
       state: bobRead.state,
       message: removed.commit,
     });
@@ -112,9 +124,9 @@ describe("ts-mls functional spike", () => {
   it("rejects a credential that is not an active gram device", async () => {
     const suite = await loadSuite();
     const ctx = createSpikeContext(suite);
-    const alice = await generateDevice(ctx, "0.0.1", deviceIdFor(1, 0));
+    const alice = await generateDevice(ctx, "testnet", "0.0.1");
     const strangerCtx = createSpikeContext(suite);
-    const stranger = await generateDevice(strangerCtx, "0.0.9", deviceIdFor(9, 0));
+    const stranger = await generateDevice(strangerCtx, "testnet", "0.0.9");
     const state = await openGroup(ctx, alice, false);
     await expect(addProposals(ctx, state, [stranger.publicPackage])).rejects.toThrow();
   });
@@ -122,8 +134,8 @@ describe("ts-mls functional spike", () => {
   it("can emit a public handshake when asked, and frames an oversize mls blob", async () => {
     const suite = await loadSuite();
     const ctx = createSpikeContext(suite);
-    const alice = await generateDevice(ctx, "0.0.1", deviceIdFor(1, 0));
-    const bob = await generateDevice(ctx, "0.0.2", deviceIdFor(2, 0));
+    const alice = await generateDevice(ctx, "testnet", "0.0.1");
+    const bob = await generateDevice(ctx, "testnet", "0.0.2");
     const state = await openGroup(ctx, alice, false);
     const proposals = await addProposals(ctx, state, [bob.publicPackage]);
     const committed = await createCommit({
@@ -136,16 +148,32 @@ describe("ts-mls functional spike", () => {
     const publicCommit = encode(mlsMessageEncoder, committed.commit);
     expect(envelopeKindMatchesMls(EnvelopeKind.MLS_COMMIT, publicCommit)).toBe(false);
     await expect(processInbound({ ctx, state, message: committed.commit })).rejects.toThrow(
-      /public-message commits are rejected/,
+      /public MLS messages are rejected/,
     );
 
     const welcomeBytes = encode(mlsMessageEncoder, committed.welcome!);
-    const padded = new Uint8Array(MAX_ENVELOPE_BYTES);
-    padded.set(welcomeBytes.subarray(0, Math.min(welcomeBytes.length, padded.length)));
-    if (welcomeBytes.length > MAX_ENVELOPE_BYTES) {
-      const framed = frameMlsControl(EnvelopeKind.MLS_WELCOME, welcomeBytes, SPIKE_BLOB_ID);
+    const tree = await exportedRatchetTree(ctx, committed.newState);
+    const welcomeBody = buildWelcomeBody({
+      topicId: "0.0.9",
+      welcome: welcomeBytes,
+      tree,
+      blobId: SPIKE_BLOB_ID,
+    });
+    expect(welcomeBody).not.toBeNull();
+    const opened = decodeWelcomeBody(welcomeBody!);
+    expect(opened?.welcome).toEqual(welcomeBytes);
+    expect(
+      opened && opened.ratchetTree.length === 59 && opened.ratchetTree.length !== tree.length,
+    ).toBe(tree.length + welcomeBytes.length > MAX_ENVELOPE_BYTES);
+    if (welcomeBody && welcomeBody.length > MAX_ENVELOPE_BYTES) {
+      const framed = frameWelcome({
+        topicId: "0.0.9",
+        welcome: welcomeBytes,
+        tree,
+        blobId: SPIKE_BLOB_ID,
+      });
       expect(framed).not.toBeNull();
-      expect(offchainPointerMatches(framed!, welcomeBytes)).toBe(true);
+      expect(offchainPointerMatches(framed!, welcomeBody)).toBe(true);
     }
     const big = new Uint8Array(7_000);
     big[0] = 1;
@@ -167,7 +195,19 @@ describe("ts-mls functional spike", () => {
     expect(
       envelopeKindMatchesMls(EnvelopeKind.MLS_APP, encode(mlsMessageEncoder, committed.commit)),
     ).toBe(false);
-    expect(envelopeKindMatchesMls(EnvelopeKind.MLS_WELCOME, welcomeBytes)).toBe(true);
-    expect(envelopeKindMatchesMls(EnvelopeKind.MLS_COMMIT, welcomeBytes)).toBe(false);
+    expect(envelopeKindMatchesMls(EnvelopeKind.MLS_WELCOME, welcomeBody!)).toBe(true);
+    const trailedWelcome = new Uint8Array(welcomeBytes.length + 1);
+    trailedWelcome.set(welcomeBytes);
+    expect(
+      envelopeKindMatchesMls(
+        EnvelopeKind.MLS_WELCOME,
+        encodeWelcomeBody({
+          topicId: "0.0.9",
+          welcome: trailedWelcome,
+          ratchetTree: Uint8Array.of(0x42),
+        }),
+      ),
+    ).toBe(false);
+    expect(envelopeKindMatchesMls(EnvelopeKind.MLS_COMMIT, welcomeBody!)).toBe(false);
   });
 });
