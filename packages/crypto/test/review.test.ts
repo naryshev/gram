@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   EnvelopeKind,
   MAX_BLOB_MLS,
+  MAX_ENVELOPE_BYTES,
+  classifyRatchetTree,
+  decodeWelcomeBody,
   deriveDeviceId,
   encodeEnvelope,
   encodeRatchetTreeReference,
@@ -37,10 +40,12 @@ import {
   leafIndicesForAccount,
   leafIndicesMatching,
   loadSuite,
+  memoryKeyStore,
   mlsContext,
   openGroup,
   process,
   registerDevice,
+  removeProposals,
   revokeDevice,
   type KeyStore,
   type SpikeContext,
@@ -525,6 +530,31 @@ describe("welcome carriage and keystore (W, H, R, Z)", () => {
       /ratchet tree reference/,
     );
     expect(frameWelcome).toBeTypeOf("function");
+    const overhead = 1 + "0.0.9".length + 4 + welcome.length;
+    const cap = MAX_ENVELOPE_BYTES - 4;
+    for (const delta of [-1, 0, 1]) {
+      const tree = new Uint8Array(cap - overhead + delta);
+      tree[0] = 0x80;
+      const framed = buildWelcomeBody({
+        topicId: "0.0.9",
+        welcome,
+        tree,
+        blobId: SPIKE_BLOB_ID,
+      });
+      expect(framed).not.toBeNull();
+      const field = classifyRatchetTree(decodeWelcomeBody(framed!)!.ratchetTree);
+      expect(field?.form).toBe(delta < 1 ? "tls" : "reference");
+    }
+    const atCap = buildWelcomeBody({
+      topicId: "0.0.9",
+      welcome,
+      tree: new Uint8Array(MAX_BLOB_MLS),
+      blobId: SPIKE_BLOB_ID,
+    });
+    expect(atCap).not.toBeNull();
+    const atCapField = classifyRatchetTree(decodeWelcomeBody(atCap!)!.ratchetTree);
+    expect(atCapField?.form).toBe("reference");
+    if (atCapField?.form === "reference") expect(atCapField.size).toBe(MAX_BLOB_MLS);
   });
 
   it("keeps one wrap key when two tabs race, and zeroes the exported buffer", async () => {
@@ -532,44 +562,52 @@ describe("welcome carriage and keystore (W, H, R, Z)", () => {
     const ctx = createSpikeContext(suite);
     const alice = await generateDevice(ctx, "testnet", "0.0.1");
     const state = await openGroup(ctx, alice, false);
-    const backing = { bytes: new Map<string, Uint8Array>(), keys: new Map<string, CryptoKey>() };
-    const tab = (): KeyStore => ({
-      async get(key) {
-        const value = backing.bytes.get(key);
-        return value ? new Uint8Array(value) : undefined;
-      },
-      async put(key, value) {
-        backing.bytes.set(key, new Uint8Array(value));
-      },
-      async del(key) {
-        backing.bytes.delete(key);
-        backing.keys.delete(key);
-      },
-      async getKey(key) {
-        return backing.keys.get(key);
-      },
-      async putKey(key, value) {
-        if (backing.keys.has(key)) return false;
-        backing.keys.set(key, value);
-        return true;
-      },
-    });
-    for (let i = 0; i < 30; i++) {
-      backing.bytes.clear();
-      backing.keys.clear();
-      await Promise.all([exportWrappedState(tab(), state), exportWrappedState(tab(), state)]);
-      await expect(importWrappedState(tab())).resolves.toBeTruthy();
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    let failures = 0;
+    for (let i = 0; i < 100; i++) {
+      const bytes = new Map<string, Uint8Array>();
+      const keys = new Map<string, CryptoKey>();
+      const tab = (): KeyStore => {
+        const delay = () => sleep(Math.random() * 3);
+        return {
+          async get(key) {
+            await delay();
+            const value = bytes.get(key);
+            return value ? new Uint8Array(value) : undefined;
+          },
+          async put(key, value) {
+            await delay();
+            bytes.set(key, new Uint8Array(value));
+          },
+          async del(key) {
+            await delay();
+            bytes.delete(key);
+            keys.delete(key);
+          },
+          async getKey(key) {
+            await delay();
+            return keys.get(key);
+          },
+          async putKey(key, value) {
+            await delay();
+            if (keys.has(key)) return false;
+            keys.set(key, value);
+            return true;
+          },
+        };
+      };
+      await Promise.all([
+        exportWrappedState(tab(), state),
+        exportWrappedState(tab(), state),
+        exportWrappedState(tab(), state),
+      ]);
+      try {
+        await importWrappedState(tab());
+      } catch {
+        failures += 1;
+      }
     }
-    const key = await tab().getKey("mls-wrap-key");
-    expect(key?.extractable).toBe(false);
-    const wrapped = await tab().get("mls-state");
-    if (!wrapped || !key) throw new Error("missing wrap");
-    const flipped = new Uint8Array(wrapped);
-    flipped[flipped.length - 1] = (flipped[flipped.length - 1] ?? 0) ^ 1;
-    const tampered = tab();
-    await tampered.putKey("mls-wrap-key", key);
-    await tampered.put("mls-state", flipped);
-    await expect(importWrappedState(tampered)).rejects.toThrow();
+    expect(failures).toBe(0);
     const fresh = (): KeyStore => {
       const bytes = new Map<string, Uint8Array>();
       const keys = new Map<string, CryptoKey>();
@@ -595,6 +633,18 @@ describe("welcome carriage and keystore (W, H, R, Z)", () => {
         },
       };
     };
+    const settled = fresh();
+    await exportWrappedState(settled, state);
+    const key = await settled.getKey("mls-wrap-key");
+    expect(key?.extractable).toBe(false);
+    const wrapped = await settled.get("mls-state");
+    if (!wrapped || !key) throw new Error("missing wrap");
+    const flipped = new Uint8Array(wrapped);
+    flipped[flipped.length - 1] = (flipped[flipped.length - 1] ?? 0) ^ 1;
+    const tampered = fresh();
+    await tampered.putKey("mls-wrap-key", key);
+    await tampered.put("mls-state", flipped);
+    await expect(importWrappedState(tampered)).rejects.toThrow();
     const empty = fresh();
     await expect(importWrappedState(empty)).rejects.toThrow(/wrapping key missing/);
     expect(await empty.getKey("mls-wrap-key")).toBeUndefined();
@@ -620,16 +670,199 @@ describe("welcome carriage and keystore (W, H, R, Z)", () => {
     }
     expect(ivs.size).toBe(2000);
     expect(await writer.get("mls-wrap-key")).toBeUndefined();
-    expect(zeroDetachedKey).toBeTypeOf("function");
     const root = await import("../src/index.js");
-    expect(Object.keys(root)).not.toEqual(
+    const names = Object.keys(root);
+    expect(names).toContain("process");
+    expect(names).toContain("exportWrappedState");
+    expect(names).toContain("importWrappedState");
+    expect(names).not.toEqual(
       expect.arrayContaining([
         "encodeState",
         "decodeState",
         "releasePrivateKey",
         "encodeKeyPackage",
+        "processInbound",
+        "decryptApplication",
+        "zeroDetachedKey",
       ]),
     );
+  });
+
+  it("refuses to zero a key package that has joined", async () => {
+    const suite = await loadSuite();
+    const ctx = createSpikeContext(suite);
+    const alice = await generateDevice(ctx, "testnet", "0.0.1");
+    const bob = await generateDevice(ctx, "testnet", "0.0.2");
+    const state = await openGroup(ctx, alice, false);
+    expect(state.signaturePrivateKey.some((byte) => byte !== 0)).toBe(true);
+    expect(() => zeroDetachedKey(alice.publicPackage)).toThrow(/live group/);
+    expect(state.signaturePrivateKey.some((byte) => byte !== 0)).toBe(true);
+    const encrypted = await encryptApplication(ctx, state, text("still"), ctx.directory.head());
+    expect(encrypted.ciphertext.length).toBeGreaterThan(0);
+    const added = await createCommit({
+      context: mlsContext(ctx, state, ctx.directory.head()),
+      state,
+      extraProposals: await addProposals(ctx, state, [bob.publicPackage], ctx.directory.head()),
+      ratchetTreeExtension: false,
+    });
+    const bobState = await joinFromWelcome({
+      ctx,
+      welcomeMessage: added.welcome!,
+      joiner: bob,
+      asOf: ctx.directory.head(),
+      tree: added.newState.ratchetTree,
+    });
+    expect(() => zeroDetachedKey(bob.publicPackage)).toThrow(/live group/);
+    expect(bobState.signaturePrivateKey.some((byte) => byte !== 0)).toBe(true);
+    const spare = await generateDevice(ctx, "testnet", "0.0.9");
+    expect(() => zeroDetachedKey(spare.publicPackage)).not.toThrow();
+    expect(() => zeroDetachedKey(spare.publicPackage)).not.toThrow();
+  });
+
+  it("does not collide when another network reuses the group id", async () => {
+    const suite = await loadSuite();
+    const testnet = createSpikeContext(suite);
+    const mainnet = createSpikeContext(suite);
+    const alice = await generateDevice(testnet, "testnet", "0.0.1");
+    const bob = await generateDevice(mainnet, "mainnet", "0.0.1");
+    const testState = await openGroup(testnet, alice, false);
+    const mainState = await openGroup(mainnet, bob, false);
+    mainState.groupContext.groupId = new Uint8Array(testState.groupContext.groupId);
+    const testCipher = await encryptApplication(
+      testnet,
+      testState,
+      text("t"),
+      testnet.directory.head(),
+    );
+    const mainCipher = await encryptApplication(
+      mainnet,
+      mainState,
+      text("m"),
+      mainnet.directory.head(),
+    );
+    expect(testCipher.ciphertext.length).toBeGreaterThan(0);
+    expect(mainCipher.ciphertext.length).toBeGreaterThan(0);
+  });
+
+  it("accepts a later commit while a revoked leaf is still in the tree", async () => {
+    const suite = await loadSuite();
+    const ctx = createSpikeContext(suite);
+    const alice = await generateDevice(ctx, "testnet", "0.0.1");
+    const bob = await generateDevice(ctx, "testnet", "0.0.2");
+    const carol = await generateDevice(ctx, "testnet", "0.0.3");
+    let aliceState = await openGroup(ctx, alice, false);
+    const added = await createCommit({
+      context: mlsContext(ctx, aliceState, ctx.directory.head()),
+      state: aliceState,
+      extraProposals: await addProposals(
+        ctx,
+        aliceState,
+        [bob.publicPackage, carol.publicPackage],
+        ctx.directory.head(),
+      ),
+      ratchetTreeExtension: false,
+    });
+    aliceState = added.newState;
+    const bobState = await joinFromWelcome({
+      ctx,
+      welcomeMessage: added.welcome!,
+      joiner: bob,
+      asOf: ctx.directory.head(),
+      tree: aliceState.ratchetTree,
+    });
+    const carolState = await joinFromWelcome({
+      ctx,
+      welcomeMessage: added.welcome!,
+      joiner: carol,
+      asOf: ctx.directory.head(),
+      tree: aliceState.ratchetTree,
+    });
+    revokeDevice(ctx, bob);
+    const revokedAt = ctx.directory.timestampOf(ctx.directory.head());
+    expect(ctx.directory.asOfAt(revokedAt)).toBe(ctx.directory.head());
+    const update = await createCommit({
+      context: mlsContext(ctx, aliceState, ctx.directory.head()),
+      state: aliceState,
+      extraProposals: [],
+      ratchetTreeExtension: false,
+    });
+    const processed = await deliver(
+      ctx,
+      carolState,
+      EnvelopeKind.MLS_COMMIT,
+      encode(mlsMessageEncoder, update.commit),
+      revokedAt,
+    );
+    expect(processed.kind).toBe("newState");
+    const bobLeaf = leafIndicesMatching(carolState, {
+      network: "testnet",
+      account: bob.account,
+      deviceId: bob.deviceId,
+    });
+    const removal = await createCommit({
+      context: mlsContext(ctx, carolState, ctx.directory.head()),
+      state: carolState,
+      extraProposals: removeProposals(bobLeaf),
+      ratchetTreeExtension: false,
+    });
+    const removed = await deliver(
+      ctx,
+      aliceState,
+      EnvelopeKind.MLS_COMMIT,
+      encode(mlsMessageEncoder, removal.commit),
+      ctx.directory.timestampOf(ctx.directory.head()),
+    );
+    expect(removed.kind).toBe("newState");
+    const app = await createApplicationMessage({
+      context: mlsContext(ctx, bobState, ctx.directory.asOfAt(revokedAt)),
+      state: bobState,
+      message: text("no"),
+    });
+    await expect(
+      deliver(
+        ctx,
+        aliceState,
+        EnvelopeKind.MLS_APP,
+        encode(mlsMessageEncoder, app.message),
+        revokedAt,
+      ),
+    ).rejects.toThrow(/revoked/);
+  });
+
+  it("decrypts wrapped state only with the version-byte AAD", async () => {
+    const suite = await loadSuite();
+    const ctx = createSpikeContext(suite);
+    const alice = await generateDevice(ctx, "testnet", "0.0.1");
+    const state = await openGroup(ctx, alice, false);
+    const store = memoryKeyStore();
+    const wrapped = await exportWrappedState(store, state);
+    const key = await store.getKey("mls-wrap-key");
+    if (!key) throw new Error("wrap key missing");
+    const label = new TextEncoder().encode("gram/mls-state/v1");
+    const specAad = new Uint8Array(1 + label.length);
+    specAad[0] = 1;
+    specAad.set(label, 1);
+    await expect(
+      crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: wrapped.slice(1, 13), additionalData: specAad },
+        key,
+        wrapped.slice(13),
+      ),
+    ).resolves.toBeTruthy();
+    await expect(
+      crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: wrapped.slice(1, 13), additionalData: label },
+        key,
+        wrapped.slice(13),
+      ),
+    ).rejects.toThrow();
+    await expect(
+      crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: wrapped.slice(1, 13), additionalData: new Uint8Array() },
+        key,
+        wrapped.slice(13),
+      ),
+    ).rejects.toThrow();
   });
 });
 

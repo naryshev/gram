@@ -86,7 +86,10 @@ export async function exportWrappedState(store: KeyStore, state: ClientState): P
   }
 }
 
-/** Read-only. Does not create a wrapping key. */
+/**
+ * Read-only. Does not create a wrapping key.
+ * Returned ClientState holds private keys. Never log, copy, or persist it unwrapped.
+ */
 export async function importWrappedState(store: KeyStore): Promise<ClientState> {
   const key = await store.getKey(WRAP_KEY);
   if (!key) throw new Error("wrapping key missing");

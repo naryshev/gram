@@ -93,7 +93,8 @@ export interface DeviceMaterial {
 }
 
 const privateKeys = new WeakMap<KeyPackage, PrivateKeyPackage>();
-const groupNetworks = new Map<string, Network>();
+/** Key packages whose private keys are aliased into a live ClientState. */
+const attachedPackages = new WeakSet<KeyPackage>();
 
 export function loadSuite(): Promise<CiphersuiteImpl> {
   return getCiphersuiteImpl(SUITE_NAME);
@@ -220,6 +221,9 @@ export function policyExtension(
   return makeCustomExtension({ extensionType: POLICY_EXTENSION_TYPE, extensionData: payload });
 }
 
+/**
+ * Returned ClientState holds private keys. Never log, copy, or persist it unwrapped.
+ */
 export async function openGroup(
   ctx: SpikeContext,
   creator: DeviceMaterial,
@@ -236,7 +240,7 @@ export async function openGroup(
     privateKeyPackage: privateKeyFor(creator.publicPackage),
     ...(withPolicy ? { extensions: [policyExtension(creator.network, creator.account)] } : {}),
   });
-  rememberGroup(state, creator.network);
+  attachedPackages.add(creator.publicPackage);
   return state;
 }
 
@@ -259,7 +263,7 @@ export async function addProposals(
   return proposals;
 }
 
-/** MLS context for one directory sequence. The group's network is pinned on its group id. */
+/** MLS context for one directory sequence. The group's network is our own leaf's network. */
 export function mlsContext(ctx: SpikeContext, state: ClientState, asOf: number) {
   return {
     cipherSuite: ctx.cipherSuite,
@@ -301,6 +305,11 @@ export async function exportedRatchetTree(ctx: SpikeContext, state: ClientState)
   return extension.extensionData;
 }
 
+/**
+ * Returned ClientState holds private keys. Never log, copy, or persist it unwrapped.
+ * Every leaf is checked, including revoked-but-not-removed leaves, and each must
+ * be on the joiner's network.
+ */
 export async function joinFromWelcome(params: {
   ctx: SpikeContext;
   welcomeMessage: NonNullable<Awaited<ReturnType<typeof createCommit>>["welcome"]>;
@@ -323,7 +332,7 @@ export async function joinFromWelcome(params: {
     privateKeys: privateKeyFor(params.joiner.publicPackage),
     ratchetTree: params.tree,
   });
-  rememberGroup(state, params.joiner.network);
+  attachedPackages.add(params.joiner.publicPackage);
   return state;
 }
 
@@ -338,7 +347,6 @@ export async function encryptApplication(
     state,
     message: plaintext,
   });
-  rememberGroup(result.newState, groupNetwork(state));
   return { state: result.newState, ciphertext: encode(mlsMessageEncoder, result.message) };
 }
 
@@ -528,7 +536,6 @@ export async function process(params: {
     state: params.state,
     message,
   });
-  rememberGroup(result.newState, groupNetwork(params.state));
   if (result.senderLeafIndex !== undefined) {
     await assertLeafActive(params.ctx, params.state, result.senderLeafIndex, asOf);
   }
@@ -617,11 +624,14 @@ function leavesOf(state: ClientState): { index: number; identity: string }[] {
 }
 
 /**
- * Zero a key package that was never joined. ts-mls aliases these arrays into
- * ClientState after `openGroup` or `joinFromWelcome`, so calling this on a
- * joined package zeroes the live group's signing key.
+ * Zero a key package that was never joined. `openGroup` and `joinFromWelcome`
+ * alias these arrays into the live ClientState, so a joined package throws
+ * instead of wiping the group's signing key.
  */
 export function zeroDetachedKey(keyPackage: KeyPackage): void {
+  if (attachedPackages.has(keyPackage)) {
+    throw new Error("key package is attached to a live group");
+  }
   const keys = privateKeys.get(keyPackage);
   if (!keys) return;
   keys.initPrivateKey.fill(0);
@@ -653,17 +663,20 @@ async function assertLeafActive(
   if (!still) throw new Error("sender device is revoked");
 }
 
-function rememberGroup(state: ClientState, network: Network): void {
-  const key = bytesToHex(state.groupContext.groupId);
-  const existing = groupNetworks.get(key);
-  if (existing && existing !== network) throw new Error("group network mismatch");
-  groupNetworks.set(key, network);
-}
-
+/** Network of our own leaf. It travels inside the state, not in a process-global map. */
 function groupNetwork(state: ClientState): Network {
-  const network = groupNetworks.get(bytesToHex(state.groupContext.groupId));
-  if (!network) throw new Error("group has no pinned network");
-  return network;
+  const own = leavesOf(state).find((leaf) => leaf.index === state.privatePath.leafIndex);
+  if (!own) throw new Error("own leaf is missing");
+  const parsed = parseGramIdentity(own.identity);
+  if (!parsed) throw new Error("own leaf identity is not a gram device");
+  if (
+    parsed.network !== "mainnet" &&
+    parsed.network !== "testnet" &&
+    parsed.network !== "previewnet"
+  ) {
+    throw new Error("own leaf network is not a gram network");
+  }
+  return parsed.network;
 }
 
 function capabilitiesWithPolicy(): Capabilities {

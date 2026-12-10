@@ -29,19 +29,19 @@ The package root exports the `AppMessage` type, which `CryptoEngine.encrypt` and
 
 ## `DeviceRef`
 
-`DeviceRef` carries `network` (`"mainnet" | "testnet" | "previewnet"`) along with `account` and `deviceId`. A group is pinned to one network at creation. A device from another network is rejected.
+`DeviceRef` carries `network` (`"mainnet" | "testnet" | "previewnet"`) along with `account` and `deviceId`. A group is single-network. That network is the network in our own leaf's credential, and every verified leaf must match it. It is not stored in process memory and it is not written into the `0xFF01` policy extension. A device from another network is rejected. Reusing a group id on another network does not collide.
 
 ## Directory
 
 `VerifiedDevice` and `DirectoryResolver` are public protocol types.
 
-`VerifiedDevice` is `{ network, account, deviceId, signaturePublicKey }`.
+`VerifiedDevice` is the flat object `{ network, account, deviceId, signaturePublicKey }`. That is the v0.3.7 §11.3 shape. It is not nested as `{ ref: DeviceRef, signingKey }`.
 
 `DirectoryResolver.activeDevices(account, asOf)` takes the directory sequence the check is performed at. For a ledger message, `asOf` is the latest directory sequence whose consensus timestamp is ≤ that message's last-chunk consensus timestamp. It is an argument to `process`, not a field on the client. A revoked key stays bound and cannot be rebound.
 
 ## KeyStore
 
-`KeyStore` keeps `get` / `put` / `del` for bytes and adds `getKey` / `putKey` for a non-extractable `CryptoKey`. `putKey` is create-if-absent: it returns false when the slot is already filled, and the losing caller re-reads that key. The AES-256-GCM wrapping key is created with `generateKey(..., false)`. Import reads the key and does not create one. Wrapped state is `version ‖ iv[12] ‖ ciphertext`. The AAD is that version byte followed by UTF-8 `gram/mls-state/v1`.
+`KeyStore` keeps `get` / `put` / `del` for bytes and adds `getKey` / `putKey` for a non-extractable `CryptoKey`. `putKey(name, key): Promise<boolean>` is create-if-absent: it returns `false` when the slot is already filled, and the losing caller re-reads that key. It does not return `Promise<void>`. The AES-256-GCM wrapping key is created with `generateKey(..., false)`. Import reads the key and does not create one. Wrapped state is `version ‖ iv[12] ‖ ciphertext`. The AAD is that version byte followed by UTF-8 `gram/mls-state/v1`.
 
 ## MLS decode
 
