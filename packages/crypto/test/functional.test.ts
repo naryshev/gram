@@ -16,6 +16,8 @@ import {
   deviceIdFor,
   encodeState,
   encryptApplication,
+  SPIKE_BLOB_ID,
+  envelopeKindMatchesMls,
   frameMlsControl,
   generateDevice,
   joinFromWelcome,
@@ -135,14 +137,14 @@ describe("ts-mls functional spike", () => {
     const padded = new Uint8Array(MAX_ENVELOPE_BYTES);
     padded.set(welcomeBytes.subarray(0, Math.min(welcomeBytes.length, padded.length)));
     if (welcomeBytes.length > MAX_ENVELOPE_BYTES) {
-      const framed = frameMlsControl(EnvelopeKind.MLS_WELCOME, welcomeBytes, "welcome-real");
+      const framed = frameMlsControl(EnvelopeKind.MLS_WELCOME, welcomeBytes, SPIKE_BLOB_ID);
       expect(framed).not.toBeNull();
       expect(offchainPointerMatches(framed!, welcomeBytes)).toBe(true);
     }
     const big = new Uint8Array(7_000);
     big[0] = 1;
     expect(big.length).toBeLessThanOrEqual(MAX_BLOB_MLS);
-    const framed = frameMlsControl(EnvelopeKind.MLS_COMMIT, big, "commit-oversize");
+    const framed = frameMlsControl(EnvelopeKind.MLS_COMMIT, big, SPIKE_BLOB_ID);
     expect(framed).not.toBeNull();
     expect(decodeEnvelope(framed!)?.offchain).toBe(true);
     expect(offchainPointerMatches(framed!, big)).toBe(true);
@@ -153,5 +155,13 @@ describe("ts-mls functional spike", () => {
       body: welcomeBytes,
     });
     expect(decodeEnvelope(inline)?.offchain).toBe(false);
+    expect(
+      envelopeKindMatchesMls(EnvelopeKind.MLS_COMMIT, encode(mlsMessageEncoder, committed.commit)),
+    ).toBe(true);
+    expect(
+      envelopeKindMatchesMls(EnvelopeKind.MLS_APP, encode(mlsMessageEncoder, committed.commit)),
+    ).toBe(false);
+    expect(envelopeKindMatchesMls(EnvelopeKind.MLS_WELCOME, welcomeBytes)).toBe(true);
+    expect(envelopeKindMatchesMls(EnvelopeKind.MLS_COMMIT, welcomeBytes)).toBe(false);
   });
 });

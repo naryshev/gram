@@ -17,6 +17,7 @@ import {
   encodeState,
   encryptApplication,
   exportedRatchetTree,
+  SPIKE_BLOB_ID,
   frameMlsControl,
   generateDevice,
   joinFromWelcome,
@@ -218,12 +219,12 @@ async function runScale(
   const commitFramed = frameMlsControl(
     EnvelopeKind.MLS_COMMIT,
     encode(mlsMessageEncoder, committed.value.commit),
-    "commit",
+    SPIKE_BLOB_ID,
   );
   const welcomeFramed = frameMlsControl(
     EnvelopeKind.MLS_WELCOME,
     encode(mlsMessageEncoder, welcome),
-    "welcome",
+    SPIKE_BLOB_ID,
   );
   const commitBody = encode(mlsMessageEncoder, committed.value.commit);
   const welcomeBody = encode(mlsMessageEncoder, welcome);

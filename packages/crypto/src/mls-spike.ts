@@ -10,6 +10,7 @@ import {
   MAX_ENVELOPE_BYTES,
   decodeEnvelope,
   decodeOffchainPointer,
+  encodeBase64Url,
   encodeEnvelope,
   encodeOffchainPointer,
   type Bytes,
@@ -43,6 +44,7 @@ import {
   defaultExtensionTypes,
   processMessage,
   protocolVersions,
+  contentTypes,
   clientStateDecoder,
   clientStateEncoder,
   mlsMessageDecoder,
@@ -338,6 +340,34 @@ export function offchainPointerMatches(envelopeBytes: Bytes, body: Bytes): boole
 }
 
 export const MLS_BLOB_PURPOSE = BlobPurpose.mls;
+
+/** 22-char unpadded base64url id (16 zero bytes) for spike blob pointers. */
+export const SPIKE_BLOB_ID = encodeBase64Url(new Uint8Array(16));
+
+/**
+ * The envelope kind byte is not inside the MLS authenticated content.
+ * Reject a body whose wire format / content type does not match `kind`.
+ */
+export function envelopeKindMatchesMls(kind: EnvelopeKind, body: Bytes): boolean {
+  const message = decode(mlsMessageDecoder, body);
+  if (!message) return false;
+  if (kind === EnvelopeKind.MLS_WELCOME) return message.wireformat === wireformats.mls_welcome;
+  if (kind === EnvelopeKind.MLS_APP) {
+    return (
+      message.wireformat === wireformats.mls_private_message &&
+      message.privateMessage.contentType === contentTypes.application
+    );
+  }
+  if (kind === EnvelopeKind.MLS_COMMIT) {
+    if (message.wireformat === wireformats.mls_private_message) {
+      return message.privateMessage.contentType === contentTypes.commit;
+    }
+    if (message.wireformat === wireformats.mls_public_message) {
+      return message.publicMessage.content.contentType === contentTypes.commit;
+    }
+  }
+  return false;
+}
 
 function capabilitiesWithPolicy(): Capabilities {
   const base = defaultCapabilities();
