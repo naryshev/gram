@@ -21,7 +21,8 @@
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src test bench",
-    "bench": "tsc -p tsconfig.bench.json && node dist-bench/bench/group-scale.bench.js"
+    "bench": "tsc -p tsconfig.bench.json && node dist-bench/bench/group-scale.bench.js",
+    "bench:chrome": "tsc -p tsconfig.bench.json && node dist-bench/bench/run-chrome.js"
   },
   "dependencies": {
     "@gram/protocol": "workspace:*",
@@ -31,7 +32,9 @@
   "devDependencies": {
     "@eslint/js": "9.39.5",
     "@types/node": "22.19.7",
+    "esbuild": "0.25.12",
     "eslint": "9.39.5",
+    "puppeteer-core": "24.15.0",
     "typescript": "5.9.3",
     "typescript-eslint": "8.75.0",
     "vitest": "5.1.2"
