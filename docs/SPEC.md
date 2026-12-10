@@ -1,10 +1,19 @@
 # gram — Technical Spec (MVP, 1-week build)
 
-> **Product:** gram · **Repo:** [naryshev/gram](https://github.com/naryshev/gram) · **npm scope:** `@gram/*` · **Owner:** Daniel Naryshev · **Spec version:** 0.2 · **Written:** 2026-12-09 (Wed) · **Revised:** 2026-12-09 after Daniel's review (naming, 500-member groups, any Hedera wallet, multi-device)
+> **Product:** gram · **Repo:** [naryshev/gram](https://github.com/naryshev/gram) · **npm scope:** `@gram/*` · **Owner:** Daniel Naryshev · **Spec version:** 0.3 · **Written:** 2026-12-09 (Wed) · **Revised:** 2026-12-10 (Thu) — v0.3 coordinator amendments (changelog below). v0.2 (2026-12-09) was Daniel's review (naming, 500-member groups, any Hedera wallet, multi-device).
 > **Separate product from Hashpop.** Own repo, own package scope, own Hedera accounts/topics.
 > **Audience:** four AI coding agents working in parallel — **Crypto, Chain, Client, Backend** (named teammates) — plus the existing **Eng** agent, which handles review and testing. **This document is the shared contract.** If code and spec disagree, the spec wins until a *Contract Change PR* (§12.3) amends it.
 
 > ⚠️ **Security status:** nothing in this repo is audited. Do **not** market it as "secure", "private" or "end-to-end encrypted" to the public until an independent professional security audit/cryptographic review is done (§17). The app UI must show a "Beta — unaudited" banner.
+
+### Changelog
+
+**v0.3 — 2026-12-10 (coordinator).**
+1. **Blob caps, two tiers.** Message-body overflow blobs ≤ 256 KB. MLS control blobs (commits, Welcomes, ratchet trees, proposals) and attachment files ≤ 8 MB each.
+2. **Gap detection** counts contiguity over raw HCS chunk sequence numbers before reassembly. `LedgerMessage` exposes `firstSeq` and `lastSeq`; `messageId` remains `lastSeq` (§6.1).
+3. **Wallet golden vectors** in `packages/protocol/vectors/wallets` are authored by Chain via PR, approved by Crypto as directory owner, reviewed by Eng.
+4. **Wire encoding.** All binary fields on the wire, including envelope signature fields, are base64url without padding. The wallet adapter normalizes wallet output (standard base64 or hex) to b64url at the adapter boundary; verifiers accept only b64url.
+5. **Scaffolding.** Crypto lands the monorepo skeleton (pnpm + turborepo, `@gram/*`) and the protocol package (envelope codec + types) first. Chain owns `FakeLedger` and the ledger-side §11.3 interfaces.
 
 ---
 
@@ -12,7 +21,7 @@
 
 1. **Identity:** the Hedera wallet key is *only* used to sign a one-time human-readable `hedera_signMessage` that authorizes a **device-held Ed25519 signing key**. Wallets never expose private keys, so we never try to derive encryption keys from the wallet. **Any Hedera wallet** that speaks Hedera WalletConnect `hedera_signMessage` works (HashPack, Kabila, Blade, …) — per-wallet signature-format differences are covered by golden vectors (§4.8). **Multi-device:** each device the wallet signs into gets its own device key and its own wallet-signed binding in the public **Directory HCS topic** (cap 5 per account); each device is its own MLS leaf.
 2. **Crypto:** **MLS (RFC 9420) via `ts-mls`**, cipher suite `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519` (id 1), for **both** 1:1 and groups up to **500 accounts** (a DM is a 2-account MLS group; because each device is a leaf, up to **2,500 leaves**). This gives forward secrecy, post-compromise security and add/remove with key rotation from one code path. A Day-1 go/no-go spike gates this; fallback "HMS-Lite" (noble primitives) is specified in Appendix B. Suite id lives in every envelope → upgrade path to X-Wing (post-quantum hybrid) suites.
-3. **Transport:** every conversation (DM, group, server channel set) = one **HCS topic** used as an ordered, tamper-evident, append-only log of encrypted envelopes. HCS gives the total order MLS needs for commits. Messages ≤ 1024 B/chunk; ≤ 6 chunks inline; larger bodies (big commits, Welcomes, ratchet trees for large groups) go **off-chain** with a SHA-256 pointer on-chain.
+3. **Transport:** every conversation (DM, group, server channel set) = one **HCS topic** used as an ordered, tamper-evident, append-only log of encrypted envelopes. HCS gives the total order MLS needs for commits. Messages ≤ 1024 B/chunk; ≤ 6 chunks inline; larger bodies go **off-chain** with a SHA-256 pointer on-chain. Two blob caps (§10.5): message-body overflow ≤ **256 KB**; MLS control blobs (commits, Welcomes, ratchet trees, proposals) and attachment files ≤ **8 MB** each.
 4. **Who pays/submits:** a **Relay** in the backend holds the topic `submitKey`, pays HCS fees, rate-limits, and hides the sender's account from the public ledger (payer = relay). Users never get a wallet pop-up per message. Relay can censor/delay but cannot read or forge (MLS signatures).
 5. **Stack:** TypeScript everywhere; pnpm + turborepo monorepo; React + Vite web client; Fastify + Postgres + S3-compatible blob store backend; versioned `/v1` REST+WebSocket API that becomes the public dapp API/SDK.
 
@@ -25,13 +34,13 @@ Each row was checked against the linked source or the npm registry on the date a
 | # | Fact | Consequence for design | Source |
 |---|------|------------------------|--------|
 | F1 | Hedera keys are **ECDSA secp256k1** (docs: "recommended for all new accounts") or **Ed25519** ("supported, not recommended for new development"). Both have wallet support in HashPack. Keys can also be KeyLists/threshold. Mirror node returns `key: {_type: "ED25519" or "ECDSA_SECP256K1", key: hex}` (confirmed live on testnet). | Must support **both** key types. Reject accounts whose key is a KeyList/threshold in MVP. | [Keys & Signatures](https://docs.hedera.com/learn/core-concepts/keys), [Mirror REST](https://docs.hedera.com/reference/rest-api) |
-| F2 | WalletConnect Hedera RPC has `hedera_signMessage`: wallet signs `"\x19Hedera Signed Message:\n" + len(message) + message` with the account key and returns a base64 **SignatureMap**. The Hedera RPC standard is "still under review". Wallets do not return private keys. | Design around `signMessage` only. Keep signed text **ASCII-only** (the prefix uses `message.length`, which is UTF-16 length in JS). | [Reown Hedera RPC](https://docs.reown.com/advanced/multichain/rpc-reference/hedera-rpc), [utils.ts `prefixMessageToSign` / `verifyMessageSignature`](https://github.com/hashgraph/hedera-wallet-connect/blob/main/src/lib/shared/utils.ts) |
+| F2 | WalletConnect Hedera RPC has `hedera_signMessage`: wallet signs `"\x19Hedera Signed Message:\n" + len(message) + message` with the account key and returns a base64 **SignatureMap**. The Hedera RPC standard is "still under review". Wallets do not return private keys. | Design around `signMessage` only. Keep signed text **ASCII-only** (the prefix uses `message.length`, which is UTF-16 length in JS). Wallet output may be standard base64 or hex; the wallet adapter normalizes it to unpadded base64url before anything else sees it. Verifiers accept only b64url (§6). | [Reown Hedera RPC](https://docs.reown.com/advanced/multichain/rpc-reference/hedera-rpc), [utils.ts `prefixMessageToSign` / `verifyMessageSignature`](https://github.com/hashgraph/hedera-wallet-connect/blob/main/src/lib/shared/utils.ts) |
 | F3 | HashPack's WalletConnect docs list "Sign Message" among supported methods (also Topic Submit, Topic Create, Transfer, …). Kabila documents itself as a core contributor to the Hedera Wallet Connect library. A Hedera blog post describes multiple Hedera wallets collaborating on WalletConnect integrations. **Not verified:** the exact bytes each wallet (HashPack, Kabila, Blade, …) signs and how each returns the `SignatureMap` (prefix, length field, base64 vs. plain message, ECDSA recovery-id handling). | Wallet UX for link-device = one sign-message prompt. Because the RPC spec is "still under review" (F2), **assume wallets may differ**: keep the signed text ASCII and in a fixed format, and build **per-wallet golden vectors** (§4.8). | [HashPack WalletConnect docs](https://docs.hashpack.app/dapp-developers/walletconnect), [Kabila — Hedera Wallet Connect](https://kabila.app/docs/developers/open-source/wallet-connect), [Hedera blog on wallet WalletConnect integrations](https://hedera.com/blog/wallets-on-hedera-collaborate-to-launch-walletconnect-integrations/) |
 | F4 | HCS: **max message 1024 bytes**; SDK auto-chunks (`setChunkSize` default 1024, `setMaxChunks` default **20**); mirror node returns each chunk with `chunk_info {initial_transaction_id, number, total}`. Whole transaction limit **6,144 bytes** incl. signatures. Memo is public. Anyone can submit to a topic without a `submitKey`; with a `submitKey` that key must sign. | Envelope budget; chunk reassembly in Chain pkg; `submitKey` = relay key on conversation topics. | [Submit a message](https://docs.hedera.com/native/consensus/submit-message), [ConsensusSubmitMessage proto](https://docs.hedera.com/reference/protobuf/consensus/consensussubmitmessage), [Transactions](https://docs.hedera.com/native/transactions), [List topic messages](https://docs.hedera.com/api-reference/topics/list-topic-messages-by-id) |
 | F5 | Fees (USD, "low-end estimate"): ConsensusSubmitMessage **$0.0008** (fee table) — the SDK page says baseline **$0.0001**; ConsensusCreateTopic **$0.01**; topics with **custom fees** $0.05 per submit / $2.00 to create. Docs recommend `setCustomFeeLimits` always. | Budget at $0.0008/chunk until measured on testnet by Chain agent. Do **not** use custom-fee topics in MVP. | [Fees](https://docs.hedera.com/hedera/networks/mainnet/fees), [Submit a message](https://docs.hedera.com/native/consensus/submit-message), [HIP-991](https://github.com/hiero-ledger/hiero-improvement-proposals/blob/main/HIP/hip-991.md) |
 | F6 | Mirror node REST: `GET /api/v1/topics/{id}/messages` (+ `/{sequence_number}`, `/{consensusTimestamp}`), public mainnet throttled **50 rps / IP**. gRPC (`mainnet.mirrornode.hedera.com:443`, testnet/previewnet equivalents) throttled 100 rps; **max 5 concurrent subscriptions per connection**. Legacy `hcs.*:5600` endpoints are being phased out. | Browser = REST polling or backend WebSocket. Backend = SDK `TopicMessageQuery` / REST for reconciliation. Never one gRPC sub per topic at scale. | [Topics REST](https://docs.hedera.com/reference/rest-api/topics), [REST overview](https://docs.hedera.com/reference/rest-api), [HCS gRPC API](https://docs.hedera.com/reference/hcs-api) |
 | F7 | **SDK package naming:** the JS SDK now publishes as **`@hiero-ledger/sdk` 2.91.0** (modified 2026-11-09); the legacy name `@hashgraph/sdk` is stuck at 2.81.0 (2026-03-13). `@hashgraph/hedera-wallet-connect` **2.1.3** (2026-04-14) depends on `@hiero-ledger/sdk` **2.79.0 (exact)**, `@reown/appkit ^1.8.10`, `@reown/walletkit ^1.2.8`, ethers ^6.13.5. | Use `@hiero-ledger/sdk`; force a single version via pnpm `overrides` (avoid duplicate `PublicKey` classes). Pin `@reown/appkit@1.8.x` — **latest is 2.0.0 (2026-12-08), outside the wallet-connect peer range**. Treat wallet-connect as slightly stale → Day-1 spike. | npm registry (checked), [hedera-wallet-connect](https://github.com/hashgraph/hedera-wallet-connect), [hiero-sdk-js](https://github.com/hiero-ledger/hiero-sdk-js) |
-| F8 | `DAppConnector.signMessage({signerAccountId, message})` exists in `@hashgraph/hedera-wallet-connect`; helper `verifyMessageSignature(message, base64SignatureMap, publicKey)` takes the first `sigPair` (ed25519 or ECDSASecp256k1) and verifies the prefixed message. | Reuse the exact prefix logic; golden-vector test against SDK `PublicKey.verify`. | [dapp/index.ts](https://github.com/hashgraph/hedera-wallet-connect/blob/main/src/lib/dapp/index.ts), [utils.ts](https://github.com/hashgraph/hedera-wallet-connect/blob/main/src/lib/shared/utils.ts) |
+| F8 | `DAppConnector.signMessage({signerAccountId, message})` exists in `@hashgraph/hedera-wallet-connect`; helper `verifyMessageSignature(message, base64SignatureMap, publicKey)` takes the first `sigPair` (ed25519 or ECDSASecp256k1) and verifies the prefixed message. | Reuse the exact prefix logic; golden-vector test against SDK `PublicKey.verify`. Decode the SignatureMap only after the adapter has normalized it to unpadded base64url (§6); do not pass the wallet's native base64 or hex into verifiers. | [dapp/index.ts](https://github.com/hashgraph/hedera-wallet-connect/blob/main/src/lib/dapp/index.ts), [utils.ts](https://github.com/hashgraph/hedera-wallet-connect/blob/main/src/lib/shared/utils.ts) |
 | F9 | **`ts-mls` 2.0.0** (published 2026-11-30; ~64k downloads/week): full RFC 9420 in TypeScript, browser/Node, API `createGroup / createCommit / joinGroup / processMessage / createApplicationMessage / generateKeyPackage`, pluggable `authService` for credentials, suite 1 (X25519/AES-128-GCM/Ed25519) needs no extra crypto deps, X-Wing PQ-hybrid suites available. README: **"has not undergone a formal security audit"**; MIT. Node ≥ 20. | MVP choice with explicit risk acceptance. Spike on Day 1. | [npm](https://www.npmjs.com/package/ts-mls), [GitHub](https://github.com/LukaJCB/ts-mls), [RFC 9420](https://datatracker.ietf.org/doc/html/rfc9420) |
 | F10 | `@noble/curves`, `@noble/ciphers`, `@noble/hashes` 2.5.0 (Dec 2026), "audited by independent security firms" (curves README), tens of millions of weekly downloads. | Use for any primitive we need outside MLS (attachment encryption, hashing, Ed25519/secp256k1 verify in browser). **Never hand-roll primitives.** | [noble-curves](https://github.com/paulmillr/noble-curves/), [npm @noble/ciphers](https://www.npmjs.com/package/@noble/ciphers) |
 | F11 | OpenMLS (Rust) supports browser WASM via its `js` feature. | Documented alternative / future swap-in behind the same `CryptoEngine` interface. Not for the week. | [OpenMLS book — WASM](https://book.openmls.tech/user_manual/wasm.html) |
@@ -50,7 +59,7 @@ Each row was checked against the linked source or the npm registry on the date a
 - M2. **1:1 chat** between two wallet addresses: start by account ID, E2EE text messages, live delivery, history from HCS/mirror after reload.
 - M3. **Group chat** (≤ **500 accounts**, ≤ 2,500 device leaves): create, add member(s) (batched), remove member (key rotation: removed member cannot read new messages), leave. Demonstrated manually with a handful of accounts; **500-account scale proven by automated benchmark** (§8.6).
 - M4. **Multi-device** (≤ 5 devices per account): link a second device with the wallet; new device joins that account's DMs/groups from the link point on; revoke a device from any other device of the account or by wallet-signed revocation; revoked device cannot read new messages.
-- M5. **Attachments** (≤ 10 MB) encrypted client-side, stored off-chain, pointer in message.
+- M5. **Attachments** (≤ 8 MB) encrypted client-side, stored off-chain, pointer in message. Message-body overflow blobs are a separate, smaller cap (≤ 256 KB); MLS control blobs share the 8 MB cap (§10.5).
 - M6. Web Push notifications (content-free).
 - M7. All envelopes conform to §6 and survive golden-vector tests in all packages.
 
@@ -87,7 +96,7 @@ flowchart LR
     API["Fastify REST /v1 + WebSocket"]
     RELAY["Relay: submitKey holder, fee payer, rate limits"]
     IDX["Directory index + reconciler"]
-    BLOB[("S3-compatible blob store: attachments, oversize bodies")]
+    BLOB[("S3-compatible blob store: attachments and MLS control ≤ 8 MB; message-body overflow ≤ 256 KB")]
     PG[("Postgres: ACL, key packages, servers, push subs, cache")]
     PUSH["Web Push (VAPID)"]
     API --- RELAY
@@ -115,7 +124,7 @@ flowchart LR
   MIRROR --- CONV
 ```
 
-**Trust boundaries (summary):** Browser holds all secrets (device key, MLS state). Wallet holds the Hedera account key. Backend and mirror node are **untrusted for confidentiality**; they are trusted for *availability/ordering hints* only, and the client cross-checks sequence continuity against the mirror node.
+**Trust boundaries (summary):** Browser holds all secrets (device key, MLS state). Wallet holds the Hedera account key. Backend and mirror node are **untrusted for confidentiality**; they are trusted for *availability/ordering hints* only, and the client cross-checks **raw HCS chunk-sequence** continuity (before reassembly, §7.3) against the mirror node.
 
 **Why a relay (and what it costs us):** Hedera wallets require the user to approve every transaction, so "send message = `TopicMessageSubmit` signed by wallet" would mean a wallet pop-up per message (unusable). The relay removes that, hides sender accounts from the public ledger, and gives us spam control — at the cost of centralization (censorship/delay, metadata, funding). A permissionless direct-submit mode is a post-MVP option (Decision D3).
 
@@ -160,7 +169,7 @@ Signing this message links the device key above to your account for messaging. I
 Rules (binding validity, **normative**):
 - B1. Text parses exactly as above (strict; unknown/duplicate/reordered fields → invalid). Hex lowercase. `device-id` = first 16 lowercase hex chars of `SHA-256(device-signing-key-ed25519 raw 32 bytes)`; verifiers recompute it and reject a mismatch. Timestamps UTC ISO-8601 with `Z`.
 - B2. `network` and `dir-topic` match the verifier's deployment (domain separation: a binding for another deployment/network is useless here).
-- B3. Signature verifies over `"\x19Hedera Signed Message:\n" + text.length + text` under the account's **current** mirror-node key (`GET /api/v1/accounts/{id}` → `key._type`). ED25519: verify over the prefixed bytes. ECDSA_SECP256K1: verify with the same procedure as the SDK's `PublicKey.verify` (Crypto agent **must** generate golden vectors using `@hiero-ledger/sdk` in Node and prove noble-based browser verification matches; we believe ECDSA signs over keccak256 of the prefixed bytes with a compact 64-byte r‖s signature — **verify, don't assume**). KeyList/threshold account keys → reject.
+- B3. Signature verifies over `"\x19Hedera Signed Message:\n" + text.length + text` under the account's **current** mirror-node key (`GET /api/v1/accounts/{id}` → `key._type`). The signature bytes are the decoding of an **unpadded base64url** string (§6); verifiers reject standard base64 (`+`, `/`, `=`) and hex. ED25519: verify over the prefixed bytes. ECDSA_SECP256K1: verify with the same procedure as the SDK's `PublicKey.verify` (Crypto agent **must** generate golden vectors using `@hiero-ledger/sdk` in Node and prove noble-based browser verification matches; we believe ECDSA signs over keccak256 of the prefixed bytes with a compact 64-byte r‖s signature — **verify, don't assume**). KeyList/threshold account keys → reject.
 - B4. `issued-at ≤ consensus time of the HCS message + 5 min` and `expires-at > now`. Max lifetime 180 days.
 - B5. **Multi-device state machine (replaces the old "newest binding wins" rule).** The Directory topic is an ordered log of `KEY_BINDING` and `KEY_REVOKE` envelopes (§6.1). Process it in HCS sequence order and keep, per `(account, device-id)`, the latest event: a binding makes that device **active**; a valid revocation (wallet-signed, §4.9, or by another active device of the same account) makes it **revoked**. A binding for a `device-id` that is currently revoked re-activates it only if its `issued-at` is **later** than the revocation's `issued-at` (so replaying an old binding cannot resurrect a revoked device). Duplicate binding for an already-active device = refresh (extends expiry if later). Replay of old bindings is defeated by this ordering plus B4.
 - B5a. **Cap: 5 active devices per account** (`MAX_DEVICES_PER_ACCOUNT = 5`). A binding that would create a 6th active device is **ignored** by all verifiers (client and backend index) — the user must revoke one first. Ties at the boundary are resolved by HCS sequence.
@@ -185,9 +194,9 @@ sequenceDiagram
   A->>H: create Inbox topic (submitKey=relay)
   A-->>C: {inboxTopic, dirTopic, template text}
   C->>W: hedera_signMessage(text)
-  W-->>C: SignatureMap (base64)
-  C->>C: verify locally (B1-B5)
-  C->>A: POST /v1/devices/register {text, sig, keyType}
+  W-->>C: SignatureMap (wallet-native: standard base64 or hex)
+  C->>C: wallet adapter normalizes sig to unpadded base64url (§6); verify locally (B1-B5)
+  C->>A: POST /v1/devices/register {text, sig (b64url), keyType}
   A->>A: re-verify using mirror key
   A->>H: submit KEY_BINDING envelope to Directory topic
   A-->>C: {sequence, consensusTimestamp}
@@ -220,10 +229,11 @@ Every MLS leaf must satisfy: credential type `basic`; identity = `hedera:<net>:<
 - If a wallet cannot sign our text at all, the UI shows "This wallet isn't supported yet" with the list of verified wallets; no silent downgrade.
 
 **Golden vectors per wallet (normative test asset)** — `packages/protocol/vectors/wallets/<wallet>/<keytype>.json`:
-`{ wallet, walletVersion, platform (extension|mobile|desktop), network, account, accountKeyType (ED25519|ECDSA_SECP256K1), accountPublicKeyHex, signedText, signatureMapB64, expectedScheme, capturedAt, capturedBy }`
-- Capture **real** signatures from each wallet on testnet (manual step by Chain agent; needs a human with the wallet installed): at least HashPack, Kabila, Blade × {Ed25519 account, ECDSA account} where the wallet supports the key type.
+`{ wallet, walletVersion, platform (extension|mobile|desktop), network, account, accountKeyType (ED25519|ECDSA_SECP256K1), accountPublicKeyHex, signedText, walletSignatureEncoding ("base64" or "hex"), walletSignature (wallet-native bytes as returned), signatureMapB64url (unpadded base64url; the only form verifiers accept), expectedScheme, capturedAt, capturedBy }`
+- Capture **real** signatures from each wallet on testnet (manual step by the Chain agent; needs a human with the wallet installed): at least HashPack, Kabila, Blade × {Ed25519 account, ECDSA account} where the wallet supports the key type. `walletSignature` is the wallet's native output; `signatureMapB64url` is that output after the adapter normalization in §6. CI feeds verifiers only `signatureMapB64url`.
+- **Ownership:** Chain **authors** these files via PR. Crypto **approves** as directory owner (CODEOWNERS on `packages/protocol/vectors/wallets/`). Eng **reviews**. This directory is the exception to "Crypto authors every file in `packages/protocol`" (§11.2, §12.1). A wallet-vector PR does not require every consuming agent's approval (§12.3).
 - CI runs every vector through both the Node (SDK) and browser (noble) verification paths. A wallet with no vectors is listed as **"untested"**, not "supported".
-- `TestWallet` in `test-kit` gains a `scheme` option so simulated wallets can reproduce each recorded variant.
+- `TestWallet` in `test-kit` gains a `scheme` option so simulated wallets can reproduce each recorded variant. Its `signMessage` returns unpadded base64url, matching the adapter boundary.
 
 ### 4.9 Multi-device (D7)
 
@@ -293,11 +303,12 @@ Memos carry **no names, account IDs or device IDs**. Topic creation costs ≈ $0
 | Item | Where | Why |
 |------|-------|-----|
 | Wallet↔device binding and device revocation | **HCS Directory** | Public, tamper-evident, verifiable by anyone against the account key; no trust in our backend needed. |
-| MLS Welcome (invite) | **HCS Inbox** (off-chain body + SHA-256 pointer when it would exceed 6 chunks — the normal case for large groups, §8.5) | Decentralized delivery to a known per-device topic. |
+| MLS Welcome (invite) | **HCS Inbox** (off-chain MLS control blob ≤ **8 MB** + SHA-256 pointer when it would exceed 6 chunks — the normal case for large groups, §8.5) | Decentralized delivery to a known per-device topic. |
 | MLS Commit / Application messages | **HCS Conversation topic** | Total order (needed for MLS commits), durable history from mirror node. |
 | MLS KeyPackages (single-use, ~hundreds of bytes each) | **Backend** (`/v1/keypackages`) | Single-use semantics need a server; cheap; integrity is protected because each KeyPackage is signed by a bound device key (server can withhold/replay but not forge). |
-| MLS ratchet tree for big groups, oversize Welcomes/Commits/proposals | **Backend blob** + `sha256` in envelope | HCS 1 KB/chunk limit (F4); > 6 chunks ⇒ off-chain (§6.1). |
-| Attachments (ciphertext) | **Backend blob store** | Size. Key + hash travel inside the E2EE message. |
+| MLS ratchet tree for big groups, oversize Welcomes/Commits/proposals | **Backend blob** (`purpose: "mls"`, ≤ **8 MB**) + `sha256` in envelope | HCS 1 KB/chunk limit (F4); > 6 chunks ⇒ off-chain (§6.1). |
+| Message-body overflow (`MLS_APP` that does not fit inline) | **Backend blob** (`purpose: "body"`, ≤ **256 KB**) + `sha256` in envelope | Same off-chain pointer; smaller cap than MLS control blobs (§10.5). |
+| Attachments (ciphertext) | **Backend blob store** (`purpose: "attachment"`, ≤ **8 MB**) | Size. Key + hash travel inside the E2EE message. |
 | Server/channel names, roles (MVP) | **Backend DB (plaintext)** | Time. Known privacy limit L7 (§9.3). |
 | Push tokens, rate-limit counters, ACL | **Backend DB** | Operational. |
 | Plaintext message content, group keys, device private keys | **Never leave the browser** | E2EE. |
@@ -306,7 +317,7 @@ Memos carry **no names, account IDs or device IDs**. Topic creation costs ≈ $0
 
 ## 6. Wire format (normative)
 
-All integers big-endian. All binary fields in JSON are **base64url without padding**. Anything that fails to parse, has an unknown `ver`, or an unknown `kind` is **silently ignored** (never crash, never partially apply).
+All integers big-endian. **Every binary field on the wire is base64url without padding**, including JSON request/response fields and envelope JSON fields, and **including signature fields** (`sig` on `KEY_BINDING` / `KEY_REVOKE`, device-auth `sig`, and the SignatureMap once it has crossed the adapter). Alphabet is `A–Z a–z 0–9 - _` with **no** `=` padding. **Verifiers accept only that form** and reject standard base64 (`+`, `/`, `=`) and hex. The **wallet adapter** (`WalletSession.signMessage`, §11.3) is the boundary that normalizes wallet output — standard base64 or hex — to unpadded base64url; nothing past the adapter (client verify, API body, envelope `sig`, golden-vector `signatureMapB64url`) sees the wallet's native encoding. This rule does **not** rewrite the ASCII binding/revocation texts, which still carry lowercase hex public keys (§4.3), or mirror-node `key.key` hex (F1). Anything that fails to parse, has an unknown `ver`, or an unknown `kind` is **silently ignored** (never crash, never partially apply).
 
 ### 6.1 Envelope (the HCS message payload after chunk reassembly)
 
@@ -324,15 +335,15 @@ offset  size  field     value
 | 0x01 | `MLS_APP` | TLS-serialized RFC 9420 `MLSMessage` containing a `PrivateMessage` (application data), as produced by ts-mls `encode(mlsMessageEncoder, …)` |
 | 0x02 | `MLS_COMMIT` | `MLSMessage` `PrivateMessage` (handshake) carrying a Commit. If ts-mls cannot emit private handshake messages, `PublicMessage` is accepted in MVP (leaks which proposals — L9) |
 | 0x03 | `MLS_WELCOME` | `u8 topicLen · topicId ASCII (e.g. "0.0.123") · u32 welcomeLen · MLSMessage(Welcome) · ratchetTree (TLS-encoded, rest of body)` |
-| 0x10 | `KEY_BINDING` | UTF-8 JSON: `{"v":1,"kt":"ed25519" or "ecdsa","text":"<§4.3 text verbatim>","sig":"<signature, b64url>"}` |
-| 0x11 | `KEY_REVOKE` | UTF-8 JSON, one of: wallet-signed `{"v":1,"by":"wallet","kt":"ed25519" or "ecdsa","text":"<§4.9 revocation text verbatim>","sig":"<b64url>"}` · device-signed `{"v":1,"by":"device","signerDeviceId":"<16 hex>","text":"<§4.9 revocation text verbatim>","sig":"<64-byte Ed25519 signature by the signer device key, b64url>"}`. Device-signed: `sig` is over `"gram/revoke/v1\n" + text` (domain-separated from wallet-signed messages). |
+| 0x10 | `KEY_BINDING` | UTF-8 JSON: `{"v":1,"kt":"ed25519" or "ecdsa","text":"<§4.3 text verbatim>","sig":"<signature, unpadded b64url>"}`. `sig` is an envelope signature field: verifiers accept only unpadded base64url (§6). |
+| 0x11 | `KEY_REVOKE` | UTF-8 JSON, one of: wallet-signed `{"v":1,"by":"wallet","kt":"ed25519" or "ecdsa","text":"<§4.9 revocation text verbatim>","sig":"<unpadded b64url>"}` · device-signed `{"v":1,"by":"device","signerDeviceId":"<16 hex>","text":"<§4.9 revocation text verbatim>","sig":"<64-byte Ed25519 signature by the signer device key, unpadded b64url>"}`. Device-signed: `sig` is over `"gram/revoke/v1\n" + text` (domain-separated from wallet-signed messages). Both `sig` fields are envelope signature fields; standard base64 and hex are rejected. |
 | 0x20–0x7F | reserved | — |
 
-**`flags.OFFCHAIN_BODY = 1`:** body is replaced by `sha256[32] · size u32 · blobId (ASCII, rest)`. Receivers fetch `GET /v1/blobs/{blobId}`, require `len == size` and `SHA-256 == sha256`, then treat the bytes as the body. Mismatch → drop. **Rule: any envelope (commit, Welcome, proposal, app) whose encoded size would need more than 6 chunks (> 6,144 B) MUST be sent with `OFFCHAIN_BODY = 1`; the relay rejects larger inline envelopes.** Senders SHOULD also use it above 4,096 B (≈ 4 chunks) to save HCS fees. Applies to **all** kinds, including `MLS_COMMIT` and `MLS_WELCOME`; ordering is unaffected because the pointer itself is one small HCS message whose sequence number is the commit's position (§7.2). Blob for an off-chain body ≤ 8 MB (hard cap; §8.6).
+**`flags.OFFCHAIN_BODY = 1`:** body is replaced by `sha256[32] · size u32 · blobId (ASCII, rest)`. Receivers fetch `GET /v1/blobs/{blobId}`, require `len == size` and `SHA-256 == sha256`, then treat the bytes as the body. Mismatch → drop. **Rule: any envelope (commit, Welcome, proposal, app) whose encoded size would need more than 6 chunks (> 6,144 B) MUST be sent with `OFFCHAIN_BODY = 1`; the relay rejects larger inline envelopes.** Senders SHOULD also use it above 4,096 B (≈ 4 chunks) to save HCS fees. Applies to **all** kinds, including `MLS_COMMIT` and `MLS_WELCOME`; ordering is unaffected because the pointer itself is one small HCS message whose `messageId` (`lastSeq`) is the commit's position (§7.2). **Blob caps are two tiers (§10.5):** a message-body overflow blob (`purpose: "body"`, the off-chain body of an `MLS_APP` / application payload) ≤ **256 KB**; an MLS control blob (`purpose: "mls"`, commits, Welcomes, ratchet trees, proposals) ≤ **8 MB**. The relay and the blob API reject anything over the cap for its purpose.
 
-**Chunking:** the **relay** submits with the SDK (`setMaxChunks(6)`, default chunk size 1024). Readers reassemble by `chunk_info.initial_transaction_id` and place the message at the **consensus timestamp / sequence number of its last chunk** (`ChunkReassembler` in `packages/chain`, must tolerate interleaving, duplicates, and missing chunks → drop after 5 min).
+**Chunking:** the **relay** submits with the SDK (`setMaxChunks(6)`, default chunk size 1024). Readers reassemble by `chunk_info.initial_transaction_id`. The reassembled value records `firstSeq` (raw HCS sequence number of the **first** chunk) and `lastSeq` (raw sequence number of the **last** chunk) and is ordered at the **consensus timestamp of its last chunk** (`ChunkReassembler` in `packages/chain`; must tolerate interleaving, duplicates, and missing chunks → drop the incomplete set after 5 min). **Gap detection counts those raw chunk sequence numbers before reassembly** (§7.3). A multi-chunk message occupies every sequence in `[firstSeq, lastSeq]`; those numbers are not holes.
 
-**Identifier of a message:** `<topicId>/<sequenceNumber of last chunk>`. Display time = mirror `consensus_timestamp` (not sender clock).
+**Identifier of a message (`messageId`):** `<topicId>/<lastSeq>` — the sequence number of the **last chunk**. `messageId` **remains `lastSeq`**. Single-chunk messages have `firstSeq === lastSeq`. Display time = mirror `consensus_timestamp` of that last chunk (not sender clock).
 
 ### 6.2 MLS parameters (fixed for `ver 0x01`)
 
@@ -377,9 +388,9 @@ UTF-8 JSON, then **trailing-space padded** to a multiple of 128 bytes (JSON pars
 | Commit Add/Remove, 2–8 members | ~0.7–2 KB | 1–2 chunks |
 | Welcome + tree, 2 members | ~1.5 KB | 2 chunks |
 | Commit adding 1–8 devices | ~1–4 KB | 1–4 chunks |
-| Commit adding 500 accounts (≈ 500–2,500 leaves) | Add proposals carry one KeyPackage each (~0.3–0.5 KB) ⇒ **~0.2–1.2 MB** | **off-chain body** |
-| Welcome + ratchet tree, 500 leaves | tree ≈ 1,000 nodes; **~60–150 KB** | **off-chain body** |
-| Welcome + ratchet tree, 2,500 leaves | tree ≈ 5,000 nodes; **~0.3–0.8 MB** | **off-chain body** |
+| Commit adding 500 accounts (≈ 500–2,500 leaves) | Add proposals carry one KeyPackage each (~0.3–0.5 KB) ⇒ **~0.2–1.2 MB** | **off-chain `mls` blob (≤ 8 MB)** |
+| Welcome + ratchet tree, 500 leaves | tree ≈ 1,000 nodes; **~60–150 KB** | **off-chain `mls` blob (≤ 8 MB)** |
+| Welcome + ratchet tree, 2,500 leaves | tree ≈ 5,000 nodes; **~0.3–0.8 MB** | **off-chain `mls` blob (≤ 8 MB)** |
 
 All figures in this table are **estimates for planning only**. Crypto agent replaces them with measurements in the Day-1 spike (`docs/sizes.md`), including whether ts-mls supports the `ratchet_tree` extension in leaves / external delivery of the tree (which would shrink Welcomes).
 
@@ -420,10 +431,12 @@ sequenceDiagram
 - **Sender can't read own messages from HCS** without state → clients cache decrypted messages locally; MLS state is the source of truth for decryption.
 
 ### 7.2 Ordering and conflict rule (normative)
-All members process a conversation topic **in ascending HCS sequence order**. For epoch *E*: the **first** (lowest sequence) *valid* `COMMIT` that applies to epoch *E* wins; later commits for *E* are discarded by everyone (deterministic). The loser re-creates its proposals on the new epoch. App messages for epoch *E* after a commit to *E+1* are still decryptable only for the retained previous-epoch window (`MAX_PAST_EPOCHS = 2`) — otherwise drop with "undecryptable" placeholder.
+All members process a conversation topic **in ascending `messageId` order**, and `messageId` **remains `lastSeq`** (the last raw chunk's HCS sequence, §6.1). For epoch *E*: the **first** (lowest `messageId`) *valid* `COMMIT` that applies to epoch *E* wins; later commits for *E* are discarded by everyone (deterministic). The loser re-creates its proposals on the new epoch. App messages for epoch *E* after a commit to *E+1* are still decryptable only for the retained previous-epoch window (`MAX_PAST_EPOCHS = 2`) — otherwise drop with "undecryptable" placeholder. Gap detection is a separate check over the raw chunk sequences inside each `[firstSeq, lastSeq]` span (§7.3); it does not change this order.
 
 ### 7.3 Gap handling
-Client tracks `lastSeq` per topic. On WS event `seq > lastSeq+1` or on reconnect: backfill via `GET /api/v1/topics/{id}/messages?timestamp=gt:<lastTs>&order=asc&limit=100` (mirror) — **mirror is authoritative; API cache is a hint.** Mismatch between API and mirror ⇒ show warning and trust mirror.
+Gap detection counts **contiguity over raw HCS chunk sequence numbers, before reassembly**. Each mirror row (each chunk) has its own `sequence_number`. A reassembled envelope covers the inclusive raw range `[firstSeq, lastSeq]` (§6.1, §11.3 `LedgerMessage`); every integer in that range is present. The next expected raw sequence is one past the highest contiguous raw sequence. A hole is any raw sequence that is neither an observed chunk nor inside a reassembled span. Do **not** detect gaps by comparing reassembled message ids: `messageId` **remains `lastSeq`**, so the `lastSeq` values of multi-chunk messages are not a dense series (a message spanning sequences 2–4 has `messageId` 4 and does not mean 2 and 3 are missing).
+
+The client tracks that raw cursor per topic. On a WS event whose `firstSeq` is above the cursor, or on reconnect: backfill via `GET /api/v1/topics/{id}/messages?timestamp=gt:<lastTs>&order=asc&limit=100` (mirror) — **mirror is authoritative; API cache is a hint.** Mismatch between API and mirror ⇒ show warning and trust mirror. If the reassembler drops an incomplete chunk set after 5 min (§6.1), the missing raw sequences stay a gap and are backfilled here; the following message's `messageId` is not treated as contiguous with the previous one.
 
 ---
 
@@ -448,13 +461,13 @@ Client tracks `lastSeq` per topic. On WS event `seq > lastSeq+1` or on reconnect
 Relay-only submission on conversation topics (`submitKey` = relay); relay enforces: authenticated device, account ∈ ACL for the topic, ≤ 30 msgs/min/account, ≤ 6 KB/envelope, ≤ 50 MB/day/account for blobs. Clients ignore any envelope that fails MLS validation (so a hostile relay cannot forge, only delay/drop/reorder-within-reason).
 
 ### 8.4 Attachments
-Client generates random 32-byte key + 24-byte nonce → **XChaCha20-Poly1305** (`@noble/ciphers`, single shot, ≤ 10 MB in MVP; streaming/chunked AEAD post-MVP) → uploads ciphertext (`POST /v1/blobs`) → sends `attach` app message with `{blob,key,nonce,ct_sha256,size,mime,name}`. Receiver downloads, checks SHA-256, decrypts. File names/mime are inside the E2EE payload; the server sees only size and uploader.
+Client generates random 32-byte key + 24-byte nonce → **XChaCha20-Poly1305** (`@noble/ciphers`, single shot, ≤ **8 MB** in MVP; streaming/chunked AEAD post-MVP) → uploads ciphertext (`POST /v1/blobs`, `purpose: "attachment"`) → sends `attach` app message with `{blob,key,nonce,ct_sha256,size,mime,name}`. Receiver downloads, checks SHA-256, decrypts. File names/mime are inside the E2EE payload; the server sees only size and uploader. The 8 MB cap is per file and matches the MLS control-blob cap; it is **not** the 256 KB message-body overflow cap (§10.5). The `attach` app message itself stays a small inline (or, if it ever overflowed, `purpose: "body"`) envelope — the file bytes are the attachment blob.
 
 ### 8.5 Large groups (≤ 500 accounts / ≤ 2,500 leaves) and multi-device — mechanics
 
 **Counting.** `MAX_GROUP_ACCOUNTS = 500` is enforced on **distinct accounts** in the MLS tree (leaves grouped by the account part of the credential). `MAX_LEAVES = 2,500` is a hard ceiling. We do **not** cap leaves below 2,500; instead we set performance budgets (§8.6) and measure. If the Day-1 benchmark misses the budget at 2,500 leaves, the fallback is a **lower per-account device cap in large groups** (e.g. 5 → 3 for groups > 200 accounts) — Crypto proposes, Daniel decides (flagged, not decided).
 
-**Off-chain for big handshake messages.** Commit / Welcome / proposal bodies that would exceed 6 chunks (> 6,144 B) go to the blob store; the HCS message carries the 4-byte envelope header + `sha256‖size‖blobId` pointer (§6.1). One HCS message per commit regardless of size. Receivers **must** fetch and hash-check the blob **before** applying; if the blob is unavailable the client retries with backoff and shows "syncing…", never skips a commit (skipping would desync epochs). Blobs referenced by a conversation are retained for the conversation's lifetime (no expiry in MVP).
+**Off-chain for big handshake messages.** Commit / Welcome / proposal bodies that would exceed 6 chunks (> 6,144 B) go to the blob store as **MLS control blobs** (`purpose: "mls"`, ≤ **8 MB** each); the HCS message carries the 4-byte envelope header + `sha256‖size‖blobId` pointer (§6.1). One HCS message per commit regardless of size. Receivers **must** fetch and hash-check the blob **before** applying; if the blob is unavailable the client retries with backoff and shows "syncing…", never skips a commit (skipping would desync epochs). Blobs referenced by a conversation are retained for the conversation's lifetime (no expiry in MVP). Message-body overflow (`purpose: "body"`) is a different tier and is capped at 256 KB.
 
 **KeyPackage fetch batching.**
 - Each device keeps ≥ 20 single-use KeyPackages + 1 last-resort on the server (`PUT /v1/keypackages`). To add `k` devices an admin needs `k` KeyPackages.
@@ -468,7 +481,7 @@ Client generates random 32-byte key + 24-byte nonce → **XChaCha20-Poly1305** (
 - Only **admins' clients** create membership commits for others; ordinary members never race them, except the own-account device-sync case (§4.9), which is restricted to adding/removing leaves of the committer's own account.
 - Scheduled PCS self-Updates: at most **one per group per 24 h**, performed by the owner if online, else any admin (avoids epoch churn).
 
-**Fan-out of Welcomes.** A commit adding `k` devices produces `k` Welcome envelopes (one per device inbox). Welcome contains the encrypted group secrets for that joiner plus, unless delivered separately, the ratchet tree. For large groups the ratchet tree is identical for all joiners of the same commit, so: **store the ratchet tree once as a blob** and reference it from each Welcome. Encoding: in the kind `0x03` body the `ratchetTree` field is either the TLS-encoded tree, or, when large, `0x01 · sha256[32] · size u32 · blobId` (leading `0x01` = tree-by-reference. The first byte of a TLS-encoded ratchet tree is the high byte of a 4-byte vector length, so `0x01` would mean an absurdly large tree — but Crypto must confirm the exact TLS presentation on Day 1 and record it in `docs/crypto-decisions.md`). The whole Welcome body can also be off-chain via `OFFCHAIN_BODY`. Each Welcome is a small HCS message in the joiner's inbox.
+**Fan-out of Welcomes.** A commit adding `k` devices produces `k` Welcome envelopes (one per device inbox). Welcome contains the encrypted group secrets for that joiner plus, unless delivered separately, the ratchet tree. For large groups the ratchet tree is identical for all joiners of the same commit, so: **store the ratchet tree once as an MLS control blob** (`purpose: "mls"`, ≤ **8 MB**) and reference it from each Welcome. Encoding: in the kind `0x03` body the `ratchetTree` field is either the TLS-encoded tree, or, when large, `0x01 · sha256[32] · size u32 · blobId` (leading `0x01` = tree-by-reference. The first byte of a TLS-encoded ratchet tree is the high byte of a 4-byte vector length, so `0x01` would mean an absurdly large tree — but Crypto must confirm the exact TLS presentation on Day 1 and record it in `docs/crypto-decisions.md`). The whole Welcome body can also be off-chain via `OFFCHAIN_BODY` (same 8 MB MLS cap). Each Welcome is a small HCS message in the joiner's inbox.
 
 **Ordering.** The pointer message's HCS sequence is the commit's position; §7.2 first-valid-commit rule unchanged.
 
@@ -485,8 +498,10 @@ Client generates random 32-byte key + 24-byte nonce → **XChaCha20-Poly1305** (
 | Join from Welcome incl. ratchet-tree fetch + verify (new member) | ≤ 5 s | ≤ 15 s |
 | Encrypt / decrypt one application message | ≤ 50 ms | ≤ 100 ms |
 | Serialized MLS state in IndexedDB | ≤ 5 MB | ≤ 25 MB |
-| Off-chain blob for commit / tree | ≤ 1 MB | ≤ 8 MB (hard cap) |
+| Off-chain MLS control blob (commit / Welcome / tree / proposal) | ≤ 1 MB (target) | ≤ 8 MB (target; also the hard cap at any size) |
 | Main-thread blocking | none > 200 ms — run MLS in a **Web Worker** if needed | same |
+
+**Hard caps (two tiers, normative — §10.5).** These are rejects, not budget misses: message-body overflow blobs (`purpose: "body"`) ≤ **256 KB**; MLS control blobs (commits, Welcomes, ratchet trees, proposals; `purpose: "mls"`) and attachment files (`purpose: "attachment"`) ≤ **8 MB** each. The 1 MB cell above is only the 500-leaf performance target for an MLS control blob. A control blob between 1 MB and 8 MB misses that target at 500 leaves and is still valid; over 8 MB is invalid at every size. Message-body overflow never uses the 8 MB tier.
 
 **Benchmark (Crypto agent, Day-1 spike, repeated Day 4 with the real engine):** `packages/crypto/bench/group-scale.bench.ts` (Vitest bench or a Node script) builds a group of **500 accounts** in two variants — 1 device each (500 leaves) and 5 devices each (2,500 leaves) — and records: commit-creation time, commit size, Welcome size, ratchet-tree size, join time, app-message encrypt/decrypt time, state size, peak memory. Also measures **incremental** adds of 100 accounts into an existing 400-account group, and a Remove of 1 account (all its leaves). Output: `docs/perf-500.md` with a table and a **PASS/FAIL vs. budget**. Runs in Node 24 and in headless Chromium (Playwright) — browser numbers are the ones that count.
 
@@ -507,7 +522,7 @@ Assumptions: `ConsensusSubmitMessage` = **$0.0008 per chunk-transaction** (conse
 | 10,000 chat messages in the group | 10,000 chunks | ≈ **$8.00** |
 | Directory: link/revoke a device | 1 chunk | ≈ $0.0008 |
 
-Blob storage (off-chain bodies, attachments) is paid to the storage provider, not HCS. Relay pays all HCS fees (D3). Note the multiplier: multi-device multiplies **Welcomes** and **inbox topics** by devices-per-account, not the per-message cost.
+Blob storage is paid to the storage provider, not HCS: message-body overflow ≤ 256 KB, MLS control blobs and attachments ≤ 8 MB each (§10.5). Relay pays all HCS fees (D3). Note the multiplier: multi-device multiplies **Welcomes** and **inbox topics** by devices-per-account, not the per-message cost.
 
 ---
 
@@ -565,20 +580,20 @@ Blob storage (off-chain bodies, attachments) is paid to the storage provider, no
 
 ## 10. Backend API (draft, `/v1`)
 
-Conventions: JSON over HTTPS; zod schemas in `packages/protocol` are the single source of truth → OpenAPI generated from them (this becomes the **public dapp API** later). Binary = base64url. Errors: `{"error":{"code":"…","message":"…"}}`. Auth: `Authorization: Bearer <JWT>` (device-key based, §10.1) unless marked *public*. Idempotency: `Idempotency-Key` header on all POSTs that submit to HCS. All timestamps from Hedera are strings `"seconds.nanos"`.
+Conventions: JSON over HTTPS; zod schemas in `packages/protocol` are the single source of truth → OpenAPI generated from them (this becomes the **public dapp API** later). Binary fields = **unpadded base64url**; signature fields included; verifiers reject standard base64 and hex (§6). Errors: `{"error":{"code":"…","message":"…"}}`. Auth: `Authorization: Bearer <JWT>` (device-key based, §10.1) unless marked *public*. Idempotency: `Idempotency-Key` header on all POSTs that submit to HCS. All timestamps from Hedera are strings `"seconds.nanos"`.
 
 ### 10.1 Auth
 | Method & path | Auth | Request → Response |
 |---|---|---|
 | `POST /v1/auth/challenge` | public | `{account, devicePk}` → `{nonce, text}` (text = ASCII `"gram auth v1\nnonce:…\nexp:…"`) |
-| `POST /v1/auth/token` | public | `{account, devicePk, nonce, sig}` (Ed25519 over text) → `{access (15 min), refresh (7 d)}`. Device must be an **active device** of the account in the directory index (revoked ⇒ rejected). |
+| `POST /v1/auth/token` | public | `{account, devicePk, nonce, sig}` (`sig` = Ed25519 over text, **unpadded base64url** only) → `{access (15 min), refresh (7 d)}`. Device must be an **active device** of the account in the directory index (revoked ⇒ rejected). |
 | `POST /v1/auth/refresh` | refresh | → new access token |
 
 ### 10.2 Devices and directory
 | Method & path | Auth | Notes |
 |---|---|---|
 | `POST /v1/devices/prepare` | public, IP-rate-limited 5/h | `{account, devicePk}` → `{inboxTopic, dirTopic, network, template}`. Verifies account exists + key type on mirror; creates a **per-device** Inbox topic (idempotent per account+devicePk); returns `DEVICE_LIMIT_REACHED` if the account already has 5 active devices. `template` includes `device-id`. |
-| `POST /v1/devices/register` | public | `{text, sig, keyType}` → verifies B1–B6 incl. cap B5a → submits `KEY_BINDING` to Directory → `{sequence, consensusTimestamp}` |
+| `POST /v1/devices/register` | public | `{text, sig, keyType}` (`sig` = unpadded base64url) → verifies B1–B6 incl. cap B5a → submits `KEY_BINDING` to Directory → `{sequence, consensusTimestamp}` (`sequence` is that message's `messageId` = `lastSeq`; a binding fits in one chunk so `firstSeq === lastSeq`) |
 | `POST /v1/devices/revoke` | public (wallet-signed) **or** device (device-signed) | `{envelope}` = a `KEY_REVOKE` envelope (§6.1) → verifies (§4.9) → submits to Directory → invalidates the revoked device's tokens → `{sequence}` |
 | `GET /v1/devices` | device | → active + revoked devices of the caller's account: `[{deviceId, label?, inboxTopic, linkedAt, revokedAt?}]` (Devices screen) |
 | `PUT /v1/devices/:deviceId/label` | device | `{label}` (≤ 40 chars, off-chain) |
@@ -599,14 +614,14 @@ Conventions: JSON over HTTPS; zod schemas in `packages/protocol` are the single 
 | `POST /v1/dms` | device | `{peer}` → `{conversationId, topicId, created}` idempotent |
 | `POST /v1/groups` | device | `{members: [account…], serverId?, channelId?}` → `{conversationId, topicId}` (creator is ACL owner) |
 | `PUT /v1/conversations/:id/acl` | device (owner/admin) | `{add: [account], remove: [account], sig}` — ACL only controls **who may submit via relay**; real membership is cryptographic |
-| `POST /v1/topics/:topicId/messages` | device | `{envelope: b64url}` + `Idempotency-Key` → `{sequence, consensusTimestamp, topicId}`. Checks: ACL (or inbox: any authenticated account may post a WELCOME to a device inbox), size ≤ 6144, header sane, rate limits. Returns after receipt + mirror confirmation (≤ ~8 s p95). |
-| `GET /v1/topics/:topicId/messages?after=<seq>&limit=100` | device | Cached mirror view `{messages: [{sequence, consensusTimestamp, payload: b64url (reassembled)}]}` |
-| `GET /v1/ws` | device (ticket) | WebSocket; client sends `{"sub":[topicId…]}`; server pushes `{"type":"msg","topicId","sequence","consensusTimestamp","payload"}` and `{"type":"dir","account"}` on binding changes |
+| `POST /v1/topics/:topicId/messages` | device | `{envelope: b64url}` (unpadded) + `Idempotency-Key` → `{firstSeq, lastSeq, consensusTimestamp, topicId}`. `messageId` = `lastSeq` (§6.1). Checks: ACL (or inbox: any authenticated account may post a WELCOME to a device inbox), size ≤ 6144, header sane, rate limits. Returns after receipt + mirror confirmation (≤ ~8 s p95). |
+| `GET /v1/topics/:topicId/messages?after=<seq>&limit=100` | device | Cached mirror view `{messages: [{firstSeq, lastSeq, consensusTimestamp, payload: b64url (reassembled, unpadded)}]}`. `messageId` = `lastSeq`. `after` is a raw chunk sequence: return reassembled messages whose span is entirely above `after`. Clients must not treat `lastSeq` as a dense cursor (§7.3). |
+| `GET /v1/ws` | device (ticket) | WebSocket; client sends `{"sub":[topicId…]}`; server pushes `{"type":"msg","topicId","firstSeq","lastSeq","consensusTimestamp","payload"}` (`messageId` = `lastSeq`) and `{"type":"dir","account"}` on binding changes. Gap checks use `firstSeq`/`lastSeq` against the raw cursor, not `lastSeq` alone. |
 
 ### 10.5 Blobs
 | Method & path | Auth | Notes |
 |---|---|---|
-| `POST /v1/blobs` | device | `{size, sha256, purpose: "attachment" or "body"}` → `{blobId, uploadUrl (presigned PUT, 10 min)}`; quota 50 MB/day, ≤ 10 MB attachment, ≤ 256 KB body |
+| `POST /v1/blobs` | device | `{size, sha256, purpose}` → `{blobId, uploadUrl (presigned PUT, 10 min)}`. `purpose` is `"body"` (message-body overflow), `"mls"` (MLS control: commits, Welcomes, ratchet trees, proposals), or `"attachment"`. Quota 50 MB/day. Caps: `"body"` ≤ **256 KB**; `"mls"` ≤ **8 MB**; `"attachment"` ≤ **8 MB**. `sha256` is unpadded base64url of the 32-byte digest. Reject unknown purpose and oversize before issuing `uploadUrl`. |
 | `GET /v1/blobs/:blobId` | device | 302 → presigned GET (blob IDs are 128-bit random capabilities; contents are ciphertext) |
 
 ### 10.6 Push
@@ -623,7 +638,7 @@ Payload is always the constant `{"t":"n"}` (no topic, no sender). Service worker
 Every resource is scoped to `{account, app}`; add `apps` table + API keys (`X-Api-Key` + origin allow-list) + per-app rate limits; JS SDK = `packages/core` + `packages/api-client` published as `@gram/sdk`; dapps embed the chat widget or use headless `MessagingClient` (see §11.3).
 
 ### 10.9 Data model (Postgres, Drizzle)
-`accounts(account PK, network, created_at)` · `devices(account, device_id, device_pk, inbox_topic, label, status, linked_seq, revoked_seq, PK(account, device_id))` · `keypackages(id, account, device_id, blob, last_resort bool, claimed_at)` · `device_conversations(account, device_id, conversation_id)` (for device-sync fan-out: which conversations a device has a leaf in — backend-side hint only) · `conversations(id, topic_id UNIQUE, kind, server_id?, channel_id?, created_by)` · `acl(conversation_id, account, role)` · `servers, channels, server_members, invites` · `blobs(id, uploader, size, sha256, purpose, created_at)` · `push_subs(id, account, endpoint, keys)` · `hcs_cache(topic_id, sequence, consensus_ts, payload bytea) PK(topic_id, sequence)` · `idempotency(key, response)`. **No plaintext message content, no private keys, ever.** Logs redact tokens, keys, payloads.
+`accounts(account PK, network, created_at)` · `devices(account, device_id, device_pk, inbox_topic, label, status, linked_seq, revoked_seq, PK(account, device_id))` · `keypackages(id, account, device_id, blob, last_resort bool, claimed_at)` · `device_conversations(account, device_id, conversation_id)` (for device-sync fan-out: which conversations a device has a leaf in — backend-side hint only) · `conversations(id, topic_id UNIQUE, kind, server_id?, channel_id?, created_by)` · `acl(conversation_id, account, role)` · `servers, channels, server_members, invites` · `blobs(id, uploader, size, sha256, purpose, created_at)` where `purpose` ∈ `body` (≤ 256 KB) | `mls` (≤ 8 MB) | `attachment` (≤ 8 MB) · `push_subs(id, account, endpoint, keys)` · `hcs_cache(topic_id, sequence, consensus_ts, payload bytea) PK(topic_id, sequence)` — **one row per raw HCS chunk sequence** so gap detection runs before reassembly (§7.3); the messages API groups a chunk set into one reassembled envelope with `firstSeq`/`lastSeq` · `idempotency(key, response)`. **No plaintext message content, no private keys, ever.** Logs redact tokens, keys, payloads.
 
 ---
 
@@ -634,6 +649,8 @@ pnpm workspaces + turborepo · TypeScript 5.9 (strict, `noUncheckedIndexedAccess
 
 ### 11.2 Layout and ownership
 
+**Scaffolding order.** **Crypto lands first:** the monorepo skeleton (pnpm workspaces + turborepo, npm scope `@gram/*`, root `package.json` / `pnpm-workspace.yaml` / `turbo.json` / `tsconfig.base.json`) and `packages/protocol` (envelope codec + types). Other agents build on that skeleton; they do not create a second workspace. **Chain** owns `FakeLedger` and the ledger-side §11.3 interfaces (`WalletSession`, `WalletConnector`, `MirrorReader`, `HederaSubmitter`, `verifyWalletSignature`). Eng owns CI, `TestWallet`, and the rest of `test-kit`.
+
 ```text
 gram/
 ├── apps/
@@ -641,21 +658,26 @@ gram/
 │   └── api/                 # Fastify server + relay + workers    [BACKEND]
 ├── packages/
 │   ├── protocol/            # FROZEN CONTRACT: types, zod schemas, envelope codec,
-│   │                        #   binding text builder/parser, constants, golden vectors   [CRYPTO owns; contract-change rules §12.3]
+│   │                        #   binding text builder/parser, constants, golden vectors
+│   │                        #   [CRYPTO owns and lands first; contract-change rules §12.3]
+│   │                        #   EXCEPT vectors/wallets/: Chain authors via PR, Crypto
+│   │                        #   approves as directory owner, Eng reviews (§4.8)
 │   ├── crypto/              # MLS wrapper, device keys, attachments, safety numbers      [CRYPTO]
-│   ├── chain/               # wallet connect, mirror reader, chunk reassembly, Hedera
-│   │                        #   submitter (node-only), account-key lookup                [CHAIN]
+│   ├── chain/               # wallet adapter (b64url normalization), mirror reader,
+│   │                        #   chunk reassembly, Hedera submitter (node-only),
+│   │                        #   account-key lookup; ledger-side §11.3 interfaces         [CHAIN]
 │   ├── core/                # client orchestration: session, conversations, sync engine,
 │   │                        #   local store (public SDK seed)                            [CLIENT]
 │   ├── api-client/          # typed fetch+WS client generated from protocol zod schemas  [BACKEND]
-│   └── test-kit/            # FakeLedger (in-memory HCS+mirror), TestWallet, fixtures,
-│                            #   golden vectors runner, e2e helpers                       [ENG]
+│   └── test-kit/            # TestWallet, fixtures, golden-vector runner, e2e helpers    [ENG]
+│                            # FakeLedger (in-memory HCS+mirror) lives here but is owned
+│                            #   by CHAIN (ledger-side §11.3 doubles)
 ├── e2e/                     # Playwright suites                                          [ENG]
 ├── infra/                   # docker-compose, Dockerfiles, CI workflows                  [ENG + BACKEND]
 ├── docs/                    # SPEC.md (this), crypto-decisions.md, sizes.md, STATUS.md,
 │                            #   CONTRACT-CHANGES.md, THREAT-MODEL.md, SECURITY.md        [all; ENG curates]
-├── .github/CODEOWNERS
-├── pnpm-workspace.yaml  turbo.json  tsconfig.base.json  package.json (pnpm overrides: @hiero-ledger/sdk single version)
+├── .github/CODEOWNERS       # protocol/** → Crypto, except protocol/vectors/wallets/** → Crypto approves (directory owner); Chain authors; Eng reviews
+├── pnpm-workspace.yaml  turbo.json  tsconfig.base.json  package.json   # skeleton landed by CRYPTO; pnpm overrides: @hiero-ledger/sdk single version
 ```
 
 **Dependency direction (enforced by ESLint `no-restricted-imports` / dependency-cruiser in CI):**
@@ -669,9 +691,13 @@ export type Network = "mainnet" | "testnet" | "previewnet";
 export type AccountId = string;            // "0.0.12345"
 export type TopicId = string;              // "0.0.67890"
 export type Bytes = Uint8Array;
-export interface LedgerMessage {           // already chunk-reassembled
-  topicId: TopicId; sequence: number; consensusTimestamp: string; // "1234567890.000000001"
-  payload: Bytes; payerAccountId?: AccountId;
+export interface LedgerMessage {           // chunk-reassembled; gap checks use the raw span (§7.3)
+  topicId: TopicId;
+  firstSeq: number;                        // raw HCS sequence of the first chunk (before reassembly)
+  lastSeq: number;                         // raw HCS sequence of the last chunk; messageId = lastSeq (§6.1)
+  consensusTimestamp: string;              // last chunk, "1234567890.000000001"
+  payload: Bytes;                          // reassembled envelope bytes
+  payerAccountId?: AccountId;
 }
 export type EnvelopeKind = 0x01 | 0x02 | 0x03 | 0x10 | 0x11;
 export type DeviceId = string;             // 16 lowercase hex (§4.3)
@@ -684,11 +710,14 @@ export function parseBindingText(t: string): BindingInput | null;
 export function buildRevocationText(i: RevocationInput): string;  // §4.9, exact
 export function parseRevocationText(t: string): RevocationInput | null;
 export const MAX_GROUP_ACCOUNTS = 500; export const MAX_DEVICES_PER_ACCOUNT = 5; export const MAX_LEAVES = 2500;
+export const MAX_BLOB_BODY = 256 * 1024;          // message-body overflow (`purpose: "body"`)
+export const MAX_BLOB_MLS = 8 * 1024 * 1024;      // commits, Welcomes, ratchet trees, proposals
+export const MAX_BLOB_ATTACHMENT = 8 * 1024 * 1024;
 
 // packages/chain  (CHAIN agent)
 export interface WalletSession { accountId: AccountId; network: Network;
   walletName?: string;                                               // from WalletConnect session metadata (HashPack, Kabila, Blade, …)
-  signMessage(ascii: string): Promise<{ signatureMapB64: string }>;  // hedera_signMessage
+  signMessage(ascii: string): Promise<{ signatureMapB64url: string }>;  // hedera_signMessage; normalizes wallet output (standard base64 or hex) to unpadded base64url at this boundary (§6)
   disconnect(): Promise<void>; }
 export interface WalletConnector { connect(): Promise<WalletSession>; restore(): Promise<WalletSession | null>; }
 export interface MirrorReader {
@@ -698,9 +727,9 @@ export interface MirrorReader {
 }
 export interface HederaSubmitter {                 // node-only (api)
   createTopic(o: { memo: string; submitKey?: boolean; adminKey?: boolean }): Promise<TopicId>;
-  submit(t: TopicId, payload: Bytes, o?: { maxChunks?: number }): Promise<{ sequence: number; consensusTimestamp: string }>;
+  submit(t: TopicId, payload: Bytes, o?: { maxChunks?: number }): Promise<{ firstSeq: number; lastSeq: number; consensusTimestamp: string }>;  // messageId = lastSeq
 }
-export function verifyWalletSignature(a: { text: string; signatureMapB64: string; key: { type: string; keyHex: string } }): { ok: boolean; scheme?: string };  // strict; known schemes only (§4.8)
+export function verifyWalletSignature(a: { text: string; signatureMapB64url: string; key: { type: string; keyHex: string } }): { ok: boolean; scheme?: string };  // unpadded b64url only; known schemes only (§4.8)
 
 // packages/crypto  (CRYPTO agent) — pure, no network, no DOM except IndexedDB behind KeyStore
 export interface KeyStore { get(k: string): Promise<Bytes | undefined>; put(k: string, v: Bytes): Promise<void>; del(k: string): Promise<void>; }
@@ -717,14 +746,14 @@ export interface CryptoEngine {
   selfUpdate(gid: Bytes): Promise<Outbound>;
   joinFromWelcome(welcomeBody: Bytes): Promise<{ gid: Bytes; topicId: TopicId }>;
   encrypt(gid: Bytes, app: AppMessage): Promise<Envelope>;
-  process(topicId: TopicId, m: LedgerMessage): Promise<ProcessResult>;  // idempotent by (topic,sequence)
+  process(topicId: TopicId, m: LedgerMessage): Promise<ProcessResult>;  // idempotent by (topic, messageId) where messageId = m.lastSeq
   exportState(): Promise<Bytes>; importState(b: Bytes): Promise<void>;
   encryptAttachment(file: Bytes): Promise<{ ciphertext: Bytes; desc: AttachDesc }>;
   decryptAttachment(ct: Bytes, desc: AttachDesc): Promise<Bytes>;
 }
 export type Outbound = { toTopic: Envelope[]; toInboxes: { device: DeviceRef; envelope: Envelope }[] };  // engine marks off-chain when > 6 chunks; core uploads blob and fills pointer
 export type ProcessResult =
-  | { kind: "app"; sender: AccountId; msg: AppMessage; sequence: number; consensusTimestamp: string }
+  | { kind: "app"; sender: AccountId; msg: AppMessage; messageId: number; consensusTimestamp: string }  // messageId = LedgerMessage.lastSeq (§6.1)
   | { kind: "membership"; added: DeviceRef[]; removed: DeviceRef[]; epoch: number }
   | { kind: "ignored"; reason: string } | { kind: "undecryptable"; reason: string };
 
@@ -732,7 +761,7 @@ export type ProcessResult =
 // packages/core (CLIENT agent): MessagingClient { init(), linkDevice(), startDm(account), createGroup(), send(), onMessage(), ... }
 ```
 
-**Test doubles are first-class:** `test-kit` ships `FakeLedger` (implements `MirrorReader` + `HederaSubmitter` in memory, with configurable delay/reorder/duplicate/chunking) and `TestWallet` (implements `WalletSession` with a local Ed25519 *or* ECDSA key and the exact `\x19Hedera Signed Message` prefix). Day-1 deliverable. **No agent may block on another agent's real implementation** — everyone codes against `protocol` + `test-kit`.
+**Test doubles are first-class:** **Chain** ships `FakeLedger` (implements the ledger-side `MirrorReader` + `HederaSubmitter` in memory, with configurable delay/reorder/duplicate/chunking; chunk sequence numbers are raw HCS sequences so gap detection can run before reassembly, and each reassembled `LedgerMessage` has `firstSeq`/`lastSeq`). **Eng** ships `TestWallet` (implements `WalletSession` with a local Ed25519 *or* ECDSA key, the exact `\x19Hedera Signed Message` prefix, and `signMessage` returning unpadded base64url). Both are Day-1 deliverables, after Crypto's skeleton and `protocol` types. **Sequencing exception:** Crypto lands the monorepo skeleton and `packages/protocol` (envelope codec + types) **first**. After that, no agent may block on another agent's real implementation — everyone codes against `protocol` + `FakeLedger` / `TestWallet`.
 
 ---
 
@@ -741,32 +770,32 @@ export type ProcessResult =
 ### 12.1 Roster
 | Agent | Owns | Never touches |
 |-------|------|---------------|
-| **Crypto** | `packages/crypto`, `packages/protocol` (envelope/binding codec + vectors) | network code, UI |
-| **Chain** | `packages/chain`, Hedera setup scripts (testnet accounts, topics), fee measurements | MLS logic, UI |
+| **Crypto** | Monorepo skeleton (pnpm + turborepo, `@gram/*`), landed **first**; `packages/crypto`; `packages/protocol` (envelope codec + types, also landed **first**; other golden vectors). Approves `packages/protocol/vectors/wallets/` as directory owner | network code, UI; does not author wallet-vector files (Chain does) |
+| **Chain** | `packages/chain` and the ledger-side §11.3 interfaces; `FakeLedger`; Hedera setup scripts (testnet accounts, topics); fee measurements. **Authors** `packages/protocol/vectors/wallets/` via PR | MLS logic, UI; does not approve its own wallet-vector PR (Crypto does, as directory owner) |
 | **Client** | `apps/web`, `packages/core` | server code, raw crypto primitives |
 | **Backend** | `apps/api`, `packages/api-client`, blob/push/relay, DB | MLS internals (treats envelopes as opaque) |
-| **Eng** (existing agent) — review/test | `packages/test-kit`, `e2e/`, CI, `docs/THREAT-MODEL.md`, PR review of **everything** (crypto PRs need extra scrutiny) | feature code (except fixes agreed in PR) |
+| **Eng** (existing agent) — review/test | `packages/test-kit` **except `FakeLedger`** (`TestWallet`, vector runner, e2e helpers), `e2e/`, CI, `docs/THREAT-MODEL.md`, PR review of **everything** (crypto PRs need extra scrutiny; wallet-vector PRs are Eng's review) | feature code (except fixes agreed in PR); the monorepo skeleton; `FakeLedger` |
 
 Crypto, Chain, Client and Backend are the four named teammate agents working in parallel; **Eng** is the existing agent that handles review and testing.
 
 ### 12.2 Git rules
-Trunk-based; branches `<agent>/<topic>`; PR ≤ ~400 changed lines; CODEOWNERS enforce owner review + Eng agent on every PR; `main` always green (CI required). Conventional commits. Each agent updates `docs/STATUS.md` (done / next / blocked / questions) **at end of day**; blockers are filed as GitHub issues labelled `blocker:<agent>`. Secrets only via env/secret manager — `.env` never committed; testnet keys in `.env.local` only.
+Trunk-based; branches `<agent>/<topic>`; PR ≤ ~400 changed lines; CODEOWNERS enforce owner review + Eng agent on every PR; `main` always green (CI required). Conventional commits. Each agent updates `docs/STATUS.md` (done / next / blocked / questions) **at end of day**; blockers are filed as GitHub issues labelled `blocker:<agent>`. Secrets only via env/secret manager — `.env` never committed; testnet keys in `.env.local` only. **CODEOWNERS exception:** `packages/protocol/vectors/wallets/**` is authored by Chain, approved by Crypto as directory owner, and reviewed by Eng (§4.8).
 
 ### 12.3 Contract Change PRs
-Any change to `packages/protocol`, the §6 wire format, §10 endpoints or §11.3 interfaces: label `contract`, update this SPEC + `docs/CONTRACT-CHANGES.md` + golden vectors in the same PR, **approval from every consuming agent** (CODEOWNERS), version note. Additive changes preferred (new optional fields / new kinds).
+Any change to `packages/protocol`, the §6 wire format, §10 endpoints or §11.3 interfaces: label `contract`, update this SPEC + `docs/CONTRACT-CHANGES.md` + golden vectors in the same PR, **approval from every consuming agent** (CODEOWNERS), version note. Additive changes preferred (new optional fields / new kinds). **Exception:** a PR that only adds or updates files under `packages/protocol/vectors/wallets/` is authored by Chain, approved by Crypto as directory owner, and reviewed by Eng — it does not wait on every consuming agent (§4.8).
 
 ---
 
 ## 13. Seven-day plan
 
-> **Day 0 (Wed 2026-12-09):** GitHub repo [naryshev/gram](https://github.com/naryshev/gram) exists; this SPEC goes to `docs/SPEC.md`. Daniel invites the agents and creates Hedera **testnet** accounts (operator/relay payer; fund via faucet/portal). **All §16 decisions are decided.** Daniel (or a human helper) installs **HashPack, Kabila and Blade** so the Chain agent can capture per-wallet `signMessage` golden vectors (§4.8). Day 1 = first working day.
+> **Day 0 (Wed 2026-12-09):** GitHub repo [naryshev/gram](https://github.com/naryshev/gram) exists; this SPEC goes to `docs/SPEC.md`. Daniel invites the agents and creates Hedera **testnet** accounts (operator/relay payer; fund via faucet/portal). **All §16 decisions are decided.** Daniel (or a human helper) installs **HashPack, Kabila and Blade** so the Chain agent can capture per-wallet `signMessage` golden vectors (§4.8). No application scaffold on Day 0. **Day 1 starts with Crypto** landing the monorepo skeleton (pnpm + turborepo, `@gram/*`) and `packages/protocol` (envelope codec + types) before other agents build on the repo. Chain owns `FakeLedger` and the ledger-side §11.3 interfaces. Day 1 = first working day.
 
 | Day | Milestone | Crypto | Chain | Client | Backend | Eng (review/test) | **Integration point (end of day)** |
 |---|---|---|---|---|---|---|---|
-| **1** | **M0 Skeleton + contract freeze v0.1** | **ts-mls spike (go/no-go by 16:00)** incl. **500-account / 2,500-leaf benchmark** (§8.6) + `protocol` envelope/binding/revocation codec + vectors | testnet accounts; WalletConnect spike with **HashPack + Kabila + Blade** `signMessage`; capture per-wallet golden vectors; topic create/submit/read script; measure fees (per chunk) | Vite app shell, routing, design system, mock-driven chat UI against `FakeLedger` | Fastify scaffold, Drizzle schema (incl. `devices`), docker-compose, auth challenge/token | Monorepo scaffold (Day 0.5), CI, `FakeLedger`, `TestWallet` (multi-scheme), lint boundaries | **I0:** `protocol` + `test-kit` merged; spike + scale report in `docs/crypto-decisions.md` / `docs/perf-500.md` (GO or switch to Appendix B) |
+| **1** | **M0 Skeleton + contract freeze v0.1** | **First:** monorepo skeleton (pnpm + turborepo, `@gram/*`) and `packages/protocol` envelope codec + types. Then **ts-mls spike (go/no-go by 16:00)** incl. **500-account / 2,500-leaf benchmark** (§8.6) + binding/revocation codec + non-wallet vectors | Ledger-side §11.3 interfaces + `FakeLedger` (raw chunk sequences, `firstSeq`/`lastSeq`); testnet accounts; WalletConnect spike with **HashPack + Kabila + Blade** `signMessage` (adapter normalizes to unpadded b64url); author per-wallet golden vectors via PR (Crypto approves as directory owner, Eng reviews); topic create/submit/read script; measure fees (per chunk) | Vite app shell, routing, design system, mock-driven chat UI against Chain's `FakeLedger` (after Crypto's skeleton is in) | Fastify scaffold, Drizzle schema (incl. `devices`, blob purposes), docker-compose, auth challenge/token | CI, `TestWallet` (multi-scheme, b64url `signMessage`), lint boundaries on Crypto's skeleton. Does **not** own the monorepo scaffold or `FakeLedger` | **I0:** Crypto's skeleton + `protocol` merged **first**; Chain's `FakeLedger` merged; spike + scale report in `docs/crypto-decisions.md` / `docs/perf-500.md` (GO or switch to Appendix B) |
 | **2** | **M1 Identity + multi-device** | binding/revocation verify (Ed25519+ECDSA, all wallet vectors), device key store, device state machine B5/B5a (cap 5), `authService` per-device credentials, KeyPackage gen | `WalletConnector` (multi-wallet), `MirrorReader.getAccountKey/getMessages`, `ChunkReassembler`, `HederaSubmitter` | wallet picker/connect UI, link-device screen, **Devices screen** (list/label/revoke), session bootstrap | `devices/prepare, register, revoke`, directory index (multi-device state), keypackages + **claim-batch**, relay submit v1 | contract tests for §10.1–10.3; negative binding/revocation/cap tests; wallet-vector runner | **I1:** real wallet (HashPack + one other) → device bound on testnet Directory → 2nd device linked → visible via `GET /v1/directory` |
 | **3** | **M2 1:1 E2EE (multi-device)** | `createConversation, joinFromWelcome, encrypt, process` with ordering/duplicate handling; DM includes all devices of both accounts | `watch()` polling, WS-friendly backfill helper, fee/throughput report | start DM by account ID, chat view, send/receive, local cache, per-device inbox handling | `/dms`, `/topics/:id/messages` relay + WS fanout, per-device inbox topics, ACL, blob store | e2e-sim (Playwright 3 contexts: Alice×2 devices + Bob, on FakeLedger); crypto fuzz harness | **I2:** two accounts DM on **testnet** through relay; Alice's 2nd device receives new messages; history reload works |
-| **4** | **M3 Groups + rotation + scale** | batched add/remove/selfUpdate, policy enforcement, concurrent-commit rule, device-sync (§4.9), off-chain commit/Welcome pointer; **re-run 500/2,500 benchmark** | multi-topic watcher, mirror↔API consistency checker, blob fetch/verify helper | group create/add (batched)/remove/leave UI, membership events, "undecryptable"/"pending device" UX | `/groups`, ACL updates, blobs (large-body quota), reconciler worker | property tests: random op sequences (incl. device add/revoke) keep all leaves in agreement; scale test | **I3:** group with several accounts, remove one → removed client cannot decrypt new msgs; **device revoke** → revoked device cannot decrypt; benchmark recorded |
+| **4** | **M3 Groups + rotation + scale** | batched add/remove/selfUpdate, policy enforcement, concurrent-commit rule, device-sync (§4.9), off-chain commit/Welcome pointer (`purpose: "mls"`, ≤ 8 MB); **re-run 500/2,500 benchmark** | multi-topic watcher, mirror↔API consistency checker (raw chunk sequences, §7.3), blob fetch/verify helper | group create/add (batched)/remove/leave UI, membership events, "undecryptable"/"pending device" UX | `/groups`, ACL updates, blobs (256 KB `body` / 8 MB `mls` and `attachment`), reconciler worker | property tests: random op sequences (incl. device add/revoke) keep all leaves in agreement; scale test | **I3:** group with several accounts, remove one → removed client cannot decrypt new msgs; **device revoke** → revoked device cannot decrypt; benchmark recorded |
 | **5** | **M4 Attachments + Push + Servers v0** | attachment crypto, padding, safety number (device-set aware) | OFFCHAIN_BODY resolver, retry/backoff, rate-limit handling, HCS cost report at 500 (§8.7) | attachments UI, Web Push + service worker, servers/channels UI | push, `/servers`, invites, pending-adds endpoint | load test relay (50 clients, 5 msg/s) + 500-member commit/Welcome fan-out simulation, a11y smoke | **I4:** full demo script A–H (§15) passes on staging |
 | **6** | **Hardening** | state migration/versioning, zeroization, KeyPackage replenishment, abuse tests | mainnet-readiness checklist (no mainnet launch), multi-mirror read option | polish, error states, offline/reconnect, Beta banner, safety-number UI | rate limits, quotas, observability, deploy staging | full e2e on testnet nightly, threat-model doc, dependency audit, secret scan | **I5:** release candidate tag `v0.1.0-rc1` |
 | **7** | **Freeze + ship to staging** | bug fixes only; write `docs/crypto-review-pack.md` (for auditors) | bug fixes; runbook for relay key/topic admin | bug fixes; README/user guide | bug fixes; deploy + backup + runbook | regression, final report: coverage, known issues, risk register | **I6:** `v0.1.0` on staging + demo recording; handoff meeting notes |
@@ -782,25 +811,26 @@ Any change to `packages/protocol`, the §6 wire format, §10 endpoints or §11.3
 |----|------|--------------------|
 | CR-1 | **ts-mls spike (Day 1, go/no-go)** | Node **and** browser (Vite) run: generateKeyPackage → createGroup → Add → Welcome → join → app msg → Remove → msg unreadable to removed. Findings recorded in `docs/crypto-decisions.md`: (a) state (de)serialization works, (b) `authService` can enforce §4.6, (c) custom GroupContext extension supported or not, (d) private handshake supported, (e) measured sizes → `docs/sizes.md` (§6.4), (f) bundle size, (g) **scale benchmark** (§8.6): 500 accounts × 1 device and × 5 devices (2,500 leaves), commit/Welcome/tree sizes and timings → `docs/perf-500.md`, (h) off-chain pointer round-trip for a > 6-chunk commit/Welcome. **GO** = (a),(b) pass **and** 500-leaf budget met; else switch to Appendix B (or apply the large-group device-cap fallback, §8.5). |
 | CR-2 | `protocol`: envelope codec + binding/revocation text builders/parsers + `device-id` derivation | Round-trip property test (fast-check) 10k cases; parser rejects every malformed variant (extra/duplicate/reordered fields, CRLF, non-ASCII, uppercase hex); ≥ 10 committed golden vectors shared with all packages. |
-| CR-3 | Binding verification (`verifyWalletSignature` lives in chain; crypto owns **policy** B1–B6) | Vectors generated with `@hiero-ledger/sdk` for **both** Ed25519 and ECDSA verify in browser path (noble) and Node path (SDK); tampered text/sig/account/network/dir-topic all rejected; replay of older `issued-at` never becomes active; **all captured per-wallet vectors (§4.8) verify**; revoked device cannot be resurrected by replaying its old binding; 6th device binding ignored (B5a). |
+| CR-3 | Binding verification (`verifyWalletSignature` lives in chain; crypto owns **policy** B1–B6) | Vectors generated with `@hiero-ledger/sdk` for **both** Ed25519 and ECDSA verify in browser path (noble) and Node path (SDK); tampered text/sig/account/network/dir-topic all rejected; verifier accepts only unpadded base64url (standard base64 and hex rejected); replay of older `issued-at` never becomes active; **all captured per-wallet vectors (§4.8) verify** via `signatureMapB64url` (Chain authors the files, Crypto approves as directory owner); revoked device cannot be resurrected by replaying its old binding; 6th device binding ignored (B5a). |
 | CR-4 | Device key lifecycle (per device) + KeyStore (IndexedDB wrapper, non-extractable AES key) | Keys survive reload; `exportState/importState` round-trips; no private key bytes in logs/localStorage (grep test). |
 | CR-5 | MLS engine implementing `CryptoEngine` | Scenarios pass: 1:1; group of 8; Add/Remove/selfUpdate; two concurrent commits → deterministic winner on all clients; duplicate/out-of-order delivery; removed member decryption fails; credential not matching an active device in the directory → rejected; **multi-device:** add 2nd device of an account to a DM and a group via device-sync; revoke it → cannot decrypt later messages, other devices of same account unaffected; new device cannot read pre-join history. |
 | CR-6 | Policy enforcement (owner/admin) + own-account device-sync exception | Commit by non-admin Remove/Add is rejected by every honest client, **except** a device adding/removing leaves of its **own** account (§4.9); covered by tests incl. "stranger tries to add a leaf for another account → rejected". |
-| CR-9 | **Scale: batched adds, KeyPackage batching, cadence (§8.5)** | Simulated 500-account group: adds arrive as one batched commit; commit and Welcome bodies > 6 chunks use `OFFCHAIN_BODY`; receivers verify SHA-256 before applying; blob unavailable ⇒ retry, never skip; cadence constants configurable. |
-| CR-7 | Attachments + padding + safety number | Encrypt/decrypt 10 MB < 2 s; tamper → fail; padding multiple of 128; safety number symmetric (A,B == B,A). |
+| CR-9 | **Scale: batched adds, KeyPackage batching, cadence (§8.5)** | Simulated 500-account group: adds arrive as one batched commit; commit and Welcome bodies > 6 chunks use `OFFCHAIN_BODY` with `purpose: "mls"` (≤ 8 MB; a `body` blob is not a substitute); receivers verify SHA-256 before applying; blob unavailable ⇒ retry, never skip; cadence constants configurable. |
+| CR-7 | Attachments + padding + safety number | Encrypt/decrypt an 8 MB attachment < 2 s; a larger plaintext is rejected (cap, §8.4); tamper → fail; padding multiple of 128; safety number symmetric (A,B == B,A). |
 | CR-8 | Fuzzing + zeroization + review pack | 1M-iteration fuzz of envelope + MLS inbound parsers: no crash/hang; `docs/crypto-review-pack.md` lists every crypto decision, dependency, and open question for auditors. |
 
 ### 14.2 Chain agent
 | ID | Task | Acceptance criteria |
 |----|------|--------------------|
 | CH-1 | Testnet bootstrap script | `pnpm chain:bootstrap` creates relay payer check, Directory topic (memo `gram/1 dir`), prints IDs into `.env.local`; idempotent. |
-| CH-2 | `WalletConnector` for **any Hedera WalletConnect wallet** via `@hashgraph/hedera-wallet-connect` (+ pinned `@reown/appkit ~1.8`) | Real wallets on testnet — **HashPack, Kabila, Blade**: connect, restore session after reload, `signMessage` returns SignatureMap; works for an **Ed25519 account and an ECDSA account** where the wallet supports them. Findings (incl. any incompatibility with appkit 2.x) in `docs/chain-notes.md`. |
-| CH-9 | **Per-wallet golden vectors (§4.8)** | Capture real `signMessage` outputs for each wallet × key type into `packages/protocol/vectors/wallets/…` (≥ HashPack + one other wallet by Day 2); document observed format differences (prefix, length, SignatureMap layout, ECDSA form) in `docs/wallet-compat.md`; wallets not captured are marked "untested". |
-| CH-3 | `verifyWalletSignature` | Matches SDK `PublicKey.verify` on shared vectors for both key types; ASCII-only enforced; returns matched scheme; rejects unknown schemes. |
+| CH-2 | `WalletConnector` for **any Hedera WalletConnect wallet** via `@hashgraph/hedera-wallet-connect` (+ pinned `@reown/appkit ~1.8`) | Real wallets on testnet — **HashPack, Kabila, Blade**: connect, restore session after reload. The wallet may return a SignatureMap as standard base64 or hex; `WalletSession.signMessage` normalizes that to unpadded base64url before returning (§6). Works for an **Ed25519 account and an ECDSA account** where the wallet supports them. Findings (incl. any incompatibility with appkit 2.x) in `docs/chain-notes.md`. |
+| CH-9 | **Per-wallet golden vectors (§4.8)** | Chain **authors** real `signMessage` outputs for each wallet × key type into `packages/protocol/vectors/wallets/…` via PR (≥ HashPack + one other wallet by Day 2). Each file records wallet-native encoding (`base64` or `hex`) and the adapter's `signatureMapB64url`. Crypto **approves as directory owner**; Eng **reviews**. Document observed format differences (prefix, length, SignatureMap layout, ECDSA form) in `docs/wallet-compat.md`; wallets not captured are marked "untested". |
+| CH-3 | `verifyWalletSignature` | Matches SDK `PublicKey.verify` on shared vectors for both key types; input is unpadded base64url only (rejects standard base64 and hex — normalization already happened in `signMessage`); ASCII-only enforced; returns matched scheme; rejects unknown schemes. |
 | CH-4 | `MirrorReader` (REST) | `getAccountKey` maps `_type`, returns `UNSUPPORTED` for KeyList; pagination via `links.next`; backoff on 429 honoring 50 rps/IP; works in browser (CORS verified) and Node. |
-| CH-5 | `ChunkReassembler` | Property tests: interleaved chunk sets, duplicates, missing chunk (timeout drop), out-of-order arrival; result positioned at last chunk's consensus timestamp. |
-| CH-6 | `HederaSubmitter` (Node) | createTopic with keys/memo; submit ≤ 6 chunks with `setCustomFeeLimits` guard; returns sequence + consensus ts (via receipt + mirror); retries with same TransactionId-safe logic (no duplicates); measured $/message **and $/chunk** published in `docs/chain-notes.md` (resolves the $0.0001 vs $0.0008 discrepancy); feeds the 500-account cost table §8.7. |
-| CH-7 | `watch()` + consistency checker | Detects sequence gaps; backfills; with FakeLedger shows no loss/dup under 10% drop + reorder. |
+| CH-5 | `ChunkReassembler` | Property tests: interleaved chunk sets, duplicates, missing chunk (timeout drop), out-of-order arrival. Reassembled `LedgerMessage` exposes `firstSeq` and `lastSeq`; `messageId` = `lastSeq`; ordered at the last chunk's consensus timestamp. Gap checks use the raw chunk sequences, not `lastSeq` alone (§7.3). |
+| CH-6 | `HederaSubmitter` (Node) | createTopic with keys/memo; submit ≤ 6 chunks with `setCustomFeeLimits` guard; returns `firstSeq`, `lastSeq` (`messageId` = `lastSeq`) + consensus ts (via receipt + mirror); retries with same TransactionId-safe logic (no duplicates); measured $/message **and $/chunk** published in `docs/chain-notes.md` (resolves the $0.0001 vs $0.0008 discrepancy); feeds the 500-account cost table §8.7. |
+| CH-7 | `watch()` + consistency checker | Detects gaps in **raw HCS chunk sequence numbers before reassembly** (§7.3); backfills; with `FakeLedger` shows no loss/dup under 10% drop + reorder, including a multi-chunk message whose `messageId` (`lastSeq`) is not the next integer after the previous message. |
+| CH-10 | `FakeLedger` + ledger-side §11.3 interfaces | Chain owns both. `FakeLedger` implements `MirrorReader` + `HederaSubmitter` in memory (delay, reorder, duplicate, chunking) with raw per-chunk sequence numbers and reassembled `firstSeq`/`lastSeq`. `WalletSession.signMessage` normalizes to unpadded base64url. Landed on Day 1 after Crypto's `protocol` types. |
 | CH-8 | Ops notes | Relay key rotation procedure via `TopicUpdate`; mainnet checklist; mirror endpoint list + fallback. |
 
 ### 14.3 Client agent
@@ -811,9 +841,9 @@ Any change to `packages/protocol`, the §6 wire format, §10 endpoints or §11.3
 | CL-10 | **Devices screen + multi-device UX** | Lists the account's devices (label, linked date, this-device marker); link another device; revoke (by another device or via wallet prompt); "new device linked" alert; "pending — waiting for another device/admin" and "device revoked" states; shows that new devices see only messages after linking. |
 | CL-3 | Conversation list + chat view (virtualized) | 5k messages scroll smoothly; messages sorted by consensus timestamp; dedupe; optimistic send with "pending/confirmed(seq)" state. |
 | CL-4 | Start DM by account ID / ENS-style later | Invalid / unregistered account → helpful message; safety-number link. |
-| CL-5 | `core` sync engine | Per-topic cursor persisted; WS + mirror backfill; crash-safe (process message then persist cursor atomically); idempotent replays. |
+| CL-5 | `core` sync engine | Per-topic **raw chunk-sequence** cursor persisted (§7.3); WS + mirror backfill when `firstSeq` skips; crash-safe (process message then persist cursor atomically); idempotent replays by `(topic, messageId)` with `messageId` = `lastSeq`. |
 | CL-6 | Group UI: create, add (multi-select, batched), remove, leave, rename (`ctl`); member list groups **devices under accounts** | Admin-only controls hidden for members; "undecryptable" and "left/removed" system messages; shows account count vs 500 cap; large member list (500 accounts) renders virtualized. |
-| CL-7 | Attachments + previews + Web Push | 10 MB upload progress/cancel; push subscription flow; notification text constant. |
+| CL-7 | Attachments + previews + Web Push | 8 MB upload progress/cancel; oversize attachment and oversize message-body (256 KB) rejected with a clear error; push subscription flow; notification text constant. |
 | CL-8 | Servers/channels UI (S1) + invite landing page | Create server, create channel, join via link, "waiting for admin" state. |
 | CL-9 | Security UX | Strict CSP, no `dangerouslySetInnerHTML` for message content (markdown via safe renderer), link-warning, clear-all-local-data. |
 
@@ -825,8 +855,8 @@ Any change to `packages/protocol`, the §6 wire format, §10 endpoints or §11.3
 | BE-3 | Devices/directory (§10.2) | Re-verifies B1–B6 server-side (uses `chain` pkg) incl. cap B5a; publishes KEY_BINDING / KEY_REVOKE (wallet- or device-signed); per-device inbox topics; directory index (multi-device state machine) rebuilt from mirror on cold start (reconciler) and matches; revoking a device invalidates its tokens. |
 | BE-4 | KeyPackage store (§10.3) incl. **claim-batch** | Single-use claim is atomic under concurrency (100 parallel claims → 100 distinct packages); last-resort fallback; **batch claim** for ≤ 100 accounts (≤ 500 devices) returns per-device status; revoked devices' packages deleted. |
 | BE-5 | **Relay** (§10.4) | Idempotent submits; ACL + rate limits; envelope header validation; returns only after mirror confirmation; per-conversation ordering preserved; payer balance alert; 429 semantics. |
-| BE-6 | WS fanout + reconciler | p95 < 8 s submit→delivery on testnet; restart loses nothing (reconciler backfills); gap detection metrics. |
-| BE-7 | Blobs + quotas (§10.5) | Presigned upload/download; size/sha256 enforced; quotas (attachments 10 MB; off-chain bodies up to 8 MB); blobs referenced by conversations retained for conversation lifetime; no content logging. |
+| BE-6 | WS fanout + reconciler | p95 < 8 s submit→delivery on testnet; restart loses nothing (reconciler backfills); gap metrics count **raw chunk sequences** before reassembly (§7.3). WS events carry `firstSeq` and `lastSeq`. |
+| BE-7 | Blobs + quotas (§10.5) | Presigned upload/download; size/sha256 enforced; two tiers — message-body overflow (`purpose: "body"`) ≤ 256 KB; MLS control blobs (`purpose: "mls"`: commits, Welcomes, ratchet trees, proposals) and attachment files (`purpose: "attachment"`) ≤ 8 MB each; daily quota 50 MB; blobs referenced by conversations retained for conversation lifetime; no content logging. |
 | BE-8 | Web Push | Constant payload; expired subscription cleanup. |
 | BE-9 | Servers/invites/roles (§10.7) | Role checks tested; invite expiry; pending list. |
 | BE-10 | `api-client` + OpenAPI + deploy | Client built only on api-client; OpenAPI served at `/v1/openapi.json`; staging deploy + backup/restore runbook. |
@@ -834,8 +864,8 @@ Any change to `packages/protocol`, the §6 wire format, §10 endpoints or §11.3
 ### 14.5 Eng agent (review/test)
 | ID | Task | Acceptance criteria |
 |----|------|--------------------|
-| RV-1 | Monorepo scaffold, CI, CODEOWNERS, boundary lint | PR template includes "contract change?" + "crypto change?" checkboxes; CI < 10 min. |
-| RV-2 | `test-kit`: FakeLedger, TestWallet (Ed25519 + ECDSA, multiple signature schemes), vectors runner incl. per-wallet vectors | Used by ≥ 3 packages by Day 2. |
+| RV-1 | CI, CODEOWNERS, boundary lint on Crypto's skeleton | Does not land the monorepo scaffold (§11.2). PR template includes "contract change?" + "crypto change?" checkboxes; CI < 10 min. CODEOWNERS: Crypto owns `packages/protocol/**` and is directory owner of `packages/protocol/vectors/wallets/**` (Chain authors, Eng reviews). |
+| RV-2 | `test-kit`: TestWallet (Ed25519 + ECDSA, multiple signature schemes, b64url signatures), vectors runner incl. per-wallet vectors. `FakeLedger` is Chain's (CH-10) | TestWallet + vector runner used by ≥ 3 packages by Day 2. Eng reviews Chain's wallet-vector PRs. |
 | RV-3 | Review checklist enforcement | Every PR gets written review within 2 h; crypto PRs: checks for key/nonce reuse, constant-time compare, randomness source, zeroization, logging, error oracles, domain separation strings. |
 | RV-4 | e2e suites (Playwright) | Demo script A–H automated on FakeLedger (PR gate) and on testnet (nightly). |
 | RV-5 | Property/fuzz/adversarial tests | Random op sequences (add/remove/send/rotate/reorder/drop) never cause divergence; forged envelopes from non-members never displayed; device add/revoke sequences converge; scale test at 500 accounts / 2,500 leaves runs nightly. |
@@ -846,7 +876,7 @@ Any change to `packages/protocol`, the §6 wire format, §10 endpoints or §11.3
 
 ## 15. Testing strategy and demo script
 
-**Layers:** (1) unit + **golden vectors** shared by all packages (envelope bytes, binding/revocation text, signature verify, **per-wallet `signMessage` vectors** §4.8) → (2) property/fuzz (codec, chunk reassembly, MLS op sequences) → (3) contract tests (zod schemas ↔ API responses, OpenAPI diff in CI) → (4) integration with `FakeLedger` (delay, reorder, duplicates, drops, chunking, 429s) → (5) Playwright e2e with two browser contexts + `TestWallet` on every PR → (6) **nightly testnet** e2e (real mirror/HCS, 3–10 s latencies) → (7) manual multi-wallet checklist (HashPack, Kabila, Blade) before each milestone integration → (8) load: 50 clients × 5 msg/s through relay, plus **scale benchmark** at 500 accounts / 2,500 leaves (§8.6) → (9) security tests: forged/tampered binding or revocation, device-cap bypass (6th device), revoked-device resurrection by replay, stranger adding a leaf for another account, wrong network, replayed commit, non-admin commit, removed-member decrypt attempt, oversized/malformed envelope, blob hash mismatch, SQLi/XSS payload in names/messages.
+**Layers:** (1) unit + **golden vectors** shared by all packages (envelope bytes, binding/revocation text, signature verify, **per-wallet `signMessage` vectors** §4.8 — Chain-authored, Crypto-approved, Eng-reviewed) → (2) property/fuzz (codec, chunk reassembly, MLS op sequences, raw-sequence gap detection) → (3) contract tests (zod schemas ↔ API responses, OpenAPI diff in CI) → (4) integration with Chain's `FakeLedger` (delay, reorder, duplicates, drops, chunking, 429s) → (5) Playwright e2e with two browser contexts + `TestWallet` on every PR → (6) **nightly testnet** e2e (real mirror/HCS, 3–10 s latencies) → (7) manual multi-wallet checklist (HashPack, Kabila, Blade) before each milestone integration → (8) load: 50 clients × 5 msg/s through relay, plus **scale benchmark** at 500 accounts / 2,500 leaves (§8.6) → (9) security tests: forged/tampered binding or revocation, device-cap bypass (6th device), revoked-device resurrection by replay, stranger adding a leaf for another account, wrong network, replayed commit, non-admin commit, removed-member decrypt attempt, oversized/malformed envelope, blob over the tier cap (256 KB `body`, 8 MB `mls` or `attachment`), standard-base64 or hex signature rejected, blob hash mismatch, SQLi/XSS payload in names/messages.
 
 **Coverage targets:** `protocol` and `crypto` ≥ 90% lines/branches; others ≥ 70%.
 
@@ -865,7 +895,7 @@ H. **Scale (automated):** benchmark builds a 500-account group (1 and 5 devices 
 
 ## 16. Decisions (all decided)
 
-All items below are **Decided**. D1, D5, D6, D7 are Daniel's choices from his review; the rest are the recommended defaults, accepted.
+All items below are **Decided**. D1, D5, D6, D7 are Daniel's choices from his review. D17–D21 are coordinator decisions recorded in v0.3 (2026-12-10). The rest are the recommended defaults, accepted.
 
 | # | Decision | Status | Decided value |
 |---|----------|--------|---------------|
@@ -885,6 +915,11 @@ All items below are **Decided**. D1, D5, D6, D7 are Daniel's choices from his re
 | D14 | Abuse/fee policy | **Decided (default accepted)** | Relay rate limits (30 msg/min/account, 50 MB/day); no account-balance requirement yet |
 | D15 | Licensing / openness | **Decided (default accepted)** | Private repo now (note: naryshev/gram is currently **public** on GitHub — confirm intent); MIT for `protocol`/`core`/`api-client` when SDK is published |
 | D16 | Audit budget & timeline | **Decided (default accepted)** | Commission crypto-protocol + app review **before** any public launch; start vendor outreach in week 2 |
+| D17 | Blob size caps | **Decided (coordinator, v0.3)** | **Two tiers.** Message-body overflow (`purpose: "body"`) ≤ **256 KB**. MLS control blobs — commits, Welcomes, ratchet trees, proposals (`purpose: "mls"`) — and attachment files (`purpose: "attachment"`) ≤ **8 MB** each. §8.4, §8.6, §10.5, BE-7 |
+| D18 | Gap detection | **Decided (coordinator, v0.3)** | Contiguity is over **raw HCS chunk sequence numbers before reassembly**. `LedgerMessage` exposes `firstSeq` and `lastSeq`. `messageId` remains `lastSeq` (§6.1). §7.3, §11.3 |
+| D19 | Wallet golden-vector ownership | **Decided (coordinator, v0.3)** | `packages/protocol/vectors/wallets/` is **authored by Chain via PR**, **approved by Crypto as directory owner**, **reviewed by Eng**. §4.8 |
+| D20 | Wire encoding of binary fields | **Decided (coordinator, v0.3)** | All binary fields on the wire, **including envelope signature fields**, are **base64url without padding**. The wallet adapter normalizes wallet output (standard base64 or hex) to b64url at the adapter boundary. Verifiers accept only b64url. §6 |
+| D21 | Scaffolding ownership | **Decided (coordinator, v0.3)** | **Crypto** lands the monorepo skeleton (pnpm + turborepo, `@gram/*`) and `packages/protocol` (envelope codec + types) **first**. **Chain** owns `FakeLedger` and the ledger-side §11.3 interfaces. §11.2, Day 0/Day 1 |
 
 **Flagged, not a reopened decision:** if the Day-1 benchmark shows 2,500 leaves (500 accounts × 5 devices) misses the §8.6 budget, Crypto proposes a lower device cap for large groups (§8.5) for Daniel to decide.
 
@@ -911,7 +946,7 @@ Build only with audited primitives (`@noble/curves` X25519/Ed25519, `@noble/hash
 - **Wrap:** for each member, ephemeral X25519 → ECDH → HKDF-SHA256(salt = `gid‖epoch`, info = `"gram/lite/wrap/v1"`) → XChaCha20-Poly1305 over `K_e`. A `MLS_COMMIT`-kind envelope carries `{epoch, adds, removes, wraps[], sig}` signed by the committing admin's device key.
 - **Messages:** per-sender symmetric ratchet `ck_{i+1}=HKDF(ck_i,"chain"), mk_i=HKDF(ck_i,"msg")` seeded from `K_e‖senderAccount‖senderDeviceId` (per-device sender ratchet); message keys deleted after use (forward secrecy *within* an epoch); AAD = `topic‖epoch‖sender‖counter`.
 - **Remove:** new random `K_{e+1}` wrapped to remaining members only. Same first-valid-commit rule (§7.2).
-- **Known weaker properties:** forward secrecy against compromise of the long-term X25519 key (HCS keeps wraps forever); no post-compromise security except by re-keying; **O(n) commit size** — at 2,500 leaves a rekey wraps the epoch key once per leaf, so commits are large (off-chain) and CPU grows linearly; the §8.6 benchmark must be run for HMS-Lite too if the fallback is chosen. Keep behind `CryptoEngine` so MLS can replace it with no change to other packages.
+- **Known weaker properties:** forward secrecy against compromise of the long-term X25519 key (HCS keeps wraps forever); no post-compromise security except by re-keying; **O(n) commit size** — at 2,500 leaves a rekey wraps the epoch key once per leaf, so commits are large (off-chain `purpose: "mls"`, hard cap **8 MB**, §10.5) and CPU grows linearly. A measured HMS-Lite commit over 8 MB is a spike failure, not a reason to raise the cap. The §8.6 benchmark must be run for HMS-Lite too if the fallback is chosen. `sig` in the commit JSON is unpadded base64url (§6). Keep behind `CryptoEngine` so MLS can replace it with no change to other packages.
 
 ## Appendix C — Sources
 - Hedera keys: https://docs.hedera.com/learn/core-concepts/keys
