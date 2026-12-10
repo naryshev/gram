@@ -7,13 +7,21 @@ export interface KeyStore {
   put(key: string, value: Uint8Array): Promise<void>;
   del(key: string): Promise<void>;
   getKey(key: string): Promise<CryptoKey | undefined>;
-  putKey(key: string, value: CryptoKey): Promise<void>;
+  /**
+   * IndexedDB `add`: store `value` only when `key` is absent.
+   * Returns false when another writer won; the caller re-reads.
+   */
+  putKey(key: string, value: CryptoKey): Promise<boolean>;
 }
 
 const WRAP_KEY = "mls-wrap-key";
 const STATE_KEY = "mls-state";
 const VERSION = 0x01;
-const AAD = new TextEncoder().encode("gram/mls-state/v1");
+const AAD_TEXT = new TextEncoder().encode("gram/mls-state/v1");
+/** Version byte, then UTF-8 `gram/mls-state/v1`. */
+const AAD = new Uint8Array(1 + AAD_TEXT.length);
+AAD[0] = VERSION;
+AAD.set(AAD_TEXT, 1);
 
 const inflight = new WeakMap<KeyStore, Promise<CryptoKey>>();
 
@@ -36,14 +44,22 @@ export function memoryKeyStore(): KeyStore {
       return keys.get(key);
     },
     async putKey(key, value) {
+      if (keys.has(key)) return false;
       keys.set(key, value);
+      return true;
     },
   };
 }
 
 /**
  * AES-256-GCM wrap. The CryptoKey is non-extractable and lives in the store.
- * Wire form is `version ‖ iv[12] ‖ ciphertext`, with a fixed AAD.
+ * Wire form is `version ‖ iv[12] ‖ ciphertext`. AAD is that version byte
+ * followed by UTF-8 `gram/mls-state/v1`.
+ *
+ * `encodeState` returns a buffer nothing else aliases, so `raw.fill(0)` is
+ * required. `decodeState` is different: ts-mls keeps views into that buffer
+ * (`signaturePrivateKey` and the private path), and a later ClientState shares
+ * those views. Do not zero or copy the `decodeState` buffer.
  */
 export async function exportWrappedState(store: KeyStore, state: ClientState): Promise<Uint8Array> {
   const raw = encodeState(state);
@@ -66,6 +82,7 @@ export async function exportWrappedState(store: KeyStore, state: ClientState): P
     return wrapped;
   } finally {
     new Uint8Array(plain).fill(0);
+    raw.fill(0);
   }
 }
 
@@ -105,8 +122,11 @@ async function wrappingKey(store: KeyStore): Promise<CryptoKey> {
       "encrypt",
       "decrypt",
     ]);
-    await store.putKey(WRAP_KEY, key);
-    return key;
+    const won = await store.putKey(WRAP_KEY, key);
+    if (won) return key;
+    const winner = await store.getKey(WRAP_KEY);
+    if (!winner) throw new Error("wrapping key missing");
+    return winner;
   })();
   inflight.set(store, created);
   try {

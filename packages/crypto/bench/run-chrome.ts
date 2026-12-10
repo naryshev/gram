@@ -69,6 +69,7 @@ async function main(): Promise<void> {
         headless: true,
         protocolTimeout: 30 * 60 * 1000,
         args: [
+          // The bench container has no Chrome sandbox. The binary path is this VM's Chrome.
           "--no-sandbox",
           "--disable-dev-shm-usage",
           "--disable-gpu",

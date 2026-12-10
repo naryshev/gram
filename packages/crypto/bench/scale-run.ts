@@ -1,13 +1,13 @@
 /**
  * §8.6 scale measurement. No Node built-ins, so the same function runs in Chrome.
  */
-import { MAX_BLOB_MLS, MAX_ENVELOPE_BYTES, EnvelopeKind } from "@gram/protocol";
+import { MAX_BLOB_MLS, MAX_ENVELOPE_BYTES, EnvelopeKind, encodeEnvelope } from "@gram/protocol";
 import { createCommit, encode, mlsMessageEncoder, processMessage, wireformats } from "ts-mls";
 import {
   addProposals,
   createSpikeContext,
   decodeState,
-  decryptApplication,
+  process,
   encodeKeyPackage,
   encodeState,
   encryptApplication,
@@ -23,7 +23,7 @@ import {
   mlsContext,
   offchainPointerMatches,
   openGroup,
-  releasePrivateKey,
+  zeroDetachedKey,
   removeProposals,
   type DeviceMaterial,
   type SpikeContext,
@@ -123,7 +123,7 @@ export async function runScale(options: {
 
   const keyPackageBytes = encodeKeyPackage(sampleJoiner.publicPackage).length;
   for (const device of joiners) {
-    if (device !== sampleJoiner) releasePrivateKey(device.publicPackage);
+    if (device !== sampleJoiner) zeroDetachedKey(device.publicPackage);
   }
 
   const created = await time(() => openGroup(ctx, creator, false));
@@ -134,14 +134,15 @@ export async function runScale(options: {
       ctx,
       state,
       joiners.map((device) => device.publicPackage),
+      ctx.directory.head(),
     ),
   );
   const committed = await time(() =>
     createCommit({
-      context: mlsContext(ctx),
+      context: mlsContext(ctx, state, ctx.directory.head()),
       state,
       extraProposals: proposed.value,
-      ratchetTreeExtension: true,
+      ratchetTreeExtension: false,
     }),
   );
   state = committed.value.newState;
@@ -153,7 +154,7 @@ export async function runScale(options: {
   const prior = decodeState(snapshot);
   const processed = await time(() =>
     processMessage({
-      context: mlsContext(ctx),
+      context: mlsContext(ctx, prior, ctx.directory.head()),
       state: prior,
       message: committed.value.commit,
     }),
@@ -163,7 +164,13 @@ export async function runScale(options: {
   }
 
   const joined = await time(() =>
-    joinFromWelcome({ ctx, welcomeMessage: welcome, joiner: sampleJoiner }),
+    joinFromWelcome({
+      ctx,
+      welcomeMessage: welcome,
+      joiner: sampleJoiner,
+      asOf: ctx.directory.head(),
+      tree: state.ratchetTree,
+    }),
   );
 
   const encryptMs: number[] = [];
@@ -175,14 +182,34 @@ export async function runScale(options: {
     '{"v":1,"t":"text","id":"018f0000-0000-7000-8000-000000000001","body":"hello","re":null}',
   );
   for (let i = 0; i < 5; i++) {
-    const sent = await time(() => encryptApplication(ctx, sender, plaintext));
+    const sent = await time(() => encryptApplication(ctx, sender, plaintext, ctx.directory.head()));
     sender = sent.value.state;
     appCiphertextBytes = sent.value.ciphertext.length;
     encryptMs.push(sent.ms);
-    const read = await time(() => decryptApplication(ctx, receiver, sent.value.ciphertext));
-    receiver = read.value.state;
+    const read = await time(() =>
+      process({
+        ctx,
+        state: receiver,
+        topicId: "0.0.1",
+        message: {
+          topicId: "0.0.1",
+          firstSeq: 1,
+          lastSeq: 1,
+          consensusTimestamp: ctx.directory.timestampOf(ctx.directory.head()),
+          payload: encodeEnvelope({
+            ver: 1,
+            kind: EnvelopeKind.MLS_APP,
+            offchain: false,
+            body: sent.value.ciphertext,
+          }),
+        },
+      }),
+    );
+    if (read.value.kind !== "applicationMessage")
+      throw new Error("expected an application message");
+    receiver = read.value.newState;
     decryptMs.push(read.ms);
-    if (new TextDecoder().decode(read.value.plaintext) !== new TextDecoder().decode(plaintext)) {
+    if (new TextDecoder().decode(read.value.message) !== new TextDecoder().decode(plaintext)) {
       throw new Error("decrypt mismatch");
     }
   }
@@ -190,7 +217,7 @@ export async function runScale(options: {
   const stateBytes = encodeState(sender).length;
   const updated = await time(() =>
     createCommit({
-      context: mlsContext(ctx),
+      context: mlsContext(ctx, sender, ctx.directory.head()),
       state: sender,
     }),
   );
@@ -199,7 +226,7 @@ export async function runScale(options: {
   const victim = leafIndicesForAccount(updated.value.newState, "testnet", "0.0.2");
   const removed = await time(() =>
     createCommit({
-      context: mlsContext(ctx),
+      context: mlsContext(ctx, updated.value.newState, ctx.directory.head()),
       state: updated.value.newState,
       extraProposals: removeProposals(victim),
     }),
@@ -302,11 +329,12 @@ async function runIncremental(
   const watcher = base[1];
   if (!creator || !watcher) throw new Error("incremental group needs two founders");
   let state = await openGroup(ctx, creator, false);
-  const founder = await addProposals(ctx, state, [watcher.publicPackage]);
+  const founder = await addProposals(ctx, state, [watcher.publicPackage], ctx.directory.head());
   const founded = await createCommit({
-    context: mlsContext(ctx),
+    context: mlsContext(ctx, state, ctx.directory.head()),
     state,
     extraProposals: founder,
+    ratchetTreeExtension: false,
   });
   state = founded.newState;
   const welcome = founded.welcome;
@@ -315,19 +343,21 @@ async function runIncremental(
     ctx,
     welcomeMessage: welcome,
     joiner: watcher,
+    asOf: ctx.directory.head(),
     tree: state.ratchetTree,
   });
   const rest = base.slice(2).map((device) => device.publicPackage);
   if (rest.length > 0) {
-    const restProposals = await addProposals(ctx, state, rest);
+    const restProposals = await addProposals(ctx, state, rest, ctx.directory.head());
     const restCommit = await createCommit({
-      context: mlsContext(ctx),
+      context: mlsContext(ctx, state, ctx.directory.head()),
       state,
       extraProposals: restProposals,
+      ratchetTreeExtension: false,
     });
     state = restCommit.newState;
     const applied = await processMessage({
-      context: mlsContext(ctx),
+      context: mlsContext(ctx, watcherState, ctx.directory.head()),
       state: watcherState,
       message: restCommit.commit,
     });
@@ -339,18 +369,20 @@ async function runIncremental(
       ctx,
       state,
       extra.map((device) => device.publicPackage),
+      ctx.directory.head(),
     ),
   );
   const committed = await time(() =>
     createCommit({
-      context: mlsContext(ctx),
+      context: mlsContext(ctx, state, ctx.directory.head()),
       state,
       extraProposals: proposed.value,
+      ratchetTreeExtension: false,
     }),
   );
   const processed = await time(() =>
     processMessage({
-      context: mlsContext(ctx),
+      context: mlsContext(ctx, watcherState, ctx.directory.head()),
       state: watcherState,
       message: committed.value.commit,
     }),

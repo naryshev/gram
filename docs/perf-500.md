@@ -17,7 +17,7 @@ The tightest Chrome ratio is building a commit at 2,500 leaves: 7.0 s against a 
 | Scripts | `packages/crypto/bench/group-scale.bench.ts`, `run-chrome.ts`   |
 | When    | 2026-12-10                                                      |
 
-Encrypt/decrypt cells are the median of 5 sequential messages after the group exists. “Build commit” is `createCommit` of every other leaf in one shot. “Admin add-all” adds the local `processKeyPackage` time in front of that. Join parses the ratchet tree out of the Welcome (`ratchetTreeExtension: true`) and does not receive a pre-built tree object.
+Encrypt/decrypt cells are the median of 5 sequential messages after the group exists. “Build commit” is `createCommit` of every other leaf in one shot. “Admin add-all” adds the local `processKeyPackage` time in front of that. The timings below were measured with the ratchet tree inside the MLS Welcome. Carriage is now `ratchetTreeExtension: false`: the tree is only in `WelcomeBody`. Remeasured MLS Welcome sizes are 59,126 bytes at 500 leaves and 295,126 bytes at 2,500 leaves (they were 191 KB and 957 KB when the tree was embedded). The tree itself is 136,835 bytes and 686,398 bytes, and at those sizes it is a 59-byte reference, not a second copy.
 
 ## 500 accounts × 1 device (500 leaves)
 
@@ -29,7 +29,7 @@ Encrypt/decrypt cells are the median of 5 sequential messages after the group ex
 | Encrypt one application message            |                 ≤ 50 ms |                       0.67 ms |                       0.20 ms | PASS |
 | Decrypt one application message            |                 ≤ 50 ms |                       0.64 ms |                       0.30 ms | PASS |
 | Serialized MLS state                       |                  ≤ 5 MB |                        173 KB |                        169 KB | PASS |
-| MLS control blob (commit / Welcome / tree) | ≤ 1 MB target, 8 MB cap |      184 KB / 191 KB / 134 KB |      184 KB / 191 KB / 134 KB | PASS |
+| MLS control blob (commit / Welcome / tree) | ≤ 1 MB target, 8 MB cap |       184 KB / 58 KB / 134 KB |       184 KB / 58 KB / 134 KB | PASS |
 
 Group create itself is 3 ms. A later self-update commit is 0.14 s and 41 KB. Removing 1 account (1 leaf) is 0.13 s and 41 KB. Adding 100 accounts to an existing 400-account group: commit 0.077 s, process 0.046 s, commit 37 KB, Welcome 12 KB.
 
@@ -47,7 +47,7 @@ After `gc()`, heap is 15 MB and RSS is 232 MB.
 | Encrypt one application message            |   ≤ 100 ms |                      0.54 ms |                     0.20 ms | PASS |
 | Decrypt one application message            |   ≤ 100 ms |                      0.56 ms |                     0.30 ms | PASS |
 | Serialized MLS state                       |    ≤ 25 MB |                       942 KB |                      941 KB | PASS |
-| MLS control blob (commit / Welcome / tree) | ≤ 8 MB cap |     922 KB / 957 KB / 668 KB |    922 KB / 956 KB / 668 KB | PASS |
+| MLS control blob (commit / Welcome / tree) | ≤ 8 MB cap |     922 KB / 288 KB / 670 KB |    922 KB / 288 KB / 670 KB | PASS |
 
 Self-update is 0.61 s and 201 KB. Removing one account removes 5 leaves in 0.65 s (201 KB). Handshake messages are private (`mls_private_message`). Key-package generation for 2,500 leaves is 1.6 s and is not part of the commit budget.
 
@@ -55,14 +55,14 @@ After `gc()`, Node’s live heap is 35 MB and external buffers are 16 MB. RSS st
 
 ## Caps
 
-| Item                                           | 6,144 B inline                             | 8 MB `mls` cap |
-| ---------------------------------------------- | ------------------------------------------ | -------------- |
-| Key package (375 B)                            | fits one chunk; stored off-chain by design | —              |
-| App ciphertext (350 B) at 500 and 2,500 leaves | inline                                     | —              |
-| Commit, 500 leaves (184 KB)                    | off-chain                                  | inside cap     |
-| Welcome+tree, 500 leaves (191 KB)              | off-chain                                  | inside cap     |
-| Commit, 2,500 leaves (922 KB)                  | off-chain                                  | inside cap     |
-| Welcome+tree, 2,500 leaves (957 KB)            | off-chain                                  | inside cap     |
+| Item                                              | 6,144 B inline                             | 8 MB `mls` cap |
+| ------------------------------------------------- | ------------------------------------------ | -------------- |
+| Key package (375 B)                               | fits one chunk; stored off-chain by design | —              |
+| App ciphertext (350 B) at 500 and 2,500 leaves    | inline                                     | —              |
+| Commit, 500 leaves (184 KB)                       | off-chain                                  | inside cap     |
+| Welcome, 500 leaves (59 KB, tree by reference)    | off-chain                                  | inside cap     |
+| Commit, 2,500 leaves (922 KB)                     | off-chain                                  | inside cap     |
+| Welcome, 2,500 leaves (288 KB, tree by reference) | off-chain                                  | inside cap     |
 
 ## Appendix B
 

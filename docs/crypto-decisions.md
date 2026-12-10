@@ -4,16 +4,16 @@ Suite stays `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519` (`ts-mls` 2.0.0). Sca
 
 ## CR-1 checklist
 
-|                                     | Result                                                                                                                                                                                                                          |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| (a) state encode/decode             | Pass. `clientStateEncoder` / `clientStateDecoder` round-trip, and the decoded state processes the next commit.                                                                                                                  |
-| (b) `authService` enforces §4.6     | Pass. `validateCredentialBatch` requires a `basic` credential, an identity whose account numbers fit in int64, and a signature key bound to that exact `(account, device-id)`. A key registered for another device is rejected. |
-| (c) GroupContext extension `0xFF01` | Supported. `createGroup({ extensions })` keeps `makeCustomExtension({ extensionType: 0xff01, ... })`. Key packages advertise that extension.                                                                                    |
-| (d) private handshake               | Supported. Default commits are `mls_private_message`. ts-mls can still emit a public commit; `processInbound` and `envelopeKindMatchesMls` reject it.                                                                           |
-| (e) sizes                           | [sizes.md](sizes.md)                                                                                                                                                                                                            |
-| (f) bundle size                     | esbuild, browser, minified `@gram/crypto` including `ts-mls`: 157,274 bytes, gzip 43,610. Not a Vite app measurement.                                                                                                           |
-| (g) 500 / 2,500 benchmark           | GO. [perf-500.md](perf-500.md)                                                                                                                                                                                                  |
-| (h) off-chain pointer               | Pass for the 500-leaf and 2,500-leaf commit and Welcome. Both exceed 6,144 B, frame as `OFFCHAIN_BODY` with a 22-char blob id, and `verifyOffchainBlob` matches.                                                                |
+|                                     | Result                                                                                                                                                                                                                            |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| (a) state encode/decode             | Pass. `clientStateEncoder` / `clientStateDecoder` round-trip, and the decoded state processes the next commit.                                                                                                                    |
+| (b) `authService` enforces §4.6     | Pass. The device-id is `deriveDeviceId` of the signature key. The check is at an explicit directory `asOf`, includes the network, and a group is pinned to one network. A revoked sender is rejected against the pre-commit tree. |
+| (c) GroupContext extension `0xFF01` | Supported. `createGroup({ extensions })` keeps `makeCustomExtension({ extensionType: 0xff01, ... })`. Key packages advertise that extension.                                                                                      |
+| (d) private handshake               | Supported. `process` rejects public commits, public proposals, and standalone proposal messages. A private commit inside an `MLS_APP` envelope is rejected.                                                                       |
+| (e) sizes                           | [sizes.md](sizes.md)                                                                                                                                                                                                              |
+| (f) bundle size                     | esbuild, browser, minified `@gram/crypto` including `ts-mls`: 157,274 bytes, gzip 43,610. Not a Vite app measurement.                                                                                                             |
+| (g) 500 / 2,500 benchmark           | GO. [perf-500.md](perf-500.md)                                                                                                                                                                                                    |
+| (h) off-chain pointer               | Pass for the 500-leaf and 2,500-leaf commit and Welcome. Both exceed 6,144 B, frame as `OFFCHAIN_BODY` with a 22-char blob id, and `verifyOffchainBlob` matches.                                                                  |
 
 ## Envelope kind is not authenticated (CR-5)
 
@@ -23,7 +23,7 @@ MLS authenticates the framed content, not the gram envelope header. `envelopeKin
 - `MLS_COMMIT` (0x02): private message only, content type `commit`. A public commit is rejected.
 - `MLS_WELCOME` (0x03): wire format `mls_welcome`
 
-A commit stuffed into an `MLS_APP` envelope fails that check. The functional test covers it. Production `process` must do this before displaying anything.
+A private commit stuffed into an `MLS_APP` envelope fails that check. `test/review.test.ts` covers that case, and the public-commit case. `process(topicId, LedgerMessage)` is the only inbound entry.
 
 ## Q10 — Welcome tree-by-reference prefix
 
@@ -40,4 +40,8 @@ ts-mls does **not** prefix the ratchet tree with a fixed 4-byte length. It uses 
 
 Spec v0.3.3 (`92a0f4d`) accepts that rule. `classifyRatchetTree` returns a reference only for the exact 59-byte form `0x01 ‖ sha256[32] ‖ u32be size ‖ blobId` with `size` ≥ 1 and a canonical 22-character blob id. A short or long `0x01` prefix, a bad blob id, and `size` 0 stay inline TLS.
 
-Committed trees in `packages/crypto/vectors/ratchet-trees/` (2, 8, 500, and 2,500 leaves) classify as TLS. Their first bytes are `0x42`, `0x48`, `0x80`, and `0x80`. Lengths move a little with KeyPackage lifetime; the first byte does not enter `0x01`. Near-miss bytes are in `packages/protocol/vectors/ratchet-tree.json`. The Welcome body still returns the field as raw bytes; callers classify them.
+Committed trees in `packages/crypto/vectors/ratchet-trees/` (2, 8, 500, and 2,500 leaves) classify as TLS. Their first bytes are `0x42`, `0x48`, `0x80`, and `0x80`. Lengths move a little with KeyPackage lifetime; the first byte does not enter `0x01`. Near-miss bytes are in `packages/protocol/vectors/ratchet-tree.json`. The Welcome body still returns the field as raw bytes; callers classify them. Commits that feed a `WelcomeBody` set `ratchetTreeExtension: false`, so the tree is carried once, in that field.
+
+## State buffers
+
+ts-mls `decodeState` keeps views into the buffer it was given. `ClientState.signaturePrivateKey` and the private-path keys are those views, and a newer state can share them with the previous one. That buffer is the live secret. Do not copy it elsewhere and do not zero it. The buffer `exportWrappedState` gets from `encodeState` is not aliased; that one is zeroed in a `finally` block. `zeroDetachedKey` zeroes a key package that was never joined. Calling it after `openGroup` or `joinFromWelcome` zeroes the live group's signing key, because ts-mls aliases those arrays.

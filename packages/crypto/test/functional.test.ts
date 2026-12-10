@@ -6,18 +6,17 @@ import {
   encodeEnvelope,
   EnvelopeKind,
 } from "@gram/protocol";
-import { createCommit, encode, mlsMessageEncoder, wireformats } from "ts-mls";
+import { createCommit, encode, mlsMessageEncoder, wireformats, type ClientState } from "ts-mls";
 import { decodeWelcomeBody, encodeWelcomeBody } from "@gram/protocol";
 import {
   POLICY_EXTENSION_TYPE,
   addProposals,
   buildWelcomeBody,
   createSpikeContext,
-  decryptApplication,
   encryptApplication,
   SPIKE_BLOB_ID,
   envelopeKindMatchesMls,
-  processInbound,
+  process,
   frameMlsControl,
   frameWelcome,
   generateDevice,
@@ -28,6 +27,7 @@ import {
   offchainPointerMatches,
   openGroup,
   removeProposals,
+  type SpikeContext,
 } from "../src/index.js";
 import { decodeState, encodeState, exportedRatchetTree } from "../src/mls-spike.js";
 
@@ -45,22 +45,29 @@ describe("ts-mls functional spike", () => {
     ).toBe(true);
 
     const before = encodeState(aliceState);
-    const proposals = await addProposals(ctx, aliceState, [bob.publicPackage, carol.publicPackage]);
+    const proposals = await addProposals(
+      ctx,
+      aliceState,
+      [bob.publicPackage, carol.publicPackage],
+      ctx.directory.head(),
+    );
     const committed = await createCommit({
-      context: mlsContext(ctx),
+      context: mlsContext(ctx, aliceState, ctx.directory.head()),
       state: aliceState,
       extraProposals: proposals,
+      ratchetTreeExtension: false,
     });
     aliceState = committed.newState;
     expect(committed.commit.wireformat).toBe(wireformats.mls_private_message);
     expect(committed.welcome).toBeDefined();
 
     const restored = decodeState(before);
-    const processed = await processInbound({
+    const processed = await deliver(
       ctx,
-      state: restored,
-      message: committed.commit,
-    });
+      restored,
+      EnvelopeKind.MLS_COMMIT,
+      encode(mlsMessageEncoder, committed.commit),
+    );
     expect(processed.kind).toBe("newState");
 
     const welcome = committed.welcome;
@@ -69,20 +76,23 @@ describe("ts-mls functional spike", () => {
       ctx,
       welcomeMessage: welcome,
       joiner: bob,
+      asOf: ctx.directory.head(),
       tree: aliceState.ratchetTree,
     });
     const carolState = await joinFromWelcome({
       ctx,
       welcomeMessage: welcome,
       joiner: carol,
+      asOf: ctx.directory.head(),
       tree: aliceState.ratchetTree,
     });
 
     const plaintext = new TextEncoder().encode("hello");
-    const sent = await encryptApplication(ctx, aliceState, plaintext);
+    const sent = await encryptApplication(ctx, aliceState, plaintext, ctx.directory.head());
     aliceState = sent.state;
-    const bobRead = await decryptApplication(ctx, bobState, sent.ciphertext);
-    expect(new TextDecoder().decode(bobRead.plaintext)).toBe("hello");
+    const bobRead = await deliver(ctx, bobState, EnvelopeKind.MLS_APP, sent.ciphertext);
+    if (bobRead.kind !== "applicationMessage") throw new Error("expected application message");
+    expect(new TextDecoder().decode(bobRead.message)).toBe("hello");
 
     const carolLeaves = leafIndicesMatching(aliceState, {
       network: "testnet",
@@ -98,27 +108,38 @@ describe("ts-mls functional spike", () => {
     ).toEqual([]);
     expect(carolLeaves.length).toBe(1);
     const removed = await createCommit({
-      context: mlsContext(ctx),
+      context: mlsContext(ctx, aliceState, ctx.directory.head()),
       state: aliceState,
       extraProposals: removeProposals(carolLeaves),
+      ratchetTreeExtension: false,
     });
     aliceState = removed.newState;
-    const bobAfter = await processInbound({
+    const bobAfter = await deliver(
       ctx,
-      state: bobRead.state,
-      message: removed.commit,
-    });
+      bobRead.newState,
+      EnvelopeKind.MLS_COMMIT,
+      encode(mlsMessageEncoder, removed.commit),
+    );
     expect(bobAfter.kind).toBe("newState");
 
     const afterRemove = await encryptApplication(
       ctx,
       aliceState,
       new TextEncoder().encode("secret"),
+      ctx.directory.head(),
     );
     if (bobAfter.kind !== "newState") throw new Error("bob did not apply the remove");
-    const bobSees = await decryptApplication(ctx, bobAfter.newState, afterRemove.ciphertext);
-    expect(new TextDecoder().decode(bobSees.plaintext)).toBe("secret");
-    await expect(decryptApplication(ctx, carolState, afterRemove.ciphertext)).rejects.toThrow();
+    const bobSees = await deliver(
+      ctx,
+      bobAfter.newState,
+      EnvelopeKind.MLS_APP,
+      afterRemove.ciphertext,
+    );
+    if (bobSees.kind !== "applicationMessage") throw new Error("expected application message");
+    expect(new TextDecoder().decode(bobSees.message)).toBe("secret");
+    await expect(
+      deliver(ctx, carolState, EnvelopeKind.MLS_APP, afterRemove.ciphertext),
+    ).rejects.toThrow();
   });
 
   it("rejects a credential that is not an active gram device", async () => {
@@ -128,7 +149,9 @@ describe("ts-mls functional spike", () => {
     const strangerCtx = createSpikeContext(suite);
     const stranger = await generateDevice(strangerCtx, "testnet", "0.0.9");
     const state = await openGroup(ctx, alice, false);
-    await expect(addProposals(ctx, state, [stranger.publicPackage])).rejects.toThrow();
+    await expect(
+      addProposals(ctx, state, [stranger.publicPackage], ctx.directory.head()),
+    ).rejects.toThrow();
   });
 
   it("can emit a public handshake when asked, and frames an oversize mls blob", async () => {
@@ -137,17 +160,18 @@ describe("ts-mls functional spike", () => {
     const alice = await generateDevice(ctx, "testnet", "0.0.1");
     const bob = await generateDevice(ctx, "testnet", "0.0.2");
     const state = await openGroup(ctx, alice, false);
-    const proposals = await addProposals(ctx, state, [bob.publicPackage]);
+    const proposals = await addProposals(ctx, state, [bob.publicPackage], ctx.directory.head());
     const committed = await createCommit({
-      context: mlsContext(ctx),
+      context: mlsContext(ctx, state, ctx.directory.head()),
       state,
       extraProposals: proposals,
       wireAsPublicMessage: true,
+      ratchetTreeExtension: false,
     });
     expect(committed.commit.wireformat).toBe(wireformats.mls_public_message);
     const publicCommit = encode(mlsMessageEncoder, committed.commit);
     expect(envelopeKindMatchesMls(EnvelopeKind.MLS_COMMIT, publicCommit)).toBe(false);
-    await expect(processInbound({ ctx, state, message: committed.commit })).rejects.toThrow(
+    await expect(deliver(ctx, state, EnvelopeKind.MLS_COMMIT, publicCommit)).rejects.toThrow(
       /public MLS messages are rejected/,
     );
 
@@ -189,6 +213,7 @@ describe("ts-mls functional spike", () => {
       body: welcomeBytes,
     });
     expect(decodeEnvelope(inline)?.offchain).toBe(false);
+    expect(envelopeKindMatchesMls(EnvelopeKind.MLS_COMMIT, welcomeBytes)).toBe(false);
     expect(
       envelopeKindMatchesMls(EnvelopeKind.MLS_COMMIT, encode(mlsMessageEncoder, committed.commit)),
     ).toBe(false);
@@ -211,3 +236,23 @@ describe("ts-mls functional spike", () => {
     expect(envelopeKindMatchesMls(EnvelopeKind.MLS_COMMIT, welcomeBody!)).toBe(false);
   });
 });
+
+function deliver(
+  ctx: SpikeContext,
+  state: ClientState,
+  kind: 0x01 | 0x02 | 0x03,
+  body: Uint8Array,
+) {
+  return process({
+    ctx,
+    state,
+    topicId: "0.0.9",
+    message: {
+      topicId: "0.0.9",
+      firstSeq: 1,
+      lastSeq: 1,
+      consensusTimestamp: ctx.directory.timestampOf(ctx.directory.head()),
+      payload: encodeEnvelope({ ver: 1, kind, offchain: false, body }),
+    },
+  });
+}

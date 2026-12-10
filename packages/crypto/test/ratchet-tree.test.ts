@@ -61,12 +61,13 @@ async function liveTree(leaves: number): Promise<Uint8Array> {
     ctx,
     state,
     joiners.map((device) => device.publicPackage),
+    ctx.directory.head(),
   );
   const committed = await createCommit({
-    context: mlsContext(ctx),
+    context: mlsContext(ctx, state, ctx.directory.head()),
     state,
     extraProposals: proposals,
-    ratchetTreeExtension: true,
+    ratchetTreeExtension: false,
   });
   return exportedRatchetTree(ctx, committed.newState);
 }

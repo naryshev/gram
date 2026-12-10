@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { defaultCredentialTypes } from "ts-mls";
 import { deriveDeviceId } from "@gram/protocol";
 import {
+  authServiceFor,
   createSpikeContext,
   generateDevice,
   loadSuite,
@@ -27,7 +28,9 @@ describe("authService", () => {
       parseGramIdentity(`hedera:testnet:0.0.${"9".repeat(20)}/dev:${alice.deviceId}`),
     ).toBeNull();
 
-    const ok = await ctx.authService.validateCredentialBatch([
+    const asOf = ctx.directory.head();
+    const auth = authServiceFor(ctx, asOf);
+    const ok = await auth.validateCredentialBatch([
       [
         {
           credential: alice.publicPackage.leafNode.credential,
@@ -37,7 +40,7 @@ describe("authService", () => {
     ]);
     expect(ok.kind).toBe("ok");
 
-    const otherNetwork = await ctx.authService.validateCredentialBatch([
+    const otherNetwork = await auth.validateCredentialBatch([
       [
         {
           credential: {
@@ -50,7 +53,7 @@ describe("authService", () => {
     ]);
     expect(otherNetwork.kind).toBe("error");
 
-    const changed = await ctx.authService.validateCredentialBatch([
+    const changed = await auth.validateCredentialBatch([
       [
         {
           credential: {
@@ -75,9 +78,10 @@ describe("authService", () => {
       }),
     ).toThrow(/already bound/);
 
-    const boundAt = ctx.asOf;
+    const boundAt = ctx.directory.head();
+    const sentAt = ctx.directory.timestampOf(boundAt);
     revokeDevice(ctx, alice);
-    const revoked = await ctx.authService.validateCredentialBatch([
+    const revoked = await authServiceFor(ctx, ctx.directory.head()).validateCredentialBatch([
       [
         {
           credential: alice.publicPackage.leafNode.credential,
@@ -86,8 +90,10 @@ describe("authService", () => {
       ],
     ]);
     expect(revoked.kind).toBe("error");
-    ctx.asOf = boundAt;
-    const stillActive = await ctx.authService.validateCredentialBatch([
+    const stillActive = await authServiceFor(
+      ctx,
+      ctx.directory.asOfAt(sentAt),
+    ).validateCredentialBatch([
       [
         {
           credential: alice.publicPackage.leafNode.credential,
