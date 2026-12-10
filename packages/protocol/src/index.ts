@@ -49,7 +49,7 @@ export {
   verifyOffchainBlob,
 } from "./offchain.js";
 export { isValidLedgerSpan } from "./ledger.js";
-export { CtlOp, encodeAppMessage, decodeAppMessage, type AppMessage } from "./app-message.js";
+export type { AppMessage } from "./app-message.js";
 export { encodeEnvelope, decodeEnvelope } from "./envelope.js";
 export {
   buildBindingText,

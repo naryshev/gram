@@ -23,6 +23,7 @@ describe("base64url", () => {
     expect(decodeBase64Url("A")).toBeNull();
     expect(encodeBase64Url(new Uint8Array())).toBe("");
     expect(decodeBase64Url("")).toEqual(new Uint8Array());
+    expect(decodeSignatureBase64Url("")).toBeNull();
   });
 
   it("round-trips 10k random payloads", () => {

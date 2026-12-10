@@ -105,6 +105,12 @@ describe("binding text", () => {
     expect(() => buildBindingText(input({ account: "0.0.9223372036854775808" }))).toThrow(
       ProtocolError,
     );
+    expect(() => buildBindingText(input({ account: `0.0.${"9".repeat(20)}` }))).toThrow(
+      ProtocolError,
+    );
+    expect(() => buildBindingText(input({ dirTopic: `0.0.${"1".repeat(40)}` }))).toThrow(
+      ProtocolError,
+    );
   });
 
   it("accepts mainnet, previewnet, and a leap-year date", () => {

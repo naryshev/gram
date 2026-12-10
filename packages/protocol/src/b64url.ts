@@ -108,13 +108,13 @@ export function decodeBase64Url(s: string): Bytes | null {
 }
 
 /**
- * Signature-field decoder (§6). Same as {@link decodeBase64Url}, and also rejects
- * even-length strings whose alphabet is only hex (`0-9`, `a-f`, `A-F`). That is
- * the wallet hex form. Ed25519 signatures encode to 86 characters (odd), so they
- * are not rejected by the length check.
+ * Signature-field decoder (§6). Same as {@link decodeBase64Url}, except the empty
+ * string is null, and even-length strings whose alphabet is only hex
+ * (`0-9`, `a-f`, `A-F`) are rejected. That is the wallet hex form. Ed25519
+ * signatures encode to 86 characters (odd), so they are not rejected by the length check.
  */
 export function decodeSignatureBase64Url(s: string): Bytes | null {
-  if (typeof s !== "string") return null;
+  if (typeof s !== "string" || s.length === 0) return null;
   if (s.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(s)) return null;
   return decodeBase64Url(s);
 }

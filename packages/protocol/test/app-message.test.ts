@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeAppMessage, encodeAppMessage, type AppMessage } from "../src/index.js";
+import { decodeAppMessage, encodeAppMessage, type AppMessage } from "../src/app-message.js";
 
 const id = "018f0000-0000-7000-8000-000000000001";
 
