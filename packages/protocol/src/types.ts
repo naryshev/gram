@@ -23,15 +23,16 @@ export interface DeviceRef {
 }
 
 /**
- * Chunk-reassembled HCS message. Gap checks use the raw span `[firstSeq, lastSeq]`
- * before treating the result as one message (§6.1, §7.3). `messageId` is `lastSeq`
- * and is not a separate field.
+ * Chunk-reassembled HCS message. Gap checks use raw topic sequence numbers,
+ * not this span (§6.1, §7.3, v0.3.2). Other messages' chunks may sit inside
+ * `[firstSeq, lastSeq]`, so `lastSeq - firstSeq + 1` is not the chunk count.
+ * `messageId` is `lastSeq` and is not a separate field.
  */
 export interface LedgerMessage {
   topicId: TopicId;
-  /** Raw HCS sequence of the first chunk. */
+  /** Safe integer. This message's first chunk. Other messages may follow before `lastSeq`. */
   firstSeq: number;
-  /** Raw HCS sequence of the last chunk. `messageId` = this value. */
+  /** Safe integer. This message's last chunk. `messageId` = this value. */
   lastSeq: number;
   /** Consensus timestamp of the last chunk, `"seconds.nanos"`. */
   consensusTimestamp: string;

@@ -37,6 +37,12 @@ describe("KEY_BINDING body", () => {
     bom.set([0xef, 0xbb, 0xbf]);
     bom.set(bytes, 3);
     expect(decodeKeyBindingBody(bom)).toBeNull();
+    expect(
+      decodeKeyBindingBody(new TextEncoder().encode(json.replace('"v":1', '"v":1.0'))),
+    ).toBeNull();
+    expect(
+      decodeKeyBindingBody(new TextEncoder().encode(json.replace('"ed25519"', '"\\u0065d25519"'))),
+    ).toBeNull();
   });
 
   it("rejects duplicate keys, unknown keys, bad signatures, and a bad text", () => {
