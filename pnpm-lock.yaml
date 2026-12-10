@@ -30,6 +30,37 @@ importers:
         specifier: 8.75.0
         version: 8.75.0(eslint@9.39.5)(typescript@5.9.3)
 
+  packages/crypto:
+    dependencies:
+      '@gram/protocol':
+        specifier: workspace:*
+        version: link:../protocol
+      '@noble/hashes':
+        specifier: 2.5.0
+        version: 2.5.0
+      ts-mls:
+        specifier: 2.0.0
+        version: 2.0.0(@noble/ciphers@2.4.0)(@noble/hashes@2.5.0)
+    devDependencies:
+      '@eslint/js':
+        specifier: 9.39.5
+        version: 9.39.5
+      '@types/node':
+        specifier: 22.19.7
+        version: 22.19.7
+      eslint:
+        specifier: 9.39.5
+        version: 9.39.5
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      typescript-eslint:
+        specifier: 8.75.0
+        version: 8.75.0(eslint@9.39.5)(typescript@5.9.3)
+      vitest:
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@22.19.7)(vite@8.4.2(@types/node@22.19.7))
+
   packages/protocol:
     dependencies:
       '@noble/hashes':
@@ -98,6 +129,14 @@ packages:
     resolution: {integrity: sha512-43/qtrDUokr7LJqoF2c3+RInu/t4zfrpYdoSDfYyhg52rwLV6TnOvdG4fXm7IkSB3wErkcmJS9iEhjVtOSEjjA==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
 
+  '@hpke/common@1.13.0':
+    resolution: {integrity: sha512-PqaJR89RWJQmt/WOGuBLrcrtXtEMbWu91XIbxDjKDTDgKvqvhlxOzQ9BAf9a0Q+yqqbTtQ0pK6KUyVi2WMehbA==}
+    engines: {node: '>=16.0.0'}
+
+  '@hpke/core@1.10.1':
+    resolution: {integrity: sha512-VZOk0rHC4vPsbW/fIRz7Q2IviSl0+9dRhP9yi/PmkKVKjj4vZDs1ufkN47twBFLZmiw37YFtTqBrxKAI7dlOrg==}
+    engines: {node: '>=16.0.0'}
+
   '@humanfs/core@0.19.2':
     resolution: {integrity: sha512-UhXNm+CFMWcbChXywFwkmhqjs3PRCmcSa/hfBgLIb7oQ5HNb1wS0icWsGtSAUNgefHeI+eBrA8I1fxmbHsGdvA==}
     engines: {node: '>=18.18.0'}
@@ -130,6 +169,10 @@ packages:
 
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
+
+  '@noble/ciphers@2.4.0':
+    resolution: {integrity: sha512-AnjFn0Jv92laAkvMrghlFZq4qQCIN/4DxFV/eooqtC2YTjB7kBeLMS2T9KJX4Dn+ZVXLOwK0lSgqDtx9gvxtiw==}
+    engines: {node: '>= 20.19.0'}
 
   '@noble/hashes@2.5.0':
     resolution: {integrity: sha512-SJV8dKyHXdSX3YveupF9LGoP5fzCZVsB0uC9m30zc0b3/K6yElQq4VKAaCnw06yr2/sznoE7FrBBFRVtiUi7nA==}
@@ -824,6 +867,33 @@ packages:
     peerDependencies:
       typescript: '>=4.8.4'
 
+  ts-mls@2.0.0:
+    resolution: {integrity: sha512-Yyn1zjtzEOFPjrU/7ZeEwE5FHWGM4KytdCeFLsshXeR6pYdpsoG2iQVl5quh4Ics/TJgPAhplPtHWFDAdc+0UA==}
+    peerDependencies:
+      '@hpke/chacha20poly1305': 1.8.1
+      '@hpke/dhkem-x448': 1.8.0
+      '@hpke/hybridkem-x-wing': 0.7.1
+      '@hpke/ml-kem': 0.3.1
+      '@noble/ciphers': 2.4.0
+      '@noble/curves': 2.4.0
+      '@noble/hashes': 2.4.0
+      '@noble/post-quantum': 0.7.1
+    peerDependenciesMeta:
+      '@hpke/chacha20poly1305':
+        optional: true
+      '@hpke/dhkem-x448':
+        optional: true
+      '@hpke/hybridkem-x-wing':
+        optional: true
+      '@hpke/ml-kem':
+        optional: true
+      '@noble/curves':
+        optional: true
+      '@noble/hashes':
+        optional: true
+      '@noble/post-quantum':
+        optional: true
+
   turbo@2.11.14:
     resolution: {integrity: sha512-Gbr1JioMrSQDTDOsDiyTslb5SHtmsoG51U9N10umeX/in6wvQL0Ph978WyMR1e4nc6L9j/xPFLdq/wMJRuEHbw==}
     hasBin: true
@@ -1000,6 +1070,12 @@ snapshots:
       '@eslint/core': 0.17.0
       levn: 0.4.1
 
+  '@hpke/common@1.13.0': {}
+
+  '@hpke/core@1.10.1':
+    dependencies:
+      '@hpke/common': 1.13.0
+
   '@humanfs/core@0.19.2':
     dependencies:
       '@humanfs/types': 0.15.0
@@ -1026,6 +1102,8 @@ snapshots:
     dependencies:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
+
+  '@noble/ciphers@2.4.0': {}
 
   '@noble/hashes@2.5.0': {}
 
@@ -1620,6 +1698,13 @@ snapshots:
   ts-api-utils@2.5.0(typescript@5.9.3):
     dependencies:
       typescript: 5.9.3
+
+  ts-mls@2.0.0(@noble/ciphers@2.4.0)(@noble/hashes@2.5.0):
+    dependencies:
+      '@hpke/core': 1.10.1
+      '@noble/ciphers': 2.4.0
+    optionalDependencies:
+      '@noble/hashes': 2.5.0
 
   turbo@2.11.14:
     optionalDependencies:

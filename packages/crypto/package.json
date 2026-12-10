@@ -1,0 +1,39 @@
+{
+  "name": "@gram/crypto",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Day-1 ts-mls spike and scale benchmark. Not the production CryptoEngine.",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src test bench",
+    "bench": "tsc -p tsconfig.bench.json && node dist-bench/bench/group-scale.bench.js"
+  },
+  "dependencies": {
+    "@gram/protocol": "workspace:*",
+    "@noble/hashes": "2.5.0",
+    "ts-mls": "2.0.0"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/node": "22.19.7",
+    "eslint": "9.39.5",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "5.1.2"
+  }
+}
