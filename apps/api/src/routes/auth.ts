@@ -1,0 +1,59 @@
+import type { FastifyPluginAsync } from "fastify";
+import type { ZodTypeProvider } from "@fastify/type-provider-zod";
+import {
+  AuthChallengeRequestSchema,
+  AuthChallengeResponseSchema,
+  AuthRefreshResponseSchema,
+  AuthTokenRequestSchema,
+  AuthTokenResponseSchema,
+  ErrorBodySchema,
+} from "@gram/api-client";
+import type { Database } from "../db/client.js";
+import { createAuthGuards } from "../auth/middleware.js";
+import { exchangeToken, issueChallenge, refreshAccessToken } from "../auth/service.js";
+
+export const authRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string }> = async (
+  app,
+  opts,
+) => {
+  const typed = app.withTypeProvider<ZodTypeProvider>();
+  const guards = createAuthGuards(opts.db, opts.jwtSecret);
+
+  typed.post(
+    "/v1/auth/challenge",
+    {
+      schema: {
+        body: AuthChallengeRequestSchema,
+        response: { 200: AuthChallengeResponseSchema, 400: ErrorBodySchema },
+      },
+    },
+    async (request) => issueChallenge(opts.db, request.body.account, request.body.devicePk),
+  );
+
+  typed.post(
+    "/v1/auth/token",
+    {
+      schema: {
+        body: AuthTokenRequestSchema,
+        response: { 200: AuthTokenResponseSchema, 400: ErrorBodySchema, 401: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      const tokens = await exchangeToken(opts.db, opts.jwtSecret, request.body);
+      return { access: tokens.access, refresh: tokens.refresh };
+    },
+  );
+
+  typed.post(
+    "/v1/auth/refresh",
+    {
+      schema: {
+        response: { 200: AuthRefreshResponseSchema, 401: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      const refresh = guards.readRefreshToken(request);
+      return refreshAccessToken(opts.db, opts.jwtSecret, refresh);
+    },
+  );
+};

@@ -1,0 +1,185 @@
+import {
+  bigint,
+  boolean,
+  customType,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  uniqueIndex,
+} from "drizzle-orm/pg-core";
+
+const bytea = customType<{ data: Uint8Array; driverData: Buffer }>({
+  dataType() {
+    return "bytea";
+  },
+  toDriver(value: Uint8Array): Buffer {
+    return Buffer.from(value);
+  },
+  fromDriver(value: Buffer): Uint8Array {
+    return new Uint8Array(value);
+  },
+});
+
+export const accounts = pgTable("accounts", {
+  account: text("account").primaryKey(),
+  network: text("network").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const devices = pgTable(
+  "devices",
+  {
+    account: text("account")
+      .notNull()
+      .references(() => accounts.account),
+    deviceId: text("device_id").notNull(),
+    devicePk: text("device_pk").notNull(),
+    inboxTopic: text("inbox_topic"),
+    label: text("label"),
+    status: text("status").notNull(),
+    linkedSeq: bigint("linked_seq", { mode: "number" }),
+    revokedSeq: bigint("revoked_seq", { mode: "number" }),
+  },
+  (table) => [
+    primaryKey({ columns: [table.account, table.deviceId] }),
+    uniqueIndex("devices_device_pk_uidx").on(table.devicePk),
+  ],
+);
+
+export const keyPackages = pgTable("key_packages", {
+  id: text("id").primaryKey(),
+  account: text("account").notNull(),
+  deviceId: text("device_id").notNull(),
+  blob: text("blob").notNull(),
+  lastResort: boolean("last_resort").notNull().default(false),
+  claimedAt: timestamp("claimed_at", { withTimezone: true }),
+});
+
+export const conversations = pgTable("conversations", {
+  id: text("id").primaryKey(),
+  topicId: text("topic_id").notNull().unique(),
+  kind: text("kind").notNull(),
+  serverId: text("server_id"),
+  channelId: text("channel_id"),
+  createdBy: text("created_by").notNull(),
+});
+
+export const acl = pgTable(
+  "acl",
+  {
+    conversationId: text("conversation_id")
+      .notNull()
+      .references(() => conversations.id),
+    account: text("account").notNull(),
+    role: text("role").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.conversationId, table.account] })],
+);
+
+export const deviceConversations = pgTable(
+  "device_conversations",
+  {
+    account: text("account").notNull(),
+    deviceId: text("device_id").notNull(),
+    conversationId: text("conversation_id")
+      .notNull()
+      .references(() => conversations.id),
+  },
+  (table) => [primaryKey({ columns: [table.account, table.deviceId, table.conversationId] })],
+);
+
+export const servers = pgTable("servers", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  icon: text("icon"),
+  owner: text("owner").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const channels = pgTable("channels", {
+  id: text("id").primaryKey(),
+  serverId: text("server_id")
+    .notNull()
+    .references(() => servers.id),
+  name: text("name").notNull(),
+  conversationId: text("conversation_id").references(() => conversations.id),
+  isPrivate: boolean("is_private").notNull().default(false),
+});
+
+export const serverMembers = pgTable(
+  "server_members",
+  {
+    serverId: text("server_id")
+      .notNull()
+      .references(() => servers.id),
+    account: text("account").notNull(),
+    role: text("role").notNull(),
+    status: text("status").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.serverId, table.account] })],
+);
+
+export const invites = pgTable("invites", {
+  code: text("code").primaryKey(),
+  serverId: text("server_id")
+    .notNull()
+    .references(() => servers.id),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  createdBy: text("created_by").notNull(),
+});
+
+export const blobs = pgTable("blobs", {
+  id: text("id").primaryKey(),
+  uploader: text("uploader").notNull(),
+  size: integer("size").notNull(),
+  sha256: text("sha256").notNull(),
+  purpose: text("purpose").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const pushSubs = pgTable("push_subs", {
+  id: text("id").primaryKey(),
+  account: text("account").notNull(),
+  endpoint: text("endpoint").notNull(),
+  keys: jsonb("keys").notNull(),
+});
+
+export const hcsCache = pgTable(
+  "hcs_cache",
+  {
+    topicId: text("topic_id").notNull(),
+    sequence: bigint("sequence", { mode: "number" }).notNull(),
+    consensusTs: text("consensus_ts").notNull(),
+    payload: bytea("payload").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.topicId, table.sequence] })],
+);
+
+export const idempotency = pgTable("idempotency", {
+  key: text("key").primaryKey(),
+  response: jsonb("response").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const authChallenges = pgTable("auth_challenges", {
+  nonce: text("nonce").primaryKey(),
+  account: text("account").notNull(),
+  devicePk: text("device_pk").notNull(),
+  text: text("text").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  consumedAt: timestamp("consumed_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const refreshTokens = pgTable("refresh_tokens", {
+  id: text("id").primaryKey(),
+  account: text("account").notNull(),
+  deviceId: text("device_id").notNull(),
+  tokenHash: text("token_hash").notNull().unique(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});

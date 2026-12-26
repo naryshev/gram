@@ -1,0 +1,111 @@
+import { z } from "zod";
+import {
+  AccountIdSchema,
+  ConsensusTimestampSchema,
+  ConversationIdSchema,
+  SequenceSchema,
+  TopicIdSchema,
+  UnpaddedBase64UrlSchema,
+  WalletSignatureSchema,
+} from "./primitives.js";
+
+export const DmsCreateRequestSchema = z
+  .object({
+    peer: AccountIdSchema,
+  })
+  .strict();
+
+export const DmsCreateResponseSchema = z
+  .object({
+    conversationId: ConversationIdSchema,
+    topicId: TopicIdSchema,
+    created: z.boolean(),
+  })
+  .strict();
+
+export const GroupsCreateRequestSchema = z
+  .object({
+    members: z.array(AccountIdSchema).min(1).max(500),
+    serverId: z.string().min(1).optional(),
+    channelId: z.string().min(1).optional(),
+  })
+  .strict();
+
+export const GroupsCreateResponseSchema = z
+  .object({
+    conversationId: ConversationIdSchema,
+    topicId: TopicIdSchema,
+  })
+  .strict();
+
+export const ConversationIdParamsSchema = z
+  .object({
+    id: ConversationIdSchema,
+  })
+  .strict();
+
+export const ConversationsAclRequestSchema = z
+  .object({
+    add: z.array(AccountIdSchema),
+    remove: z.array(AccountIdSchema),
+    sig: WalletSignatureSchema,
+  })
+  .strict();
+
+export const ConversationsAclResponseSchema = z
+  .object({
+    conversationId: ConversationIdSchema,
+  })
+  .strict();
+
+export const TopicIdParamsSchema = z
+  .object({
+    topicId: TopicIdSchema,
+  })
+  .strict();
+
+export const TopicsMessagesPostRequestSchema = z
+  .object({
+    envelope: UnpaddedBase64UrlSchema,
+  })
+  .strict();
+
+export const TopicsMessagesPostResponseSchema = z
+  .object({
+    firstSeq: SequenceSchema,
+    lastSeq: SequenceSchema,
+    consensusTimestamp: ConsensusTimestampSchema,
+    topicId: TopicIdSchema,
+  })
+  .strict();
+
+export const TopicsMessagesGetQuerySchema = z
+  .object({
+    after: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+    limit: z.coerce.number().int().min(1).max(100).optional(),
+  })
+  .strict();
+
+export const TopicsMessageSchema = z
+  .object({
+    firstSeq: SequenceSchema,
+    lastSeq: SequenceSchema,
+    consensusTimestamp: ConsensusTimestampSchema,
+    payload: UnpaddedBase64UrlSchema,
+  })
+  .strict();
+
+export const TopicsMessagesGetResponseSchema = z
+  .object({
+    messages: z.array(TopicsMessageSchema),
+  })
+  .strict();
+
+export type DmsCreateRequest = z.infer<typeof DmsCreateRequestSchema>;
+export type DmsCreateResponse = z.infer<typeof DmsCreateResponseSchema>;
+export type GroupsCreateRequest = z.infer<typeof GroupsCreateRequestSchema>;
+export type GroupsCreateResponse = z.infer<typeof GroupsCreateResponseSchema>;
+export type ConversationsAclRequest = z.infer<typeof ConversationsAclRequestSchema>;
+export type TopicsMessagesPostRequest = z.infer<typeof TopicsMessagesPostRequestSchema>;
+export type TopicsMessagesPostResponse = z.infer<typeof TopicsMessagesPostResponseSchema>;
+export type TopicsMessagesGetResponse = z.infer<typeof TopicsMessagesGetResponseSchema>;
