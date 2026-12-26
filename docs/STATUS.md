@@ -31,3 +31,20 @@ Next:
 Blocked:
 
 - Live wallet pairing needs a Reown project ID in the deployment environment.
+
+## Backend
+
+Done:
+
+- Shared `/v1` Zod request/response schemas and typed client scaffold in `packages/api-client` (auth, devices/directory, keypackages including claim-batch, conversations/messages, blobs, push, WebSocket, should-have servers).
+- BE-1 scaffold: Fastify + Zod type provider, Pino redaction, `/healthz`, OpenAPI at `/v1/openapi.json`, Drizzle schema + SQL migrations for §10.9 tables plus auth challenges and refresh tokens, `docker-compose.yml` (Postgres + MinIO).
+- BE-2: device-key Ed25519 challenge/response, JWT access (15 min) and refresh (7 d), single-use challenge consumption, rejection of non-active/revoked devices.
+- Aligned with spec v0.4.1: `/v1` account fields accept only native `0.0.<num>` on mainnet; `0x…` EVM addresses are `INVALID_ACCOUNT`; blob `purpose` is only `body` | `mls` | `attachment`.
+
+Next:
+
+- BE-3 devices/directory, BE-4 KeyPackages, BE-5 relay.
+
+Blocked:
+
+- None. Spec gaps recorded on the backend PR: `devicePk` REST encoding, auth `nonce`/`exp` formats, refresh request shape, and several unspecified success bodies.
