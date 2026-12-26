@@ -77,6 +77,8 @@ export interface ScaleReport {
   rssAfter: number | null;
   heapAfter: number | null;
   memoryAfterGc: MemorySnapshot | null;
+  heapBeforeCommit: number | null;
+  heapAfterCommit: number | null;
   commitOffchain: boolean;
   welcomeOffchain: boolean;
   offchainRoundTrip: boolean;
@@ -137,6 +139,7 @@ export async function runScale(options: {
       ctx.directory.head(),
     ),
   );
+  const heapBeforeCommit = memorySnapshot()?.heapUsed ?? null;
   const committed = await time(() =>
     createCommit({
       context: mlsContext(ctx, state, ctx.directory.head()),
@@ -145,6 +148,7 @@ export async function runScale(options: {
       ratchetTreeExtension: false,
     }),
   );
+  const heapAfterCommit = memorySnapshot()?.heapUsed ?? null;
   state = committed.value.newState;
   const welcome = committed.value.welcome;
   if (!welcome) throw new Error("add-all commit produced no welcome");
@@ -186,6 +190,7 @@ export async function runScale(options: {
     sender = sent.value.state;
     appCiphertextBytes = sent.value.ciphertext.length;
     encryptMs.push(sent.ms);
+    const seq = i + 1;
     const read = await time(() =>
       process({
         ctx,
@@ -193,8 +198,8 @@ export async function runScale(options: {
         topicId: "0.0.1",
         message: {
           topicId: "0.0.1",
-          firstSeq: 1,
-          lastSeq: 1,
+          firstSeq: seq,
+          lastSeq: seq,
           consensusTimestamp: ctx.directory.timestampOf(ctx.directory.head()),
           payload: encodeEnvelope({
             ver: 1,
@@ -294,6 +299,8 @@ export async function runScale(options: {
     rssAfter: memory?.rss ?? null,
     heapAfter: memory?.heapUsed ?? null,
     memoryAfterGc: memory,
+    heapBeforeCommit,
+    heapAfterCommit,
     commitOffchain: commitBytes > MAX_ENVELOPE_BYTES,
     welcomeOffchain: welcomeBytes > MAX_ENVELOPE_BYTES,
     offchainRoundTrip,

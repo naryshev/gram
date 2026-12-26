@@ -1,0 +1,10 @@
+{
+  "note": "Wrapped MLS state header. Spec §4.1 / §11.3: version ‖ iv[12] ‖ ciphertext. AAD is the version byte followed by UTF-8 gram/mls-state/v1.",
+  "version": 1,
+  "versionByte": 1,
+  "ivBytes": 12,
+  "header": "version || iv[12] || ciphertext",
+  "aadLabel": "gram/mls-state/v1",
+  "aadHex": "016772616d2f6d6c732d73746174652f7631",
+  "aadWithoutVersionHex": "6772616d2f6d6c732d73746174652f7631"
+}
