@@ -1,0 +1,18 @@
+{
+  "rewrites": [
+    {
+      "source": "/",
+      "has": [{ "type": "host", "value": "app.usegram.app" }],
+      "destination": "/web/index.html"
+    },
+    {
+      "source": "/",
+      "has": [{ "type": "host", "value": "www.app.usegram.app" }],
+      "destination": "/web/index.html"
+    },
+    {
+      "source": "/",
+      "destination": "/landing/index.html"
+    }
+  ]
+}
