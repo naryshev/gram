@@ -35,6 +35,7 @@ export default tseslint.config(
     files: [
       "packages/protocol/src/**/*.ts",
       "packages/crypto/src/**/*.ts",
+      "packages/ledger/src/**/*.ts",
       "packages/core/src/**/*.ts",
       "packages/api-client/src/**/*.ts",
       "apps/web/src/**/*.ts",

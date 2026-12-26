@@ -42,24 +42,34 @@ async function main(): Promise<void> {
     cpuCount: navigator.hardwareConcurrency,
     memoryBytes: heap()?.jsHeapSizeLimit ?? null,
   };
-  const report = await runScale({
-    accounts: args.accounts,
-    devicesPerAccount: args.devices,
-    incremental: args.incremental,
-    host,
-    memorySnapshot: (): MemorySnapshot | null => {
-      const mem = heap();
-      if (!mem) return null;
-      return {
-        rss: 0,
-        heapUsed: mem.usedJSHeapSize,
-        heapTotal: mem.totalJSHeapSize,
-        external: 0,
-        arrayBuffers: 0,
-      };
-    },
-  });
-  window.__GRAM_REPORT = report;
+  let peakHeapUsed = heap()?.usedJSHeapSize ?? 0;
+  const sample = window.setInterval(() => {
+    const used = heap()?.usedJSHeapSize ?? 0;
+    if (used > peakHeapUsed) peakHeapUsed = used;
+  }, 10);
+  try {
+    const report = await runScale({
+      accounts: args.accounts,
+      devicesPerAccount: args.devices,
+      incremental: args.incremental,
+      host,
+      memorySnapshot: (): MemorySnapshot | null => {
+        const mem = heap();
+        if (!mem) return null;
+        if (mem.usedJSHeapSize > peakHeapUsed) peakHeapUsed = mem.usedJSHeapSize;
+        return {
+          rss: 0,
+          heapUsed: mem.usedJSHeapSize,
+          heapTotal: mem.totalJSHeapSize,
+          external: 0,
+          arrayBuffers: 0,
+        };
+      },
+    });
+    window.__GRAM_REPORT = { ...report, peakHeapUsed };
+  } finally {
+    window.clearInterval(sample);
+  }
 }
 
 void main().catch((error: unknown) => {

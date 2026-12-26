@@ -237,20 +237,23 @@ describe("ts-mls functional spike", () => {
   });
 });
 
+let deliverySeq = 0;
+
 function deliver(
   ctx: SpikeContext,
   state: ClientState,
   kind: 0x01 | 0x02 | 0x03,
   body: Uint8Array,
 ) {
+  deliverySeq += 1;
   return process({
     ctx,
     state,
     topicId: "0.0.9",
     message: {
       topicId: "0.0.9",
-      firstSeq: 1,
-      lastSeq: 1,
+      firstSeq: deliverySeq,
+      lastSeq: deliverySeq,
       consensusTimestamp: ctx.directory.timestampOf(ctx.directory.head()),
       payload: encodeEnvelope({ ver: 1, kind, offchain: false, body }),
     },

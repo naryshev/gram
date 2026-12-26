@@ -25,6 +25,8 @@ export function ConnectPage() {
     setError("");
     try {
       const next = await connectWallet(runtime.connector);
+      const previous = useSession.getState().session;
+      if (previous && previous.accountId !== next.accountId) reset();
       setSession(next);
       const profile = await resolveWalletProfile(next.accountId, runtime.profileProviders);
       setProfile(next.accountId, profile);

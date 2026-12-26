@@ -15,8 +15,43 @@ export function directoryTopicId(): string | null {
   return parsed.ok ? parsed.accountId : null;
 }
 
+export function isAllowedBlobOrigin(url: URL): boolean {
+  if (url.protocol === "https:") return true;
+  return (
+    url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1")
+  );
+}
+
+export function isAllowedBlobTransferUrl(raw: string): boolean {
+  try {
+    return isAllowedBlobOrigin(new URL(raw));
+  } catch {
+    return false;
+  }
+}
+
+export function blobStoreEndpoint(): string | null {
+  const value = import.meta.env.VITE_GRAM_BLOB_ENDPOINT;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().replace(/\/+$/, "");
+  if (trimmed.length === 0) return null;
+  try {
+    const url = new URL(trimmed);
+    if (!isAllowedBlobOrigin(url)) return null;
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
 export const MISSING_PROJECT_ID_NOTICE =
   "WalletConnect is not configured. Set VITE_REOWN_PROJECT_ID to a Reown project ID before connecting a Hedera wallet.";
 
 export const MISSING_DIRECTORY_NOTICE =
   "Peer discovery needs a mainnet Directory topic. Set VITE_GRAM_DIRECTORY_TOPIC to a 0.0.x topic ID so two wallets can find each other.";
+
+export const MISSING_BLOB_STORE_NOTICE =
+  "Encrypted attachments need a blob store. Set VITE_GRAM_BLOB_ENDPOINT to the Backend R2 presigned blob origin before uploading or downloading files.";
+
+export const DEVICE_LIMIT_NOTICE =
+  "This account already has 5 active devices. Revoke one before linking another.";

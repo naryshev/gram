@@ -50,9 +50,11 @@ import {
   type KeyStore,
   type SpikeContext,
 } from "../src/index.js";
-import { zeroDetachedKey } from "../src/mls-spike.js";
+import { zeroDetachedKey } from "../src/index.js";
 
 const text = (value: string) => new TextEncoder().encode(value);
+
+let deliverySeq = 0;
 
 function deliver(
   ctx: SpikeContext,
@@ -61,10 +63,11 @@ function deliver(
   body: Uint8Array,
   consensusTimestamp: string,
 ) {
+  deliverySeq += 1;
   const message: LedgerMessage = {
     topicId: "0.0.9",
-    firstSeq: 1,
-    lastSeq: 1,
+    firstSeq: deliverySeq,
+    lastSeq: deliverySeq,
     consensusTimestamp,
     payload: encodeEnvelope({ ver: 1, kind, offchain: false, body }),
   };
@@ -675,6 +678,9 @@ describe("welcome carriage and keystore (W, H, R, Z)", () => {
     expect(names).toContain("process");
     expect(names).toContain("exportWrappedState");
     expect(names).toContain("importWrappedState");
+    expect(names).toContain("zeroDetachedKey");
+    expect(names).toContain("restoreDevice");
+    expect(names).toContain("joinFromWelcomeBody");
     expect(names).not.toEqual(
       expect.arrayContaining([
         "encodeState",
@@ -683,7 +689,6 @@ describe("welcome carriage and keystore (W, H, R, Z)", () => {
         "encodeKeyPackage",
         "processInbound",
         "decryptApplication",
-        "zeroDetachedKey",
       ]),
     );
   });
