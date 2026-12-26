@@ -15,6 +15,21 @@ export function directoryTopicId(): string | null {
   return parsed.ok ? parsed.accountId : null;
 }
 
+export function isAllowedBlobOrigin(url: URL): boolean {
+  if (url.protocol === "https:") return true;
+  return (
+    url.protocol === "http:" && (url.hostname === "localhost" || url.hostname === "127.0.0.1")
+  );
+}
+
+export function isAllowedBlobTransferUrl(raw: string): boolean {
+  try {
+    return isAllowedBlobOrigin(new URL(raw));
+  } catch {
+    return false;
+  }
+}
+
 export function blobStoreEndpoint(): string | null {
   const value = import.meta.env.VITE_GRAM_BLOB_ENDPOINT;
   if (typeof value !== "string") return null;
@@ -22,7 +37,7 @@ export function blobStoreEndpoint(): string | null {
   if (trimmed.length === 0) return null;
   try {
     const url = new URL(trimmed);
-    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    if (!isAllowedBlobOrigin(url)) return null;
     return trimmed;
   } catch {
     return null;

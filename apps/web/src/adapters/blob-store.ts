@@ -4,7 +4,7 @@ import {
   decodeBase64Url,
   encodeBase64Url,
 } from "@gram/protocol";
-import { MISSING_BLOB_STORE_NOTICE } from "../lib/config.js";
+import { isAllowedBlobTransferUrl, MISSING_BLOB_STORE_NOTICE } from "../lib/config.js";
 
 const BLOB_ID = /^[A-Za-z0-9_-]{22}$/;
 
@@ -118,6 +118,9 @@ export function createHttpBlobStore(endpoint: string, fetchImpl: typeof fetch = 
       }
       if (typeof body.uploadUrl !== "string" || body.uploadUrl.length === 0) {
         throw new Error("Blob store did not return a presigned upload URL.");
+      }
+      if (!isAllowedBlobTransferUrl(body.uploadUrl)) {
+        throw new Error("Blob store returned an upload URL that is not https or local http.");
       }
       await putWithProgress(body.uploadUrl, ciphertext, onProgress);
       return { blobId: body.blobId };

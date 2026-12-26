@@ -7,6 +7,7 @@ import { useRuntime } from "../components/RuntimeProvider.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
 import type { ChatBubble } from "../lib/chat-service.js";
+import { mergeChatBubbles } from "../lib/bubbles.js";
 import { isServerAdmin } from "../lib/servers.js";
 import { useSession } from "../state/session.js";
 
@@ -35,9 +36,12 @@ export function ServersPage() {
   useEffect(() => {
     if (!session || !group) return;
     let cancelled = false;
+    setBubbles([]);
     const tick = async () => {
       const loaded = await runtime.chat.loadGroupThread(group.id);
-      if (!cancelled) setBubbles(loaded);
+      if (!cancelled && loaded.length > 0) {
+        setBubbles((previous) => mergeChatBubbles(previous, loaded));
+      }
     };
     void tick();
     const timer = window.setInterval(() => void tick(), 4000);
@@ -135,10 +139,17 @@ export function ServersPage() {
                     className="ghost"
                     type="button"
                     onClick={() => {
-                      void runtime.chat.createInvite(server.id).then((created) => {
-                        setInviteUrl(created.url);
-                        setMessage(`Invite ready: ${created.url}`);
-                      });
+                      void runtime.chat
+                        .createInvite(server.id)
+                        .then((created) => {
+                          setError(false);
+                          setInviteUrl(created.url);
+                          setMessage(`Invite ready: ${created.url}`);
+                        })
+                        .catch((cause) => {
+                          setError(true);
+                          setMessage(cause instanceof Error ? cause.message : "Could not create an invite.");
+                        });
                     }}
                   >
                     Create invite link
@@ -164,9 +175,18 @@ export function ServersPage() {
                               setMessage(parsed.message);
                               return;
                             }
-                            void runtime.chat.approvePending(server.id, parsed.accountId).then(() => {
-                              setMessage(`Approved ${parsed.accountId}.`);
-                            });
+                            void runtime.chat
+                              .approvePending(server.id, parsed.accountId)
+                              .then(() => {
+                                setError(false);
+                                setMessage(`Approved ${parsed.accountId}.`);
+                              })
+                              .catch((cause) => {
+                                setError(true);
+                                setMessage(
+                                  cause instanceof Error ? cause.message : "Could not approve that account.",
+                                );
+                              });
                           }}
                         >
                           Approve
@@ -212,10 +232,16 @@ export function ServersPage() {
                     event.preventDefault();
                     const text = draft.trim();
                     if (!text) return;
-                    void runtime.chat.sendGroupText(group.id, text).then(() => {
-                      setBubbles((currentBubbles) => [...currentBubbles, { from: current.accountId, text }]);
-                      setDraft("");
-                    });
+                    void runtime.chat
+                      .sendGroupText(group.id, text)
+                      .then(() => {
+                        setBubbles((currentBubbles) => [...currentBubbles, { from: current.accountId, text }]);
+                        setDraft("");
+                      })
+                      .catch((cause) => {
+                        setError(true);
+                        setMessage(cause instanceof Error ? cause.message : "Message was not submitted.");
+                      });
                   }}
                 >
                   <input

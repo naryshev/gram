@@ -8,6 +8,7 @@ import { useRuntime } from "../components/RuntimeProvider.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
 import type { ChatBubble } from "../lib/chat-service.js";
+import { mergeChatBubbles } from "../lib/bubbles.js";
 import { parseMemberAccounts } from "../lib/groups.js";
 import { useSession } from "../state/session.js";
 
@@ -35,10 +36,13 @@ export function GroupsPage() {
   useEffect(() => {
     if (!session || !group) return;
     let cancelled = false;
+    setBubbles([]);
     const tick = async () => {
       await runtime.chat.pollInbox();
       const loaded = await runtime.chat.loadGroupThread(group.id);
-      if (!cancelled) setBubbles(loaded);
+      if (!cancelled && loaded.length > 0) {
+        setBubbles((previous) => mergeChatBubbles(previous, loaded));
+      }
     };
     void tick();
     const timer = window.setInterval(() => void tick(), 4000);
@@ -141,9 +145,16 @@ export function GroupsPage() {
                         className="ghost"
                         type="button"
                         onClick={() => {
-                          void runtime.chat.removeGroupMember(group.id, accountId).then(() => {
-                            setMessage(`Removed ${accountId}.`);
-                          });
+                          void runtime.chat
+                            .removeGroupMember(group.id, accountId)
+                            .then(() => {
+                              setError(false);
+                              setMessage(`Removed ${accountId}.`);
+                            })
+                            .catch((cause) => {
+                              setError(true);
+                              setMessage(cause instanceof Error ? cause.message : "Could not remove that member.");
+                            });
                         }}
                       >
                         Remove
@@ -191,7 +202,13 @@ export function GroupsPage() {
                 className="ghost"
                 type="button"
                 onClick={() => {
-                  void runtime.chat.leaveGroup(group.id).then(() => navigate("/groups"));
+                  void runtime.chat
+                    .leaveGroup(group.id)
+                    .then(() => navigate("/groups"))
+                    .catch((cause) => {
+                      setError(true);
+                      setMessage(cause instanceof Error ? cause.message : "Could not leave that group.");
+                    });
                 }}
               >
                 Leave group
@@ -224,10 +241,16 @@ export function GroupsPage() {
                   event.preventDefault();
                   const text = draft.trim();
                   if (!text) return;
-                  void runtime.chat.sendGroupText(group.id, text).then(() => {
-                    setBubbles((currentBubbles) => [...currentBubbles, { from: current.accountId, text }]);
-                    setDraft("");
-                  });
+                  void runtime.chat
+                    .sendGroupText(group.id, text)
+                    .then(() => {
+                      setBubbles((currentBubbles) => [...currentBubbles, { from: current.accountId, text }]);
+                      setDraft("");
+                    })
+                    .catch((cause) => {
+                      setError(true);
+                      setMessage(cause instanceof Error ? cause.message : "Message was not submitted.");
+                    });
                 }}
               >
                 <input

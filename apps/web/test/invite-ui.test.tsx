@@ -183,6 +183,19 @@ describe("invite landing and device UI", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(EVM_ACCOUNT_MESSAGE);
   });
 
+  it("asks for confirmation before revoking the current device", async () => {
+    const { default: userEvent } = await import("@testing-library/user-event");
+    const user = userEvent.setup();
+    const { runtime } = runtimeWithInvite();
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+    renderApp("/settings", runtime);
+    const revokeButtons = await screen.findAllByRole("button", { name: "Revoke" });
+    await user.click(revokeButtons[0]!);
+    expect(confirm).toHaveBeenCalled();
+  });
+
   it("lists the current device separately from other bound devices", async () => {
     const { runtime } = runtimeWithInvite();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));

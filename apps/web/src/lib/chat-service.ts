@@ -16,6 +16,7 @@ import {
   encodeTextMessage,
 } from "./app-message.js";
 import {
+  assertAttachmentPlaintextSize,
   attachmentDescriptor,
   decryptAttachmentBytes,
   encryptAttachmentBytes,
@@ -33,7 +34,12 @@ import {
   MISSING_DIRECTORY_NOTICE,
 } from "./config.js";
 import { createHttpBlobStore } from "../adapters/blob-store.js";
-import { deviceRows, wouldExceedDeviceCap, type DeviceRow } from "./devices.js";
+import {
+  activeBindingsForAccount,
+  deviceRows,
+  wouldExceedDeviceCap,
+  type DeviceRow,
+} from "./devices.js";
 import {
   canAddMembers,
   GROUP_CAP_MESSAGE,
@@ -219,6 +225,13 @@ export function createChatService(
     }
   }
 
+  function resetDirectoryState(): void {
+    directoryCursor = 0;
+    bindings.length = 0;
+    revoked.clear();
+    activeDevices.clear();
+  }
+
   async function syncDirectory(): Promise<void> {
     if (!directoryTopic || !engine) return;
     const messages = await mirror.getMessages(directoryTopic, { afterSequence: directoryCursor });
@@ -292,6 +305,8 @@ export function createChatService(
             storedDevice = await createDevice(next.accountId);
             await saveDevice(deviceStore, storedDevice);
             engine = await createMlsEngine(storedDevice);
+            resetDirectoryState();
+            await syncDirectory();
           }
           const active = requireEngine();
           await publishKeyBinding({
@@ -608,10 +623,6 @@ export function createChatService(
           await submitTopicMessage(current, topicId, payload);
         },
       });
-      directoryCursor = 0;
-      bindings.length = 0;
-      revoked.clear();
-      activeDevices.clear();
       await syncDirectory();
     },
 
@@ -748,6 +759,10 @@ export function createChatService(
 
     async sendAttachment(target, file, onProgress) {
       if (!blobStore.configured) throw new Error(MISSING_BLOB_STORE_NOTICE);
+      assertAttachmentPlaintextSize(file.size);
+      const threadKey = target.kind === "dm" ? target.peer : `group:${target.groupId}`;
+      const thread = threads.get(threadKey);
+      if (!thread?.mls) throw new Error("Open the conversation before sending an attachment.");
       const bytes = new Uint8Array(await file.arrayBuffer());
       const encrypted = encryptAttachmentBytes(bytes);
       onProgress?.(0.15);
@@ -760,9 +775,6 @@ export function createChatService(
         mime: file.type || "application/octet-stream",
         name: file.name,
       });
-      const threadKey = target.kind === "dm" ? target.peer : `group:${target.groupId}`;
-      const thread = threads.get(threadKey);
-      if (!thread?.mls) throw new Error("Open the conversation before sending an attachment.");
       await syncDirectory();
       const mls = requireEngine();
       const previous = thread.mls;
@@ -855,11 +867,14 @@ export function createChatService(
       if (!isServerAdmin(server, current.accountId)) {
         throw new Error("Only a server admin can approve a pending member.");
       }
-      const approved = approvePendingMember(serverId, parsed.accountId, current.accountId);
-      for (const channel of approved.channels) {
+      if (!server.pending.includes(parsed.accountId)) {
+        throw new Error("That account is not waiting for approval.");
+      }
+      for (const channel of server.channels) {
         const group = groups.get(channel.groupId);
         if (group) await this.addGroupMembers(group.id, [parsed.accountId]);
       }
+      const approved = approvePendingMember(serverId, parsed.accountId, current.accountId);
       return getServer(serverId) ?? approved;
     },
   };
@@ -872,9 +887,7 @@ export function createChatService(
     const inboxes: string[] = [];
     const mls = requireEngine();
     for (const account of accounts) {
-      const active = bindings.filter(
-        (item) => item.account === account && !revoked.has(`${item.account}/${item.deviceId}`),
-      );
+      const active = activeBindingsForAccount(bindings, revoked, account);
       if (active.length === 0) {
         throw new Error(
           `${account} has not published a verified Gram device binding yet. Ask them to connect on app.usegram.app.`,

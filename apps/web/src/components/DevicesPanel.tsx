@@ -61,6 +61,12 @@ export function DevicesPanel() {
               disabled={busy}
               onClick={() => {
                 void (async () => {
+                  if (device.current) {
+                    const confirmed = window.confirm(
+                      "Revoke this device? You will lose access to current encrypted conversations until you link a new device.",
+                    );
+                    if (!confirmed) return;
+                  }
                   setBusy(true);
                   setError(false);
                   try {
