@@ -50,19 +50,36 @@ async function loadConnector(projectId: string): Promise<ConnectorHandle> {
   return connectorPromise;
 }
 
-function accountFromSigner(raw: string): string {
-  const hip30 = /^hedera:(mainnet|testnet|previewnet):(.+)$/.exec(raw);
-  return hip30?.[2] ?? raw;
+/** HIP-30 / §4.2: accept only `hedera:mainnet:0.0.x` or a bare mainnet `0.0.x`. */
+export function parseSignerAccountId(raw: string): { ok: true; accountId: string } | { ok: false; message: string } {
+  const value = raw.trim();
+  const hip30 = /^hedera:([a-z0-9]+):(.+)$/.exec(value);
+  if (hip30) {
+    const network = hip30[1];
+    const account = hip30[2] ?? "";
+    if (network !== "mainnet") {
+      return { ok: false, message: "Gram runs on Hedera mainnet. This wallet session is on another network." };
+    }
+    const parsed = parseAccountId(account);
+    return parsed.ok ? { ok: true, accountId: parsed.accountId } : { ok: false, message: parsed.message };
+  }
+  const parsed = parseAccountId(value);
+  return parsed.ok ? { ok: true, accountId: parsed.accountId } : { ok: false, message: parsed.message };
+}
+
+export function hip30SignerAccountId(accountId: string): string {
+  return `hedera:mainnet:${accountId}`;
 }
 
 function sessionFromConnector(connector: ConnectorHandle, accountId: string): HederaWalletSession {
+  const signerAccountId = hip30SignerAccountId(accountId);
   return {
     accountId,
     network: "mainnet",
     walletName: "Hedera wallet",
     async signMessage(ascii: string) {
       const result = await connector.signMessage({
-        signerAccountId: accountId,
+        signerAccountId,
         message: ascii,
       });
       const native = typeof result === "string" ? result : (result.signatureMap ?? "");
@@ -74,7 +91,7 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
       let binary = "";
       for (const byte of transactionBytes) binary += String.fromCharCode(byte);
       const result = await connector.signAndExecuteTransaction({
-        signerAccountId: accountId,
+        signerAccountId,
         transactionList: btoa(binary),
       });
       if (!result.transactionId) throw new Error("Wallet did not return a transaction ID");
@@ -96,7 +113,7 @@ export function createWalletConnectConnector(
       await connector.openModal();
       const signer = connector.signers[0];
       if (!signer) throw new Error("WalletConnect did not return a Hedera account");
-      const parsed = parseAccountId(accountFromSigner(signer.getAccountId().toString()));
+      const parsed = parseSignerAccountId(signer.getAccountId().toString());
       if (!parsed.ok) throw new Error(parsed.message);
       return sessionFromConnector(connector, parsed.accountId);
     },
@@ -105,7 +122,7 @@ export function createWalletConnectConnector(
       const connector = await loadConnector(projectId);
       const signer = connector.signers[0];
       if (!signer) return null;
-      const parsed = parseAccountId(accountFromSigner(signer.getAccountId().toString()));
+      const parsed = parseSignerAccountId(signer.getAccountId().toString());
       if (!parsed.ok) return null;
       return sessionFromConnector(connector, parsed.accountId);
     },

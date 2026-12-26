@@ -1,9 +1,14 @@
 import { MAX_DEVICES_PER_ACCOUNT, MAX_GROUP_ACCOUNTS } from "@gram/protocol";
+import { useState } from "react";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { MISSING_DIRECTORY_NOTICE, MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
+import { clearGramLocalData } from "../lib/keystore-idb.js";
+import { useSession } from "../state/session.js";
 
 export function SettingsPage() {
   const runtime = useRuntime();
+  const reset = useSession((state) => state.reset);
+  const [cleared, setCleared] = useState(false);
   return (
     <section className="card stack">
       <h2>Settings</h2>
@@ -22,6 +27,23 @@ export function SettingsPage() {
       {!runtime.projectId ? (
         <p className="hint err" role="alert">
           {MISSING_PROJECT_ID_NOTICE}
+        </p>
+      ) : null}
+      <button
+        className="ghost"
+        type="button"
+        onClick={() => {
+          void clearGramLocalData().then(() => {
+            reset();
+            setCleared(true);
+          });
+        }}
+      >
+        Clear local Gram data
+      </button>
+      {cleared ? (
+        <p className="hint" role="status">
+          Local Gram data was cleared on this browser.
         </p>
       ) : null}
       {!runtime.directoryTopic ? (

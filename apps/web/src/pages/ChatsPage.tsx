@@ -4,6 +4,7 @@ import { IdentityChip } from "../components/IdentityChip.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
+import { formatTinybars, parseHbarToTinybars } from "../lib/hbar.js";
 import { viewProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
 
@@ -21,10 +22,11 @@ export function ChatsPage() {
   const [accountError, setAccountError] = useState(false);
   const [draft, setDraft] = useState("");
   const [payAmount, setPayAmount] = useState("1");
-  const [balance, setBalance] = useState<number | null>(null);
+  const [balanceTinybars, setBalanceTinybars] = useState<bigint | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const peerId = routeAccount ?? Object.keys(threads)[0] ?? "";
+  const routeParse = routeAccount ? parseAccountId(routeAccount) : null;
+  const peerId = routeAccount ? (routeParse?.ok ? routeParse.accountId : "") : (Object.keys(threads)[0] ?? "");
   const ownProfile = useWalletProfile(session?.accountId);
   const peerProfile = useWalletProfile(session && peerId ? peerId : undefined);
   const peerView = peerId ? viewProfile(peerId, peerProfile.data ?? null) : null;
@@ -35,7 +37,7 @@ export function ChatsPage() {
     if (!session) return;
     let cancelled = false;
     void runtime.mirror.getAccount(session.accountId).then((account) => {
-      if (!cancelled) setBalance(account?.hbar ?? 0);
+      if (!cancelled) setBalanceTinybars(account?.tinybars ?? 0n);
     });
     return () => {
       cancelled = true;
@@ -132,14 +134,25 @@ export function ChatsPage() {
     }
   }
 
-  async function sendPay(amount: number) {
+  async function sendPay(raw: string) {
     if (!peerId) return;
+    const parsed = parseHbarToTinybars(raw);
+    if (!parsed.ok) {
+      setAccountError(true);
+      setAccountMessage(parsed.message);
+      return;
+    }
+    if (balanceTinybars !== null && parsed.tinybars > balanceTinybars) {
+      setAccountError(true);
+      setAccountMessage("That amount is more than the wallet balance.");
+      return;
+    }
     setBusy(true);
     try {
-      await runtime.chat.sendHbar(peerId, amount);
-      appendMessage(peerId, { from: current.accountId, amount });
+      const sent = await runtime.chat.sendHbar(peerId, parsed.tinybars);
+      appendMessage(peerId, { from: current.accountId, amount: formatTinybars(sent.tinybars) });
       const account = await runtime.mirror.getAccount(current.accountId);
-      setBalance(account?.hbar ?? 0);
+      setBalanceTinybars(account?.tinybars ?? 0n);
     } catch (cause) {
       setAccountError(true);
       setAccountMessage(cause instanceof Error ? cause.message : "HBAR transfer was not completed.");
@@ -195,6 +208,12 @@ export function ChatsPage() {
         <IdentityChip accountId={current.accountId} profile={ownProfile.data ?? null} />
       </section>
 
+      {routeAccount && routeParse && !routeParse.ok ? (
+        <p className="hint err" role="alert">
+          {routeParse.message}
+        </p>
+      ) : null}
+
       {peerId && peerView ? (
         <section
           className="pane"
@@ -203,7 +222,9 @@ export function ChatsPage() {
         >
           <header>
             <IdentityChip accountId={peerView.accountId} profile={peerProfile.data ?? null} />
-            <div className="balance">{balance === null ? "…" : `${balance} ℏ`}</div>
+            <div className="balance">
+              {balanceTinybars === null ? "…" : `${formatTinybars(balanceTinybars)} ℏ`}
+            </div>
           </header>
           <div className="log" role="log" tabIndex={0} aria-label="Messages">
             {messages.map((message, index) => {
@@ -242,9 +263,12 @@ export function ChatsPage() {
                 <button
                   key={amount}
                   type="button"
-                  disabled={busy || (balance !== null && amount > balance)}
+                  disabled={
+                    busy ||
+                    (balanceTinybars !== null && BigInt(amount) * 100_000_000n > balanceTinybars)
+                  }
                   aria-label={`Send ${amount} HBAR`}
-                  onClick={() => void sendPay(amount)}
+                  onClick={() => void sendPay(String(amount))}
                 >
                   {amount} ℏ
                 </button>
@@ -258,7 +282,7 @@ export function ChatsPage() {
               <button
                 type="button"
                 disabled={busy}
-                onClick={() => void sendPay(Number(payAmount))}
+                onClick={() => void sendPay(payAmount)}
               >
                 Send HBAR
               </button>

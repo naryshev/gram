@@ -13,10 +13,7 @@ async function freezeBytes(build: () => Promise<{ toBytes(): Uint8Array }>): Pro
   return tx.toBytes();
 }
 
-async function waitForEntity(
-  mirror: MirrorClient,
-  transactionId: string,
-): Promise<string> {
+async function waitForEntity(mirror: MirrorClient, transactionId: string): Promise<string> {
   for (let attempt = 0; attempt < 20; attempt++) {
     const row = await mirror.getTransaction(transactionId);
     if (row?.entityId) {
@@ -56,20 +53,35 @@ export async function submitTopicMessage(
 export async function transferHbar(
   session: HederaWalletSession,
   toAccount: string,
-  amountHbar: number,
+  tinybars: bigint,
 ): Promise<{ transactionId: string }> {
   const from = parseAccountId(session.accountId);
   const to = parseAccountId(toAccount);
   if (!from.ok) throw new Error(from.message);
   if (!to.ok) throw new Error(to.message);
-  if (!(amountHbar > 0) || !Number.isFinite(amountHbar)) {
-    throw new Error("Enter an HBAR amount greater than zero.");
-  }
+  if (tinybars <= 0n) throw new Error("Enter an HBAR amount greater than zero.");
   const { Hbar, TransferTransaction } = await sdk();
+  const amount = Hbar.fromTinybars(tinybars.toString());
+  const debit = Hbar.fromTinybars((-tinybars).toString());
   const bytes = await freezeBytes(async () =>
     new TransferTransaction()
-      .addHbarTransfer(from.accountId, new Hbar(-amountHbar))
-      .addHbarTransfer(to.accountId, new Hbar(amountHbar)),
+      .addHbarTransfer(from.accountId, debit)
+      .addHbarTransfer(to.accountId, amount),
   );
   return session.executeTransaction(bytes);
+}
+
+export function paymentMatchesTransfer(
+  transaction: {
+    result: string | null;
+    transfers: Array<{ account: string; tinybars: bigint }>;
+  },
+  from: string,
+  to: string,
+  tinybars: bigint,
+): boolean {
+  if (transaction.result !== "SUCCESS") return false;
+  const sender = transaction.transfers.find((item) => item.account === from);
+  const recipient = transaction.transfers.find((item) => item.account === to);
+  return Boolean(sender && recipient && sender.tinybars <= -tinybars && recipient.tinybars === tinybars);
 }

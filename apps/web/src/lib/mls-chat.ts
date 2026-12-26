@@ -1,9 +1,11 @@
 import {
   EnvelopeKind,
+  MAX_ENVELOPE_BYTES,
   classifyRatchetTree,
   decodeEnvelope,
   decodeWelcomeBody,
   encodeEnvelope,
+  encodeWelcomeBody,
   type LedgerMessage,
 } from "@gram/protocol";
 import {
@@ -11,7 +13,6 @@ import {
   createSpikeContext,
   encryptApplication,
   exportedRatchetTree,
-  frameWelcome,
   generateDevice,
   joinFromWelcome,
   loadSuite,
@@ -20,7 +21,6 @@ import {
   parseGramIdentity,
   process,
   registerDevice,
-  SPIKE_BLOB_ID,
   type DeviceMaterial,
   type SpikeContext,
 } from "@gram/crypto";
@@ -38,7 +38,7 @@ import {
   nodeTypes,
 } from "ts-mls";
 import { ratchetTreeDecoder } from "ts-mls-ratchet";
-import { keyPackageFromB64url, keyPackageToB64url, type DirectoryAnnounce } from "./announce.js";
+import { LiveDirectory } from "./live-directory.js";
 
 export interface OpenDirectResult {
   state: ClientState;
@@ -49,17 +49,29 @@ export interface OpenDirectResult {
 
 export interface MlsEngine {
   ctx: SpikeContext;
+  directory: LiveDirectory;
   device: DeviceMaterial;
-  encodeOwnKeyPackage(): string;
-  importPeer(announce: DirectoryAnnounce): DeviceMaterial;
+  signingKeyHex(): string;
+  encodeOwnKeyPackage(): Uint8Array;
+  importPeer(input: {
+    account: string;
+    deviceId: string;
+    keyPackage: Uint8Array;
+  }): DeviceMaterial;
   openDirect(peer: DeviceMaterial): Promise<OpenDirectResult>;
-  joinWelcome(welcomeBody: Uint8Array): Promise<ClientState>;
-  encryptText(state: ClientState, text: string): Promise<{ state: ClientState; envelope: Uint8Array }>;
+  joinWelcome(welcomeBody: Uint8Array, asOf: number): Promise<ClientState>;
+  encryptBytes(state: ClientState, plaintext: Uint8Array): Promise<{ state: ClientState; envelope: Uint8Array }>;
   decryptApp(
     state: ClientState,
     topicId: string,
     message: LedgerMessage,
-  ): Promise<{ state: ClientState; text: string | null }>;
+  ): Promise<{ state: ClientState; plaintext: Uint8Array | null; sender: string | null }>;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let out = "";
+  for (const byte of bytes) out += byte.toString(16).padStart(2, "0");
+  return out;
 }
 
 function encodeKeyPackageBytes(keyPackage: KeyPackage): Uint8Array {
@@ -70,7 +82,7 @@ function encodeKeyPackageBytes(keyPackage: KeyPackage): Uint8Array {
   });
 }
 
-function decodeKeyPackageBytes(bytes: Uint8Array): KeyPackage {
+export function decodeKeyPackageBytes(bytes: Uint8Array): KeyPackage {
   const decoded = mlsMessageDecoder(bytes, 0);
   if (!decoded) throw new Error("KeyPackage did not decode");
   const [message, consumed] = decoded;
@@ -90,36 +102,51 @@ function decodeWelcomeMessage(bytes: Uint8Array): MlsMessage {
   return message;
 }
 
+function senderAccount(state: ClientState, leafIndex: number | undefined): string | null {
+  if (leafIndex === undefined) return null;
+  const node = state.ratchetTree[leafIndex * 2];
+  if (!node || node.nodeType !== nodeTypes.leaf) return null;
+  const identity = node.leaf.credential;
+  if (identity.credentialType !== 1 || !("identity" in identity)) return null;
+  return parseGramIdentity(new TextDecoder().decode(identity.identity))?.account ?? null;
+}
+
 export async function createMlsEngine(accountId: string): Promise<MlsEngine> {
   const suite = await loadSuite();
+  const directory = new LiveDirectory();
   const ctx = createSpikeContext(suite);
+  ctx.directory = directory;
   const device = await generateDevice(ctx, "mainnet", accountId);
+  directory.note(directory.head(), "0.000000000");
 
   return {
     ctx,
+    directory,
     device,
-    encodeOwnKeyPackage() {
-      return keyPackageToB64url(encodeKeyPackageBytes(device.publicPackage));
+    signingKeyHex() {
+      return bytesToHex(device.publicPackage.leafNode.signaturePublicKey);
     },
-    importPeer(announce) {
-      const raw = keyPackageFromB64url(announce.keyPackage);
-      if (!raw) throw new Error("Peer KeyPackage is not unpadded base64url");
-      const publicPackage = decodeKeyPackageBytes(raw);
+    encodeOwnKeyPackage() {
+      return encodeKeyPackageBytes(device.publicPackage);
+    },
+    importPeer(input) {
+      const publicPackage = decodeKeyPackageBytes(input.keyPackage);
       const material: DeviceMaterial = {
         network: "mainnet",
-        account: announce.account,
-        deviceId: announce.deviceId,
-        identity: `hedera:mainnet:${announce.account}/dev:${announce.deviceId}`,
+        account: input.account,
+        deviceId: input.deviceId,
+        identity: `hedera:mainnet:${input.account}/dev:${input.deviceId}`,
         publicPackage,
       };
       registerDevice(ctx, material);
       return material;
     },
     async openDirect(peer) {
+      const asOf = directory.head();
       let state = await openGroup(ctx, device, true);
-      const proposals = await addProposals(ctx, state, [peer.publicPackage], ctx.directory.head());
+      const proposals = await addProposals(ctx, state, [peer.publicPackage], asOf);
       const committed = await createCommit({
-        context: mlsContext(ctx, state, ctx.directory.head()),
+        context: mlsContext(ctx, state, asOf),
         state,
         extraProposals: proposals,
         ratchetTreeExtension: false,
@@ -138,12 +165,12 @@ export async function createMlsEngine(accountId: string): Promise<MlsEngine> {
         tree: await exportedRatchetTree(ctx, state),
       };
     },
-    async joinWelcome(welcomeBody) {
+    async joinWelcome(welcomeBody, asOf) {
       const welcome = decodeWelcomeBody(welcomeBody);
       if (!welcome) throw new Error("Welcome body did not decode");
       const field = classifyRatchetTree(welcome.ratchetTree);
       if (!field || field.form !== "tls") {
-        throw new Error("Welcome ratchet tree must be inline TLS for this Beta");
+        throw new Error("This Welcome needs an off-chain ratchet tree, and no blob store is configured.");
       }
       const tree = decode(ratchetTreeDecoder, welcome.ratchetTree);
       if (!tree) throw new Error("Ratchet tree did not decode");
@@ -151,17 +178,12 @@ export async function createMlsEngine(accountId: string): Promise<MlsEngine> {
         ctx,
         welcomeMessage: decodeWelcomeMessage(welcome.welcome) as never,
         joiner: device,
-        asOf: ctx.directory.head(),
+        asOf,
         tree,
       });
     },
-    async encryptText(state, text) {
-      const sent = await encryptApplication(
-        ctx,
-        state,
-        new TextEncoder().encode(text),
-        ctx.directory.head(),
-      );
+    async encryptBytes(state, plaintext) {
+      const sent = await encryptApplication(ctx, state, plaintext, directory.head());
       return {
         state: sent.state,
         envelope: encodeEnvelope({
@@ -174,17 +196,16 @@ export async function createMlsEngine(accountId: string): Promise<MlsEngine> {
     },
     async decryptApp(state, topicId, message) {
       const envelope = decodeEnvelope(message.payload);
-      if (!envelope) return { state, text: null };
-      if (envelope.kind === EnvelopeKind.MLS_COMMIT) {
-        const result = await process({ ctx, state, topicId, message });
-        const next = "newState" in result && result.newState ? result.newState : state;
-        return { state: next, text: null };
+      if (!envelope) return { state, plaintext: null, sender: null };
+      if (envelope.kind !== EnvelopeKind.MLS_COMMIT && envelope.kind !== EnvelopeKind.MLS_APP) {
+        return { state, plaintext: null, sender: null };
       }
-      if (envelope.kind !== EnvelopeKind.MLS_APP) return { state, text: null };
+      const before = state;
       const result = await process({ ctx, state, topicId, message });
       const next = "newState" in result && result.newState ? result.newState : state;
-      if (result.kind !== "applicationMessage") return { state: next, text: null };
-      return { state: next, text: new TextDecoder().decode(result.message) };
+      const sender = senderAccount(before, result.senderLeafIndex);
+      if (result.kind !== "applicationMessage") return { state: next, plaintext: null, sender };
+      return { state: next, plaintext: result.message, sender };
     },
   };
 }
@@ -202,12 +223,14 @@ export function peerAccountFromState(state: ClientState, ownAccount: string): st
 }
 
 export function frameWelcomeForTopic(topicId: string, welcomeBytes: Uint8Array, tree: Uint8Array) {
-  const framed = frameWelcome({
-    topicId,
-    welcome: welcomeBytes,
-    tree,
-    blobId: SPIKE_BLOB_ID,
+  const body = encodeWelcomeBody({ topicId, welcome: welcomeBytes, ratchetTree: tree });
+  if (4 + body.length > MAX_ENVELOPE_BYTES) {
+    throw new Error("This Welcome is too large to send inline, and no blob store is configured.");
+  }
+  return encodeEnvelope({
+    ver: 1,
+    kind: EnvelopeKind.MLS_WELCOME,
+    offchain: false,
+    body,
   });
-  if (!framed) throw new Error("Welcome did not fit the envelope limits");
-  return framed;
 }

@@ -28,7 +28,7 @@ function mockRuntime(overrides: Partial<AppRuntime> = {}): AppRuntime {
         return {
           accountId,
           tinybars: 250_000_000n,
-          hbar: 2.5,
+          hbar: "2.5",
           keyType: "ED25519",
           keyHex: "11".repeat(32),
         };
@@ -49,7 +49,9 @@ function mockRuntime(overrides: Partial<AppRuntime> = {}): AppRuntime {
         return [];
       },
       async sendText() {},
-      async sendHbar() {},
+      async sendHbar(_peer, tinybars) {
+        return { transactionId: "0.0.1@1.0", tinybars };
+      },
       async pollInbox() {
         return [];
       },
@@ -127,6 +129,15 @@ describe("Gram web shell", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(MISSING_PROJECT_ID_NOTICE);
     expect(screen.queryByRole("button", { name: /demo/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/maya/i)).not.toBeInTheDocument();
+  });
+
+  it("rejects a 0x chat route and does not render the composer", () => {
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+    renderApp("/chats/0x52908400098527886E0F7030069857D2E4169EE7");
+    expect(screen.getByRole("alert")).toHaveTextContent(EVM_ACCOUNT_MESSAGE);
+    expect(screen.queryByLabelText("Message")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /send hbar/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Verified account 0x/)).not.toBeInTheDocument();
   });
 
   it("rejects a 0x address in the new-chat field", async () => {

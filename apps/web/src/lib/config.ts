@@ -1,3 +1,5 @@
+import { parseAccountId } from "./account.js";
+
 export const MIRROR_BASE = "https://mainnet-public.mirrornode.hedera.com/api/v1";
 export const APP_ORIGIN = "https://app.usegram.app";
 
@@ -8,7 +10,9 @@ export function reownProjectId(): string | null {
 
 export function directoryTopicId(): string | null {
   const value = import.meta.env.VITE_GRAM_DIRECTORY_TOPIC;
-  return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+  if (typeof value !== "string" || value.trim().length === 0) return null;
+  const parsed = parseAccountId(value);
+  return parsed.ok ? parsed.accountId : null;
 }
 
 export const MISSING_PROJECT_ID_NOTICE =

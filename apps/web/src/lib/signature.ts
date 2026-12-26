@@ -35,15 +35,16 @@ export function normalizeWalletSignature(walletOutput: string): string | null {
   const trimmed = walletOutput.trim();
   if (trimmed.length === 0) return null;
 
-  // Even-length hex is also in the base64url alphabet, so treat it as wallet hex first.
-  if (HEX.test(trimmed) && trimmed.length % 2 === 0) {
-    const bytes = hexToBytes(trimmed);
-    return bytes ? encodeBase64Url(bytes) : null;
-  }
-
+  // Prefer already-normalized unpadded base64url. Even-length hex is also in that
+  // alphabet, so a valid base64url round-trip wins before the hex fallback.
   const asB64url = decodeBase64Url(trimmed);
   if (asB64url && encodeBase64Url(asB64url) === trimmed) {
     return trimmed;
+  }
+
+  if (HEX.test(trimmed) && trimmed.length % 2 === 0) {
+    const bytes = hexToBytes(trimmed);
+    return bytes ? encodeBase64Url(bytes) : null;
   }
 
   const standard = standardBase64ToBytes(trimmed);

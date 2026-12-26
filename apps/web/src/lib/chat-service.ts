@@ -1,19 +1,29 @@
+import { EnvelopeKind, decodeEnvelope, type AccountId } from "@gram/protocol";
 import {
-  EnvelopeKind,
-  decodeEnvelope,
-  type AccountId,
-} from "@gram/protocol";
+  exportWrappedState,
+  importWrappedState,
+  type KeyStore,
+} from "@gram/crypto";
 import type { ClientState } from "ts-mls";
 import type { HederaWalletSession } from "../adapters/hedera-session.js";
 import { isHederaWalletSession } from "../adapters/hedera-session.js";
 import type { WalletSession } from "../adapters/interfaces.js";
 import { parseAccountId } from "./account.js";
-import { encodeAnnounce, parseAnnounce, type DirectoryAnnounce } from "./announce.js";
+import { decodeAppMessage, encodePaymentMessage, encodeTextMessage } from "./app-message.js";
 import { directoryTopicId, MISSING_DIRECTORY_NOTICE } from "./config.js";
-import { createTopic, submitTopicMessage, transferHbar } from "./hcs.js";
+import {
+  applyDirectoryMessage,
+  latestBinding,
+  publishKeyBinding,
+  type VerifiedBinding,
+} from "./directory.js";
+import { formatTinybars } from "./hbar.js";
+import { createTopic, paymentMatchesTransfer, submitTopicMessage, transferHbar } from "./hcs.js";
+import { indexedDbKeyStore } from "./keystore-idb.js";
 import { createMirrorClient, type MirrorClient } from "./mirror.js";
 import {
   createMlsEngine,
+  decodeKeyPackageBytes,
   frameWelcomeForTopic,
   peerAccountFromState,
   type MlsEngine,
@@ -22,7 +32,7 @@ import {
 export interface ChatBubble {
   from: AccountId;
   text?: string;
-  amount?: number;
+  amount?: string;
   consensusTimestamp?: string;
 }
 
@@ -31,17 +41,19 @@ export interface ChatService {
   openPeer(peer: AccountId): Promise<{ topicId: string | null; status: string }>;
   loadThread(peer: AccountId): Promise<ChatBubble[]>;
   sendText(peer: AccountId, text: string): Promise<void>;
-  sendHbar(peer: AccountId, amount: number): Promise<void>;
+  sendHbar(peer: AccountId, tinybars: bigint): Promise<{ transactionId: string; tinybars: bigint }>;
   pollInbox(): Promise<AccountId[]>;
 }
 
 interface ThreadState {
   topicId: string;
   mls: ClientState | null;
+  cursor: number;
 }
 
 const INBOX_KEY = "gram-inbox";
 const THREAD_KEY = "gram-threads";
+const CURSOR_KEY = "gram-cursors";
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -59,10 +71,15 @@ function writeJson(key: string, value: unknown): void {
 export function createChatService(
   mirror: MirrorClient = createMirrorClient(),
   directoryTopic: string | null = directoryTopicId(),
+  keyStoreFor: (name: string) => KeyStore = indexedDbKeyStore,
 ): ChatService {
   let engine: MlsEngine | null = null;
   let session: HederaWalletSession | null = null;
   const threads = new Map<string, ThreadState>();
+  let directoryCursor = 0;
+  const bindings: VerifiedBinding[] = [];
+  const revoked = new Set<string>();
+  const activeDevices = new Map<string, Set<string>>();
 
   function requireSession(): HederaWalletSession {
     if (!session) throw new Error("Connect a Hedera wallet first.");
@@ -74,32 +91,59 @@ export function createChatService(
     return engine;
   }
 
-  async function findAnnounce(account: AccountId): Promise<DirectoryAnnounce | null> {
-    if (!directoryTopic) return null;
-    const messages = await mirror.getMessages(directoryTopic, { limit: 100 });
-    let found: DirectoryAnnounce | null = null;
-    for (const message of messages) {
-      const announce = parseAnnounce(message.payload);
-      if (announce?.account === account) found = announce;
-    }
-    return found;
+  async function persistThread(peer: string, thread: ThreadState): Promise<void> {
+    if (!thread.mls || !session) return;
+    const store = keyStoreFor(`${session.accountId}:${thread.topicId}`);
+    await exportWrappedState(store, thread.mls);
+    const cursors = readJson<Record<string, number>>(CURSOR_KEY, {});
+    cursors[thread.topicId] = thread.cursor;
+    writeJson(CURSOR_KEY, cursors);
+    void peer;
   }
 
-  async function publishAnnounce(inbox: string): Promise<void> {
-    if (!directoryTopic) throw new Error(MISSING_DIRECTORY_NOTICE);
-    const current = requireSession();
-    const mls = requireEngine();
-    await submitTopicMessage(
-      current,
-      directoryTopic,
-      encodeAnnounce({
-        v: 1,
-        account: current.accountId,
-        inbox,
-        deviceId: mls.device.deviceId,
-        keyPackage: mls.encodeOwnKeyPackage(),
-      }),
-    );
+  async function restoreThread(topicId: string): Promise<ClientState | null> {
+    if (!session) return null;
+    const store = keyStoreFor(`${session.accountId}:${topicId}`);
+    try {
+      return await importWrappedState(store);
+    } catch {
+      return null;
+    }
+  }
+
+  async function syncDirectory(): Promise<void> {
+    if (!directoryTopic || !engine) return;
+    const messages = await mirror.getMessages(directoryTopic, { afterSequence: directoryCursor });
+    for (const message of messages) {
+      const binding = await applyDirectoryMessage({
+        directory: engine.directory,
+        mirror,
+        directoryTopic,
+        message,
+        activeDevices,
+        revoked,
+      });
+      if (binding && !revoked.has(`${binding.account}/${binding.deviceId}`)) bindings.push(binding);
+      directoryCursor = Math.max(directoryCursor, message.lastSeq);
+    }
+  }
+
+  async function findPeerKeyPackage(binding: VerifiedBinding): Promise<Uint8Array | null> {
+    const messages = await mirror.getMessages(binding.inboxTopic, { limit: 100 });
+    let found: Uint8Array | null = null;
+    for (const message of messages) {
+      if (decodeEnvelope(message.payload)) continue;
+      try {
+        const keyPackage = decodeKeyPackageBytes(message.payload);
+        const hex = [...keyPackage.leafNode.signaturePublicKey]
+          .map((byte) => byte.toString(16).padStart(2, "0"))
+          .join("");
+        if (hex === binding.deviceSigningKeyHex) found = message.payload;
+      } catch {
+        // Inbox also carries Welcome envelopes.
+      }
+    }
+    return found;
   }
 
   return {
@@ -116,10 +160,28 @@ export function createChatService(
         storedInbox[next.accountId] = inbox;
         writeJson(INBOX_KEY, storedInbox);
       }
-      if (directoryTopic) await publishAnnounce(inbox);
+      if (directoryTopic) {
+        await syncDirectory();
+        const mls = requireEngine();
+        await publishKeyBinding({
+          session: next,
+          mirror,
+          directoryTopic,
+          inboxTopic: inbox,
+          deviceId: mls.device.deviceId,
+          deviceSigningKeyHex: mls.signingKeyHex(),
+          submit: async (topicId, payload) => {
+            await submitTopicMessage(next, topicId, payload);
+          },
+        });
+        await submitTopicMessage(next, inbox, mls.encodeOwnKeyPackage());
+        await syncDirectory();
+      }
       const storedThreads = readJson<Record<string, string>>(THREAD_KEY, {});
+      const cursors = readJson<Record<string, number>>(CURSOR_KEY, {});
       for (const [peer, topicId] of Object.entries(storedThreads)) {
-        threads.set(peer, { topicId, mls: null });
+        const mls = await restoreThread(topicId);
+        threads.set(peer, { topicId, mls, cursor: cursors[topicId] ?? 0 });
       }
     },
 
@@ -131,25 +193,42 @@ export function createChatService(
       const existing = threads.get(parsed.accountId);
       if (existing) return { topicId: existing.topicId, status: "Thread ready." };
       if (!directoryTopic) return { topicId: null, status: MISSING_DIRECTORY_NOTICE };
-      const announce = await findAnnounce(parsed.accountId);
-      if (!announce) {
+      await syncDirectory();
+      const binding = latestBinding(
+        bindings.filter((item) => !revoked.has(`${item.account}/${item.deviceId}`)),
+        parsed.accountId,
+      );
+      if (!binding) {
         return {
           topicId: null,
-          status: `${parsed.accountId} has not published a Gram inbox yet. Ask them to connect on app.usegram.app.`,
+          status: `${parsed.accountId} has not published a verified Gram device binding yet. Ask them to connect on app.usegram.app.`,
+        };
+      }
+      const keyPackage = await findPeerKeyPackage(binding);
+      if (!keyPackage) {
+        return {
+          topicId: null,
+          status: `${parsed.accountId} has a verified binding, but no KeyPackage is on their inbox yet.`,
         };
       }
       const current = requireSession();
       const mls = requireEngine();
-      const peerDevice = mls.importPeer(announce);
+      const peerDevice = mls.importPeer({
+        account: binding.account,
+        deviceId: binding.deviceId,
+        keyPackage,
+      });
       const topicId = await createTopic(current, mirror, "gram/1 conv");
       const opened = await mls.openDirect(peerDevice);
       await submitTopicMessage(current, topicId, opened.commitEnvelope);
       await submitTopicMessage(
         current,
-        announce.inbox,
+        binding.inboxTopic,
         frameWelcomeForTopic(topicId, opened.welcomeBytes, opened.tree),
       );
-      threads.set(parsed.accountId, { topicId, mls: opened.state });
+      const thread = { topicId, mls: opened.state, cursor: 0 };
+      threads.set(parsed.accountId, thread);
+      await persistThread(parsed.accountId, thread);
       const stored = readJson<Record<string, string>>(THREAD_KEY, {});
       stored[parsed.accountId] = topicId;
       writeJson(THREAD_KEY, stored);
@@ -160,25 +239,44 @@ export function createChatService(
       const thread = threads.get(peer);
       if (!thread) return [];
       const mls = requireEngine();
-      const messages = await mirror.getMessages(thread.topicId, { limit: 100 });
+      await syncDirectory();
+      const messages = await mirror.getMessages(thread.topicId, {
+        afterSequence: thread.cursor,
+        limit: 100,
+      });
       const bubbles: ChatBubble[] = [];
       for (const message of messages) {
+        thread.cursor = Math.max(thread.cursor, message.lastSeq);
         if (!thread.mls) continue;
         try {
           const decoded = await mls.decryptApp(thread.mls, thread.topicId, message);
           thread.mls = decoded.state;
-          if (!decoded.text) continue;
-          const payment = /^pay:([0-9]+(?:\.[0-9]+)?)$/.exec(decoded.text);
-          if (payment) {
+          if (!decoded.plaintext || !decoded.sender) continue;
+          const app = decodeAppMessage(decoded.plaintext);
+          if (!app) continue;
+          if (app.t === "hbar" && "transactionId" in app) {
+            const receipt = await mirror.getTransaction(app.transactionId);
+            const tinybars = BigInt(app.tinybars);
+            const peerAccount = decoded.sender;
+            const own = requireSession().accountId;
+            const from = peerAccount;
+            const to = from === own ? peer : own;
+            if (
+              receipt &&
+              paymentMatchesTransfer(receipt, from, to, tinybars)
+            ) {
+              bubbles.push({
+                from,
+                amount: formatTinybars(tinybars),
+                consensusTimestamp: message.consensusTimestamp,
+              });
+            }
+            continue;
+          }
+          if ("body" in app) {
             bubbles.push({
-              from: peer,
-              amount: Number(payment[1]),
-              consensusTimestamp: message.consensusTimestamp,
-            });
-          } else {
-            bubbles.push({
-              from: peer,
-              text: decoded.text,
+              from: decoded.sender,
+              text: app.body,
               consensusTimestamp: message.consensusTimestamp,
             });
           }
@@ -186,46 +284,74 @@ export function createChatService(
           // Skip envelopes this device cannot decrypt yet.
         }
       }
+      await persistThread(peer, thread);
       return bubbles;
     },
 
     async sendText(peer, text) {
       const thread = threads.get(peer);
       if (!thread?.mls) throw new Error("Open the thread after both wallets are ready.");
+      await syncDirectory();
       const mls = requireEngine();
-      const encrypted = await mls.encryptText(thread.mls, text);
+      const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text));
       thread.mls = encrypted.state;
+      await persistThread(peer, thread);
       await submitTopicMessage(requireSession(), thread.topicId, encrypted.envelope);
     },
 
-    async sendHbar(peer, amount) {
-      await transferHbar(requireSession(), peer, amount);
+    async sendHbar(peer, tinybars) {
+      const current = requireSession();
+      const account = await mirror.getAccount(current.accountId);
+      if (!account) throw new Error("Could not read the connected account balance.");
+      if (tinybars > account.tinybars) throw new Error("That amount is more than the wallet balance.");
+      const sent = await transferHbar(current, peer, tinybars);
+      let receipt = await mirror.getTransaction(sent.transactionId);
+      for (let attempt = 0; attempt < 8 && !receipt; attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        receipt = await mirror.getTransaction(sent.transactionId);
+      }
+      if (!receipt || !paymentMatchesTransfer(receipt, current.accountId, peer, tinybars)) {
+        throw new Error("The HBAR transfer was submitted, but the mirror node has not confirmed it yet.");
+      }
       const thread = threads.get(peer);
       if (thread?.mls) {
+        await syncDirectory();
         const mls = requireEngine();
-        const encrypted = await mls.encryptText(thread.mls, `pay:${amount}`);
+        const encrypted = await mls.encryptBytes(
+          thread.mls,
+          encodePaymentMessage(sent.transactionId, tinybars),
+        );
         thread.mls = encrypted.state;
-        await submitTopicMessage(requireSession(), thread.topicId, encrypted.envelope);
+        await persistThread(peer, thread);
+        await submitTopicMessage(current, thread.topicId, encrypted.envelope);
       }
+      return { transactionId: sent.transactionId, tinybars };
     },
 
     async pollInbox() {
       const current = session;
       const mls = engine;
       if (!current || !mls) return [];
+      await syncDirectory();
       const inbox = readJson<Record<string, string>>(INBOX_KEY, {})[current.accountId];
       if (!inbox) return [];
-      const messages = await mirror.getMessages(inbox, { limit: 100 });
+      const cursors = readJson<Record<string, number>>(CURSOR_KEY, {});
+      const after = cursors[inbox] ?? 0;
+      const messages = await mirror.getMessages(inbox, { afterSequence: after, limit: 100 });
       const opened: AccountId[] = [];
+      let cursor = after;
       for (const message of messages) {
+        cursor = Math.max(cursor, message.lastSeq);
         const envelope = decodeEnvelope(message.payload);
         if (!envelope || envelope.kind !== EnvelopeKind.MLS_WELCOME) continue;
         try {
-          const state = await mls.joinWelcome(envelope.body);
+          const state = await mls.joinWelcome(envelope.body, mls.directory.asOfAt(message.consensusTimestamp));
           const topicId = readWelcomeTopic(envelope.body);
           const peer = topicId ? peerAccountFromState(state, current.accountId) : null;
           if (!topicId || !peer) continue;
-          threads.set(peer, { topicId, mls: state });
+          const thread = { topicId, mls: state, cursor: 0 };
+          threads.set(peer, thread);
+          await persistThread(peer, thread);
           const stored = readJson<Record<string, string>>(THREAD_KEY, {});
           stored[peer] = topicId;
           writeJson(THREAD_KEY, stored);
@@ -234,6 +360,8 @@ export function createChatService(
           // Ignore Welcomes for another device or already-joined groups.
         }
       }
+      cursors[inbox] = cursor;
+      writeJson(CURSOR_KEY, cursors);
       return opened;
     },
   };

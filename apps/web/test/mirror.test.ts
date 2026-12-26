@@ -20,7 +20,7 @@ describe("mainnet mirror client", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
     await expect(mirror.getAccount("0.0.55")).resolves.toMatchObject({
       accountId: "0.0.55",
-      hbar: 1.5,
+      hbar: "1.5",
     });
   });
 });
