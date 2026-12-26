@@ -1,0 +1,60 @@
+/**
+ * Ledger-side §11.3 interfaces, copied here so the client can compile before
+ * Chain lands `packages/chain`. These signatures are frozen: extend, don't mutate.
+ * When `@gram/chain` publishes the same names, the app will import them from there.
+ *
+ * Profile customizations sit beside `WalletSession` rather than on it, so the
+ * frozen connect/sign/disconnect surface stays unchanged.
+ */
+import type { AccountId, Bytes, LedgerMessage, Network, TopicId } from "@gram/protocol";
+import type { WalletProfile } from "../lib/profile.js";
+
+export interface WalletSession {
+  accountId: AccountId;
+  network: Network;
+  walletName?: string;
+  signMessage(ascii: string): Promise<{ signatureMapB64url: string }>;
+  disconnect(): Promise<void>;
+}
+
+export interface WalletConnector {
+  connect(): Promise<WalletSession>;
+  restore(): Promise<WalletSession | null>;
+}
+
+/**
+ * Optional additive hook for a connected wallet that can expose its own
+ * profile customizations (display name, avatar/PFP). Implementations must
+ * treat the result as display-only metadata.
+ */
+export interface ProfileAwareConnector extends WalletConnector {
+  readProfile(accountId: AccountId): Promise<WalletProfile | null>;
+}
+
+export function isProfileAwareConnector(
+  connector: WalletConnector,
+): connector is ProfileAwareConnector {
+  return typeof (connector as ProfileAwareConnector).readProfile === "function";
+}
+
+export interface MirrorReader {
+  getAccountKey(
+    a: AccountId,
+  ): Promise<{ type: "ED25519" | "ECDSA_SECP256K1"; keyHex: string } | { type: "UNSUPPORTED" }>;
+  getMessages(
+    t: TopicId,
+    o: { afterTimestamp?: string; afterSequence?: number; limit?: number },
+  ): Promise<LedgerMessage[]>;
+  watch(t: TopicId, from: { afterSequence: number }, cb: (m: LedgerMessage) => void): () => void;
+}
+
+export interface HederaSubmitter {
+  createTopic(o: { memo: string; submitKey?: boolean; adminKey?: boolean }): Promise<TopicId>;
+  submit(
+    t: TopicId,
+    payload: Bytes,
+    o?: { maxChunks?: number },
+  ): Promise<{ firstSeq: number; lastSeq: number; consensusTimestamp: string }>;
+}
+
+export type FakeLedger = MirrorReader & HederaSubmitter;

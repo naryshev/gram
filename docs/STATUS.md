@@ -15,3 +15,18 @@ Next:
 Blocked:
 
 - Nothing on the protocol contract for the other streams, once PR #1 merges.
+
+## Client
+
+Done:
+
+- CL-1 scaffold in `apps/web`: React + Vite + TypeScript, §14.3.1 theme, routing, Beta banner.
+- Native `0.0.x` validation, demo `TestWallet` / `FakeLedger` adapter boundary, and display-only wallet profile metadata for HashPack, Kabila, and other wallets.
+
+Next:
+
+- CL-2 live WalletConnect once Chain lands `packages/chain`.
+
+Blocked:
+
+- Live HashPack / Kabila / Blade connect waits on Chain's `WalletConnector`.
