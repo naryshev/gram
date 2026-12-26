@@ -1,0 +1,18 @@
+import { parseAccountId } from "../lib/account.js";
+import type { WalletConnector, WalletSession } from "./interfaces.js";
+
+/** Reject a session whose account is not native `0.0.<num>` on mainnet. */
+export function assertMainnetSession(session: WalletSession): WalletSession {
+  const parsed = parseAccountId(session.accountId);
+  if (!parsed.ok) {
+    throw new Error(parsed.message);
+  }
+  if (session.network !== "mainnet") {
+    throw new Error("Gram runs on Hedera mainnet. This wallet session is on another network.");
+  }
+  return { ...session, accountId: parsed.accountId };
+}
+
+export async function connectWallet(connector: WalletConnector): Promise<WalletSession> {
+  return assertMainnetSession(await connector.connect());
+}

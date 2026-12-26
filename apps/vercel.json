@@ -1,14 +1,36 @@
 {
+  "installCommand": "cd .. && pnpm install --frozen-lockfile",
+  "buildCommand": "cd .. && pnpm turbo run build --filter=@gram/web...",
   "rewrites": [
     {
-      "source": "/",
+      "source": "/theme-boot.js",
       "has": [{ "type": "host", "value": "app.usegram.app" }],
-      "destination": "/web/index.html"
+      "destination": "/web/dist/theme-boot.js"
     },
     {
-      "source": "/",
+      "source": "/theme-boot.js",
       "has": [{ "type": "host", "value": "www.app.usegram.app" }],
-      "destination": "/web/index.html"
+      "destination": "/web/dist/theme-boot.js"
+    },
+    {
+      "source": "/assets/:path*",
+      "has": [{ "type": "host", "value": "app.usegram.app" }],
+      "destination": "/web/dist/assets/:path*"
+    },
+    {
+      "source": "/assets/:path*",
+      "has": [{ "type": "host", "value": "www.app.usegram.app" }],
+      "destination": "/web/dist/assets/:path*"
+    },
+    {
+      "source": "/(.*)",
+      "has": [{ "type": "host", "value": "app.usegram.app" }],
+      "destination": "/web/dist/index.html"
+    },
+    {
+      "source": "/(.*)",
+      "has": [{ "type": "host", "value": "www.app.usegram.app" }],
+      "destination": "/web/dist/index.html"
     },
     {
       "source": "/",

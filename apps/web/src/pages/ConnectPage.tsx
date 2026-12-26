@@ -1,0 +1,82 @@
+import { useState } from "react";
+import { useNavigate } from "react-router";
+import { connectWallet } from "../adapters/chain-wallet.js";
+import { IdentityChip } from "../components/IdentityChip.js";
+import { useRuntime } from "../components/RuntimeProvider.js";
+import { useWalletProfile } from "../hooks/useWalletProfile.js";
+import { MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
+import { resolveWalletProfile } from "../lib/profile.js";
+import { useSession } from "../state/session.js";
+
+export function ConnectPage() {
+  const runtime = useRuntime();
+  const navigate = useNavigate();
+  const session = useSession((state) => state.session);
+  const setSession = useSession((state) => state.setSession);
+  const setProfile = useSession((state) => state.setProfile);
+  const reset = useSession((state) => state.reset);
+  const [error, setError] = useState("");
+  const [pending, setPending] = useState(false);
+  const profileQuery = useWalletProfile(session?.accountId);
+  const configured = Boolean(runtime.projectId);
+
+  async function connect() {
+    setPending(true);
+    setError("");
+    try {
+      const next = await connectWallet(runtime.connector);
+      setSession(next);
+      const profile = await resolveWalletProfile(next.accountId, runtime.profileProviders);
+      setProfile(next.accountId, profile);
+      await runtime.chat.ensureReady(next);
+      navigate("/chats");
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "Wallet connection failed.");
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function disconnect() {
+    if (session) await session.disconnect();
+    reset();
+  }
+
+  return (
+    <section className="card stack">
+      <h2>Connect a Hedera wallet</h2>
+      <p>
+        Connect HashPack, Kabila, Blade, or another standard Hedera wallet through WalletConnect.
+        Gram accepts native <strong>0.0.x</strong> accounts on mainnet only. A <strong>0x</strong>{" "}
+        EVM address is rejected and is not converted.
+      </p>
+      {!configured ? (
+        <p className="hint err" role="alert">
+          {MISSING_PROJECT_ID_NOTICE}
+        </p>
+      ) : null}
+      <div className="hero-actions">
+        <button className="btn" type="button" disabled={pending || !configured} onClick={() => void connect()}>
+          Connect wallet
+        </button>
+        {session ? (
+          <button className="ghost" type="button" onClick={() => void disconnect()}>
+            Disconnect
+          </button>
+        ) : null}
+      </div>
+      {error ? (
+        <p className="hint err" role="alert">
+          {error}
+        </p>
+      ) : (
+        <p className="hint" role="status">
+          Your wallet will ask you to approve the connection. Gram never asks for a recovery phrase.
+        </p>
+      )}
+      {session ? (
+        <IdentityChip accountId={session.accountId} profile={profileQuery.data ?? null} />
+      ) : null}
+    </section>
+  );
+}

@@ -8,6 +8,22 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
+    files: ["apps/web/**/*.{ts,tsx}"],
+    languageOptions: {
+      globals: {
+        window: "readonly",
+        document: "readonly",
+        localStorage: "readonly",
+        sessionStorage: "readonly",
+        fetch: "readonly",
+        Response: "readonly",
+        URL: "readonly",
+        btoa: "readonly",
+        atob: "readonly",
+      },
+    },
+  },
+  {
     rules: {
       "@typescript-eslint/no-unused-vars": [
         "error",
@@ -22,6 +38,7 @@ export default tseslint.config(
       "packages/core/src/**/*.ts",
       "packages/api-client/src/**/*.ts",
       "apps/web/src/**/*.ts",
+      "apps/web/src/**/*.tsx",
     ],
     rules: {
       "no-restricted-imports": [

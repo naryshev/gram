@@ -1,0 +1,51 @@
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+
+const require = createRequire(import.meta.url);
+const webRoot = fileURLToPath(new URL(".", import.meta.url));
+
+function packageRoot(name: string, paths: string[] = [webRoot]): string {
+  let dir = dirname(require.resolve(name, { paths }));
+  for (let i = 0; i < 6; i++) {
+    try {
+      const pkg = require(join(dir, "package.json")) as { name?: string };
+      if (pkg.name === name) return dir;
+    } catch {
+      // Keep walking toward the package root.
+    }
+    dir = dirname(dir);
+  }
+  throw new Error(`Could not resolve the installed ${name} package`);
+}
+
+function nobleCurvesDir(): string {
+  const sdkRoot = packageRoot("@hiero-ledger/sdk");
+  const cryptographyRoot = packageRoot("@hiero-ledger/cryptography", [sdkRoot]);
+  return packageRoot("@noble/curves", [cryptographyRoot]);
+}
+
+export default defineConfig({
+  plugins: [react()],
+  resolve: {
+    alias: {
+      "@noble/curves/ed25519.js": join(nobleCurvesDir(), "ed25519.js"),
+      "@noble/curves/ed448.js": join(nobleCurvesDir(), "ed448.js"),
+      "@noble/curves/nist.js": join(nobleCurvesDir(), "nist.js"),
+      "ts-mls-ratchet": join(packageRoot("ts-mls"), "dist/src/ratchetTree.js"),
+    },
+  },
+  define: {
+    global: "globalThis",
+  },
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+    sourcemap: true,
+  },
+  server: {
+    port: 5173,
+  },
+});
