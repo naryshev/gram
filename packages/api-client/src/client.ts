@@ -1,0 +1,323 @@
+import type { ErrorBody } from "./errors.js";
+import { ErrorBodySchema } from "./errors.js";
+import type {
+  AuthChallengeRequest,
+  AuthChallengeResponse,
+  AuthRefreshResponse,
+  AuthTokenRequest,
+  AuthTokenResponse,
+} from "./auth.js";
+import {
+  AuthChallengeResponseSchema,
+  AuthRefreshResponseSchema,
+  AuthTokenResponseSchema,
+} from "./auth.js";
+import type { BlobsCreateRequest, BlobsCreateResponse } from "./blobs.js";
+import { BlobsCreateResponseSchema } from "./blobs.js";
+import type {
+  ConversationsAclRequest,
+  DmsCreateRequest,
+  DmsCreateResponse,
+  GroupsCreateRequest,
+  GroupsCreateResponse,
+  TopicsMessagesGetResponse,
+  TopicsMessagesPostRequest,
+  TopicsMessagesPostResponse,
+} from "./conversations.js";
+import {
+  DmsCreateResponseSchema,
+  GroupsCreateResponseSchema,
+  TopicsMessagesGetResponseSchema,
+  TopicsMessagesPostResponseSchema,
+} from "./conversations.js";
+import type {
+  DevicesLabelRequest,
+  DevicesListResponse,
+  DevicesPrepareRequest,
+  DevicesPrepareResponse,
+  DevicesRegisterRequest,
+  DevicesRegisterResponse,
+  DevicesRevokeRequest,
+  DevicesRevokeResponse,
+  DirectoryBatchResponse,
+  DirectoryResponse,
+} from "./devices.js";
+import {
+  DevicesListResponseSchema,
+  DevicesPrepareResponseSchema,
+  DevicesRegisterResponseSchema,
+  DevicesRevokeResponseSchema,
+  DirectoryBatchResponseSchema,
+  DirectoryResponseSchema,
+} from "./devices.js";
+import type {
+  KeyPackagesClaimBatchRequest,
+  KeyPackagesClaimBatchResponse,
+  KeyPackagesClaimRequest,
+  KeyPackagesClaimResponse,
+  KeyPackagesCountResponse,
+  KeyPackagesPutRequest,
+  KeyPackagesPutResponse,
+} from "./keypackages.js";
+import {
+  KeyPackagesClaimBatchResponseSchema,
+  KeyPackagesClaimResponseSchema,
+  KeyPackagesCountResponseSchema,
+  KeyPackagesPutResponseSchema,
+} from "./keypackages.js";
+import type { PushSubscribeRequest, PushSubscribeResponse } from "./push.js";
+import { PushSubscribeResponseSchema } from "./push.js";
+import type {
+  Server,
+  ServersChannelCreateRequest,
+  ServersCreateRequest,
+  ServersInviteResponse,
+  ServersPendingResponse,
+  ServersRoleRequest,
+} from "./servers.js";
+import {
+  InvitesRedeemResponseSchema,
+  ServerSchema,
+  ServersChannelCreateResponseSchema,
+  ServersInviteResponseSchema,
+  ServersPendingResponseSchema,
+} from "./servers.js";
+import type { z } from "zod";
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly body: ErrorBody | null;
+
+  constructor(status: number, code: string, message: string, body: ErrorBody | null) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.body = body;
+  }
+}
+
+export interface ApiClientOptions {
+  baseUrl: string;
+  getAccessToken?: () => string | undefined | Promise<string | undefined>;
+  getRefreshToken?: () => string | undefined | Promise<string | undefined>;
+  fetch?: typeof fetch;
+}
+
+export interface ApiClient {
+  authChallenge(body: AuthChallengeRequest): Promise<AuthChallengeResponse>;
+  authToken(body: AuthTokenRequest): Promise<AuthTokenResponse>;
+  authRefresh(): Promise<AuthRefreshResponse>;
+  devicesPrepare(body: DevicesPrepareRequest): Promise<DevicesPrepareResponse>;
+  devicesRegister(body: DevicesRegisterRequest): Promise<DevicesRegisterResponse>;
+  devicesRevoke(body: DevicesRevokeRequest): Promise<DevicesRevokeResponse>;
+  devicesList(): Promise<DevicesListResponse>;
+  devicesLabel(deviceId: string, body: DevicesLabelRequest): Promise<void>;
+  directoryGet(account: string): Promise<DirectoryResponse>;
+  directoryBatch(accounts: string[]): Promise<DirectoryBatchResponse>;
+  keypackagesPut(body: KeyPackagesPutRequest): Promise<KeyPackagesPutResponse>;
+  keypackagesClaim(body: KeyPackagesClaimRequest): Promise<KeyPackagesClaimResponse>;
+  keypackagesClaimBatch(body: KeyPackagesClaimBatchRequest): Promise<KeyPackagesClaimBatchResponse>;
+  keypackagesCount(): Promise<KeyPackagesCountResponse>;
+  dmsCreate(body: DmsCreateRequest): Promise<DmsCreateResponse>;
+  groupsCreate(body: GroupsCreateRequest): Promise<GroupsCreateResponse>;
+  conversationsAcl(id: string, body: ConversationsAclRequest): Promise<void>;
+  topicsMessagesPost(
+    topicId: string,
+    body: TopicsMessagesPostRequest,
+    idempotencyKey: string,
+  ): Promise<TopicsMessagesPostResponse>;
+  topicsMessagesGet(
+    topicId: string,
+    query?: { after?: number; limit?: number },
+  ): Promise<TopicsMessagesGetResponse>;
+  blobsCreate(body: BlobsCreateRequest): Promise<BlobsCreateResponse>;
+  blobsGetUrl(blobId: string): string;
+  pushSubscribe(body: PushSubscribeRequest): Promise<PushSubscribeResponse>;
+  pushUnsubscribe(id: string): Promise<void>;
+  serversCreate(body: ServersCreateRequest): Promise<Server>;
+  serversGet(id: string): Promise<Server>;
+  serversChannelCreate(
+    id: string,
+    body: ServersChannelCreateRequest,
+  ): Promise<z.infer<typeof ServersChannelCreateResponseSchema>>;
+  serversInvite(id: string): Promise<ServersInviteResponse>;
+  invitesRedeem(code: string): Promise<z.infer<typeof InvitesRedeemResponseSchema>>;
+  serversSetRole(id: string, account: string, body: ServersRoleRequest): Promise<void>;
+  serversPending(id: string): Promise<ServersPendingResponse>;
+  wsUrl(ticket: string): string;
+}
+
+function joinUrl(baseUrl: string, path: string): string {
+  return `${baseUrl.replace(/\/$/, "")}${path}`;
+}
+
+async function readError(response: Response): Promise<ApiError> {
+  let body: ErrorBody | null = null;
+  try {
+    const json: unknown = await response.json();
+    const parsed = ErrorBodySchema.safeParse(json);
+    if (parsed.success) body = parsed.data;
+  } catch {
+    body = null;
+  }
+  const code = body?.error.code ?? "INVALID_REQUEST";
+  const message = body?.error.message ?? `request failed with status ${response.status}`;
+  return new ApiError(response.status, code, message, body);
+}
+
+export function createApiClient(options: ApiClientOptions): ApiClient {
+  const fetchImpl = options.fetch ?? fetch;
+
+  async function request<T>(
+    method: string,
+    path: string,
+    init: {
+      body?: unknown;
+      auth?: "access" | "refresh" | "none";
+      headers?: Record<string, string>;
+      schema?: z.ZodType<T>;
+      expectEmpty?: boolean;
+    } = {},
+  ): Promise<T> {
+    const headers: Record<string, string> = { accept: "application/json", ...init.headers };
+    if (init.body !== undefined) headers["content-type"] = "application/json";
+    const auth = init.auth ?? "access";
+    if (auth === "access") {
+      const token = await options.getAccessToken?.();
+      if (token) headers.authorization = `Bearer ${token}`;
+    } else if (auth === "refresh") {
+      const token = await options.getRefreshToken?.();
+      if (token) headers.authorization = `Bearer ${token}`;
+    }
+    const response = await fetchImpl(joinUrl(options.baseUrl, path), {
+      method,
+      headers,
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+    });
+    if (!response.ok) throw await readError(response);
+    if (init.expectEmpty || response.status === 204 || response.status === 302) {
+      return undefined as T;
+    }
+    const json: unknown = await response.json();
+    if (!init.schema) return json as T;
+    return init.schema.parse(json);
+  }
+
+  return {
+    authChallenge: (body) =>
+      request("POST", "/v1/auth/challenge", {
+        body,
+        auth: "none",
+        schema: AuthChallengeResponseSchema,
+      }),
+    authToken: (body) =>
+      request("POST", "/v1/auth/token", { body, auth: "none", schema: AuthTokenResponseSchema }),
+    authRefresh: () =>
+      request("POST", "/v1/auth/refresh", { auth: "refresh", schema: AuthRefreshResponseSchema }),
+    devicesPrepare: (body) =>
+      request("POST", "/v1/devices/prepare", {
+        body,
+        auth: "none",
+        schema: DevicesPrepareResponseSchema,
+      }),
+    devicesRegister: (body) =>
+      request("POST", "/v1/devices/register", {
+        body,
+        auth: "none",
+        schema: DevicesRegisterResponseSchema,
+      }),
+    devicesRevoke: (body) =>
+      request("POST", "/v1/devices/revoke", { body, schema: DevicesRevokeResponseSchema }),
+    devicesList: () => request("GET", "/v1/devices", { schema: DevicesListResponseSchema }),
+    devicesLabel: (deviceId, body) =>
+      request("PUT", `/v1/devices/${encodeURIComponent(deviceId)}/label`, {
+        body,
+        expectEmpty: true,
+      }),
+    directoryGet: (account) =>
+      request("GET", `/v1/directory/${encodeURIComponent(account)}`, {
+        auth: "none",
+        schema: DirectoryResponseSchema,
+      }),
+    directoryBatch: (accounts) =>
+      request("GET", `/v1/directory?accounts=${encodeURIComponent(accounts.join(","))}`, {
+        auth: "none",
+        schema: DirectoryBatchResponseSchema,
+      }),
+    keypackagesPut: (body) =>
+      request("PUT", "/v1/keypackages", { body, schema: KeyPackagesPutResponseSchema }),
+    keypackagesClaim: (body) =>
+      request("POST", "/v1/keypackages/claim", { body, schema: KeyPackagesClaimResponseSchema }),
+    keypackagesClaimBatch: (body) =>
+      request("POST", "/v1/keypackages/claim-batch", {
+        body,
+        schema: KeyPackagesClaimBatchResponseSchema,
+      }),
+    keypackagesCount: () =>
+      request("GET", "/v1/keypackages/count", { schema: KeyPackagesCountResponseSchema }),
+    dmsCreate: (body) => request("POST", "/v1/dms", { body, schema: DmsCreateResponseSchema }),
+    groupsCreate: (body) =>
+      request("POST", "/v1/groups", { body, schema: GroupsCreateResponseSchema }),
+    conversationsAcl: (id, body) =>
+      request("PUT", `/v1/conversations/${encodeURIComponent(id)}/acl`, {
+        body,
+        expectEmpty: true,
+      }),
+    topicsMessagesPost: (topicId, body, idempotencyKey) =>
+      request("POST", `/v1/topics/${encodeURIComponent(topicId)}/messages`, {
+        body,
+        headers: { "idempotency-key": idempotencyKey },
+        schema: TopicsMessagesPostResponseSchema,
+      }),
+    topicsMessagesGet: (topicId, query) => {
+      const params = new URLSearchParams();
+      if (query?.after !== undefined) params.set("after", String(query.after));
+      if (query?.limit !== undefined) params.set("limit", String(query.limit));
+      const suffix = params.size > 0 ? `?${params.toString()}` : "";
+      return request("GET", `/v1/topics/${encodeURIComponent(topicId)}/messages${suffix}`, {
+        schema: TopicsMessagesGetResponseSchema,
+      });
+    },
+    blobsCreate: (body) =>
+      request("POST", "/v1/blobs", { body, schema: BlobsCreateResponseSchema }),
+    blobsGetUrl: (blobId) => joinUrl(options.baseUrl, `/v1/blobs/${encodeURIComponent(blobId)}`),
+    pushSubscribe: (body) =>
+      request("POST", "/v1/push/subscriptions", { body, schema: PushSubscribeResponseSchema }),
+    pushUnsubscribe: (id) =>
+      request("DELETE", `/v1/push/subscriptions/${encodeURIComponent(id)}`, { expectEmpty: true }),
+    serversCreate: (body) => request("POST", "/v1/servers", { body, schema: ServerSchema }),
+    serversGet: (id) =>
+      request("GET", `/v1/servers/${encodeURIComponent(id)}`, { schema: ServerSchema }),
+    serversChannelCreate: (id, body) =>
+      request("POST", `/v1/servers/${encodeURIComponent(id)}/channels`, {
+        body,
+        schema: ServersChannelCreateResponseSchema,
+      }),
+    serversInvite: (id) =>
+      request("POST", `/v1/servers/${encodeURIComponent(id)}/invites`, {
+        schema: ServersInviteResponseSchema,
+      }),
+    invitesRedeem: (code) =>
+      request("POST", `/v1/invites/${encodeURIComponent(code)}/redeem`, {
+        schema: InvitesRedeemResponseSchema,
+      }),
+    serversSetRole: (id, account, body) =>
+      request(
+        "PUT",
+        `/v1/servers/${encodeURIComponent(id)}/members/${encodeURIComponent(account)}/role`,
+        { body, expectEmpty: true },
+      ),
+    serversPending: (id) =>
+      request("GET", `/v1/servers/${encodeURIComponent(id)}/pending`, {
+        schema: ServersPendingResponseSchema,
+      }),
+    wsUrl: (ticket) => {
+      const url = new URL(joinUrl(options.baseUrl, "/v1/ws"));
+      url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+      url.searchParams.set("ticket", ticket);
+      return url.toString();
+    },
+  };
+}
