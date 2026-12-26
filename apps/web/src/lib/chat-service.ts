@@ -9,12 +9,58 @@ import type { HederaWalletSession } from "../adapters/hedera-session.js";
 import { isHederaWalletSession } from "../adapters/hedera-session.js";
 import type { WalletSession } from "../adapters/interfaces.js";
 import { parseAccountId } from "./account.js";
-import { decodeAppMessage, encodePaymentMessage, encodeTextMessage } from "./app-message.js";
-import { directoryTopicId, MISSING_DIRECTORY_NOTICE } from "./config.js";
+import {
+  decodeAppMessage,
+  encodeAttachMessage,
+  encodePaymentMessage,
+  encodeTextMessage,
+} from "./app-message.js";
+import {
+  attachmentDescriptor,
+  decryptAttachmentBytes,
+  encryptAttachmentBytes,
+  type AttachDesc,
+} from "./attachments.js";
+import {
+  createUnconfiguredBlobStore,
+  type BlobStore,
+} from "../adapters/blob-store.js";
+import {
+  blobStoreEndpoint,
+  DEVICE_LIMIT_NOTICE,
+  directoryTopicId,
+  MISSING_BLOB_STORE_NOTICE,
+  MISSING_DIRECTORY_NOTICE,
+} from "./config.js";
+import { createHttpBlobStore } from "../adapters/blob-store.js";
+import { deviceRows, wouldExceedDeviceCap, type DeviceRow } from "./devices.js";
+import {
+  canAddMembers,
+  GROUP_CAP_MESSAGE,
+  newConversationId,
+  parseMemberAccounts,
+  type GroupRecord,
+} from "./groups.js";
+import {
+  addChannelRecord,
+  approvePendingMember,
+  createInviteRecord,
+  createServerRecord,
+  getServer,
+  inviteUrl,
+  isServerAdmin,
+  listServers,
+  lookupInvite,
+  redeemInviteRecord,
+  upsertServer,
+  type InviteRecord,
+  type ServerRecord,
+} from "./servers.js";
 import {
   applyDirectoryMessage,
   latestBinding,
   publishKeyBinding,
+  publishKeyRevoke,
   type VerifiedBinding,
 } from "./directory.js";
 import { formatTinybars } from "./hbar.js";
@@ -29,18 +75,21 @@ import {
 import { indexedDbKeyStore } from "./keystore-idb.js";
 import { createMirrorClient, paymentRedemptionKey, type MirrorClient } from "./mirror.js";
 import {
+  accountsFromState,
   createMlsEngine,
   decodeKeyPackageBytes,
   frameWelcomeForTopic,
   peerAccountFromState,
   type MlsEngine,
 } from "./mls-chat.js";
+import type { DeviceMaterial } from "@gram/crypto";
 
 export interface ChatBubble {
   from: AccountId;
   text?: string;
   amount?: string;
   consensusTimestamp?: string;
+  attachment?: AttachDesc;
 }
 
 export interface ChatService {
@@ -51,6 +100,29 @@ export interface ChatService {
   sendHbar(peer: AccountId, tinybars: bigint): Promise<{ transactionId: string; tinybars: bigint }>;
   announcePayment(peer: AccountId, transactionId: string, tinybars: bigint): Promise<void>;
   pollInbox(): Promise<AccountId[]>;
+  listDevices(): Promise<DeviceRow[]>;
+  currentDeviceId(): string | null;
+  revokeDevice(deviceId: string): Promise<void>;
+  listGroups(): GroupRecord[];
+  createGroup(name: string, members: string[]): Promise<GroupRecord>;
+  addGroupMembers(groupId: string, members: string[]): Promise<GroupRecord>;
+  removeGroupMember(groupId: string, account: string): Promise<GroupRecord>;
+  leaveGroup(groupId: string): Promise<void>;
+  loadGroupThread(groupId: string): Promise<ChatBubble[]>;
+  sendGroupText(groupId: string, text: string): Promise<void>;
+  sendAttachment(target: { kind: "dm"; peer: AccountId } | { kind: "group"; groupId: string }, file: File, onProgress?: (ratio: number) => void): Promise<ChatBubble>;
+  downloadAttachment(desc: AttachDesc, onProgress?: (ratio: number) => void): Promise<Uint8Array>;
+  blobStoreConfigured(): boolean;
+  listServers(): ServerRecord[];
+  createServer(name: string): Promise<ServerRecord>;
+  createChannel(serverId: string, name: string): Promise<ServerRecord>;
+  createInvite(serverId: string): Promise<{ invite: InviteRecord; url: string }>;
+  lookupInvite(code: string): InviteRecord | null;
+  redeemInvite(code: string): Promise<{
+    status: "pending" | "member" | "unknown" | "expired" | "invalid";
+    server: ServerRecord | null;
+  }>;
+  approvePending(serverId: string, account: string): Promise<ServerRecord>;
 }
 
 interface ThreadState {
@@ -65,6 +137,7 @@ const THREAD_KEY = "gram-threads";
 const CURSOR_KEY = "gram-cursors";
 const THREAD_START_KEY = "gram-thread-starts";
 const PAYMENT_KEY = "gram-payments";
+const GROUP_KEY = "gram-groups";
 
 function nowConsensusTimestamp(): string {
   return `${Math.floor(Date.now() / 1000)}.000000000`;
@@ -96,14 +169,21 @@ function writeJson(key: string, value: unknown): void {
   localStorage.setItem(key, JSON.stringify(value));
 }
 
+function defaultBlobStore(): BlobStore {
+  const endpoint = blobStoreEndpoint();
+  return endpoint ? createHttpBlobStore(endpoint) : createUnconfiguredBlobStore();
+}
+
 export function createChatService(
   mirror: MirrorClient = createMirrorClient(),
   directoryTopic: string | null = directoryTopicId(),
   keyStoreFor: (name: string) => KeyStore = indexedDbKeyStore,
+  blobStore: BlobStore = defaultBlobStore(),
 ): ChatService {
   let engine: MlsEngine | null = null;
   let session: HederaWalletSession | null = null;
   const threads = new Map<string, ThreadState>();
+  const groups = new Map<string, GroupRecord>();
   let directoryCursor = 0;
   const bindings: VerifiedBinding[] = [];
   const revoked = new Set<string>();
@@ -204,6 +284,10 @@ export function createChatService(
             !revoked.has(`${binding.account}/${binding.deviceId}`),
         );
         if (!alreadyBound) {
+          const activeCount = activeDevices.get(next.accountId)?.size ?? 0;
+          if (wouldExceedDeviceCap(activeCount, false)) {
+            throw new Error(DEVICE_LIMIT_NOTICE);
+          }
           if (revoked.has(`${next.accountId}/${mls.device.deviceId}`)) {
             storedDevice = await createDevice(next.accountId);
             await saveDevice(deviceStore, storedDevice);
@@ -235,6 +319,16 @@ export function createChatService(
           mls,
           cursor: cursors[topicId] ?? 0,
           startedAt: starts[topicId] ?? nowConsensusTimestamp(),
+        });
+      }
+      for (const group of readJson<GroupRecord[]>(GROUP_KEY, [])) {
+        groups.set(group.id, group);
+        const mls = await restoreThread(group.topicId);
+        threads.set(`group:${group.id}`, {
+          topicId: group.topicId,
+          mls,
+          cursor: cursors[group.topicId] ?? 0,
+          startedAt: starts[group.topicId] ?? nowConsensusTimestamp(),
         });
       }
     },
@@ -317,7 +411,9 @@ export function createChatService(
             const peerAccount = decoded.sender;
             const own = requireSession().accountId;
             const from = peerAccount;
-            const to = from === own ? peer : own;
+            const dmPeer = peer.startsWith("group:") ? null : peer;
+            if (!dmPeer) continue;
+            const to = from === own ? dmPeer : own;
             const redemptionKey =
               receipt?.consensusTimestamp != null
                 ? paymentRedemptionKey(receipt.transactionId || app.transactionId, receipt.consensusTimestamp)
@@ -336,6 +432,14 @@ export function createChatService(
                 consensusTimestamp: message.consensusTimestamp,
               });
             }
+            continue;
+          }
+          if (app.t === "attach" && "blob" in app) {
+            bubbles.push({
+              from: decoded.sender,
+              attachment: app,
+              consensusTimestamp: message.consensusTimestamp,
+            });
             continue;
           }
           if ("body" in app) {
@@ -433,18 +537,37 @@ export function createChatService(
         try {
           const state = await mls.joinWelcome(envelope.body, mls.directory.asOfAt(message.consensusTimestamp));
           const topicId = readWelcomeTopic(envelope.body);
-          const peer = topicId ? peerAccountFromState(state, current.accountId) : null;
-          if (!topicId || !peer) continue;
+          if (!topicId) continue;
+          const members = accountsFromState(state);
+          const others = members.filter((account) => account !== current.accountId);
           const thread = { topicId, mls: state, cursor: 0, startedAt: message.consensusTimestamp };
           const starts = readJson<Record<string, string>>(THREAD_START_KEY, {});
           starts[topicId] = thread.startedAt;
           writeJson(THREAD_START_KEY, starts);
-          threads.set(peer, thread);
-          await persistThread(peer, thread);
-          const stored = readJson<Record<string, string>>(THREAD_KEY, {});
-          stored[peer] = topicId;
-          writeJson(THREAD_KEY, stored);
-          opened.push(peer);
+          if (members.length <= 2) {
+            const peer = others[0] ?? peerAccountFromState(state, current.accountId);
+            if (!peer) continue;
+            threads.set(peer, thread);
+            await persistThread(peer, thread);
+            const stored = readJson<Record<string, string>>(THREAD_KEY, {});
+            stored[peer] = topicId;
+            writeJson(THREAD_KEY, stored);
+            opened.push(peer);
+            continue;
+          }
+          const group: GroupRecord = {
+            id: newConversationId(),
+            name: `Group with ${others.join(", ")}`,
+            topicId,
+            owner: others[0] ?? current.accountId,
+            members,
+            kind: "group",
+          };
+          groups.set(group.id, group);
+          writeJson(GROUP_KEY, [...groups.values()]);
+          threads.set(`group:${group.id}`, thread);
+          await persistThread(`group:${group.id}`, thread);
+          opened.push(group.id);
         } catch {
           // Ignore Welcomes for another device or already-joined groups.
         }
@@ -453,7 +576,327 @@ export function createChatService(
       writeJson(CURSOR_KEY, cursors);
       return opened;
     },
+
+    async listDevices() {
+      const current = requireSession();
+      await syncDirectory();
+      return deviceRows(bindings, revoked, current.accountId, engine?.device.deviceId ?? null);
+    },
+
+    currentDeviceId() {
+      return engine?.device.deviceId ?? null;
+    },
+
+    async revokeDevice(deviceId) {
+      const current = requireSession();
+      if (!directoryTopic) throw new Error(MISSING_DIRECTORY_NOTICE);
+      await syncDirectory();
+      const target = bindings.find(
+        (binding) =>
+          binding.account === current.accountId &&
+          binding.deviceId === deviceId &&
+          !revoked.has(`${binding.account}/${binding.deviceId}`),
+      );
+      if (!target) throw new Error("That device is not an active bound device of this account.");
+      await publishKeyRevoke({
+        session: current,
+        mirror,
+        directoryTopic,
+        deviceId: target.deviceId,
+        deviceSigningKeyHex: target.deviceSigningKeyHex,
+        submit: async (topicId, payload) => {
+          await submitTopicMessage(current, topicId, payload);
+        },
+      });
+      directoryCursor = 0;
+      bindings.length = 0;
+      revoked.clear();
+      activeDevices.clear();
+      await syncDirectory();
+    },
+
+    listGroups() {
+      return [...groups.values()];
+    },
+
+    async createGroup(name, members) {
+      const current = requireSession();
+      if (!directoryTopic) throw new Error(MISSING_DIRECTORY_NOTICE);
+      const parsed = parseMemberAccounts(members, current.accountId);
+      if (!parsed.ok) throw new Error(parsed.message);
+      await syncDirectory();
+      const peers = await collectPeerDevices(parsed.members);
+      const mls = requireEngine();
+      const topicId = await createTopic(current, mirror, "gram/1 conv");
+      const opened = await mls.createGroup(peers.devices);
+      if (opened.commitEnvelope.byteLength > 0) {
+        await submitTopicMessage(current, topicId, opened.commitEnvelope);
+        const welcome = frameWelcomeForTopic(topicId, opened.welcomeBytes, opened.tree);
+        for (const inbox of peers.inboxes) {
+          await submitTopicMessage(current, inbox, welcome);
+        }
+      }
+      const group: GroupRecord = {
+        id: newConversationId(),
+        name: name.trim() || `Group ${parsed.members.length + 1}`,
+        topicId,
+        owner: current.accountId,
+        members: [current.accountId, ...parsed.members],
+        kind: "group",
+      };
+      groups.set(group.id, group);
+      writeJson(GROUP_KEY, [...groups.values()]);
+      const thread = { topicId, mls: opened.state, cursor: 0, startedAt: nowConsensusTimestamp() };
+      threads.set(`group:${group.id}`, thread);
+      await persistThread(`group:${group.id}`, thread);
+      const starts = readJson<Record<string, string>>(THREAD_START_KEY, {});
+      starts[topicId] = thread.startedAt;
+      writeJson(THREAD_START_KEY, starts);
+      return group;
+    },
+
+    async addGroupMembers(groupId, members) {
+      const current = requireSession();
+      const group = groups.get(groupId);
+      if (!group) throw new Error("That group was not found on this device.");
+      if (group.owner !== current.accountId) throw new Error("Only the group owner can add members.");
+      const parsed = parseMemberAccounts(members, current.accountId);
+      if (!parsed.ok) throw new Error(parsed.message);
+      const adding = parsed.members.filter((account) => !group.members.includes(account));
+      if (!canAddMembers(group.members.length, adding.length)) throw new Error(GROUP_CAP_MESSAGE);
+      if (adding.length === 0) return group;
+      await syncDirectory();
+      const peers = await collectPeerDevices(adding);
+      const thread = threads.get(`group:${groupId}`);
+      if (!thread?.mls) throw new Error("Open the group after messaging is ready.");
+      const mls = requireEngine();
+      const added = await mls.addMembers(thread.mls, peers.devices);
+      await submitTopicMessage(current, thread.topicId, added.commitEnvelope);
+      const welcome = frameWelcomeForTopic(thread.topicId, added.welcomeBytes, added.tree);
+      for (const inbox of peers.inboxes) {
+        await submitTopicMessage(current, inbox, welcome);
+      }
+      thread.mls = added.state;
+      group.members = [...new Set([...group.members, ...adding])];
+      groups.set(group.id, group);
+      writeJson(GROUP_KEY, [...groups.values()]);
+      await persistThread(`group:${group.id}`, thread);
+      return group;
+    },
+
+    async removeGroupMember(groupId, account) {
+      const current = requireSession();
+      const parsed = parseAccountId(account);
+      if (!parsed.ok) throw new Error(parsed.message);
+      const group = groups.get(groupId);
+      if (!group) throw new Error("That group was not found on this device.");
+      if (group.owner !== current.accountId) throw new Error("Only the group owner can remove members.");
+      if (parsed.accountId === current.accountId) throw new Error("Leave the group instead of removing yourself.");
+      const thread = threads.get(`group:${groupId}`);
+      if (!thread?.mls) throw new Error("Open the group after messaging is ready.");
+      const mls = requireEngine();
+      const removed = await mls.removeAccounts(thread.mls, [parsed.accountId]);
+      await submitTopicMessage(current, thread.topicId, removed.commitEnvelope);
+      thread.mls = removed.state;
+      group.members = group.members.filter((item) => item !== parsed.accountId);
+      groups.set(group.id, group);
+      writeJson(GROUP_KEY, [...groups.values()]);
+      await persistThread(`group:${group.id}`, thread);
+      return group;
+    },
+
+    async leaveGroup(groupId) {
+      const current = requireSession();
+      const group = groups.get(groupId);
+      if (!group) throw new Error("That group was not found on this device.");
+      const thread = threads.get(`group:${groupId}`);
+      if (thread?.mls && group.owner === current.accountId) {
+        const others = group.members.filter((item) => item !== current.accountId);
+        if (others.length > 0) {
+          const mls = requireEngine();
+          const removed = await mls.removeAccounts(thread.mls, [current.accountId]);
+          await submitTopicMessage(current, thread.topicId, removed.commitEnvelope);
+        }
+      }
+      groups.delete(groupId);
+      threads.delete(`group:${groupId}`);
+      writeJson(GROUP_KEY, [...groups.values()]);
+    },
+
+    async loadGroupThread(groupId) {
+      const group = groups.get(groupId);
+      if (!group) return [];
+      return this.loadThread(`group:${groupId}`);
+    },
+
+    async sendGroupText(groupId, text) {
+      const thread = threads.get(`group:${groupId}`);
+      if (!thread?.mls) throw new Error("Open the group after both wallets are ready.");
+      await syncDirectory();
+      const mls = requireEngine();
+      const previous = thread.mls;
+      const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text));
+      thread.mls = encrypted.state;
+      try {
+        await submitTopicMessage(requireSession(), thread.topicId, encrypted.envelope);
+        await persistThread(`group:${groupId}`, thread);
+      } catch (cause) {
+        thread.mls = previous;
+        throw cause;
+      }
+    },
+
+    async sendAttachment(target, file, onProgress) {
+      if (!blobStore.configured) throw new Error(MISSING_BLOB_STORE_NOTICE);
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const encrypted = encryptAttachmentBytes(bytes);
+      onProgress?.(0.15);
+      const uploaded = await blobStore.uploadAttachment(encrypted.ciphertext, encrypted.ctSha256, (ratio) => {
+        onProgress?.(0.15 + ratio * 0.7);
+      });
+      const desc = attachmentDescriptor({
+        blobId: uploaded.blobId,
+        encrypted,
+        mime: file.type || "application/octet-stream",
+        name: file.name,
+      });
+      const threadKey = target.kind === "dm" ? target.peer : `group:${target.groupId}`;
+      const thread = threads.get(threadKey);
+      if (!thread?.mls) throw new Error("Open the conversation before sending an attachment.");
+      await syncDirectory();
+      const mls = requireEngine();
+      const previous = thread.mls;
+      const sealed = await mls.encryptBytes(thread.mls, encodeAttachMessage(desc));
+      thread.mls = sealed.state;
+      try {
+        await submitTopicMessage(requireSession(), thread.topicId, sealed.envelope);
+        await persistThread(threadKey, thread);
+      } catch (cause) {
+        thread.mls = previous;
+        throw cause;
+      }
+      onProgress?.(1);
+      return {
+        from: requireSession().accountId,
+        attachment: desc,
+      };
+    },
+
+    async downloadAttachment(desc, onProgress) {
+      if (!blobStore.configured) throw new Error(MISSING_BLOB_STORE_NOTICE);
+      const ciphertext = await blobStore.downloadAttachment(desc.blob, onProgress);
+      return decryptAttachmentBytes(ciphertext, desc);
+    },
+
+    blobStoreConfigured() {
+      return blobStore.configured;
+    },
+
+    listServers() {
+      return listServers();
+    },
+
+    async createServer(name) {
+      const current = requireSession();
+      const server = createServerRecord(name, current.accountId);
+      const channel = server.channels[0];
+      if (channel) {
+        const group = await this.createGroup(`#${channel.name}`, []);
+        group.kind = "channel";
+        group.serverId = server.id;
+        group.channelId = channel.id;
+        group.name = `#${channel.name}`;
+        groups.set(group.id, group);
+        writeJson(GROUP_KEY, [...groups.values()]);
+        channel.groupId = group.id;
+        upsertServer(server);
+      }
+      return getServer(server.id) ?? server;
+    },
+
+    async createChannel(serverId, name) {
+      const current = requireSession();
+      const server = addChannelRecord(serverId, name, current.accountId);
+      const channel = server.channels[server.channels.length - 1];
+      if (!channel) return server;
+      const others = server.members.filter((account) => account !== current.accountId);
+      const group = await this.createGroup(`#${channel.name}`, others);
+      group.kind = "channel";
+      group.serverId = server.id;
+      group.channelId = channel.id;
+      group.name = `#${channel.name}`;
+      groups.set(group.id, group);
+      writeJson(GROUP_KEY, [...groups.values()]);
+      channel.groupId = group.id;
+      return upsertServer(server);
+    },
+
+    async createInvite(serverId) {
+      const current = requireSession();
+      const invite = createInviteRecord(serverId, current.accountId);
+      return { invite, url: inviteUrl(invite.code) };
+    },
+
+    lookupInvite(code) {
+      return lookupInvite(code);
+    },
+
+    async redeemInvite(code) {
+      const current = requireSession();
+      return redeemInviteRecord(code, current.accountId);
+    },
+
+    async approvePending(serverId, account) {
+      const current = requireSession();
+      const parsed = parseAccountId(account);
+      if (!parsed.ok) throw new Error(parsed.message);
+      const server = getServer(serverId);
+      if (!server) throw new Error("That server was not found on this device.");
+      if (!isServerAdmin(server, current.accountId)) {
+        throw new Error("Only a server admin can approve a pending member.");
+      }
+      const approved = approvePendingMember(serverId, parsed.accountId, current.accountId);
+      for (const channel of approved.channels) {
+        const group = groups.get(channel.groupId);
+        if (group) await this.addGroupMembers(group.id, [parsed.accountId]);
+      }
+      return getServer(serverId) ?? approved;
+    },
   };
+
+  async function collectPeerDevices(accounts: AccountId[]): Promise<{
+    devices: DeviceMaterial[];
+    inboxes: string[];
+  }> {
+    const devices: DeviceMaterial[] = [];
+    const inboxes: string[] = [];
+    const mls = requireEngine();
+    for (const account of accounts) {
+      const active = bindings.filter(
+        (item) => item.account === account && !revoked.has(`${item.account}/${item.deviceId}`),
+      );
+      if (active.length === 0) {
+        throw new Error(
+          `${account} has not published a verified Gram device binding yet. Ask them to connect on app.usegram.app.`,
+        );
+      }
+      for (const binding of active) {
+        const keyPackage = await findPeerKeyPackage(binding);
+        if (!keyPackage) {
+          throw new Error(`${account} has a verified binding, but no KeyPackage is on their inbox yet.`);
+        }
+        devices.push(
+          mls.importPeer({
+            account: binding.account,
+            deviceId: binding.deviceId,
+            keyPackage,
+          }),
+        );
+        inboxes.push(binding.inboxTopic);
+      }
+    }
+    return { devices, inboxes };
+  }
 }
 
 function readWelcomeTopic(body: Uint8Array): string | null {

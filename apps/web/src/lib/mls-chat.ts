@@ -14,10 +14,12 @@ import {
   createSpikeContext,
   encryptApplication,
   exportedRatchetTree,
+  leafIndicesForAccount,
   mlsContext,
   parseGramIdentity,
   policyExtension,
   process,
+  removeProposals,
   type DeviceMaterial,
   type SpikeContext,
 } from "@gram/crypto";
@@ -60,6 +62,13 @@ export interface MlsEngine {
     keyPackage: Uint8Array;
   }): DeviceMaterial;
   openDirect(peer: DeviceMaterial): Promise<OpenDirectResult>;
+  createGroup(peers: DeviceMaterial[]): Promise<OpenDirectResult>;
+  addMembers(state: ClientState, peers: DeviceMaterial[]): Promise<OpenDirectResult>;
+  removeAccounts(
+    state: ClientState,
+    accounts: string[],
+  ): Promise<{ state: ClientState; commitEnvelope: Uint8Array }>;
+  listAccounts(state: ClientState): string[];
   joinWelcome(welcomeBody: Uint8Array, asOf: number): Promise<ClientState>;
   encryptBytes(state: ClientState, plaintext: Uint8Array): Promise<{ state: ClientState; envelope: Uint8Array }>;
   decryptApp(
@@ -158,6 +167,112 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
         tree: await exportedRatchetTree(ctx, state),
       };
     },
+    async createGroup(peers) {
+      const asOf = directory.head();
+      let state = await createGroup({
+        context: {
+          cipherSuite: ctx.cipherSuite,
+          authService: authServiceFor(ctx, asOf, { network: device.network }),
+        },
+        groupId: crypto.getRandomValues(new Uint8Array(32)),
+        keyPackage: device.publicPackage,
+        privateKeyPackage: privatePackage,
+        extensions: [policyExtension(device.network, device.account)],
+      });
+      if (peers.length === 0) {
+        return {
+          state,
+          commitEnvelope: new Uint8Array(),
+          welcomeBytes: new Uint8Array(),
+          tree: await exportedRatchetTree(ctx, state),
+        };
+      }
+      const proposals = await addProposals(
+        ctx,
+        state,
+        peers.map((peer) => peer.publicPackage),
+        asOf,
+      );
+      const committed = await createCommit({
+        context: mlsContext(ctx, state, asOf),
+        state,
+        extraProposals: proposals,
+        ratchetTreeExtension: false,
+      });
+      state = committed.newState;
+      if (!committed.welcome) throw new Error("MLS commit did not produce a Welcome");
+      return {
+        state,
+        commitEnvelope: encodeEnvelope({
+          ver: 1,
+          kind: EnvelopeKind.MLS_COMMIT,
+          offchain: false,
+          body: encode(mlsMessageEncoder, committed.commit),
+        }),
+        welcomeBytes: encode(mlsMessageEncoder, committed.welcome),
+        tree: await exportedRatchetTree(ctx, state),
+      };
+    },
+    async addMembers(state, peers) {
+      if (peers.length === 0) throw new Error("Choose at least one member to add.");
+      const asOf = directory.head();
+      const proposals = await addProposals(
+        ctx,
+        state,
+        peers.map((peer) => peer.publicPackage),
+        asOf,
+      );
+      const committed = await createCommit({
+        context: mlsContext(ctx, state, asOf),
+        state,
+        extraProposals: proposals,
+        ratchetTreeExtension: false,
+      });
+      if (!committed.welcome) throw new Error("MLS commit did not produce a Welcome");
+      return {
+        state: committed.newState,
+        commitEnvelope: encodeEnvelope({
+          ver: 1,
+          kind: EnvelopeKind.MLS_COMMIT,
+          offchain: false,
+          body: encode(mlsMessageEncoder, committed.commit),
+        }),
+        welcomeBytes: encode(mlsMessageEncoder, committed.welcome),
+        tree: await exportedRatchetTree(ctx, committed.newState),
+      };
+    },
+    async removeAccounts(state, accounts) {
+      const asOf = directory.head();
+      const indices = accounts.flatMap((account) => leafIndicesForAccount(state, device.network, account));
+      if (indices.length === 0) throw new Error("That account is not in this group.");
+      const committed = await createCommit({
+        context: mlsContext(ctx, state, asOf),
+        state,
+        extraProposals: removeProposals(indices),
+        ratchetTreeExtension: false,
+      });
+      return {
+        state: committed.newState,
+        commitEnvelope: encodeEnvelope({
+          ver: 1,
+          kind: EnvelopeKind.MLS_COMMIT,
+          offchain: false,
+          body: encode(mlsMessageEncoder, committed.commit),
+        }),
+      };
+    },
+    listAccounts(state) {
+      const accounts = new Set<string>();
+      for (let i = 0; i < state.ratchetTree.length; i += 2) {
+        const node = state.ratchetTree[i];
+        if (!node || node.nodeType !== nodeTypes.leaf) continue;
+        const identity = node.leaf.credential;
+        if (identity.credentialType !== 1 || !("identity" in identity)) continue;
+        const parsed = parseGramIdentity(new TextDecoder().decode(identity.identity));
+        if (parsed) accounts.add(parsed.account);
+      }
+      return [...accounts];
+    },
     async joinWelcome(welcomeBody, asOf) {
       const welcome = decodeWelcomeBody(welcomeBody);
       if (!welcome) throw new Error("Welcome body did not decode");
@@ -210,16 +325,22 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
   };
 }
 
-export function peerAccountFromState(state: ClientState, ownAccount: string): string | null {
+export function accountsFromState(state: ClientState): string[] {
+  const accounts = new Set<string>();
   for (let i = 0; i < state.ratchetTree.length; i += 2) {
     const node = state.ratchetTree[i];
     if (!node || node.nodeType !== nodeTypes.leaf) continue;
     const identity = node.leaf.credential;
     if (identity.credentialType !== 1 || !("identity" in identity)) continue;
     const parsed = parseGramIdentity(new TextDecoder().decode(identity.identity));
-    if (parsed && parsed.account !== ownAccount) return parsed.account;
+    if (parsed) accounts.add(parsed.account);
   }
-  return null;
+  return [...accounts];
+}
+
+export function peerAccountFromState(state: ClientState, ownAccount: string): string | null {
+  const others = accountsFromState(state).filter((account) => account !== ownAccount);
+  return others.length === 1 ? (others[0] ?? null) : others[0] ?? null;
 }
 
 export function frameWelcomeForTopic(topicId: string, welcomeBytes: Uint8Array, tree: Uint8Array) {

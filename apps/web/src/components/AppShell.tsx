@@ -21,6 +21,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           </NavLink>
           <NavLink to="/connect">Connect</NavLink>
           <NavLink to="/chats">Chats</NavLink>
+          <NavLink to="/groups">Groups</NavLink>
+          <NavLink to="/servers">Servers</NavLink>
           <NavLink to="/settings">Settings</NavLink>
         </nav>
         <span className="spacer" />

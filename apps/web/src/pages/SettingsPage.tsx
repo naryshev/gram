@@ -1,5 +1,6 @@
 import { MAX_DEVICES_PER_ACCOUNT, MAX_GROUP_ACCOUNTS } from "@gram/protocol";
 import { useState } from "react";
+import { DevicesPanel } from "../components/DevicesPanel.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { MISSING_DIRECTORY_NOTICE, MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
 import { clearGramLocalData } from "../lib/keystore-idb.js";
@@ -10,6 +11,7 @@ export function SettingsPage() {
   const reset = useSession((state) => state.reset);
   const [cleared, setCleared] = useState(false);
   return (
+    <>
     <section className="card stack">
       <h2>Settings</h2>
       <p>
@@ -54,5 +56,7 @@ export function SettingsPage() {
         <p className="note">Directory topic {runtime.directoryTopic}</p>
       )}
     </section>
+    <DevicesPanel />
+    </>
   );
 }
