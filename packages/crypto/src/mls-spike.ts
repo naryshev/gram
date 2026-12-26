@@ -245,18 +245,19 @@ export async function createCommit(params: CreateCommitParams): Promise<CreateCo
 export function takeDeviceSecret(material: DeviceMaterial): DeviceSecret {
   return {
     publicPackage: material.publicPackage,
-    privatePackage: privateKeyFor(material.publicPackage),
+    privatePackage: copyPrivatePackage(privateKeyFor(material.publicPackage)),
   };
 }
 
 /**
  * Reload persisted device keys into this context. Network, account, and
  * device-id come from the key package credential, not from a caller field.
+ * Private-key buffers are copied so the caller can zero the input afterwards.
  */
-export function restoreDevice(
+export async function restoreDevice(
   ctx: SpikeContext,
   input: { account: string; publicPackage: KeyPackage; privatePackage: PrivateKeyPackage },
-): DeviceMaterial {
+): Promise<DeviceMaterial> {
   const identityBytes = basicIdentity(input.publicPackage.leafNode.credential);
   if (!identityBytes) throw new Error("credential type is not basic");
   const identity = new TextDecoder().decode(identityBytes);
@@ -276,7 +277,17 @@ export function restoreDevice(
   ) {
     throw new Error("own leaf network is not a gram network");
   }
-  privateKeys.set(input.publicPackage, input.privatePackage);
+  const privatePackage = copyPrivatePackage(input.privatePackage);
+  assertPrivateKeyBytes(privatePackage.initPrivateKey, [32], "init key");
+  assertPrivateKeyBytes(privatePackage.hpkePrivateKey, [32], "hpke key");
+  // Suite 1 Ed25519 sign keys are 32-byte seeds, 48-byte PKCS8, or 64-byte expanded keys.
+  assertPrivateKeyBytes(privatePackage.signaturePrivateKey, [32, 48, 64], "signature key");
+  await assertSignatureKeyMatches(
+    ctx,
+    privatePackage.signaturePrivateKey,
+    input.publicPackage.leafNode.signaturePublicKey,
+  );
+  privateKeys.set(input.publicPackage, privatePackage);
   const material: DeviceMaterial = {
     network: parsed.network,
     account: parsed.account,
@@ -290,6 +301,9 @@ export function restoreDevice(
 
 /** Decode a TLS ratchet tree. Trailing bytes are rejected. */
 export function decodeRatchetTree(bytes: Bytes): RatchetTree {
+  if (bytes.length === 0 || bytes.length > MAX_BLOB_MLS) {
+    throw new Error("ratchet tree is empty or exceeds the 8 MB MLS cap");
+  }
   const decoded = ratchetTreeDecoder(bytes, 0);
   if (!decoded) throw new Error("ratchet tree did not decode");
   const [tree, consumed] = decoded;
@@ -643,7 +657,7 @@ export async function process(params: {
   message: LedgerMessage;
 }): Promise<Awaited<ReturnType<typeof processMessage>>> {
   if (params.message.topicId !== params.topicId) throw new Error("topic id does not match");
-  const delivery = `${params.topicId}:${params.message.lastSeq}`;
+  const delivery = `${bytesToHex(params.state.groupContext.groupId)}:${params.state.privatePath.leafIndex}:${params.topicId}:${params.message.lastSeq}`;
   const seen = deliveriesFor(params.ctx);
   if (seen.has(delivery)) {
     return {
@@ -839,6 +853,44 @@ function basicIdentity(credential: Credential): Uint8Array | undefined {
     return credential.identity;
   }
   return undefined;
+}
+
+function copyPrivatePackage(privatePackage: PrivateKeyPackage): PrivateKeyPackage {
+  return {
+    initPrivateKey: copyKeyBytes(privatePackage.initPrivateKey, "init key"),
+    hpkePrivateKey: copyKeyBytes(privatePackage.hpkePrivateKey, "hpke key"),
+    signaturePrivateKey: copyKeyBytes(privatePackage.signaturePrivateKey, "signature key"),
+  };
+}
+
+function copyKeyBytes(bytes: Uint8Array, label: string): Uint8Array {
+  if (!(bytes instanceof Uint8Array)) throw new Error(`private ${label} has an invalid length`);
+  return new Uint8Array(bytes);
+}
+
+function assertPrivateKeyBytes(bytes: Uint8Array, lengths: readonly number[], label: string): void {
+  if (!(bytes instanceof Uint8Array) || !lengths.includes(bytes.length)) {
+    throw new Error(`private ${label} has an invalid length`);
+  }
+  if (bytes.every((byte) => byte === 0)) {
+    throw new Error(`private ${label} is empty or zeroed`);
+  }
+}
+
+async function assertSignatureKeyMatches(
+  ctx: SpikeContext,
+  signaturePrivateKey: Uint8Array,
+  signaturePublicKey: Uint8Array,
+): Promise<void> {
+  const message = new TextEncoder().encode("gram/restore-device/v1");
+  try {
+    const signature = await ctx.cipherSuite.signature.sign(signaturePrivateKey, message);
+    const ok = await ctx.cipherSuite.signature.verify(signaturePublicKey, message, signature);
+    if (!ok) throw new Error("signature private key does not match the key package");
+  } catch (error) {
+    if (error instanceof Error && /does not match/.test(error.message)) throw error;
+    throw new Error("signature private key does not match the key package");
+  }
 }
 
 function bytesToHex(bytes: Uint8Array): string {

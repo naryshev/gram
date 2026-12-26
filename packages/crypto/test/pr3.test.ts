@@ -1,17 +1,28 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { EnvelopeKind, encodeEnvelope, type LedgerMessage } from "@gram/protocol";
+import {
+  EnvelopeKind,
+  MAX_BLOB_MLS,
+  encodeEnvelope,
+  encodeRatchetTreeReference,
+  encodeWelcomeBody,
+  type LedgerMessage,
+} from "@gram/protocol";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { encode, mlsMessageEncoder } from "ts-mls";
 import {
   POLICY_EXTENSION_TYPE,
+  SPIKE_BLOB_ID,
   addProposals,
   createCommit,
   createSpikeContext,
+  decodeRatchetTree,
   encryptApplication,
   exportWrappedState,
   generateDevice,
   importWrappedState,
   joinFromWelcome,
+  joinFromWelcomeBody,
   loadSuite,
   memoryKeyStore,
   mlsContext,
@@ -177,6 +188,67 @@ describe("PR #3 review follow-ups", () => {
     expect(again.ciphertext.length).toBeGreaterThan(0);
   });
 
+  it("lets two members on one context process the same (topicId, lastSeq)", async () => {
+    const suite = await loadSuite();
+    const ctx = createSpikeContext(suite);
+    const alice = await generateDevice(ctx, "testnet", "0.0.1");
+    const bob = await generateDevice(ctx, "testnet", "0.0.2");
+    const carol = await generateDevice(ctx, "testnet", "0.0.3");
+    const head = () => ctx.directory.head();
+    let aliceState = await openGroup(ctx, alice, false);
+    const added = await createCommit({
+      context: mlsContext(ctx, aliceState, head()),
+      state: aliceState,
+      extraProposals: await addProposals(
+        ctx,
+        aliceState,
+        [bob.publicPackage, carol.publicPackage],
+        head(),
+      ),
+      ratchetTreeExtension: false,
+    });
+    aliceState = added.newState;
+    const bobState = await joinFromWelcome({
+      ctx,
+      welcomeMessage: added.welcome!,
+      joiner: bob,
+      asOf: head(),
+      tree: aliceState.ratchetTree,
+    });
+    const carolState = await joinFromWelcome({
+      ctx,
+      welcomeMessage: added.welcome!,
+      joiner: carol,
+      asOf: head(),
+      tree: aliceState.ratchetTree,
+    });
+    const sent = await encryptApplication(ctx, aliceState, text("both"), head());
+    const message = ledger(
+      EnvelopeKind.MLS_APP,
+      sent.ciphertext,
+      ctx.directory.timestampOf(head()),
+      10,
+    );
+    const bobRead = await process({ ctx, state: bobState, topicId: "0.0.9", message });
+    const carolRead = await process({ ctx, state: carolState, topicId: "0.0.9", message });
+    expect(bobRead.kind).toBe("applicationMessage");
+    expect(carolRead.kind).toBe("applicationMessage");
+    if (bobRead.kind !== "applicationMessage" || carolRead.kind !== "applicationMessage") {
+      throw new Error("expected both members to decrypt");
+    }
+    expect(new TextDecoder().decode(bobRead.message)).toBe("both");
+    expect(new TextDecoder().decode(carolRead.message)).toBe("both");
+    const bobAgain = await process({
+      ctx,
+      state: bobRead.newState,
+      topicId: "0.0.9",
+      message,
+    });
+    expect(bobAgain.kind).toBe("newState");
+    if (bobAgain.kind !== "newState") throw new Error("expected duplicate no-op");
+    expect(bobAgain.newState).toBe(bobRead.newState);
+  });
+
   it("rejects ratchetTreeExtension: true on the crypto createCommit API", async () => {
     const suite = await loadSuite();
     const ctx = createSpikeContext(suite);
@@ -262,12 +334,12 @@ describe("restore-capable device API", () => {
     const bobSecret = takeDeviceSecret(bob);
 
     const restoredCtx = createSpikeContext(suite);
-    const aliceRestored = restoreDevice(restoredCtx, {
+    const aliceRestored = await restoreDevice(restoredCtx, {
       account: alice.account,
       publicPackage: aliceSecret.publicPackage,
       privatePackage: aliceSecret.privatePackage,
     });
-    const bobRestored = restoreDevice(restoredCtx, {
+    const bobRestored = await restoreDevice(restoredCtx, {
       account: bob.account,
       publicPackage: bobSecret.publicPackage,
       privatePackage: bobSecret.privatePackage,
@@ -366,5 +438,178 @@ describe("restore-capable device API", () => {
       ),
     });
     expect(read.kind).toBe("applicationMessage");
+  });
+
+  it("does not alias live keys when a taken secret or restore input is zeroed", async () => {
+    const suite = await loadSuite();
+    const ctx = createSpikeContext(suite);
+    const alice = await generateDevice(ctx, "testnet", "0.0.1");
+    const aliceState = await openGroup(ctx, alice, false);
+    const taken = takeDeviceSecret(alice);
+    expect(taken.privatePackage.signaturePrivateKey).not.toBe(aliceState.signaturePrivateKey);
+    taken.privatePackage.initPrivateKey.fill(0);
+    taken.privatePackage.hpkePrivateKey.fill(0);
+    taken.privatePackage.signaturePrivateKey.fill(0);
+    expect(aliceState.signaturePrivateKey.some((byte) => byte !== 0)).toBe(true);
+    const encrypted = await encryptApplication(ctx, aliceState, text("live"), ctx.directory.head());
+    expect(encrypted.ciphertext.length).toBeGreaterThan(0);
+
+    const spare = await generateDevice(ctx, "testnet", "0.0.9");
+    const spareTaken = takeDeviceSecret(spare);
+    const spareCopy = new Uint8Array(spareTaken.privatePackage.signaturePrivateKey);
+    zeroDetachedKey(spare.publicPackage);
+    expect(spareTaken.privatePackage.signaturePrivateKey).toEqual(spareCopy);
+
+    const bob = await generateDevice(ctx, "testnet", "0.0.2");
+    const bobSecret = takeDeviceSecret(bob);
+    const restored = await restoreDevice(ctx, {
+      account: bob.account,
+      publicPackage: bobSecret.publicPackage,
+      privatePackage: bobSecret.privatePackage,
+    });
+    bobSecret.privatePackage.initPrivateKey.fill(0);
+    bobSecret.privatePackage.hpkePrivateKey.fill(0);
+    bobSecret.privatePackage.signaturePrivateKey.fill(0);
+    const bobState = await openGroup(ctx, restored, false);
+    expect(bobState.signaturePrivateKey.some((byte) => byte !== 0)).toBe(true);
+    const bobEncrypted = await encryptApplication(
+      ctx,
+      bobState,
+      text("restored"),
+      ctx.directory.head(),
+    );
+    expect(bobEncrypted.ciphertext.length).toBeGreaterThan(0);
+  });
+
+  it("rejects empty, all-zero, and mismatched private packages on restore", async () => {
+    const suite = await loadSuite();
+    const ctx = createSpikeContext(suite);
+    const alice = await generateDevice(ctx, "testnet", "0.0.1");
+    const bob = await generateDevice(ctx, "testnet", "0.0.2");
+    const aliceSecret = takeDeviceSecret(alice);
+    const bobSecret = takeDeviceSecret(bob);
+    await expect(
+      restoreDevice(ctx, {
+        account: alice.account,
+        publicPackage: alice.publicPackage,
+        privatePackage: {
+          initPrivateKey: new Uint8Array(0),
+          hpkePrivateKey: new Uint8Array(0),
+          signaturePrivateKey: new Uint8Array(0),
+        },
+      }),
+    ).rejects.toThrow(/private/);
+    await expect(
+      restoreDevice(ctx, {
+        account: alice.account,
+        publicPackage: alice.publicPackage,
+        privatePackage: {
+          initPrivateKey: new Uint8Array(32),
+          hpkePrivateKey: new Uint8Array(32),
+          signaturePrivateKey: new Uint8Array(
+            aliceSecret.privatePackage.signaturePrivateKey.length,
+          ),
+        },
+      }),
+    ).rejects.toThrow(/private/);
+    await expect(
+      restoreDevice(ctx, {
+        account: alice.account,
+        publicPackage: alice.publicPackage,
+        privatePackage: bobSecret.privatePackage,
+      }),
+    ).rejects.toThrow(/signature/);
+  });
+
+  it("rejects empty and oversize ratchet trees before decoding", () => {
+    expect(() => decodeRatchetTree(new Uint8Array())).toThrow(/ratchet tree/);
+    expect(() => decodeRatchetTree(new Uint8Array(MAX_BLOB_MLS + 1))).toThrow(/ratchet tree/);
+  });
+
+  it("joins from a 59-byte ratchet-tree reference and rejects bad fetches", async () => {
+    const suite = await loadSuite();
+    const ctx = createSpikeContext(suite);
+    const alice = await generateDevice(ctx, "testnet", "0.0.1");
+    const bob = await generateDevice(ctx, "testnet", "0.0.2");
+    let aliceState = await openGroup(ctx, alice, false);
+    const added = await createCommit({
+      context: mlsContext(ctx, aliceState, ctx.directory.head()),
+      state: aliceState,
+      extraProposals: await addProposals(
+        ctx,
+        aliceState,
+        [bob.publicPackage],
+        ctx.directory.head(),
+      ),
+      ratchetTreeExtension: false,
+    });
+    aliceState = added.newState;
+    const welcome = encode(mlsMessageEncoder, added.welcome!);
+    const { exportedRatchetTree } = await import("../src/index.js");
+    const tree = await exportedRatchetTree(ctx, aliceState);
+    const reference = encodeRatchetTreeReference({
+      sha256: sha256(tree),
+      size: tree.length,
+      blobId: SPIKE_BLOB_ID,
+    });
+    const body = encodeWelcomeBody({
+      topicId: "0.0.9",
+      welcome,
+      ratchetTree: reference,
+    });
+    await expect(
+      joinFromWelcomeBody({
+        ctx,
+        welcomeBody: body,
+        joiner: bob,
+        asOf: ctx.directory.head(),
+      }),
+    ).rejects.toThrow(/off-chain ratchet tree/);
+    await expect(
+      joinFromWelcomeBody({
+        ctx,
+        welcomeBody: body,
+        joiner: bob,
+        asOf: ctx.directory.head(),
+        treeBytes: tree.subarray(0, tree.length - 1),
+      }),
+    ).rejects.toThrow(/size/);
+    const flipped = new Uint8Array(tree);
+    flipped[0] = (flipped[0] ?? 0) ^ 1;
+    await expect(
+      joinFromWelcomeBody({
+        ctx,
+        welcomeBody: body,
+        joiner: bob,
+        asOf: ctx.directory.head(),
+        treeBytes: flipped,
+      }),
+    ).rejects.toThrow(/hash/);
+    const oversize = encodeWelcomeBody({
+      topicId: "0.0.9",
+      welcome,
+      ratchetTree: encodeRatchetTreeReference({
+        sha256: sha256(tree),
+        size: MAX_BLOB_MLS + 1,
+        blobId: SPIKE_BLOB_ID,
+      }),
+    });
+    await expect(
+      joinFromWelcomeBody({
+        ctx,
+        welcomeBody: oversize,
+        joiner: bob,
+        asOf: ctx.directory.head(),
+        treeBytes: tree,
+      }),
+    ).rejects.toThrow(/reference/);
+    const joined = await joinFromWelcomeBody({
+      ctx,
+      welcomeBody: body,
+      joiner: bob,
+      asOf: ctx.directory.head(),
+      treeBytes: tree,
+    });
+    expect(joined.groupContext.epoch).toBe(aliceState.groupContext.epoch);
   });
 });

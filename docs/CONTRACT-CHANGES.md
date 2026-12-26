@@ -64,15 +64,15 @@ A Welcome's `ratchetTree` field is either that reference or the inline TLS tree,
 
 `zeroDetachedKey` is a package-root export. It zeroes a key package that was never attached to a group and throws if `openGroup` or `joinFromWelcome` already attached that package.
 
-`process` is idempotent by `(topicId, lastSeq)`. A redelivered pair returns the current state unchanged and does not apply the message again.
+`process` is idempotent by `(topicId, lastSeq)` for one local member of one group. The in-memory key is `groupId ‖ leafIndex ‖ topicId ‖ lastSeq` on that `SpikeContext`. Two members sharing a context both apply the same delivery. A redelivered pair for the same member returns the current state unchanged and does not apply the message again. The seen-set is not written by `exportWrappedState` / `importWrappedState`; a fresh context starts empty, and callers still persist HCS cursors.
 
 `createCommit` is exported from `@gram/crypto`. `ratchetTreeExtension: true` is rejected. Welcome trees use only the §6.1 field.
 
 Restore-capable entry points, so a caller with persisted device keys does not call ts-mls `createGroup` / `joinGroup` or import `ts-mls` ratchet-tree internals:
 
-- `takeDeviceSecret(material)` returns `{ publicPackage, privatePackage }` for persistence.
-- `restoreDevice(ctx, { account, publicPackage, privatePackage })` reloads those keys. Network, account, and device-id come from the key-package credential.
-- `decodeRatchetTree(bytes)` decodes a TLS ratchet tree and rejects trailing bytes.
+- `takeDeviceSecret(material)` returns `{ publicPackage, privatePackage }` for persistence. The three private-key buffers are copies.
+- `restoreDevice(ctx, { account, publicPackage, privatePackage })` reloads those keys. Network, account, and device-id come from the key-package credential. Private-key buffers are copied and checked: X25519 keys are 32 bytes, the Ed25519 sign key is 32, 48, or 64 bytes, none are all-zero, and the sign key must match the key-package public key.
+- `decodeRatchetTree(bytes)` decodes a TLS ratchet tree, rejects trailing bytes, and rejects an empty buffer or a buffer larger than 8 MB.
 - `joinFromWelcomeBody({ ctx, welcomeBody, joiner, asOf, treeBytes? })` joins from a §6.1 WelcomeBody. An inline tree is decoded here. A 59-byte reference requires `treeBytes`, checked against the reference hash and size.
 
 `joinFromWelcome` derives the joiner network from the joiner key package, not from `DeviceMaterial.network`.
