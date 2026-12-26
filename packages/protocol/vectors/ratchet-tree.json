@@ -1,0 +1,60 @@
+{
+  "note": "Q10. reference is only the exact 59-byte form with size >= 1 and a canonical 22-char blob id. Everything else is inline TLS.",
+  "cases": [
+    {
+      "name": "exact-reference",
+      "expect": "reference",
+      "hex": "010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f200000006443516b4a43516b4a43516b4a43516b4a43516b4a4351"
+    },
+    {
+      "name": "size-at-8mb-cap",
+      "expect": "reference",
+      "hex": "010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f200080000043516b4a43516b4a43516b4a43516b4a43516b4a4351"
+    },
+    {
+      "name": "truncated",
+      "expect": "tls",
+      "hex": "010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f200000006443516b4a43516b4a43516b4a43516b4a43516b4a43"
+    },
+    {
+      "name": "one-extra-byte",
+      "expect": "tls",
+      "hex": "010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f200000006443516b4a43516b4a43516b4a43516b4a43516b4a435100"
+    },
+    {
+      "name": "bad-blob-id-alphabet",
+      "expect": "tls",
+      "hex": "010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f200000006443516b4a43516b4a43516b4a43516b4a43516b4a432b"
+    },
+    {
+      "name": "size-zero",
+      "expect": "tls",
+      "hex": "010102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f200000000043516b4a43516b4a43516b4a43516b4a43516b4a4351"
+    },
+    {
+      "name": "three-byte-0x01",
+      "expect": "tls",
+      "hex": "0100ff"
+    },
+    {
+      "name": "empty",
+      "expect": "tls",
+      "hex": ""
+    },
+    {
+      "name": "varint-0x42",
+      "expect": "tls",
+      "hex": "420219"
+    },
+    {
+      "name": "varint-0x48",
+      "expect": "tls",
+      "hex": "48"
+    },
+    {
+      "name": "varint-0x80",
+      "expect": "tls",
+      "hex": "8002162f"
+    }
+  ]
+}

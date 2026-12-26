@@ -14,7 +14,11 @@ describe("ledger and device types", () => {
     expect(message.firstSeq).toBe(2);
     expect(message.lastSeq).toBe(4);
     expect("messageId" in message).toBe(false);
-    const device: DeviceRef = { account: "0.0.1", deviceId: "139e3940e64b5491" };
+    const device: DeviceRef = {
+      network: "testnet",
+      account: "0.0.1",
+      deviceId: "139e3940e64b5491",
+    };
     expect(device.deviceId).toHaveLength(16);
   });
 

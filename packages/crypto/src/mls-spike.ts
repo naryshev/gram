@@ -1,0 +1,702 @@
+/**
+ * Day-1 ts-mls spike helpers. Talks to MLS directly and uses @gram/protocol
+ * only to frame oversized handshake bytes. Does not change wire types.
+ */
+import { sha256 } from "@noble/hashes/sha2.js";
+import {
+  BlobPurpose,
+  EnvelopeKind,
+  MAX_BLOB_MLS,
+  MAX_ENVELOPE_BYTES,
+  classifyRatchetTree,
+  decodeEnvelope,
+  decodeOffchainPointer,
+  decodeWelcomeBody,
+  deriveDeviceId,
+  encodeBase64Url,
+  encodeEnvelope,
+  encodeOffchainPointer,
+  encodeRatchetTreeReference,
+  encodeWelcomeBody,
+  type Bytes,
+  type EnvelopeKind as EnvelopeKindValue,
+  type LedgerMessage,
+  type Network,
+} from "@gram/protocol";
+import {
+  type AuthenticationService,
+  type Capabilities,
+  type ClientState,
+  type Credential,
+  type CiphersuiteImpl,
+  type CredentialBatchItem,
+  type KeyPackage,
+  type PrivateKeyPackage,
+  type Proposal,
+  type RatchetTree,
+  createApplicationMessage,
+  createCommit,
+  createGroup,
+  decode,
+  defaultCapabilities,
+  defaultCredentialTypes,
+  defaultProposalTypes,
+  encode,
+  generateKeyPackageWithKey,
+  generateSignatureKeyPair,
+  getCiphersuiteImpl,
+  joinGroup,
+  makeCustomExtension,
+  mlsMessageEncoder,
+  nodeTypes,
+  processKeyPackage,
+  createGroupInfoWithExternalPubAndRatchetTree,
+  defaultExtensionTypes,
+  processMessage,
+  protocolVersions,
+  contentTypes,
+  clientStateDecoder,
+  clientStateEncoder,
+  mlsMessageDecoder,
+  wireformats,
+} from "ts-mls";
+import { MemoryDirectory } from "./directory.js";
+
+/** RFC 9420 suite 1. §6.2. */
+export const SUITE_NAME = "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519" as const;
+
+/** Private-use GroupContext extension id from §6.2. */
+export const POLICY_EXTENSION_TYPE = 0xff01;
+
+/**
+ * Signed int64 with no leading zeros. `9223372036854775807` is the last accepted
+ * value; a 19-digit overflow and anything longer fail this pattern.
+ */
+const INT64_COMPONENT =
+  "0|[1-9]\\d{0,17}|[1-8]\\d{18}|9[01]\\d{17}|92[01]\\d{16}|922[0-2]\\d{15}|9223[0-2]\\d{14}|92233[0-6]\\d{13}|922337[01]\\d{12}|92233720[0-2]\\d{10}|922337203[0-5]\\d{9}|9223372036[0-7]\\d{8}|92233720368[0-4]\\d{7}|922337203685[0-3]\\d{6}|9223372036854[0-6]\\d{5}|92233720368547[0-6]\\d{4}|922337203685477[0-4]\\d{3}|9223372036854775[0-7]\\d{2}|922337203685477580[0-7]";
+
+const IDENTITY = new RegExp(
+  `^hedera:(mainnet|testnet|previewnet):(${INT64_COMPONENT})\\.(${INT64_COMPONENT})\\.(${INT64_COMPONENT})/dev:([0-9a-f]{16})$`,
+);
+
+export interface SpikeContext {
+  cipherSuite: CiphersuiteImpl;
+  directory: MemoryDirectory;
+}
+
+export interface DeviceMaterial {
+  network: Network;
+  account: string;
+  deviceId: string;
+  identity: string;
+  publicPackage: KeyPackage;
+}
+
+const privateKeys = new WeakMap<KeyPackage, PrivateKeyPackage>();
+/** Key packages whose private keys are aliased into a live ClientState. */
+const attachedPackages = new WeakSet<KeyPackage>();
+
+export function loadSuite(): Promise<CiphersuiteImpl> {
+  return getCiphersuiteImpl(SUITE_NAME);
+}
+
+/** §4.6: basic credential, derived device-id, and the directory binding at `asOf`. */
+export function createSpikeContext(cipherSuite: CiphersuiteImpl): SpikeContext {
+  return { cipherSuite, directory: new MemoryDirectory() };
+}
+
+/** Binding check at one directory sequence. `asOf` is an argument, not context state. */
+export function authServiceFor(
+  ctx: SpikeContext,
+  asOf: number,
+  options?: { network?: Network; allowRevoked?: boolean },
+): AuthenticationService {
+  return {
+    batchSize: 128,
+    async validateCredentialBatch(batches) {
+      for (const batch of batches) {
+        for (const item of batch) {
+          const failure = await credentialFailure(ctx, item, asOf, options);
+          if (failure) return { kind: "error", error: failure };
+        }
+      }
+      return { kind: "ok" };
+    },
+  };
+}
+
+export function parseGramIdentity(
+  identity: string,
+): { network: string; account: string; deviceId: string } | null {
+  const match = IDENTITY.exec(identity);
+  if (!match) return null;
+  const network = match[1];
+  const shard = match[2];
+  const realm = match[3];
+  const num = match[4];
+  const deviceId = match[5];
+  if (!network || !shard || !realm || !num || !deviceId) return null;
+  return { network, account: `${shard}.${realm}.${num}`, deviceId };
+}
+
+export function registerDevice(ctx: SpikeContext, material: DeviceMaterial): void {
+  const key = material.publicPackage.leafNode.signaturePublicKey;
+  const derived = deriveDeviceId(key);
+  if (derived !== material.deviceId) {
+    throw new Error("device-id is not deriveDeviceId(signature key)");
+  }
+  const parsed = parseGramIdentity(material.identity);
+  if (
+    !parsed ||
+    parsed.network !== material.network ||
+    parsed.account !== material.account ||
+    parsed.deviceId !== material.deviceId
+  ) {
+    throw new Error("device material identity does not match its network, account, and device-id");
+  }
+  ctx.directory.bind({
+    network: material.network,
+    account: material.account,
+    deviceId: material.deviceId,
+    signaturePublicKey: key,
+  });
+}
+
+export function revokeDevice(
+  ctx: SpikeContext,
+  ref: { network: Network; account: string; deviceId: string },
+): void {
+  ctx.directory.revoke(ref);
+}
+
+export function deviceIdentity(network: Network, account: string, deviceId: string): string {
+  return `hedera:${network}:${account}/dev:${deviceId}`;
+}
+
+export async function generateDevice(
+  ctx: SpikeContext,
+  network: Network,
+  account: string,
+): Promise<DeviceMaterial> {
+  const signatureKeyPair = await generateSignatureKeyPair(ctx.cipherSuite);
+  const deviceId = deriveDeviceId(signatureKeyPair.publicKey);
+  const identity = deviceIdentity(network, account, deviceId);
+  const credential: Credential = {
+    credentialType: defaultCredentialTypes.basic,
+    identity: new TextEncoder().encode(identity),
+  };
+  const generated = await generateKeyPackageWithKey({
+    credential,
+    cipherSuite: ctx.cipherSuite,
+    capabilities: capabilitiesWithPolicy(),
+    signatureKeyPair,
+  });
+  privateKeys.set(generated.publicPackage, generated.privatePackage);
+  const material: DeviceMaterial = {
+    network,
+    account,
+    deviceId,
+    identity,
+    publicPackage: generated.publicPackage,
+  };
+  registerDevice(ctx, material);
+  return material;
+}
+
+export function policyExtension(
+  network: Network,
+  owner: string,
+): ReturnType<typeof makeCustomExtension> {
+  const payload = new TextEncoder().encode(
+    JSON.stringify({
+      v: 1,
+      network,
+      owner,
+      admins: [owner],
+      addPolicy: "admins",
+      max: 500,
+      maxDevicesPerAccount: 5,
+    }),
+  );
+  return makeCustomExtension({ extensionType: POLICY_EXTENSION_TYPE, extensionData: payload });
+}
+
+/**
+ * Returned ClientState holds private keys. Never log, copy, or persist it unwrapped.
+ */
+export async function openGroup(
+  ctx: SpikeContext,
+  creator: DeviceMaterial,
+  withPolicy: boolean,
+): Promise<ClientState> {
+  const groupId = crypto.getRandomValues(new Uint8Array(32));
+  const state = await createGroup({
+    context: {
+      cipherSuite: ctx.cipherSuite,
+      authService: authServiceFor(ctx, ctx.directory.head(), { network: creator.network }),
+    },
+    groupId,
+    keyPackage: creator.publicPackage,
+    privateKeyPackage: privateKeyFor(creator.publicPackage),
+    ...(withPolicy ? { extensions: [policyExtension(creator.network, creator.account)] } : {}),
+  });
+  attachedPackages.add(creator.publicPackage);
+  return state;
+}
+
+export async function addProposals(
+  ctx: SpikeContext,
+  state: ClientState,
+  packages: readonly KeyPackage[],
+  asOf: number,
+): Promise<Proposal[]> {
+  const proposals: Proposal[] = [];
+  for (const keyPackage of packages) {
+    proposals.push(
+      await processKeyPackage({
+        context: mlsContext(ctx, state, asOf),
+        state,
+        keyPackage,
+      }),
+    );
+  }
+  return proposals;
+}
+
+/** MLS context for one directory sequence. The group's network is our own leaf's network. */
+export function mlsContext(ctx: SpikeContext, state: ClientState, asOf: number) {
+  return {
+    cipherSuite: ctx.cipherSuite,
+    authService: authServiceFor(ctx, asOf, { network: groupNetwork(state) }),
+  };
+}
+
+export function encodeKeyPackage(keyPackage: KeyPackage): Bytes {
+  return encode(mlsMessageEncoder, {
+    wireformat: wireformats.mls_key_package,
+    version: protocolVersions.mls10,
+    keyPackage,
+  });
+}
+
+export function encodeState(state: ClientState): Bytes {
+  return encode(clientStateEncoder, state);
+}
+
+export function decodeState(bytes: Bytes): ClientState {
+  const decoded = decode(clientStateDecoder, bytes) as ClientState | undefined;
+  if (!decoded?.groupContext) throw new Error("client state did not decode");
+  return decoded;
+}
+
+/** TLS bytes of the ratchet tree, taken from the GroupInfo extension ts-mls emits. */
+export async function exportedRatchetTree(ctx: SpikeContext, state: ClientState): Promise<Bytes> {
+  const info = await createGroupInfoWithExternalPubAndRatchetTree(state, [], ctx.cipherSuite);
+  const extension = info.extensions.find(
+    (item) => item.extensionType === defaultExtensionTypes.ratchet_tree,
+  );
+  if (
+    !extension ||
+    !("extensionData" in extension) ||
+    !(extension.extensionData instanceof Uint8Array)
+  ) {
+    throw new Error("ts-mls did not attach a ratchet_tree extension");
+  }
+  return extension.extensionData;
+}
+
+/**
+ * Returned ClientState holds private keys. Never log, copy, or persist it unwrapped.
+ * Every leaf is checked, including revoked-but-not-removed leaves, and each must
+ * be on the joiner's network.
+ */
+export async function joinFromWelcome(params: {
+  ctx: SpikeContext;
+  welcomeMessage: NonNullable<Awaited<ReturnType<typeof createCommit>>["welcome"]>;
+  joiner: DeviceMaterial;
+  /** Directory sequence of this Welcome. Revoked-but-not-removed leaves are allowed. */
+  asOf: number;
+  /** The Welcome body's tree. The MLS Welcome itself does not carry `ratchet_tree`. */
+  tree: RatchetTree;
+}): Promise<ClientState> {
+  const state = await joinGroup({
+    context: {
+      cipherSuite: params.ctx.cipherSuite,
+      authService: authServiceFor(params.ctx, params.asOf, {
+        network: params.joiner.network,
+        allowRevoked: true,
+      }),
+    },
+    welcome: params.welcomeMessage.welcome,
+    keyPackage: params.joiner.publicPackage,
+    privateKeys: privateKeyFor(params.joiner.publicPackage),
+    ratchetTree: params.tree,
+  });
+  attachedPackages.add(params.joiner.publicPackage);
+  return state;
+}
+
+export async function encryptApplication(
+  ctx: SpikeContext,
+  state: ClientState,
+  plaintext: Bytes,
+  asOf: number,
+): Promise<{ state: ClientState; ciphertext: Bytes }> {
+  const result = await createApplicationMessage({
+    context: mlsContext(ctx, state, asOf),
+    state,
+    message: plaintext,
+  });
+  return { state: result.newState, ciphertext: encode(mlsMessageEncoder, result.message) };
+}
+
+export function removeProposals(leafIndices: readonly number[]): Proposal[] {
+  return leafIndices.map((removed) => ({
+    proposalType: defaultProposalTypes.remove,
+    remove: { removed },
+  }));
+}
+
+/** Leaf indices whose identity is exactly this network, account, and device-id. */
+export function leafIndicesMatching(
+  state: ClientState,
+  ref: { network: Network; account: string; deviceId: string },
+): number[] {
+  const want = deviceIdentity(ref.network, ref.account, ref.deviceId);
+  return leavesOf(state).flatMap((leaf) => (leaf.identity === want ? [leaf.index] : []));
+}
+
+/** Every leaf of one account on one network. Not a substring match. */
+export function leafIndicesForAccount(
+  state: ClientState,
+  network: Network,
+  account: string,
+): number[] {
+  return leavesOf(state).flatMap((leaf) => {
+    const parsed = parseGramIdentity(leaf.identity);
+    return parsed && parsed.network === network && parsed.account === account ? [leaf.index] : [];
+  });
+}
+
+/**
+ * Frame MLS handshake bytes in a §6.1 envelope. Bodies that do not fit in
+ * 6144 bytes become an off-chain `mls` pointer. Returns null when the blob
+ * would exceed the 8 MB cap (the caller treats that as a hard failure).
+ */
+export function frameMlsControl(
+  kind: typeof EnvelopeKind.MLS_COMMIT,
+  body: Bytes,
+  blobId: string,
+): Bytes | null {
+  return frameBody(kind, body, blobId);
+}
+
+/**
+ * Welcome body is `encodeWelcomeBody`. The ratchet tree is inline only while
+ * that body fits in 6,144 bytes. Past that, the field is the 59-byte reference
+ * and the TLS tree is omitted.
+ */
+export function buildWelcomeBody(params: {
+  topicId: string;
+  welcome: Bytes;
+  tree: Bytes;
+  blobId: string;
+}): Bytes | null {
+  const topic = new TextEncoder().encode(params.topicId);
+  const overhead = 1 + topic.length + 4 + params.welcome.length;
+  const inlineLen = overhead + params.tree.length;
+  const needsReference = 4 + inlineLen > MAX_ENVELOPE_BYTES || inlineLen > MAX_BLOB_MLS;
+  if (!needsReference) {
+    return encodeWelcomeBody({
+      topicId: params.topicId,
+      welcome: params.welcome,
+      ratchetTree: params.tree,
+    });
+  }
+  if (params.tree.length < 1 || params.tree.length > MAX_BLOB_MLS) return null;
+  const reference = encodeRatchetTreeReference({
+    sha256: sha256(params.tree),
+    size: params.tree.length,
+    blobId: params.blobId,
+  });
+  if (classifyRatchetTree(reference)?.form !== "reference") return null;
+  return encodeWelcomeBody({
+    topicId: params.topicId,
+    welcome: params.welcome,
+    ratchetTree: reference,
+  });
+}
+
+export function frameWelcome(params: {
+  topicId: string;
+  welcome: Bytes;
+  tree: Bytes;
+  blobId: string;
+}): Bytes | null {
+  const body = buildWelcomeBody(params);
+  if (!body) return null;
+  return frameBody(EnvelopeKind.MLS_WELCOME, body, params.blobId);
+}
+
+function frameBody(kind: EnvelopeKindValue, body: Bytes, blobId: string): Bytes | null {
+  if (body.length > MAX_BLOB_MLS) return null;
+  if (4 + body.length <= MAX_ENVELOPE_BYTES) {
+    return encodeEnvelope({ ver: 1, kind, offchain: false, body });
+  }
+  const pointer = encodeOffchainPointer({ sha256: sha256(body), size: body.length, blobId });
+  return encodeEnvelope({ ver: 1, kind, offchain: true, body: pointer });
+}
+
+/** Confirm a framed blob still names the same bytes. */
+export function offchainPointerMatches(envelopeBytes: Bytes, body: Bytes): boolean {
+  const envelope = decodeEnvelope(envelopeBytes);
+  if (!envelope?.offchain) return false;
+  const pointer = decodeOffchainPointer(envelope.body);
+  if (!pointer || pointer.size !== body.length) return false;
+  const digest = sha256(body);
+  if (pointer.sha256.length !== digest.length) return false;
+  for (let i = 0; i < digest.length; i++) {
+    if (pointer.sha256[i] !== digest[i]) return false;
+  }
+  return true;
+}
+
+export const MLS_BLOB_PURPOSE = BlobPurpose.mls;
+
+/** 22-char unpadded base64url id (16 zero bytes) for spike blob pointers. */
+export const SPIKE_BLOB_ID = encodeBase64Url(new Uint8Array(16));
+
+/**
+ * Sole MLS decode. Welcome bodies are opened with `decodeWelcomeBody` before
+ * the kind check. Decode is strict: trailing bytes fail. Public messages and
+ * proposal content are rejected. An oversize ratchet-tree reference is rejected.
+ */
+export function acceptMlsPayload(
+  kind: EnvelopeKindValue,
+  body: Bytes,
+): Parameters<typeof processMessage>[0]["message"] | "welcome" {
+  const mlsBytes = kind === EnvelopeKind.MLS_WELCOME ? welcomeMlsBytes(body) : body;
+  const decoded = mlsMessageDecoder(mlsBytes, 0);
+  if (!decoded) throw new Error("MLS message did not decode");
+  const [message, consumed] = decoded;
+  if (consumed !== mlsBytes.length) throw new Error("MLS message has trailing bytes");
+  if (message.wireformat === wireformats.mls_public_message) {
+    throw new Error("public MLS messages are rejected");
+  }
+  if (kind === EnvelopeKind.MLS_WELCOME) {
+    if (message.wireformat !== wireformats.mls_welcome) throw new Error("kind is not a Welcome");
+    return "welcome";
+  }
+  if (message.wireformat !== wireformats.mls_private_message) {
+    throw new Error("only private MLS messages are accepted");
+  }
+  const contentType = message.privateMessage.contentType;
+  if (contentType === contentTypes.proposal) throw new Error("proposal messages are rejected");
+  if (kind === EnvelopeKind.MLS_APP && contentType !== contentTypes.application) {
+    throw new Error("kind does not match MLS content");
+  }
+  if (kind === EnvelopeKind.MLS_COMMIT && contentType !== contentTypes.commit) {
+    throw new Error("kind does not match MLS content");
+  }
+  return message;
+}
+
+export function envelopeKindMatchesMls(kind: EnvelopeKindValue, body: Bytes): boolean {
+  try {
+    acceptMlsPayload(kind, body);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The only inbound entry. `asOf` is the latest directory sequence whose
+ * consensus time is ≤ this message's last-chunk consensus time.
+ * The sender is checked on the pre-commit tree.
+ *
+ * An off-chain envelope must be fetched and verified before it is passed here.
+ * The payload is the resolved body with `offchain: false`.
+ */
+export async function process(params: {
+  ctx: SpikeContext;
+  state: ClientState;
+  topicId: string;
+  message: LedgerMessage;
+}): Promise<Awaited<ReturnType<typeof processMessage>>> {
+  if (params.message.topicId !== params.topicId) throw new Error("topic id does not match");
+  const asOf = params.ctx.directory.asOfAt(params.message.consensusTimestamp);
+  const decoded = decodeEnvelope(params.message.payload);
+  if (!decoded) throw new Error("envelope did not decode");
+  if (decoded.offchain) throw new Error("resolve the off-chain blob before the kind check");
+  const message = acceptMlsPayload(decoded.kind, decoded.body);
+  if (message === "welcome") throw new Error("a Welcome is joined with joinFromWelcome");
+  const result = await processMessage({
+    context: mlsContext(params.ctx, params.state, asOf),
+    state: params.state,
+    message,
+  });
+  if (result.senderLeafIndex !== undefined) {
+    await assertLeafActive(params.ctx, params.state, result.senderLeafIndex, asOf);
+  }
+  return result;
+}
+
+function welcomeMlsBytes(body: Bytes): Bytes {
+  const welcome = decodeWelcomeBody(body);
+  if (!welcome) throw new Error("welcome body did not decode");
+  const field = classifyRatchetTree(welcome.ratchetTree);
+  if (!field || field.form === "invalid") throw new Error("ratchet tree reference rejected");
+  return welcome.welcome;
+}
+
+async function credentialFailure(
+  ctx: SpikeContext,
+  item: CredentialBatchItem,
+  asOf: number,
+  options?: { network?: Network; allowRevoked?: boolean },
+): Promise<string | null> {
+  const identityBytes = basicIdentity(item.credential);
+  if (!identityBytes) return "credential type is not basic";
+  const parsed = parseGramIdentity(new TextDecoder().decode(identityBytes));
+  if (!parsed) return "credential identity is not a gram device id";
+  let derived: string;
+  try {
+    derived = deriveDeviceId(item.signaturePublicKey);
+  } catch {
+    return "signature key is not a 32-byte device key";
+  }
+  if (derived !== parsed.deviceId) return "device-id is not deriveDeviceId(signature key)";
+  if (item.oldCredential) {
+    const oldBytes = basicIdentity(item.oldCredential.credential);
+    const oldParsed = oldBytes ? parseGramIdentity(new TextDecoder().decode(oldBytes)) : null;
+    if (
+      !oldParsed ||
+      oldParsed.network !== parsed.network ||
+      oldParsed.account !== parsed.account ||
+      oldParsed.deviceId !== parsed.deviceId
+    ) {
+      return "leaf update changed the gram identity";
+    }
+  }
+  if (options?.network && parsed.network !== options.network) {
+    return "device network does not match the group";
+  }
+  const active = await ctx.directory.activeDevices(parsed.account, asOf);
+  const keyHex = bytesToHex(item.signaturePublicKey);
+  const match = active.find(
+    (device) =>
+      device.network === parsed.network &&
+      device.deviceId === parsed.deviceId &&
+      bytesToHex(device.signaturePublicKey) === keyHex,
+  );
+  if (match) return null;
+  if (
+    options?.allowRevoked &&
+    ctx.directory.boundAt(
+      {
+        network: parsed.network as Network,
+        account: parsed.account,
+        deviceId: parsed.deviceId,
+        signaturePublicKey: item.signaturePublicKey,
+      },
+      asOf,
+    )
+  ) {
+    return null;
+  }
+  return "leaf is not an active device at this directory sequence";
+}
+
+function leavesOf(state: ClientState): { index: number; identity: string }[] {
+  const found: { index: number; identity: string }[] = [];
+  let leaf = 0;
+  for (let nodeIndex = 0; nodeIndex < state.ratchetTree.length; nodeIndex += 2) {
+    const node = state.ratchetTree[nodeIndex];
+    if (node?.nodeType === nodeTypes.leaf) {
+      const identityBytes = basicIdentity(node.leaf.credential);
+      if (identityBytes)
+        found.push({ index: leaf, identity: new TextDecoder().decode(identityBytes) });
+    }
+    leaf += 1;
+  }
+  return found;
+}
+
+/**
+ * Zero a key package that was never joined. `openGroup` and `joinFromWelcome`
+ * alias these arrays into the live ClientState, so a joined package throws
+ * instead of wiping the group's signing key.
+ */
+export function zeroDetachedKey(keyPackage: KeyPackage): void {
+  if (attachedPackages.has(keyPackage)) {
+    throw new Error("key package is attached to a live group");
+  }
+  const keys = privateKeys.get(keyPackage);
+  if (!keys) return;
+  keys.initPrivateKey.fill(0);
+  keys.hpkePrivateKey.fill(0);
+  keys.signaturePrivateKey.fill(0);
+  privateKeys.delete(keyPackage);
+}
+
+function privateKeyFor(keyPackage: KeyPackage): PrivateKeyPackage {
+  const keys = privateKeys.get(keyPackage);
+  if (!keys) throw new Error("private key package is not loaded");
+  return keys;
+}
+
+async function assertLeafActive(
+  ctx: SpikeContext,
+  state: ClientState,
+  leafIndex: number,
+  asOf: number,
+): Promise<void> {
+  const leaf = leavesOf(state).find((item) => item.index === leafIndex);
+  if (!leaf) throw new Error("sender leaf is missing");
+  const parsed = parseGramIdentity(leaf.identity);
+  if (!parsed) throw new Error("sender identity is not a gram device");
+  const active = await ctx.directory.activeDevices(parsed.account, asOf);
+  const still = active.some(
+    (device) => device.network === parsed.network && device.deviceId === parsed.deviceId,
+  );
+  if (!still) throw new Error("sender device is revoked");
+}
+
+/** Network of our own leaf. It travels inside the state, not in a process-global map. */
+function groupNetwork(state: ClientState): Network {
+  const own = leavesOf(state).find((leaf) => leaf.index === state.privatePath.leafIndex);
+  if (!own) throw new Error("own leaf is missing");
+  const parsed = parseGramIdentity(own.identity);
+  if (!parsed) throw new Error("own leaf identity is not a gram device");
+  if (
+    parsed.network !== "mainnet" &&
+    parsed.network !== "testnet" &&
+    parsed.network !== "previewnet"
+  ) {
+    throw new Error("own leaf network is not a gram network");
+  }
+  return parsed.network;
+}
+
+function capabilitiesWithPolicy(): Capabilities {
+  const base = defaultCapabilities();
+  return { ...base, extensions: [...base.extensions, POLICY_EXTENSION_TYPE] };
+}
+
+function basicIdentity(credential: Credential): Uint8Array | undefined {
+  if (credential.credentialType === defaultCredentialTypes.basic && "identity" in credential) {
+    return credential.identity;
+  }
+  return undefined;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    const byte = bytes[i];
+    if (byte === undefined) throw new Error("short key");
+    out += byte.toString(16).padStart(2, "0");
+  }
+  return out;
+}

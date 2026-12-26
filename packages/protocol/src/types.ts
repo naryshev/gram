@@ -18,8 +18,25 @@ export type Bytes = Uint8Array;
 export type DeviceId = string;
 
 export interface DeviceRef {
+  network: Network;
   account: AccountId;
   deviceId: DeviceId;
+}
+
+/** A device the directory reports as active at a sequence. */
+export interface VerifiedDevice {
+  network: Network;
+  account: AccountId;
+  deviceId: DeviceId;
+  signaturePublicKey: Bytes;
+}
+
+/**
+ * Directory lookup used by every binding check. `asOf` is the directory
+ * sequence the check is performed at. Later revocations are not visible yet.
+ */
+export interface DirectoryResolver {
+  activeDevices(account: AccountId, asOf: number): Promise<VerifiedDevice[]>;
 }
 
 /**
@@ -161,11 +178,36 @@ export interface WelcomeBody {
   /** Opaque MLSMessage(Welcome) bytes. Not parsed here. */
   welcome: Bytes;
   /**
-   * Opaque remainder. §8.5 tree-by-reference (`0x01 ‖ …`) is not interpreted;
-   * the TLS presentation is a Day-1 confirmation.
+   * Either an inline TLS ratchet tree or the exact 59-byte by-reference form
+   * from spec v0.3.3, never both. {@link classifyRatchetTree} tells them apart.
+   * A reference whose `size` is over 8 MB is `invalid` and the caller rejects it.
    */
   ratchetTree: Bytes;
 }
+
+/**
+ * Public `AppMessage` shape. The `ctl` `op` is a string because that list is
+ * not frozen (spec v0.3.4). The codec is not part of this package's build.
+ */
+export type AppMessage =
+  | { v: 1; t: "text"; id: string; body: string; re: string | null }
+  | { v: 1; t: "edit"; id: string; target: string; body: string }
+  | { v: 1; t: "delete"; id: string; target: string }
+  | { v: 1; t: "react"; id: string; target: string; emoji: string }
+  | {
+      v: 1;
+      t: "attach";
+      id: string;
+      blob: string;
+      key: string;
+      nonce: string;
+      ct_sha256: string;
+      size: number;
+      mime: string;
+      name: string;
+      caption?: string;
+    }
+  | { v: 1; t: "ctl"; id: string; op: string };
 
 export interface OffchainPointer {
   /** Raw 32-byte SHA-256 of the blob. Not base64. */
