@@ -1,12 +1,19 @@
 import type { AccountId, Bytes, LedgerMessage, TopicId } from "@gram/protocol";
 import { CHUNK_SIZE, MAX_CHUNKS } from "@gram/protocol";
-import { copyBytes } from "./bytes.js";
+import { compareConsensusTimestamp, copyBytes } from "./bytes.js";
 import { LedgerError } from "./errors.js";
 import { splitChunks } from "./framing.js";
 import { parseAccountId, parseTopicId } from "./ids.js";
 import { reassembleChunks } from "./reassembler.js";
 import { parseSequenceNumber } from "./sequence.js";
-import type { AccountKey, ChunkReader, HederaSubmitter, MirrorReader, RawChunk } from "./types.js";
+import type {
+  AccountKey,
+  ChunkQuery,
+  ChunkReader,
+  HederaSubmitter,
+  MirrorReader,
+  RawChunk,
+} from "./types.js";
 import { watchTopic, type WatchOptions } from "./watch.js";
 
 export interface FakeLedgerOptions {
@@ -206,10 +213,7 @@ export class FakeLedger implements MirrorReader, HederaSubmitter, ChunkReader {
     });
   }
 
-  async getChunks(
-    topicId: TopicId,
-    options: { afterTimestamp?: string; afterSequence?: number; limit?: number } = {},
-  ): Promise<RawChunk[]> {
+  async getChunks(topicId: TopicId, options: ChunkQuery = {}): Promise<RawChunk[]> {
     const topic = parseTopicId(topicId);
     const state = this.requireTopic(topic);
     const afterSequence = options.afterSequence ?? 0;
@@ -217,8 +221,15 @@ export class FakeLedger implements MirrorReader, HederaSubmitter, ChunkReader {
       throw new LedgerError("invalid_sequence", "afterSequence must be a safe integer >= 0");
     }
     let rows = state.chunks.filter((chunk) => chunk.sequenceNumber > afterSequence);
+    if (options.untilSequence !== undefined) {
+      const until = parseSequenceNumber(options.untilSequence);
+      rows = rows.filter((chunk) => chunk.sequenceNumber <= until);
+    }
     if (options.afterTimestamp !== undefined) {
-      rows = rows.filter((chunk) => chunk.consensusTimestamp > options.afterTimestamp!);
+      const afterTimestamp = options.afterTimestamp;
+      rows = rows.filter(
+        (chunk) => compareConsensusTimestamp(chunk.consensusTimestamp, afterTimestamp) > 0,
+      );
     }
     rows = rows.filter((chunk) => !this.isHidden(topic, chunk.sequenceNumber));
     if (this.duplicate) {
@@ -249,6 +260,9 @@ export class FakeLedger implements MirrorReader, HederaSubmitter, ChunkReader {
       messages = messages.filter((message) => message.lastSeq > options.afterSequence!);
     }
     if (options.limit !== undefined) {
+      if (!Number.isSafeInteger(options.limit) || options.limit < 1) {
+        throw new LedgerError("malformed", "limit must be a positive safe integer");
+      }
       messages = messages.slice(0, options.limit);
     }
     return messages;

@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { contiguousCursor, detectSequenceGaps, hasSequenceGap } from "../src/index.js";
+import {
+  MAX_ENUMERATED_GAPS,
+  contiguousCursor,
+  detectSequenceGapRanges,
+  detectSequenceGaps,
+  hasSequenceGap,
+} from "../src/index.js";
 
 describe("raw sequence gap detection", () => {
   it("does not treat an interleaved span as filling a hole", () => {
@@ -16,5 +22,14 @@ describe("raw sequence gap detection", () => {
     expect(detectSequenceGaps([1, 2, 4], 2)).toEqual([3]);
     expect(contiguousCursor([1, 2, 3], 0)).toBe(3);
     expect(contiguousCursor([], 5)).toBe(5);
+  });
+
+  it("represents a huge hole as one range and caps enumerated gaps", () => {
+    const ranges = detectSequenceGapRanges([1, 1_000_000], 0);
+    expect(ranges).toEqual([{ start: 2, end: 999_999 }]);
+    const enumerated = detectSequenceGaps([1, 1_000_000], 0);
+    expect(enumerated).toHaveLength(MAX_ENUMERATED_GAPS);
+    expect(enumerated[0]).toBe(2);
+    expect(enumerated[enumerated.length - 1]).toBe(2 + MAX_ENUMERATED_GAPS - 1);
   });
 });

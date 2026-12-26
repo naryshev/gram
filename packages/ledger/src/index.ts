@@ -14,15 +14,24 @@ export {
   messageId,
   parseSequenceNumber,
 } from "./sequence.js";
-export { concatBytes, decodeBase64, encodeBase64 } from "./bytes.js";
+export { compareConsensusTimestamp, concatBytes, decodeBase64, encodeBase64 } from "./bytes.js";
 export { joinChunks, splitChunks, type FrameOptions } from "./framing.js";
 export {
   CHUNK_REASSEMBLY_TIMEOUT_MS,
   ChunkReassembler,
+  HEDERA_MAX_CHUNKS,
+  HEDERA_MAX_MESSAGE_BYTES,
   reassembleChunks,
   type ChunkReassemblerOptions,
 } from "./reassembler.js";
-export { contiguousCursor, detectSequenceGaps, hasSequenceGap } from "./gaps.js";
+export {
+  MAX_ENUMERATED_GAPS,
+  contiguousCursor,
+  detectSequenceGapRanges,
+  detectSequenceGaps,
+  hasSequenceGap,
+  type SequenceGapRange,
+} from "./gaps.js";
 export { syncTopic, watchTopic, type SyncResult, type WatchOptions } from "./watch.js";
 export {
   MAINNET_MIRROR_BASE,
@@ -34,6 +43,7 @@ export {
 export { FakeLedger, type FakeLedgerOptions } from "./fake-ledger.js";
 export type {
   AccountKey,
+  ChunkQuery,
   ChunkReader,
   HederaSubmitter,
   MirrorReader,

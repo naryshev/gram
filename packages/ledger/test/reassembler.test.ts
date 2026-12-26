@@ -143,7 +143,18 @@ describe("ChunkReassembler", () => {
     expect(reassembler.pendingCount()).toBe(1);
     now += 1;
     expect(reassembler.pendingCount()).toBe(0);
-    const late = reassembler.push(
+    expect(
+      reassembler.push(
+        chunk({
+          sequenceNumber: 1,
+          payload: bytes("A"),
+          initialTransactionId: "tx",
+          chunkNumber: 1,
+          chunkTotal: 2,
+        }),
+      ),
+    ).toBeNull();
+    const done = reassembler.push(
       chunk({
         sequenceNumber: 2,
         payload: bytes("B"),
@@ -152,7 +163,92 @@ describe("ChunkReassembler", () => {
         chunkTotal: 2,
       }),
     );
-    expect(late).toBeNull();
+    expect(done?.payload).toEqual(bytes("AB"));
+    expect(done?.lastSeq).toBe(2);
+  });
+
+  it("uses min/max sequence numbers when chunks reach consensus out of chunkNumber order", () => {
+    const swapped = reassembleChunks([
+      chunk({
+        sequenceNumber: 10,
+        payload: bytes("B"),
+        initialTransactionId: "tx-swap",
+        chunkNumber: 2,
+        chunkTotal: 2,
+        consensusTimestamp: "1700000000.000000010",
+      }),
+      chunk({
+        sequenceNumber: 11,
+        payload: bytes("A"),
+        initialTransactionId: "tx-swap",
+        chunkNumber: 1,
+        chunkTotal: 2,
+        consensusTimestamp: "1700000000.000000011",
+      }),
+    ]);
+    expect(swapped).toHaveLength(1);
+    expect(swapped[0]?.firstSeq).toBe(10);
+    expect(swapped[0]?.lastSeq).toBe(11);
+    expect(swapped[0]?.consensusTimestamp).toBe("1700000000.000000011");
+    expect(swapped[0]?.payload).toEqual(bytes("AB"));
+
+    const middleLast = reassembleChunks([
+      chunk({
+        sequenceNumber: 10,
+        payload: bytes("A"),
+        initialTransactionId: "tx-mid",
+        chunkNumber: 1,
+        chunkTotal: 3,
+        consensusTimestamp: "1700000000.000000010",
+      }),
+      chunk({
+        sequenceNumber: 11,
+        payload: bytes("C"),
+        initialTransactionId: "tx-mid",
+        chunkNumber: 3,
+        chunkTotal: 3,
+        consensusTimestamp: "1700000000.000000011",
+      }),
+      chunk({
+        sequenceNumber: 12,
+        payload: bytes("B"),
+        initialTransactionId: "tx-mid",
+        chunkNumber: 2,
+        chunkTotal: 3,
+        consensusTimestamp: "1700000000.000000012",
+        payerAccountId: "0.0.9",
+      }),
+    ]);
+    expect(middleLast[0]?.firstSeq).toBe(10);
+    expect(middleLast[0]?.lastSeq).toBe(12);
+    expect(middleLast[0]?.consensusTimestamp).toBe("1700000000.000000012");
+    expect(middleLast[0]?.payerAccountId).toBe("0.0.9");
+    expect(middleLast[0]?.payload).toEqual(bytes("ABC"));
+  });
+
+  it("ignores chunk totals above the Hedera cap and number > total", () => {
+    const reassembler = new ChunkReassembler();
+    expect(
+      reassembler.push(
+        chunk({
+          sequenceNumber: 1,
+          payload: bytes("x"),
+          chunkNumber: 1,
+          chunkTotal: Number.MAX_SAFE_INTEGER,
+        }),
+      ),
+    ).toBeNull();
+    expect(
+      reassembler.push(
+        chunk({
+          sequenceNumber: 2,
+          payload: bytes("y"),
+          chunkNumber: 3,
+          chunkTotal: 2,
+        }),
+      ),
+    ).toBeNull();
+    expect(reassembler.pendingCount()).toBe(0);
   });
 
   it("rejects a non-safe-integer sequence", () => {

@@ -1,9 +1,9 @@
 import type { LedgerMessage, TopicId } from "@gram/protocol";
-import { contiguousCursor, detectSequenceGaps } from "./gaps.js";
+import { contiguousCursor, detectSequenceGapRanges, type SequenceGapRange } from "./gaps.js";
 import { parseTopicId } from "./ids.js";
 import { ChunkReassembler } from "./reassembler.js";
 import { parseSequenceNumber } from "./sequence.js";
-import type { ChunkReader, RawChunk } from "./types.js";
+import type { ChunkQuery, ChunkReader, RawChunk } from "./types.js";
 
 export interface WatchOptions {
   pollIntervalMs?: number;
@@ -11,18 +11,26 @@ export interface WatchOptions {
   now?: () => number;
   schedule?: (fn: () => void, ms: number) => unknown;
   cancel?: (handle: unknown) => void;
+  signal?: AbortSignal;
 }
 
 export interface SyncResult {
   messages: LedgerMessage[];
   chunks: RawChunk[];
   cursor: number;
-  gaps: number[];
+  gaps: SequenceGapRange[];
+}
+
+function pruneKnown(known: Map<number, RawChunk>, cursor: number): void {
+  for (const seq of known.keys()) {
+    if (seq <= cursor) known.delete(seq);
+  }
 }
 
 /**
  * One gap-detect + backfill cycle over raw chunk sequences.
  * Mirror (or FakeLedger) is authoritative. Incomplete reassembly waits.
+ * Malformed rows occupy their sequence so the cursor can advance past them.
  */
 export async function syncTopic(
   reader: ChunkReader,
@@ -36,23 +44,27 @@ export async function syncTopic(
     throw new Error("afterSequence must be a safe integer >= 0");
   }
 
-  const ingest = async (after: number): Promise<void> => {
-    const page = await reader.getChunks(topic, { afterSequence: after });
+  const ingest = async (query: ChunkQuery): Promise<void> => {
+    const page = await reader.getChunks(topic, query);
     for (const chunk of page) {
       const seq = parseSequenceNumber(chunk.sequenceNumber);
       if (!known.has(seq)) known.set(seq, chunk);
     }
   };
 
-  await ingest(afterSequence);
+  await ingest({ afterSequence });
 
   let sequences = [...known.keys()];
-  let gaps = detectSequenceGaps(sequences, afterSequence);
+  let gaps = detectSequenceGapRanges(sequences, afterSequence);
   if (gaps.length > 0) {
-    // Backfill from the last contiguous cursor; the hole may have been a drop.
-    await ingest(afterSequence);
+    for (const range of gaps) {
+      await ingest({
+        afterSequence: range.start - 1,
+        untilSequence: range.end,
+      });
+    }
     sequences = [...known.keys()];
-    gaps = detectSequenceGaps(sequences, afterSequence);
+    gaps = detectSequenceGapRanges(sequences, afterSequence);
   }
 
   const cursor = contiguousCursor(sequences, afterSequence);
@@ -63,7 +75,9 @@ export async function syncTopic(
   }
   ready.sort((left, right) => left.sequenceNumber - right.sequenceNumber);
 
-  const messages = reassembler.pushAll(ready);
+  const messages = reassembler.pushAll(ready.filter((chunk) => chunk.ignored !== true));
+  pruneKnown(known, cursor);
+  reassembler.forgetThrough(topic, cursor);
   return { messages, chunks: ready, cursor, gaps };
 }
 
@@ -93,6 +107,7 @@ export function watchTopic(
   let stopped = false;
   let handle: unknown;
   let inFlight = false;
+  let gapBackoff = pollIntervalMs;
 
   const emit = (messages: LedgerMessage[]): void => {
     const ordered = [...messages].sort((left, right) => left.lastSeq - right.lastSeq);
@@ -105,16 +120,21 @@ export function watchTopic(
 
   const tick = async (): Promise<void> => {
     if (stopped || inFlight) return;
+    if (options.signal?.aborted) {
+      stopped = true;
+      return;
+    }
     inFlight = true;
     try {
       const result = await syncTopic(reader, topic, afterSequence, reassembler, known);
       emit(result.messages);
       afterSequence = result.cursor;
+      gapBackoff = result.gaps.length > 0 ? Math.min(gapBackoff * 2, 10_000) : pollIntervalMs;
     } catch {
-      // Polling continues; the next cycle retries the same cursor.
+      gapBackoff = Math.min(gapBackoff * 2, 10_000);
     } finally {
       inFlight = false;
-      if (!stopped) handle = schedule(() => void tick(), pollIntervalMs);
+      if (!stopped) handle = schedule(() => void tick(), gapBackoff);
     }
   };
 

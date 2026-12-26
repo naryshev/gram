@@ -91,7 +91,7 @@ describe("MirrorReader", () => {
       fetch: fetchImpl as unknown as typeof fetch,
       baseUrl: MAINNET_MIRROR_BASE,
     });
-    const messages = await mirror.getMessages("0.0.50", { limit: 2 });
+    const messages = await mirror.getMessages("0.0.50", {});
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(String(fetchImpl.mock.calls[0]?.[0])).toContain(
       `${MAINNET_MIRROR_BASE}/topics/0.0.50/messages`,
@@ -124,6 +124,109 @@ describe("MirrorReader", () => {
     });
     expect(calls).toBe(3);
     expect(sleeps.length).toBe(2);
+  });
+
+  it("rejects a links.next URL that leaves the mirror origin", async () => {
+    const requested: string[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      requested.push(String(input));
+      return jsonResponse({
+        messages: [
+          {
+            consensus_timestamp: "1.0",
+            message: "YQ==",
+            sequence_number: 1,
+          },
+        ],
+        links: { next: "https://attacker.example/exfil?x=1" },
+      });
+    });
+    const mirror = createMirrorReader({ fetch: fetchImpl as unknown as typeof fetch });
+    await expect(mirror.getChunks("0.0.50")).rejects.toMatchObject({ code: "mirror" });
+    expect(requested).toHaveLength(1);
+    expect(requested.join("\n")).not.toContain("attacker.example");
+  });
+
+  it("stops paginating once options.limit chunks or messages are collected", async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("sequencenumber=gt:2")) {
+        return jsonResponse({
+          messages: [
+            { consensus_timestamp: "1.3", message: "Yw==", sequence_number: 3 },
+            { consensus_timestamp: "1.4", message: "ZA==", sequence_number: 4 },
+          ],
+          links: { next: null },
+        });
+      }
+      return jsonResponse({
+        messages: [
+          { consensus_timestamp: "1.1", message: "YQ==", sequence_number: 1 },
+          { consensus_timestamp: "1.2", message: "Yg==", sequence_number: 2 },
+        ],
+        links: { next: "/api/v1/topics/0.0.50/messages?sequencenumber=gt:2" },
+      });
+    });
+    const mirror = createMirrorReader({ fetch: fetchImpl as unknown as typeof fetch });
+    const chunks = await mirror.getChunks("0.0.50", { limit: 2 });
+    expect(chunks.map((chunk) => chunk.sequenceNumber)).toEqual([1, 2]);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    fetchImpl.mockClear();
+    const messages = await mirror.getMessages("0.0.50", { limit: 2 });
+    expect(messages).toHaveLength(2);
+    expect(messages.map((message) => message.lastSeq)).toEqual([1, 2]);
+  });
+
+  it("returns UNSUPPORTED for a missing account and retries 503", async () => {
+    const sleeps: number[] = [];
+    let calls = 0;
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/accounts/0.0.404")) return jsonResponse({ error: "missing" }, 404);
+      calls += 1;
+      if (calls === 1) return jsonResponse({ error: "unavailable" }, 503);
+      return jsonResponse({ key: { _type: "ED25519", key: "dd" } });
+    });
+    const mirror = createMirrorReader({
+      fetch: fetchImpl as unknown as typeof fetch,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+      random: () => 0,
+    });
+    await expect(mirror.getAccountKey("0.0.404")).resolves.toEqual({ type: "UNSUPPORTED" });
+    await expect(mirror.getAccountKey("0.0.10")).resolves.toEqual({
+      type: "ED25519",
+      keyHex: "dd",
+    });
+    expect(sleeps.length).toBe(1);
+  });
+
+  it("falls back to seq:N when initial_transaction_id object fields are missing", async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({
+        messages: [
+          {
+            consensus_timestamp: "1.1",
+            message: "YQ==",
+            sequence_number: 1,
+            chunk_info: { initial_transaction_id: {}, number: 1, total: 1 },
+          },
+          {
+            consensus_timestamp: "1.2",
+            message: "Yg==",
+            sequence_number: 2,
+            chunk_info: { initial_transaction_id: {}, number: 1, total: 1 },
+          },
+        ],
+        links: { next: null },
+      }),
+    );
+    const mirror = createMirrorReader({ fetch: fetchImpl as unknown as typeof fetch });
+    const messages = await mirror.getMessages("0.0.50", {});
+    expect(messages).toHaveLength(2);
+    expect(messages.map((message) => message.lastSeq)).toEqual([1, 2]);
   });
 
   it("rejects a sequence number that is not a safe integer", async () => {

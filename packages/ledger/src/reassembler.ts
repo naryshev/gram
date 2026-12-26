@@ -1,4 +1,4 @@
-import { isValidLedgerSpan, type LedgerMessage } from "@gram/protocol";
+import { CHUNK_SIZE, isValidLedgerSpan, type LedgerMessage } from "@gram/protocol";
 import { concatBytes, copyBytes } from "./bytes.js";
 import { LedgerError } from "./errors.js";
 import { parseSequenceNumber } from "./sequence.js";
@@ -6,6 +6,10 @@ import type { RawChunk } from "./types.js";
 
 /** Incomplete chunk sets are dropped after 5 minutes. §6.1 */
 export const CHUNK_REASSEMBLY_TIMEOUT_MS = 5 * 60 * 1000;
+
+/** Hedera SDK default `setMaxChunks`. Readers accept up to this many chunks. */
+export const HEDERA_MAX_CHUNKS = 20;
+export const HEDERA_MAX_MESSAGE_BYTES = HEDERA_MAX_CHUNKS * CHUNK_SIZE;
 
 interface PendingSet {
   topicId: string;
@@ -17,6 +21,12 @@ interface PendingSet {
 export interface ChunkReassemblerOptions {
   timeoutMs?: number;
   now?: () => number;
+  maxChunks?: number;
+  maxBytes?: number;
+}
+
+function isPositiveInt(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 1;
 }
 
 /**
@@ -27,6 +37,8 @@ export interface ChunkReassemblerOptions {
  */
 export class ChunkReassembler {
   readonly timeoutMs: number;
+  readonly maxChunks: number;
+  readonly maxBytes: number;
   private readonly now: () => number;
   private readonly pending = new Map<string, PendingSet>();
   private readonly seenSequences = new Set<string>();
@@ -35,6 +47,8 @@ export class ChunkReassembler {
   constructor(options: ChunkReassemblerOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? CHUNK_REASSEMBLY_TIMEOUT_MS;
     this.now = options.now ?? (() => Date.now());
+    this.maxChunks = options.maxChunks ?? HEDERA_MAX_CHUNKS;
+    this.maxBytes = options.maxBytes ?? HEDERA_MAX_MESSAGE_BYTES;
   }
 
   pendingCount(): number {
@@ -46,32 +60,46 @@ export class ChunkReassembler {
     const dropped: RawChunk[][] = [];
     for (const [id, set] of this.pending) {
       if (nowMs - set.firstSeenMs >= this.timeoutMs) {
-        dropped.push([...set.chunks.values()]);
+        const parts = [...set.chunks.values()];
+        dropped.push(parts);
+        for (const part of parts) {
+          this.seenSequences.delete(`${part.topicId}:${part.sequenceNumber}`);
+        }
         this.pending.delete(id);
       }
     }
     return dropped;
   }
 
+  /** Drop bookkeeping for sequences at or below a committed cursor. */
+  forgetThrough(topicId: string, sequence: number): void {
+    for (const key of this.seenSequences) {
+      const split = key.lastIndexOf(":");
+      if (split < 0) continue;
+      const topic = key.slice(0, split);
+      const seq = Number(key.slice(split + 1));
+      if (topic === topicId && seq <= sequence) this.seenSequences.delete(key);
+    }
+  }
+
   /**
    * Ingest one chunk. Returns a completed `LedgerMessage` when this chunk
    * finishes a set, otherwise `null`. Duplicate sequences and duplicate
-   * chunk numbers are ignored.
+   * chunk numbers are ignored. Malformed chunk metadata is ignored so a
+   * poison row cannot stall a public topic.
    */
   push(chunk: RawChunk): LedgerMessage | null {
     this.expire();
+    if (chunk.ignored === true) return null;
     const sequenceNumber = parseSequenceNumber(chunk.sequenceNumber);
     const seqKey = `${chunk.topicId}:${sequenceNumber}`;
     if (this.seenSequences.has(seqKey)) return null;
 
     const total = chunk.chunkTotal;
     const number = chunk.chunkNumber;
-    if (!Number.isSafeInteger(total) || total < 1 || !Number.isSafeInteger(number) || number < 1) {
-      throw new LedgerError("malformed", "chunk_info.number and total must be positive integers");
-    }
-    if (number > total) {
-      throw new LedgerError("malformed", "chunk_info.number exceeds chunk_info.total");
-    }
+    if (!isPositiveInt(total) || !isPositiveInt(number) || number > total) return null;
+    if (total > this.maxChunks) return null;
+    if (chunk.payload.length > this.maxBytes) return null;
 
     const groupId = `${chunk.topicId}:${chunk.initialTransactionId}`;
     if (this.completed.has(groupId)) {
@@ -89,13 +117,17 @@ export class ChunkReassembler {
       };
       this.pending.set(groupId, set);
     } else if (set.total !== total) {
-      throw new LedgerError("malformed", "chunk_info.total changed within a chunk set");
+      return null;
     }
 
     if (set.chunks.has(number)) {
       this.seenSequences.add(seqKey);
       return null;
     }
+
+    let pendingBytes = chunk.payload.length;
+    for (const part of set.chunks.values()) pendingBytes += part.payload.length;
+    if (pendingBytes > this.maxBytes) return null;
 
     set.chunks.set(number, {
       ...chunk,
@@ -116,15 +148,19 @@ export class ChunkReassembler {
       ordered.push(part);
     }
 
-    const first = ordered[0];
-    const last = ordered[ordered.length - 1];
-    if (first === undefined || last === undefined) return null;
-
-    // firstSeq / lastSeq are this message's first and last chunk sequences.
-    // Other messages may sit inside the span; do not use span length as count.
-    const firstSeq = first.sequenceNumber;
-    const lastSeq = last.sequenceNumber;
-    if (!isValidLedgerSpan(firstSeq, lastSeq)) {
+    // Payload is concatenated in chunkNumber order. Sequence identity uses
+    // min/max raw HCS numbers because chunks can reach consensus out of order.
+    let firstSeq = ordered[0]?.sequenceNumber ?? 0;
+    let lastSeq = firstSeq;
+    let lastChunk = ordered[0];
+    for (const part of ordered) {
+      if (part.sequenceNumber < firstSeq) firstSeq = part.sequenceNumber;
+      if (part.sequenceNumber > lastSeq) {
+        lastSeq = part.sequenceNumber;
+        lastChunk = part;
+      }
+    }
+    if (lastChunk === undefined || !isValidLedgerSpan(firstSeq, lastSeq)) {
       throw new LedgerError("invalid_sequence", "reassembled span is not a valid ledger span");
     }
 
@@ -135,11 +171,11 @@ export class ChunkReassembler {
       topicId: chunk.topicId,
       firstSeq,
       lastSeq,
-      consensusTimestamp: last.consensusTimestamp,
+      consensusTimestamp: lastChunk.consensusTimestamp,
       payload: concatBytes(ordered.map((part) => part.payload)),
     };
-    if (last.payerAccountId !== undefined) {
-      message.payerAccountId = last.payerAccountId;
+    if (lastChunk.payerAccountId !== undefined) {
+      message.payerAccountId = lastChunk.payerAccountId;
     }
     return message;
   }
@@ -157,6 +193,10 @@ export class ChunkReassembler {
 
 /** Snapshot reassembly of a finite chunk list. Incomplete sets are omitted. */
 export function reassembleChunks(chunks: readonly RawChunk[]): LedgerMessage[] {
-  const reassembler = new ChunkReassembler({ timeoutMs: Number.POSITIVE_INFINITY });
+  const reassembler = new ChunkReassembler({
+    timeoutMs: Number.POSITIVE_INFINITY,
+    maxChunks: HEDERA_MAX_CHUNKS,
+    maxBytes: HEDERA_MAX_MESSAGE_BYTES,
+  });
   return reassembler.pushAll(chunks);
 }

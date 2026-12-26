@@ -59,3 +59,9 @@ Approved exports:
 A reference is only the exact 59-byte form `0x01 ‖ sha256[32] ‖ u32be size ‖ 22-char blobId` with `size` ≥ 1 and `size` ≤ 8 MB. The same shape with `size` > 8 MB is `form: "invalid"`, and the caller rejects it. Every other byte string is inline TLS.
 
 A Welcome's `ratchetTree` field is either that reference or the inline TLS tree, never both. The reference is used only when the inline welcome body would exceed 6,144 bytes, and then the TLS tree is omitted. `WelcomeBody.ratchetTree` stays the raw bytes. `decodeWelcomeBody` runs before the MLS kind check.
+
+## `@gram/ledger` vs `@gram/chain`
+
+The browser-safe ledger package is `@gram/ledger` (`packages/ledger`). It holds `FakeLedger`, the mainnet `MirrorReader`, HCS chunk framing, `ChunkReassembler`, and `watch()` / gap backfill. It depends only on `@gram/protocol` and does not import `@hashgraph/sdk` or `@hiero-ledger/sdk`.
+
+The Node-only `@gram/chain` package (`packages/chain`) remains the home for `HederaSubmitter`, `verifyWalletSignature`, and WalletConnect. That split is intentional so `apps/web` can read the mirror and run `FakeLedger` tests without pulling the Hedera SDK into the browser bundle. Spec §11.2 still names the Chain-owned surface `packages/chain`; `@gram/ledger` is the isomorphic subset of that surface.

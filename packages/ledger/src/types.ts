@@ -49,11 +49,17 @@ export interface RawChunk {
   initialTransactionId: string;
   chunkNumber: number;
   chunkTotal: number;
+  /** Present when the row occupied a sequence but failed chunk validation. */
+  ignored?: boolean;
+}
+
+export interface ChunkQuery {
+  afterTimestamp?: string;
+  afterSequence?: number;
+  untilSequence?: number;
+  limit?: number;
 }
 
 export interface ChunkReader {
-  getChunks(
-    t: TopicId,
-    o?: { afterTimestamp?: string; afterSequence?: number; limit?: number },
-  ): Promise<RawChunk[]>;
+  getChunks(t: TopicId, o?: ChunkQuery): Promise<RawChunk[]>;
 }

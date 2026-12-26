@@ -2,9 +2,9 @@ import type { AccountId, LedgerMessage, TopicId } from "@gram/protocol";
 import { decodeBase64 } from "./bytes.js";
 import { LedgerError } from "./errors.js";
 import { parseAccountId, parseTopicId } from "./ids.js";
-import { reassembleChunks } from "./reassembler.js";
+import { HEDERA_MAX_CHUNKS, reassembleChunks } from "./reassembler.js";
 import { assertSafeSequenceLiterals, parseSequenceNumber } from "./sequence.js";
-import type { AccountKey, ChunkReader, MirrorReader, RawChunk } from "./types.js";
+import type { AccountKey, ChunkQuery, ChunkReader, MirrorReader, RawChunk } from "./types.js";
 import { watchTopic, type WatchOptions } from "./watch.js";
 
 /** Mainnet mirror REST root. CH-4. */
@@ -14,11 +14,14 @@ const DEFAULT_PAGE_LIMIT = 100;
 const MAX_PAGE_LIMIT = 100;
 const MAX_RETRIES = 6;
 const INITIAL_BACKOFF_MS = 200;
+const RETRYABLE_STATUS = new Set([429, 502, 503, 504]);
 
 export interface MirrorReaderOptions {
   baseUrl?: string;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
+  random?: () => number;
+  signal?: AbortSignal;
   watch?: WatchOptions;
 }
 
@@ -64,6 +67,8 @@ function retryAfterMs(response: Response, fallback: number): number {
   if (header === null || header.length === 0) return fallback;
   const seconds = Number(header);
   if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1000);
+  const dateMs = Date.parse(header);
+  if (Number.isFinite(dateMs)) return Math.max(0, dateMs - Date.now());
   return fallback;
 }
 
@@ -71,9 +76,31 @@ function initialTransactionId(info: MirrorChunkInfo | null | undefined, sequence
   const initial = info?.initial_transaction_id;
   if (typeof initial === "string" && initial.length > 0) return initial;
   if (initial && typeof initial === "object") {
-    return `${initial.account_id ?? ""}@${initial.transaction_valid_start ?? ""}`;
+    const accountId = initial.account_id;
+    const validStart = initial.transaction_valid_start;
+    if (
+      typeof accountId === "string" &&
+      accountId.length > 0 &&
+      typeof validStart === "string" &&
+      validStart.length > 0
+    ) {
+      return `${accountId}@${validStart}`;
+    }
   }
   return `seq:${sequence}`;
+}
+
+function ignoredChunk(topicId: TopicId, sequenceNumber: number, timestamp: string): RawChunk {
+  return {
+    topicId,
+    sequenceNumber,
+    consensusTimestamp: timestamp,
+    payload: new Uint8Array(),
+    initialTransactionId: `ignored:${sequenceNumber}`,
+    chunkNumber: 1,
+    chunkTotal: 1,
+    ignored: true,
+  };
 }
 
 export function parseMirrorChunk(topicId: TopicId, row: MirrorChunkRow): RawChunk {
@@ -92,6 +119,12 @@ export function parseMirrorChunk(topicId: TopicId, row: MirrorChunkRow): RawChun
   const number = row.chunk_info?.number ?? 1;
   if (!Number.isSafeInteger(total) || total < 1 || !Number.isSafeInteger(number) || number < 1) {
     throw new LedgerError("malformed", "chunk_info.number and total must be positive integers");
+  }
+  if (number > total) {
+    throw new LedgerError("malformed", "chunk_info.number exceeds chunk_info.total");
+  }
+  if (total > HEDERA_MAX_CHUNKS) {
+    throw new LedgerError("malformed", `chunk_info.total exceeds ${HEDERA_MAX_CHUNKS}`);
   }
   const chunk: RawChunk = {
     topicId,
@@ -129,35 +162,58 @@ export class RestMirrorReader implements MirrorReader, ChunkReader {
   readonly baseUrl: string;
   private readonly fetchImpl: typeof fetch;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly random: () => number;
+  private readonly signal: AbortSignal | undefined;
   private readonly watchOptions: WatchOptions;
 
   constructor(options: MirrorReaderOptions = {}) {
     this.baseUrl = (options.baseUrl ?? MAINNET_MIRROR_BASE).replace(/\/$/, "");
     this.fetchImpl = options.fetch ?? fetch;
     this.sleep = options.sleep ?? defaultSleep;
-    this.watchOptions = options.watch ?? {};
+    this.random = options.random ?? Math.random;
+    this.signal = options.signal;
+    this.watchOptions = { signal: options.signal, ...options.watch };
   }
 
   async getAccountKey(account: AccountId): Promise<AccountKey> {
     const accountId = parseAccountId(account);
-    const body = await this.getJson<MirrorAccountResponse>(`${this.baseUrl}/accounts/${accountId}`);
-    return mapAccountKey(body);
+    try {
+      const body = await this.getJson<MirrorAccountResponse>(
+        `${this.baseUrl}/accounts/${accountId}`,
+      );
+      return mapAccountKey(body);
+    } catch (error) {
+      if (error instanceof LedgerError && error.message.includes("404")) {
+        return { type: "UNSUPPORTED" };
+      }
+      throw error;
+    }
   }
 
-  async getChunks(
-    topic: TopicId,
-    options: { afterTimestamp?: string; afterSequence?: number; limit?: number } = {},
-  ): Promise<RawChunk[]> {
+  async getChunks(topic: TopicId, options: ChunkQuery = {}): Promise<RawChunk[]> {
     const topicId = parseTopicId(topic);
-    const limit = pageLimit(options.limit);
+    const resultCap = options.limit;
+    if (resultCap !== undefined && (!Number.isSafeInteger(resultCap) || resultCap < 1)) {
+      throw new LedgerError("malformed", "limit must be a positive safe integer");
+    }
+    const pageSize = pageLimit(resultCap);
     const params = new URLSearchParams();
     params.set("order", "asc");
-    params.set("limit", String(limit));
+    params.set("limit", String(pageSize));
     if (options.afterSequence !== undefined) {
       if (!Number.isSafeInteger(options.afterSequence) || options.afterSequence < 0) {
         throw new LedgerError("invalid_sequence", "afterSequence must be a safe integer >= 0");
       }
       if (options.afterSequence > 0) params.set("sequencenumber", `gt:${options.afterSequence}`);
+    }
+    if (options.untilSequence !== undefined) {
+      parseSequenceNumber(options.untilSequence);
+      params.set("sequencenumber", `lte:${options.untilSequence}`);
+      if (options.afterSequence !== undefined && options.afterSequence > 0) {
+        params.delete("sequencenumber");
+        params.append("sequencenumber", `gt:${options.afterSequence}`);
+        params.append("sequencenumber", `lte:${options.untilSequence}`);
+      }
     }
     if (options.afterTimestamp !== undefined) {
       params.set("timestamp", `gt:${options.afterTimestamp}`);
@@ -175,24 +231,60 @@ export class RestMirrorReader implements MirrorReader, ChunkReader {
       assertSafeSequenceLiterals(text);
       const body = JSON.parse(text) as MirrorMessagesResponse;
       for (const row of body.messages ?? []) {
-        chunks.push(parseMirrorChunk(topicId, row));
+        const sequenceNumber = parseSequenceNumber(row.sequence_number);
+        if (options.untilSequence !== undefined && sequenceNumber > options.untilSequence) continue;
+        try {
+          chunks.push(parseMirrorChunk(topicId, row));
+        } catch (error) {
+          if (error instanceof LedgerError && error.code === "invalid_sequence") throw error;
+          const stamp =
+            typeof row.consensus_timestamp === "string" ? row.consensus_timestamp : "0.0";
+          chunks.push(ignoredChunk(topicId, sequenceNumber, stamp));
+        }
+        if (resultCap !== undefined && chunks.length >= resultCap) {
+          chunks.sort((left, right) => left.sequenceNumber - right.sequenceNumber);
+          return chunks.slice(0, resultCap);
+        }
       }
       url = this.resolveNext(body.links?.next);
     }
     chunks.sort((left, right) => left.sequenceNumber - right.sequenceNumber);
-    return chunks;
+    return resultCap === undefined ? chunks : chunks.slice(0, resultCap);
   }
 
   async getMessages(
     topic: TopicId,
     options: { afterTimestamp?: string; afterSequence?: number; limit?: number } = {},
   ): Promise<LedgerMessage[]> {
-    const chunks = await this.getChunks(topic, options);
-    const messages = reassembleChunks(chunks);
-    if (options.afterSequence !== undefined && options.afterSequence > 0) {
-      return messages.filter((message) => message.lastSeq > options.afterSequence!);
+    const topicId = parseTopicId(topic);
+    const resultCap = options.limit;
+    if (resultCap !== undefined && (!Number.isSafeInteger(resultCap) || resultCap < 1)) {
+      throw new LedgerError("malformed", "limit must be a positive safe integer");
     }
-    return messages;
+
+    const collected: RawChunk[] = [];
+    let afterSequence = options.afterSequence ?? 0;
+    let exhausted = false;
+    while (!exhausted) {
+      const page = await this.getChunks(topicId, {
+        afterTimestamp: options.afterTimestamp,
+        afterSequence,
+        limit: DEFAULT_PAGE_LIMIT,
+      });
+      if (page.length === 0) break;
+      collected.push(...page);
+      const last = page[page.length - 1];
+      if (last === undefined || page.length < DEFAULT_PAGE_LIMIT) exhausted = true;
+      else afterSequence = last.sequenceNumber;
+
+      const messages = this.finishMessages(collected, options.afterSequence);
+      if (resultCap !== undefined && messages.length >= resultCap) {
+        return messages.slice(0, resultCap);
+      }
+      if (exhausted) return resultCap === undefined ? messages : messages.slice(0, resultCap);
+    }
+    const messages = this.finishMessages(collected, options.afterSequence);
+    return resultCap === undefined ? messages : messages.slice(0, resultCap);
   }
 
   watch(
@@ -203,11 +295,22 @@ export class RestMirrorReader implements MirrorReader, ChunkReader {
     return watchTopic(this, topic, from, cb, this.watchOptions);
   }
 
-  private resolveNext(next: string | null | undefined): string | null {
+  resolveNext(next: string | null | undefined): string | null {
     if (next === undefined || next === null || next.length === 0) return null;
-    if (next.startsWith("http://") || next.startsWith("https://")) return next;
-    const origin = new URL(this.baseUrl).origin;
-    return `${origin}${next.startsWith("/") ? next : `/${next}`}`;
+    const base = new URL(this.baseUrl);
+    const resolved = new URL(next, this.baseUrl);
+    if (resolved.origin !== base.origin || resolved.protocol !== base.protocol) {
+      throw new LedgerError("mirror", "mirror pagination link left the configured origin");
+    }
+    return resolved.toString();
+  }
+
+  private finishMessages(chunks: RawChunk[], afterSequence: number | undefined): LedgerMessage[] {
+    const messages = reassembleChunks(chunks.filter((chunk) => chunk.ignored !== true));
+    if (afterSequence !== undefined && afterSequence > 0) {
+      return messages.filter((message) => message.lastSeq > afterSequence);
+    }
+    return messages;
   }
 
   private async getJson<T>(url: string): Promise<T> {
@@ -218,12 +321,19 @@ export class RestMirrorReader implements MirrorReader, ChunkReader {
   private async getText(url: string): Promise<string> {
     let delay = INITIAL_BACKOFF_MS;
     for (let attempt = 0; attempt < MAX_RETRIES; attempt++) {
-      const response = await this.fetchImpl(url);
-      if (response.status === 429) {
+      if (this.signal?.aborted) {
+        throw new LedgerError("mirror", "Mirror node request was aborted");
+      }
+      const response = await this.fetchImpl(url, this.signal ? { signal: this.signal } : undefined);
+      if (RETRYABLE_STATUS.has(response.status)) {
         if (attempt === MAX_RETRIES - 1) {
-          throw new LedgerError("rate_limited", "Mirror node rate-limited this request");
+          throw new LedgerError(
+            response.status === 429 ? "rate_limited" : "mirror",
+            `Mirror node request failed (${response.status})`,
+          );
         }
-        await this.sleep(retryAfterMs(response, delay));
+        const jitter = Math.floor(this.random() * delay);
+        await this.sleep(retryAfterMs(response, delay) + jitter);
         delay *= 2;
         continue;
       }
