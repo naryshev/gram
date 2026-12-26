@@ -1,6 +1,6 @@
 CREATE TABLE IF NOT EXISTS accounts (
-  account TEXT PRIMARY KEY,
-  network TEXT NOT NULL,
+  account TEXT PRIMARY KEY CHECK (account ~ '^0\.0\.(0|[1-9][0-9]*)$'),
+  network TEXT NOT NULL CHECK (network = 'mainnet'),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

@@ -1,3 +1,4 @@
+import { isAccountId } from "@gram/api-client";
 import { SignJWT, jwtVerify } from "jose";
 
 export const ACCESS_TTL_SECONDS = 15 * 60;
@@ -59,6 +60,9 @@ async function verifyTyped(
     typeof payload.dpk !== "string"
   ) {
     throw new Error("malformed token");
+  }
+  if (!isAccountId(payload.acct)) {
+    throw new Error("token account must be 0.0.<num>");
   }
   return {
     account: payload.acct,

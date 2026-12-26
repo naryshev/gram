@@ -5,7 +5,9 @@ import {
   AuthTokenRequestSchema,
   DmsCreateRequestSchema,
   ErrorBodySchema,
+  DirectoryResponseSchema,
   KeyPackagesClaimBatchRequestSchema,
+  NetworkSchema,
   PushPayloadSchema,
   TopicsMessagesPostRequestSchema,
   WsServerEventSchema,
@@ -62,6 +64,19 @@ describe("errors, push, websocket", () => {
       ErrorBodySchema.parse({ error: { code: "INVALID_ACCOUNT", message: "bad account" } }).error
         .code,
     ).toBe("INVALID_ACCOUNT");
+  });
+
+  it("keeps directory identity on 0.0.x and rejects profile metadata", () => {
+    expect(NetworkSchema.parse("mainnet")).toBe("mainnet");
+    expect(NetworkSchema.safeParse("testnet").success).toBe(false);
+    expect(
+      DirectoryResponseSchema.safeParse({
+        devices: [],
+        inboxTopics: {},
+        displayName: "alice",
+      }).success,
+    ).toBe(false);
+    expect(DirectoryResponseSchema.parse({ devices: [], inboxTopics: {} }).devices).toEqual([]);
   });
 
   it("accepts the constant push payload and WS events", () => {

@@ -18,7 +18,7 @@ describe("auth §10.1", () => {
 
   it("rejects a 0x account with INVALID_ACCOUNT", async () => {
     const device = generateDevice();
-    const response = await ctx.app.inject({
+    const challenge = await ctx.app.inject({
       method: "POST",
       url: "/v1/auth/challenge",
       payload: {
@@ -26,8 +26,21 @@ describe("auth §10.1", () => {
         devicePk: device.devicePk,
       },
     });
-    expect(response.statusCode).toBe(400);
-    expect(response.json()).toMatchObject({ error: { code: "INVALID_ACCOUNT" } });
+    expect(challenge.statusCode).toBe(400);
+    expect(challenge.json()).toMatchObject({ error: { code: "INVALID_ACCOUNT" } });
+
+    const token = await ctx.app.inject({
+      method: "POST",
+      url: "/v1/auth/token",
+      payload: {
+        account: "0x0000000000000000000000000000000000000001",
+        devicePk: device.devicePk,
+        nonce: "n",
+        sig: encodeBase64Url(new Uint8Array(64).fill(7)),
+      },
+    });
+    expect(token.statusCode).toBe(400);
+    expect(token.json()).toMatchObject({ error: { code: "INVALID_ACCOUNT" } });
   });
 
   it("issues a challenge, exchanges a token, and rejects replay", async () => {
