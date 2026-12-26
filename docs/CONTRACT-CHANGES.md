@@ -76,3 +76,9 @@ Restore-capable entry points, so a caller with persisted device keys does not ca
 - `joinFromWelcomeBody({ ctx, welcomeBody, joiner, asOf, treeBytes? })` joins from a §6.1 WelcomeBody. An inline tree is decoded here. A 59-byte reference requires `treeBytes`, checked against the reference hash and size.
 
 `joinFromWelcome` derives the joiner network from the joiner key package, not from `DeviceMaterial.network`.
+
+## `@gram/ledger` vs `@gram/chain`
+
+The browser-safe ledger package is `@gram/ledger` (`packages/ledger`). It holds `FakeLedger`, the mainnet `MirrorReader`, HCS chunk framing, `ChunkReassembler`, and `watch()` / gap backfill. It depends only on `@gram/protocol` and does not import `@hashgraph/sdk` or `@hiero-ledger/sdk`.
+
+The Node-only `@gram/chain` package (`packages/chain`) remains the home for `HederaSubmitter`, `verifyWalletSignature`, and WalletConnect. That split is intentional so `apps/web` can read the mirror and run `FakeLedger` tests without pulling the Hedera SDK into the browser bundle. Spec §11.2 still names the Chain-owned surface `packages/chain`; `@gram/ledger` is the isomorphic subset of that surface.
