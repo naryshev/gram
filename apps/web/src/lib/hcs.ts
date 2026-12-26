@@ -71,6 +71,17 @@ export async function transferHbar(
   return session.executeTransaction(bytes);
 }
 
+function netTinybars(
+  transfers: Array<{ account: string; tinybars: bigint }>,
+  account: string,
+): bigint {
+  let total = 0n;
+  for (const transfer of transfers) {
+    if (transfer.account === account) total += transfer.tinybars;
+  }
+  return total;
+}
+
 export function paymentMatchesTransfer(
   transaction: {
     result: string | null;
@@ -81,7 +92,22 @@ export function paymentMatchesTransfer(
   tinybars: bigint,
 ): boolean {
   if (transaction.result !== "SUCCESS") return false;
-  const sender = transaction.transfers.find((item) => item.account === from);
-  const recipient = transaction.transfers.find((item) => item.account === to);
-  return Boolean(sender && recipient && sender.tinybars <= -tinybars && recipient.tinybars === tinybars);
+  return netTinybars(transaction.transfers, from) <= -tinybars && netTinybars(transaction.transfers, to) === tinybars;
+}
+
+export function compareConsensusTimestamp(left: string, right: string): number {
+  const [ls, ln = "0"] = left.split(".");
+  const [rs, rn = "0"] = right.split(".");
+  const seconds = BigInt(ls ?? "0") - BigInt(rs ?? "0");
+  if (seconds !== 0n) return seconds < 0n ? -1 : 1;
+  const nanos = ln.padStart(9, "0");
+  const other = rn.padStart(9, "0");
+  if (nanos < other) return -1;
+  if (nanos > other) return 1;
+  return 0;
+}
+
+export function receiptPredatesThread(receiptTimestamp: string | null, threadStart: string | null): boolean {
+  if (!receiptTimestamp || !threadStart) return true;
+  return compareConsensusTimestamp(receiptTimestamp, threadStart) < 0;
 }

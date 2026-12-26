@@ -190,12 +190,14 @@ export async function publishKeyBinding(input: {
     nonce: nonceHex(),
   });
   const signed = await input.session.signMessage(text);
-  const body = encodeKeyBindingBody({
-    v: 1,
-    kt: account.keyType === "ED25519" ? "ed25519" : "ecdsa",
-    text,
-    sig: signed.signatureMapB64url,
-  });
+  const body = new Uint8Array(
+    encodeKeyBindingBody({
+      v: 1,
+      kt: account.keyType === "ED25519" ? "ed25519" : "ecdsa",
+      text,
+      sig: signed.signatureMapB64url,
+    }),
+  );
   await input.submit(
     input.directoryTopic,
     encodeEnvelope({ ver: 1, kind: EnvelopeKind.KEY_BINDING, offchain: false, body }),
@@ -224,13 +226,15 @@ export async function publishKeyRevoke(input: {
     nonce: nonceHex(),
   });
   const signed = await input.session.signMessage(text);
-  const body = encodeKeyRevokeBody({
-    v: 1,
-    by: "wallet",
-    kt: account.keyType === "ED25519" ? "ed25519" : "ecdsa",
-    text,
-    sig: signed.signatureMapB64url,
-  });
+  const body = new Uint8Array(
+    encodeKeyRevokeBody({
+      v: 1,
+      by: "wallet",
+      kt: account.keyType === "ED25519" ? "ed25519" : "ecdsa",
+      text,
+      sig: signed.signatureMapB64url,
+    }),
+  );
   await input.submit(
     input.directoryTopic,
     encodeEnvelope({ ver: 1, kind: EnvelopeKind.KEY_REVOKE, offchain: false, body }),

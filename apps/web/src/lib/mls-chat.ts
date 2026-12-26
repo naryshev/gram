@@ -10,24 +10,23 @@ import {
 } from "@gram/protocol";
 import {
   addProposals,
+  authServiceFor,
   createSpikeContext,
   encryptApplication,
   exportedRatchetTree,
-  generateDevice,
-  joinFromWelcome,
-  loadSuite,
   mlsContext,
-  openGroup,
   parseGramIdentity,
+  policyExtension,
   process,
-  registerDevice,
   type DeviceMaterial,
   type SpikeContext,
 } from "@gram/crypto";
 import {
   createCommit,
+  createGroup,
   decode,
   encode,
+  joinGroup,
   mlsMessageDecoder,
   mlsMessageEncoder,
   protocolVersions,
@@ -35,9 +34,11 @@ import {
   type ClientState,
   type KeyPackage,
   type MlsMessage,
+  type PrivateKeyPackage,
   nodeTypes,
 } from "ts-mls";
 import { ratchetTreeDecoder } from "ts-mls-ratchet";
+import { decodeKeyPackageBytes, signingKeyHex, type StoredDevice } from "./device-keys.js";
 import { LiveDirectory } from "./live-directory.js";
 
 export interface OpenDirectResult {
@@ -68,12 +69,6 @@ export interface MlsEngine {
   ): Promise<{ state: ClientState; plaintext: Uint8Array | null; sender: string | null }>;
 }
 
-function bytesToHex(bytes: Uint8Array): string {
-  let out = "";
-  for (const byte of bytes) out += byte.toString(16).padStart(2, "0");
-  return out;
-}
-
 function encodeKeyPackageBytes(keyPackage: KeyPackage): Uint8Array {
   return encode(mlsMessageEncoder, {
     wireformat: wireformats.mls_key_package,
@@ -82,16 +77,7 @@ function encodeKeyPackageBytes(keyPackage: KeyPackage): Uint8Array {
   });
 }
 
-export function decodeKeyPackageBytes(bytes: Uint8Array): KeyPackage {
-  const decoded = mlsMessageDecoder(bytes, 0);
-  if (!decoded) throw new Error("KeyPackage did not decode");
-  const [message, consumed] = decoded;
-  if (consumed !== bytes.length) throw new Error("KeyPackage has trailing bytes");
-  if (message.wireformat !== wireformats.mls_key_package) {
-    throw new Error("bytes are not a KeyPackage");
-  }
-  return message.keyPackage;
-}
+export { decodeKeyPackageBytes } from "./device-keys.js";
 
 function decodeWelcomeMessage(bytes: Uint8Array): MlsMessage {
   const decoded = mlsMessageDecoder(bytes, 0);
@@ -111,20 +97,19 @@ function senderAccount(state: ClientState, leafIndex: number | undefined): strin
   return parseGramIdentity(new TextDecoder().decode(identity.identity))?.account ?? null;
 }
 
-export async function createMlsEngine(accountId: string): Promise<MlsEngine> {
-  const suite = await loadSuite();
+export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> {
   const directory = new LiveDirectory();
-  const ctx = createSpikeContext(suite);
+  const ctx = createSpikeContext(stored.suite);
   ctx.directory = directory;
-  const device = await generateDevice(ctx, "mainnet", accountId);
-  directory.note(directory.head(), "0.000000000");
+  const device = stored.material;
+  const privatePackage: PrivateKeyPackage = stored.privatePackage;
 
   return {
     ctx,
     directory,
     device,
     signingKeyHex() {
-      return bytesToHex(device.publicPackage.leafNode.signaturePublicKey);
+      return signingKeyHex(device);
     },
     encodeOwnKeyPackage() {
       return encodeKeyPackageBytes(device.publicPackage);
@@ -138,12 +123,20 @@ export async function createMlsEngine(accountId: string): Promise<MlsEngine> {
         identity: `hedera:mainnet:${input.account}/dev:${input.deviceId}`,
         publicPackage,
       };
-      registerDevice(ctx, material);
       return material;
     },
     async openDirect(peer) {
       const asOf = directory.head();
-      let state = await openGroup(ctx, device, true);
+      let state = await createGroup({
+        context: {
+          cipherSuite: ctx.cipherSuite,
+          authService: authServiceFor(ctx, asOf, { network: device.network }),
+        },
+        groupId: crypto.getRandomValues(new Uint8Array(32)),
+        keyPackage: device.publicPackage,
+        privateKeyPackage: privatePackage,
+        extensions: [policyExtension(device.network, device.account)],
+      });
       const proposals = await addProposals(ctx, state, [peer.publicPackage], asOf);
       const committed = await createCommit({
         context: mlsContext(ctx, state, asOf),
@@ -174,12 +167,19 @@ export async function createMlsEngine(accountId: string): Promise<MlsEngine> {
       }
       const tree = decode(ratchetTreeDecoder, welcome.ratchetTree);
       if (!tree) throw new Error("Ratchet tree did not decode");
-      return joinFromWelcome({
-        ctx,
-        welcomeMessage: decodeWelcomeMessage(welcome.welcome) as never,
-        joiner: device,
-        asOf,
-        tree,
+      const welcomeMessage = decodeWelcomeMessage(welcome.welcome);
+      if (welcomeMessage.wireformat !== wireformats.mls_welcome) {
+        throw new Error("bytes are not a Welcome");
+      }
+      return joinGroup({
+        context: {
+          cipherSuite: ctx.cipherSuite,
+          authService: authServiceFor(ctx, asOf, { network: device.network, allowRevoked: true }),
+        },
+        welcome: welcomeMessage.welcome,
+        keyPackage: device.publicPackage,
+        privateKeys: privatePackage,
+        ratchetTree: tree,
       });
     },
     async encryptBytes(state, plaintext) {

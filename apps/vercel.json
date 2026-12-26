@@ -3,6 +3,16 @@
   "buildCommand": "cd .. && pnpm turbo run build --filter=@gram/web...",
   "rewrites": [
     {
+      "source": "/theme-boot.js",
+      "has": [{ "type": "host", "value": "app.usegram.app" }],
+      "destination": "/web/dist/theme-boot.js"
+    },
+    {
+      "source": "/theme-boot.js",
+      "has": [{ "type": "host", "value": "www.app.usegram.app" }],
+      "destination": "/web/dist/theme-boot.js"
+    },
+    {
       "source": "/assets/:path*",
       "has": [{ "type": "host", "value": "app.usegram.app" }],
       "destination": "/web/dist/assets/:path*"

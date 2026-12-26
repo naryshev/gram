@@ -18,7 +18,14 @@ import {
   type VerifiedBinding,
 } from "./directory.js";
 import { formatTinybars } from "./hbar.js";
-import { createTopic, paymentMatchesTransfer, submitTopicMessage, transferHbar } from "./hcs.js";
+import { createDevice, loadDevice, saveDevice } from "./device-keys.js";
+import {
+  createTopic,
+  paymentMatchesTransfer,
+  receiptPredatesThread,
+  submitTopicMessage,
+  transferHbar,
+} from "./hcs.js";
 import { indexedDbKeyStore } from "./keystore-idb.js";
 import { createMirrorClient, type MirrorClient } from "./mirror.js";
 import {
@@ -49,11 +56,31 @@ interface ThreadState {
   topicId: string;
   mls: ClientState | null;
   cursor: number;
+  startedAt: string;
 }
 
 const INBOX_KEY = "gram-inbox";
 const THREAD_KEY = "gram-threads";
 const CURSOR_KEY = "gram-cursors";
+const THREAD_START_KEY = "gram-thread-starts";
+const PAYMENT_KEY = "gram-payments";
+
+function nowConsensusTimestamp(): string {
+  return `${Math.floor(Date.now() / 1000)}.000000000`;
+}
+
+function redeemedPayments(topicId: string): Set<string> {
+  const stored = readJson<Record<string, string[]>>(PAYMENT_KEY, {});
+  return new Set(stored[topicId] ?? []);
+}
+
+function rememberPayment(topicId: string, transactionId: string): void {
+  const stored = readJson<Record<string, string[]>>(PAYMENT_KEY, {});
+  const current = new Set(stored[topicId] ?? []);
+  current.add(transactionId);
+  stored[topicId] = [...current];
+  writeJson(PAYMENT_KEY, stored);
+}
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -152,7 +179,13 @@ export function createChatService(
         throw new Error("Connected wallet cannot sign Hedera transactions.");
       }
       session = next;
-      engine = await createMlsEngine(next.accountId);
+      const deviceStore = keyStoreFor(`${next.accountId}:device`);
+      let storedDevice = await loadDevice(deviceStore, next.accountId);
+      if (!storedDevice) {
+        storedDevice = await createDevice(next.accountId);
+        await saveDevice(deviceStore, storedDevice);
+      }
+      engine = await createMlsEngine(storedDevice);
       const storedInbox = readJson<Record<string, string>>(INBOX_KEY, {});
       let inbox = storedInbox[next.accountId];
       if (!inbox) {
@@ -163,25 +196,45 @@ export function createChatService(
       if (directoryTopic) {
         await syncDirectory();
         const mls = requireEngine();
-        await publishKeyBinding({
-          session: next,
-          mirror,
-          directoryTopic,
-          inboxTopic: inbox,
-          deviceId: mls.device.deviceId,
-          deviceSigningKeyHex: mls.signingKeyHex(),
-          submit: async (topicId, payload) => {
-            await submitTopicMessage(next, topicId, payload);
-          },
-        });
-        await submitTopicMessage(next, inbox, mls.encodeOwnKeyPackage());
-        await syncDirectory();
+        const alreadyBound = bindings.some(
+          (binding) =>
+            binding.account === next.accountId &&
+            binding.deviceId === mls.device.deviceId &&
+            !revoked.has(`${binding.account}/${binding.deviceId}`),
+        );
+        if (!alreadyBound) {
+          if (revoked.has(`${next.accountId}/${mls.device.deviceId}`)) {
+            storedDevice = await createDevice(next.accountId);
+            await saveDevice(deviceStore, storedDevice);
+            engine = await createMlsEngine(storedDevice);
+          }
+          const active = requireEngine();
+          await publishKeyBinding({
+            session: next,
+            mirror,
+            directoryTopic,
+            inboxTopic: inbox,
+            deviceId: active.device.deviceId,
+            deviceSigningKeyHex: active.signingKeyHex(),
+            submit: async (topicId, payload) => {
+              await submitTopicMessage(next, topicId, payload);
+            },
+          });
+          await submitTopicMessage(next, inbox, active.encodeOwnKeyPackage());
+          await syncDirectory();
+        }
       }
       const storedThreads = readJson<Record<string, string>>(THREAD_KEY, {});
       const cursors = readJson<Record<string, number>>(CURSOR_KEY, {});
+      const starts = readJson<Record<string, string>>(THREAD_START_KEY, {});
       for (const [peer, topicId] of Object.entries(storedThreads)) {
         const mls = await restoreThread(topicId);
-        threads.set(peer, { topicId, mls, cursor: cursors[topicId] ?? 0 });
+        threads.set(peer, {
+          topicId,
+          mls,
+          cursor: cursors[topicId] ?? 0,
+          startedAt: starts[topicId] ?? nowConsensusTimestamp(),
+        });
       }
     },
 
@@ -226,12 +279,15 @@ export function createChatService(
         binding.inboxTopic,
         frameWelcomeForTopic(topicId, opened.welcomeBytes, opened.tree),
       );
-      const thread = { topicId, mls: opened.state, cursor: 0 };
+      const thread = { topicId, mls: opened.state, cursor: 0, startedAt: nowConsensusTimestamp() };
       threads.set(parsed.accountId, thread);
       await persistThread(parsed.accountId, thread);
       const stored = readJson<Record<string, string>>(THREAD_KEY, {});
       stored[parsed.accountId] = topicId;
       writeJson(THREAD_KEY, stored);
+      const starts = readJson<Record<string, string>>(THREAD_START_KEY, {});
+      starts[topicId] = thread.startedAt;
+      writeJson(THREAD_START_KEY, starts);
       return { topicId, status: `Opened a mainnet thread with ${parsed.accountId}.` };
     },
 
@@ -255,6 +311,8 @@ export function createChatService(
           const app = decodeAppMessage(decoded.plaintext);
           if (!app) continue;
           if (app.t === "hbar" && "transactionId" in app) {
+            const redeemed = redeemedPayments(thread.topicId);
+            if (redeemed.has(app.transactionId)) continue;
             const receipt = await mirror.getTransaction(app.transactionId);
             const tinybars = BigInt(app.tinybars);
             const peerAccount = decoded.sender;
@@ -263,8 +321,10 @@ export function createChatService(
             const to = from === own ? peer : own;
             if (
               receipt &&
+              !receiptPredatesThread(receipt.consensusTimestamp, thread.startedAt) &&
               paymentMatchesTransfer(receipt, from, to, tinybars)
             ) {
+              rememberPayment(thread.topicId, app.transactionId);
               bubbles.push({
                 from,
                 amount: formatTinybars(tinybars),
@@ -293,10 +353,16 @@ export function createChatService(
       if (!thread?.mls) throw new Error("Open the thread after both wallets are ready.");
       await syncDirectory();
       const mls = requireEngine();
+      const previous = thread.mls;
       const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text));
       thread.mls = encrypted.state;
-      await persistThread(peer, thread);
-      await submitTopicMessage(requireSession(), thread.topicId, encrypted.envelope);
+      try {
+        await submitTopicMessage(requireSession(), thread.topicId, encrypted.envelope);
+        await persistThread(peer, thread);
+      } catch (cause) {
+        thread.mls = previous;
+        throw cause;
+      }
     },
 
     async sendHbar(peer, tinybars) {
@@ -317,13 +383,20 @@ export function createChatService(
       if (thread?.mls) {
         await syncDirectory();
         const mls = requireEngine();
+        const previous = thread.mls;
         const encrypted = await mls.encryptBytes(
           thread.mls,
           encodePaymentMessage(sent.transactionId, tinybars),
         );
         thread.mls = encrypted.state;
-        await persistThread(peer, thread);
-        await submitTopicMessage(current, thread.topicId, encrypted.envelope);
+        try {
+          await submitTopicMessage(current, thread.topicId, encrypted.envelope);
+          await persistThread(peer, thread);
+          rememberPayment(thread.topicId, sent.transactionId);
+        } catch (cause) {
+          thread.mls = previous;
+          throw cause;
+        }
       }
       return { transactionId: sent.transactionId, tinybars };
     },
@@ -349,7 +422,10 @@ export function createChatService(
           const topicId = readWelcomeTopic(envelope.body);
           const peer = topicId ? peerAccountFromState(state, current.accountId) : null;
           if (!topicId || !peer) continue;
-          const thread = { topicId, mls: state, cursor: 0 };
+          const thread = { topicId, mls: state, cursor: 0, startedAt: message.consensusTimestamp };
+          const starts = readJson<Record<string, string>>(THREAD_START_KEY, {});
+          starts[topicId] = thread.startedAt;
+          writeJson(THREAD_START_KEY, starts);
           threads.set(peer, thread);
           await persistThread(peer, thread);
           const stored = readJson<Record<string, string>>(THREAD_KEY, {});

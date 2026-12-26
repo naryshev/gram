@@ -69,8 +69,8 @@ export async function verifyWalletSignature(input: {
   const { PublicKey } = await import("@hiero-ledger/sdk");
   const publicKey =
     input.key.type === "ED25519"
-      ? PublicKey.fromString(input.key.keyHex)
-      : PublicKey.fromString(input.key.keyHex);
+      ? PublicKey.fromStringED25519(input.key.keyHex)
+      : PublicKey.fromStringECDSA(input.key.keyHex);
   const message = hederaPrefixed(input.text);
   for (const signature of signaturesFromMap(raw)) {
     try {

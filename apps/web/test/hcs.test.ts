@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { paymentMatchesTransfer } from "../src/lib/hcs.js";
+import { paymentMatchesTransfer, receiptPredatesThread } from "../src/lib/hcs.js";
 import { reassembleTopicMessages } from "../src/lib/mirror.js";
 import { frameWelcomeForTopic } from "../src/lib/mls-chat.js";
 import { decodeAppMessage, encodePaymentMessage, encodeTextMessage } from "../src/lib/app-message.js";
@@ -20,6 +20,29 @@ describe("HBAR receipt checks and HCS reassembly", () => {
         100_000_000n,
       ),
     ).toBe(true);
+  });
+
+  it("sums split transfer rows for the same account", () => {
+    expect(
+      paymentMatchesTransfer(
+        {
+          result: "SUCCESS",
+          transfers: [
+            { account: "0.0.1", tinybars: -40_000_000n },
+            { account: "0.0.1", tinybars: -60_000_000n },
+            { account: "0.0.2", tinybars: 100_000_000n },
+          ],
+        },
+        "0.0.1",
+        "0.0.2",
+        100_000_000n,
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects a receipt whose consensus time predates the thread", () => {
+    expect(receiptPredatesThread("10.000000000", "20.000000000")).toBe(true);
+    expect(receiptPredatesThread("20.000000001", "20.000000000")).toBe(false);
   });
 
   it("rejects a pay-looking receipt that did not succeed", () => {
