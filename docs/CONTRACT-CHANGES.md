@@ -1,6 +1,6 @@
 # Contract changes
 
-Record of names and shapes other packages should code against. Spec v0.3.4 named the PR #1 surface. The additions below are the v0.3.7 decisions implemented on this branch. This file does not edit `docs/SPEC.md`.
+Record of names and shapes other packages should code against. Spec v0.3.4 named the PR #1 surface. The additions below are the v0.3.8 decisions implemented on this branch. This file does not edit `docs/SPEC.md`.
 
 ## Names
 
@@ -35,7 +35,7 @@ The package root exports the `AppMessage` type, which `CryptoEngine.encrypt` and
 
 `VerifiedDevice` and `DirectoryResolver` are public protocol types.
 
-`VerifiedDevice` is the flat object `{ network, account, deviceId, signaturePublicKey }`. That is the v0.3.7 §11.3 shape. It is not nested as `{ ref: DeviceRef, signingKey }`.
+`VerifiedDevice` is the flat object `{ network, account, deviceId, signaturePublicKey }`. That is the v0.3.8 §11.3 shape. It is not nested as `{ ref: DeviceRef, signingKey }`.
 
 `DirectoryResolver.activeDevices(account, asOf)` takes the directory sequence the check is performed at. For a ledger message, `asOf` is the latest directory sequence whose consensus timestamp is ≤ that message's last-chunk consensus timestamp. It is an argument to `process`, not a field on the client. A revoked key stays bound and cannot be rebound.
 
@@ -59,6 +59,23 @@ Approved exports:
 A reference is only the exact 59-byte form `0x01 ‖ sha256[32] ‖ u32be size ‖ 22-char blobId` with `size` ≥ 1 and `size` ≤ 8 MB. The same shape with `size` > 8 MB is `form: "invalid"`, and the caller rejects it. Every other byte string is inline TLS.
 
 A Welcome's `ratchetTree` field is either that reference or the inline TLS tree, never both. The reference is used only when the inline welcome body would exceed 6,144 bytes, and then the TLS tree is omitted. `WelcomeBody.ratchetTree` stays the raw bytes. `decodeWelcomeBody` runs before the MLS kind check.
+
+## PR #3 (`@gram/crypto`)
+
+`zeroDetachedKey` is a package-root export. It zeroes a key package that was never attached to a group and throws if `openGroup` or `joinFromWelcome` already attached that package.
+
+`process` is idempotent by `(topicId, lastSeq)` for one local member of one group. The in-memory key is `groupId ‖ leafIndex ‖ topicId ‖ lastSeq` on that `SpikeContext`. Two members sharing a context both apply the same delivery. A redelivered pair for the same member returns the current state unchanged and does not apply the message again. The seen-set is not written by `exportWrappedState` / `importWrappedState`; a fresh context starts empty, and callers still persist HCS cursors.
+
+`createCommit` is exported from `@gram/crypto`. `ratchetTreeExtension: true` is rejected. Welcome trees use only the §6.1 field.
+
+Restore-capable entry points, so a caller with persisted device keys does not call ts-mls `createGroup` / `joinGroup` or import `ts-mls` ratchet-tree internals:
+
+- `takeDeviceSecret(material)` returns `{ publicPackage, privatePackage }` for persistence. The three private-key buffers are copies.
+- `restoreDevice(ctx, { account, publicPackage, privatePackage })` reloads those keys. Network, account, and device-id come from the key-package credential. Private-key buffers are copied and checked: X25519 keys are 32 bytes, the Ed25519 sign key is 32, 48, or 64 bytes, none are all-zero, and the sign key must match the key-package public key.
+- `decodeRatchetTree(bytes)` decodes a TLS ratchet tree, rejects trailing bytes, and rejects an empty buffer or a buffer larger than 8 MB.
+- `joinFromWelcomeBody({ ctx, welcomeBody, joiner, asOf, treeBytes? })` joins from a §6.1 WelcomeBody. An inline tree is decoded here. A 59-byte reference requires `treeBytes`, checked against the reference hash and size.
+
+`joinFromWelcome` derives the joiner network from the joiner key package, not from `DeviceMaterial.network`.
 
 ## `@gram/ledger` vs `@gram/chain`
 

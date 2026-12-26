@@ -7,6 +7,11 @@ settings:
 overrides:
   '@hiero-ledger/sdk': 2.91.0
 
+patchedDependencies:
+  ts-mls@2.0.0:
+    hash: e2ce983548e4dfe7589ed3e501db640d8d689fa6099b4dd71f81c73cf77b63a0
+    path: patches/ts-mls@2.0.0.patch
+
 importers:
 
   .:
@@ -44,6 +49,9 @@ importers:
       '@hiero-ledger/sdk':
         specifier: 2.91.0
         version: 2.91.0
+      '@noble/ciphers':
+        specifier: 2.4.0
+        version: 2.4.0
       '@noble/hashes':
         specifier: 2.5.0
         version: 2.5.0
@@ -73,7 +81,7 @@ importers:
         version: 8.5.5(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       ts-mls:
         specifier: 2.0.0
-        version: 2.0.0(@noble/ciphers@2.4.0)(@noble/hashes@2.5.0)
+        version: 2.0.0(patch_hash=e2ce983548e4dfe7589ed3e501db640d8d689fa6099b4dd71f81c73cf77b63a0)(@noble/ciphers@2.4.0)(@noble/hashes@2.5.0)
       zustand:
         specifier: 5.1.0
         version: 5.1.0(@types/react@19.3.4)(react@19.3.1)(use-sync-external-store@1.2.0(react@19.3.1))
@@ -119,7 +127,7 @@ importers:
         version: 2.5.0
       ts-mls:
         specifier: 2.0.0
-        version: 2.0.0(@noble/ciphers@2.4.0)(@noble/hashes@2.5.0)
+        version: 2.0.0(patch_hash=e2ce983548e4dfe7589ed3e501db640d8d689fa6099b4dd71f81c73cf77b63a0)(@noble/ciphers@2.4.0)(@noble/hashes@2.5.0)
     devDependencies:
       '@eslint/js':
         specifier: 9.39.5
@@ -6791,7 +6799,7 @@ snapshots:
     dependencies:
       typescript: 5.9.3
 
-  ts-mls@2.0.0(@noble/ciphers@2.4.0)(@noble/hashes@2.5.0):
+  ts-mls@2.0.0(patch_hash=e2ce983548e4dfe7589ed3e501db640d8d689fa6099b4dd71f81c73cf77b63a0)(@noble/ciphers@2.4.0)(@noble/hashes@2.5.0):
     dependencies:
       '@hpke/core': 1.10.1
       '@noble/ciphers': 2.4.0

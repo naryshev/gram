@@ -73,7 +73,7 @@ async function main(): Promise<void> {
           "--no-sandbox",
           "--disable-dev-shm-usage",
           "--disable-gpu",
-          "--js-flags=--max-old-space-size=8192",
+          "--js-flags=--max-old-space-size=8192 --expose-gc",
         ],
       });
       try {

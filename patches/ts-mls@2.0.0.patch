@@ -1,0 +1,16 @@
+diff --git a/package.json b/package.json
+index 6a026b9714a147fec580f8e7ba4b5e09d1a62831..eabf7989974e7edc6ba9efdcb0f87d17322736f0 100644
+--- a/package.json
++++ b/package.json
+@@ -13,6 +13,11 @@
+       "types": "./dist/src/index.d.ts",
+       "import": "./dist/src/index.js",
+       "default": "./dist/src/index.js"
++    },
++    "./dist/src/ratchetTree.js": {
++      "types": "./dist/src/ratchetTree.d.ts",
++      "import": "./dist/src/ratchetTree.js",
++      "default": "./dist/src/ratchetTree.js"
+     }
+   },
+   "files": [
