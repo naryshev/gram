@@ -328,11 +328,11 @@ button, input { font: 600 16px Figtree, sans-serif; }
       <div class="threads" id="threads" aria-label="Sample threads"></div>
     </div>
     <div class="card">
-      <h2>HashPack profile</h2>
-      <p>Display name and avatar are untrusted decoration. The verified identity stays the <strong>0.0.x</strong> account ID.</p>
+      <h2>Wallet profile</h2>
+      <p>Any standard Hedera wallet — HashPack, Kabila, Blade, and others — can supply a display name and avatar. Those are untrusted decoration. The verified identity stays the <strong>0.0.x</strong> account ID. Customizations are shown by default when present.</p>
       <label class="profile-toggle">
         <input id="profile" type="checkbox" checked>
-        Show Maya’s HashPack customization
+        Show Maya’s wallet customization
       </label>
       <div class="preview" id="preview"></div>
     </div>
@@ -412,7 +412,7 @@ button, input { font: 600 16px Figtree, sans-serif; }
       id.textContent = "Verified account " + maya.id;
       const badge = document.createElement("span");
       badge.className = "hp";
-      badge.textContent = "HashPack profile";
+      badge.textContent = "Wallet profile";
       text.append(name, id, badge);
       box.append(av, text);
     } else {
@@ -420,7 +420,7 @@ button, input { font: 600 16px Figtree, sans-serif; }
       const name = document.createElement("b");
       name.textContent = maya.id;
       const id = document.createElement("small");
-      id.textContent = "No HashPack profile shown. Fallback is the account ID.";
+      id.textContent = "No wallet profile shown. Fallback is the account ID.";
       text.append(name, id);
       box.append(text);
     }
@@ -472,7 +472,7 @@ button, input { font: 600 16px Figtree, sans-serif; }
     if (state.profileOn && me.profile) {
       const badge = document.createElement("span");
       badge.className = "hp";
-      badge.textContent = "HashPack · " + me.id;
+      badge.textContent = "Wallet profile · " + me.id;
       who.append(badge);
     }
 
