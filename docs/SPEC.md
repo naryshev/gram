@@ -1,12 +1,14 @@
 # gram — Technical Spec (MVP, 1-week build)
 
-> **Product:** gram · **Repo:** [naryshev/gram](https://github.com/naryshev/gram) · **npm scope:** `@gram/*` · **Owner:** Daniel Naryshev · **Spec version:** 0.3.8 · **Written:** 2026-12-09 (Wed) · **Revised:** 2026-12-10 (Thu) — v0.3.8 round-3 review rules (changelog below). v0.3.7 was the PR #2 round-2 rules. v0.3.6 was the first PR #2 security rules. v0.3.5 was the Chrome rerun and heap budget. v0.3.4 was canonical string escapes, the unfrozen AppMessage codec, and the PR #1 name record. v0.3.3 was the ratchet-tree reference and Day-1 spike. v0.3.2 was the wire freezes. v0.3.1 fixed the example device-id and inline-only directory envelopes. v0.3 (2026-12-10) was the coordinator amendments. v0.2 (2026-12-09) was Daniel's review (naming, 500-member groups, any Hedera wallet, multi-device).
+> **Product:** gram · **Repo:** [naryshev/gram](https://github.com/naryshev/gram) · **npm scope:** `@gram/*` · **Owner:** Daniel Naryshev · **Spec version:** 0.3.9 · **Written:** 2026-12-09 (Wed) · **Revised:** 2026-12-26 (Sat) — v0.3.9 visual theme and design system (changelog below). v0.3.8 was the PR #2 round-3 rules. v0.3.7 was the PR #2 round-2 rules. v0.3.6 was the first PR #2 security rules. v0.3.5 was the Chrome rerun and heap budget. v0.3.4 was canonical string escapes, the unfrozen AppMessage codec, and the PR #1 name record. v0.3.3 was the ratchet-tree reference and Day-1 spike. v0.3.2 was the wire freezes. v0.3.1 fixed the example device-id and inline-only directory envelopes. v0.3 (2026-12-10) was the coordinator amendments. v0.2 (2026-12-09) was Daniel's review (naming, 500-member groups, any Hedera wallet, multi-device).
 > **Separate product from Hashpop.** Own repo, own package scope, own Hedera accounts/topics.
 > **Audience:** four AI coding agents working in parallel — **Crypto, Chain, Client, Backend** (named teammates) — plus the existing **Eng** agent, which handles review and testing. **This document is the shared contract.** If code and spec disagree, the spec wins until a *Contract Change PR* (§12.3) amends it.
 
 > ⚠️ **Security status:** nothing in this repo is audited. Do **not** market it as "secure", "private" or "end-to-end encrypted" to the public until an independent professional security audit/cryptographic review is done (§17). The app UI must show a "Beta — unaudited" banner.
 
 ### Changelog
+
+**v0.3.9 — 2026-12-26.** Client UI adopts the Gram brand theme from Daniel's landing page (`index.html`, `usegram.app`): Gabarito and Figtree, the sunrise / telegraph-wire color tokens, and the chat chrome in §14.3.1. CL-1 implements that subsection.
 
 **v0.3.8 — 2026-12-10 (Eng, PR #2 round 3).** `VerifiedDevice` is flat: `{network, account, deviceId, signaturePublicKey}`. `KeyStore.putKey` returns `Promise<boolean>` (`true` if this call created the key, `false` if one already existed). A group's network is read from the local member's own leaf credential inside the group state (the `DeviceRef` network), not from process-global or in-memory side state, and it survives export/import; every verified leaf must match it; no new extension field. `zeroDetachedKey` may be called only on a key package that was never attached to a group. Deferred to PR #3: `process` idempotent by `(topicId, lastSeq)`; the API rejects `ratchetTreeExtension: true`; a golden vector for the wrapped-state header.
 
@@ -930,7 +932,7 @@ Any change to `packages/protocol`, the §6 wire format, §10 endpoints or §11.3
 ### 14.3 Client agent
 | ID | Task | Acceptance criteria |
 |----|------|--------------------|
-| CL-1 | Scaffold + design system + routing + Beta banner | Lighthouse a11y ≥ 90 on main screens; banner copy: "Beta — unaudited. Don't use for sensitive information." |
+| CL-1 | Scaffold + design system + routing + Beta banner | Implements §14.3.1 Visual Theme & Design System (brand, Gabarito/Figtree, color tokens, chat chrome). Lighthouse a11y ≥ 90 on main screens; banner copy: "Beta — unaudited. Don't use for sensitive information." |
 | CL-2 | Wallet connect (multi-wallet) + link-device flow (core `linkDevice()`) | WalletConnect modal lets the user pick any supported Hedera wallet; state machine with clear errors (wallet rejected, unsupported key type, unsupported signature scheme, relay down, `DEVICE_LIMIT_REACHED`); one wallet prompt only; reload preserves session. |
 | CL-10 | **Devices screen + multi-device UX** | Lists the account's devices (label, linked date, this-device marker); link another device; revoke (by another device or via wallet prompt); "new device linked" alert; "pending — waiting for another device/admin" and "device revoked" states; shows that new devices see only messages after linking. |
 | CL-3 | Conversation list + chat view (virtualized) | 5k messages scroll smoothly; messages sorted by consensus timestamp; dedupe; optimistic send with "pending/confirmed(seq)" state. |
@@ -940,6 +942,49 @@ Any change to `packages/protocol`, the §6 wire format, §10 endpoints or §11.3
 | CL-7 | Attachments + previews + Web Push | 8 MB upload progress/cancel; oversize attachment and oversize message-body (256 KB) rejected with a clear error; push subscription flow; notification text constant. |
 | CL-8 | Servers/channels UI (S1) + invite landing page | Create server, create channel, join via link, "waiting for admin" state. |
 | CL-9 | Security UX | Strict CSP, no `dangerouslySetInnerHTML` for message content (markdown via safe renderer), link-warning, clear-all-local-data. |
+
+### 14.3.1 Visual Theme & Design System
+
+Source: Daniel's landing page `index.html` at [usegram.app](https://usegram.app). The app is served at `https://app.usegram.app`. CL-1 implements this subsection. Tokens below are normative for `apps/web`.
+
+**Brand & domain.** The product is **Gram**. Domain `usegram.app`; app URL `https://app.usegram.app`. The visual language is an illustrated sunrise / telegraph-wire aesthetic: **yellow leads**, **aubergine supports**, **coral accents**.
+
+**Typography.**
+
+| Role | Family | Weights | Metrics |
+|------|--------|---------|---------|
+| Display, headings, logo, balances, payment badges | `Gabarito` | 600, 800 | line-height `1.05`; `text-wrap: balance` |
+| Body, UI, controls, inputs | `Figtree` | 400, 600 | `17px` / `1.55` base |
+
+**Color tokens.** Root uses `color-scheme: light dark`. Explicit `[data-theme="light"]` and `[data-theme="dark"]` overrides select the same pairs when the user forces a theme.
+
+| Token | Role | Value |
+|-------|------|-------|
+| `--sky` | canvas | `light-dark(#ffd02e, #2b1238)` |
+| `--sun` | highlight / glow | `light-dark(#fff1b0, #ff8b7e)` |
+| `--ink` | primary text | `light-dark(#2b1238, #fff3e6)` |
+| `--panel` | card / surface | `light-dark(#ffffff, #3c1d4d)` |
+| `--coral` | primary accent and focus ring | `#ff6a5c` |
+| — | softened coral, user/wallet A accents | `#ff8f84` |
+| — | secondary wallet / peer accent | `#7b4bd1` |
+| — | softened secondary tint | `#c4a6f5` |
+| `--deep` | ink on light or colored surfaces | `#2b1238` |
+| `--h1` | layered surface / dark contrast band | `light-dark(#f9b81f, #431f57)` |
+| `--h2` | layered surface / dark contrast band | `light-dark(#ee8f2b, #371748)` |
+| `--h3` | layered surface / dark contrast band | `light-dark(#2b1238, #190820)` — paired with `#fff3e6` text |
+| `--btn` | primary CTA background | `light-dark(#2b1238, #ffd02e)` |
+| `--btnt` | primary CTA text | `light-dark(#ffffff, #2b1238)` |
+| `--line` | subtle borders and dividers | `light-dark(#2b123833, #fff3e633)` |
+
+**Chat UI and controls** (match the two-wallet demo on the landing page).
+
+- Panes use a `24px` radius.
+- Chat bubbles use an `18px` radius. Incoming bubbles are `#f0e9f3` on a light pane. Outgoing bubbles use the sender's accent (`#ff8f84` for wallet A, `#c4a6f5` for the peer).
+- HBAR payment bubbles: `2px dashed #2b1238`, amount in `Gabarito` 800 at `24px`.
+- Pill buttons and inputs: radius `22px`–`24px`, `min-height` `44px`–`48px`.
+- Inputs, ghost buttons, and quick-pay chips use a crisp `2px` border.
+- `:focus-visible` draws a `3px solid var(--coral)` ring with a `3px` offset.
+- Honor `prefers-reduced-motion: reduce` (no non-essential motion).
 
 ### 14.4 Backend agent
 | ID | Task | Acceptance criteria |
