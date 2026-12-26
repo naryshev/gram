@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { LedgerMessage } from "@gram/protocol";
 import {
+  CHUNK_REASSEMBLY_TIMEOUT_MS,
   ChunkReassembler,
   FakeLedger,
+  LedgerError,
   parseMirrorChunk,
   syncTopic,
   watchTopic,
@@ -97,6 +99,37 @@ describe("PR #5 review regressions", () => {
     expect(second.cursor).toBe(3);
     expect(second.messages.map((message) => message.lastSeq)).toEqual([2, 3]);
     expect(known.size).toBe(0);
+  });
+
+  it("reassembles a chunk set after hide, 5-minute expire, and reveal", async () => {
+    let now = 1_000;
+    const ledger = new FakeLedger({ chunkSize: 4 });
+    const topic = await ledger.createTopic({ memo: "t" });
+    await ledger.submit(topic, payloadOf(8, 1));
+    await ledger.submit(topic, payloadOf(2, 2));
+    ledger.dropSequence(topic, 2);
+
+    const reassembler = new ChunkReassembler({
+      now: () => now,
+      timeoutMs: CHUNK_REASSEMBLY_TIMEOUT_MS,
+    });
+    const known = new Map<number, RawChunk>();
+    const first = await syncTopic(ledger, topic, 0, reassembler, known);
+    expect(first.messages.map((message) => message.lastSeq)).toEqual([]);
+    expect(reassembler.pendingCount()).toBe(1);
+    expect(first.cursor).toBe(0);
+
+    now += CHUNK_REASSEMBLY_TIMEOUT_MS;
+    ledger.revealSequence(topic, 2);
+    const second = await syncTopic(ledger, topic, first.cursor, reassembler, known);
+    expect(second.messages.map((message) => message.lastSeq)).toEqual([2, 3]);
+    expect(second.messages[0]?.payload).toEqual(payloadOf(8, 1));
+    expect(second.cursor).toBe(3);
+  });
+
+  it("records HTTP status on LedgerError for a missing account", async () => {
+    const error = new LedgerError("mirror", "Mirror node returned 404", 404);
+    expect(error.status).toBe(404);
   });
 
   it("compares FakeLedger afterTimestamp with consensus timestamp order", async () => {

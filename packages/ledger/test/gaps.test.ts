@@ -32,4 +32,11 @@ describe("raw sequence gap detection", () => {
     expect(enumerated[0]).toBe(2);
     expect(enumerated[enumerated.length - 1]).toBe(2 + MAX_ENUMERATED_GAPS - 1);
   });
+
+  it("finds a max-safe-integer hole without walking the missing sequences", () => {
+    const started = Date.now();
+    const ranges = detectSequenceGapRanges([1, Number.MAX_SAFE_INTEGER], 0);
+    expect(Date.now() - started).toBeLessThan(50);
+    expect(ranges).toEqual([{ start: 2, end: Number.MAX_SAFE_INTEGER - 1 }]);
+  });
 });

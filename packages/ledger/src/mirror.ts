@@ -183,7 +183,7 @@ export class RestMirrorReader implements MirrorReader, ChunkReader {
       );
       return mapAccountKey(body);
     } catch (error) {
-      if (error instanceof LedgerError && error.message.includes("404")) {
+      if (error instanceof LedgerError && error.status === 404) {
         return { type: "UNSUPPORTED" };
       }
       throw error;
@@ -330,6 +330,7 @@ export class RestMirrorReader implements MirrorReader, ChunkReader {
           throw new LedgerError(
             response.status === 429 ? "rate_limited" : "mirror",
             `Mirror node request failed (${response.status})`,
+            response.status,
           );
         }
         const jitter = Math.floor(this.random() * delay);
@@ -338,10 +339,14 @@ export class RestMirrorReader implements MirrorReader, ChunkReader {
         continue;
       }
       if (response.status === 404) {
-        throw new LedgerError("mirror", `Mirror node returned 404 for ${url}`);
+        throw new LedgerError("mirror", `Mirror node returned 404 for ${url}`, 404);
       }
       if (!response.ok) {
-        throw new LedgerError("mirror", `Mirror node request failed (${response.status})`);
+        throw new LedgerError(
+          "mirror",
+          `Mirror node request failed (${response.status})`,
+          response.status,
+        );
       }
       return response.text();
     }

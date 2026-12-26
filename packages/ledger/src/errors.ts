@@ -8,6 +8,7 @@ export class LedgerError extends Error {
     | "oversize"
     | "mirror"
     | "rate_limited";
+  readonly status?: number;
 
   constructor(
     code:
@@ -19,9 +20,11 @@ export class LedgerError extends Error {
       | "mirror"
       | "rate_limited",
     message: string,
+    status?: number,
   ) {
     super(message);
     this.name = "LedgerError";
     this.code = code;
+    this.status = status;
   }
 }

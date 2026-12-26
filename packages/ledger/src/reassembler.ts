@@ -56,6 +56,21 @@ export class ChunkReassembler {
     return this.pending.size;
   }
 
+  /** Earliest raw sequence still held in an incomplete chunk set. */
+  earliestPendingSequence(topicId?: string): number | null {
+    this.expire();
+    let earliest: number | null = null;
+    for (const set of this.pending.values()) {
+      if (topicId !== undefined && set.topicId !== topicId) continue;
+      for (const part of set.chunks.values()) {
+        if (earliest === null || part.sequenceNumber < earliest) {
+          earliest = part.sequenceNumber;
+        }
+      }
+    }
+    return earliest;
+  }
+
   expire(nowMs = this.now()): RawChunk[][] {
     const dropped: RawChunk[][] = [];
     for (const [id, set] of this.pending) {

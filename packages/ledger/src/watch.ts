@@ -52,10 +52,20 @@ export async function syncTopic(
     }
   };
 
-  await ingest({ afterSequence });
+  const dropped = reassembler.expire();
+  let cursorFloor = afterSequence;
+  for (const parts of dropped) {
+    for (const part of parts) {
+      if (part.topicId !== topic) continue;
+      const rewindTo = part.sequenceNumber - 1;
+      if (rewindTo < cursorFloor) cursorFloor = Math.max(0, rewindTo);
+    }
+  }
+
+  await ingest({ afterSequence: cursorFloor });
 
   let sequences = [...known.keys()];
-  let gaps = detectSequenceGapRanges(sequences, afterSequence);
+  let gaps = detectSequenceGapRanges(sequences, cursorFloor);
   if (gaps.length > 0) {
     for (const range of gaps) {
       await ingest({
@@ -64,18 +74,24 @@ export async function syncTopic(
       });
     }
     sequences = [...known.keys()];
-    gaps = detectSequenceGapRanges(sequences, afterSequence);
+    gaps = detectSequenceGapRanges(sequences, cursorFloor);
   }
 
-  const cursor = contiguousCursor(sequences, afterSequence);
+  const contiguous = contiguousCursor(sequences, cursorFloor);
   const ready: RawChunk[] = [];
-  for (let seq = afterSequence + 1; seq <= cursor; seq++) {
+  for (let seq = cursorFloor + 1; seq <= contiguous; seq++) {
     const chunk = known.get(seq);
     if (chunk !== undefined) ready.push(chunk);
   }
   ready.sort((left, right) => left.sequenceNumber - right.sequenceNumber);
 
   const messages = reassembler.pushAll(ready.filter((chunk) => chunk.ignored !== true));
+  const pendingEarliest = reassembler.earliestPendingSequence(topic);
+  // Hold the committed cursor below any still-incomplete set so a later
+  // expire()+backfill can re-read those chunks. A permanent hole already
+  // stalls contiguousCursor; this does not add a tighter spin loop.
+  const cursor =
+    pendingEarliest === null ? contiguous : Math.min(contiguous, Math.max(0, pendingEarliest - 1));
   pruneKnown(known, cursor);
   reassembler.forgetThrough(topic, cursor);
   return { messages, chunks: ready, cursor, gaps };

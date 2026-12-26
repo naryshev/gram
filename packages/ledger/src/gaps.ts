@@ -8,29 +8,20 @@ export interface SequenceGapRange {
 /** Cap enumerated missing integers so a huge hole cannot allocate unbounded memory. */
 export const MAX_ENUMERATED_GAPS = 1024;
 
-function presentSequences(
-  sequences: readonly number[],
-  afterSequence: number,
-): {
-  present: Set<number>;
-  max: number;
-} {
+function sortedPresent(sequences: readonly number[], afterSequence: number): number[] {
   const present = new Set<number>();
-  let max = afterSequence;
   for (const value of sequences) {
     const seq = parseSequenceNumber(value);
-    if (seq > afterSequence) {
-      present.add(seq);
-      if (seq > max) max = seq;
-    }
+    if (seq > afterSequence) present.add(seq);
   }
-  return { present, max };
+  return [...present].sort((left, right) => left - right);
 }
 
 /**
  * Missing raw HCS sequence ranges after `afterSequence`.
  * A hole is a sequence with no row. A `[firstSeq, lastSeq]` span does not
  * fill a hole: other messages' chunks may occupy that span (§7.3).
+ * Cost is O(k log k) in the number of present sequences, not the hole size.
  */
 export function detectSequenceGapRanges(
   sequences: readonly number[],
@@ -39,18 +30,15 @@ export function detectSequenceGapRanges(
   if (!Number.isSafeInteger(afterSequence) || afterSequence < 0) {
     throw new Error("afterSequence must be a safe integer >= 0");
   }
-  const { present, max } = presentSequences(sequences, afterSequence);
+  const present = sortedPresent(sequences, afterSequence);
   const ranges: SequenceGapRange[] = [];
-  let runStart: number | null = null;
-  for (let seq = afterSequence + 1; seq <= max; seq++) {
-    if (!present.has(seq)) {
-      if (runStart === null) runStart = seq;
-    } else if (runStart !== null) {
-      ranges.push({ start: runStart, end: seq - 1 });
-      runStart = null;
+  let previous = afterSequence;
+  for (const seq of present) {
+    if (seq > previous + 1) {
+      ranges.push({ start: previous + 1, end: seq - 1 });
     }
+    previous = seq;
   }
-  if (runStart !== null) ranges.push({ start: runStart, end: max });
   return ranges;
 }
 
