@@ -110,7 +110,7 @@ button, input { font: 600 16px Figtree, sans-serif; }
 }
 .tools {
   display: grid;
-  grid-template-columns: 1.4fr 1fr;
+  grid-template-columns: 1fr;
   gap: 16px;
 }
 .card {
@@ -140,36 +140,8 @@ button, input { font: 600 16px Figtree, sans-serif; }
   :root:not([data-theme="light"]) .hint.err { color: #ffb4ad; }
 }
 
-.profile-toggle {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 44px;
-  font-weight: 600;
-}
-.profile-toggle input { width: 18px; height: 18px; accent-color: var(--coral); }
-.preview {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 8px;
-  padding: 10px 12px;
-  border-radius: 18px;
-  background: color-mix(in srgb, var(--coral-soft) 35%, var(--panel));
-}
-.avatar {
-  width: 44px;
-  height: 44px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: var(--coral);
-  color: var(--deep);
-  font: 800 18px Gabarito, sans-serif;
-  flex: none;
-}
-.preview b, .who b { display: block; font: 800 18px/1.15 Gabarito, sans-serif; }
-.preview small, .who small { display: block; font-size: 13px; font-weight: 600; }
+.who b { display: block; font: 800 18px/1.15 Gabarito, sans-serif; }
+.who small { display: block; font-size: 13px; font-weight: 600; }
 .hp {
   display: inline-flex;
   align-items: center;
@@ -327,15 +299,6 @@ button, input { font: 600 16px Figtree, sans-serif; }
       <p class="hint" id="account-msg" role="status"></p>
       <div class="threads" id="threads" aria-label="Sample threads"></div>
     </div>
-    <div class="card">
-      <h2>Wallet profile</h2>
-      <p>Any standard Hedera wallet — HashPack, Kabila, Blade, and others — can supply a display name and avatar. Those are untrusted decoration. The verified identity stays the <strong>0.0.x</strong> account ID. Customizations are shown by default when present.</p>
-      <label class="profile-toggle">
-        <input id="profile" type="checkbox" checked>
-        Show Maya’s wallet customization
-      </label>
-      <div class="preview" id="preview"></div>
-    </div>
   </section>
 
   <section class="two" id="panes" aria-label="Two wallet chats"></section>
@@ -394,36 +357,6 @@ button, input { font: 600 16px Figtree, sans-serif; }
   function displayName(person) {
     if (state.profileOn && person.profile) return person.profile.name;
     return person.name || person.id;
-  }
-
-  function renderPreview() {
-    const maya = state.people[MAYA];
-    const box = $("preview");
-    box.replaceChildren();
-    if (state.profileOn && maya.profile) {
-      const av = document.createElement("div");
-      av.className = "avatar";
-      av.textContent = maya.profile.initial;
-      av.setAttribute("aria-hidden", "true");
-      const text = document.createElement("div");
-      const name = document.createElement("b");
-      name.textContent = maya.profile.name;
-      const id = document.createElement("small");
-      id.textContent = "Verified account " + maya.id;
-      const badge = document.createElement("span");
-      badge.className = "hp";
-      badge.textContent = "Wallet profile";
-      text.append(name, id, badge);
-      box.append(av, text);
-    } else {
-      const text = document.createElement("div");
-      const name = document.createElement("b");
-      name.textContent = maya.id;
-      const id = document.createElement("small");
-      id.textContent = "No wallet profile shown. Fallback is the account ID.";
-      text.append(name, id);
-      box.append(text);
-    }
   }
 
   function renderThreads() {
@@ -551,8 +484,6 @@ button, input { font: 600 16px Figtree, sans-serif; }
   }
 
   function draw() {
-    $("profile").checked = state.profileOn;
-    renderPreview();
     renderThreads();
     const panes = $("panes");
     panes.replaceChildren(pane("left", state.left, state.right), pane("right", state.right, state.left));
@@ -599,10 +530,6 @@ button, input { font: 600 16px Figtree, sans-serif; }
   $("open-form").addEventListener("submit", (e) => {
     e.preventDefault();
     openAccount($("account").value);
-  });
-  $("profile").addEventListener("change", () => {
-    state.profileOn = $("profile").checked;
-    draw();
   });
   $("reset").addEventListener("click", () => {
     state = seed();
