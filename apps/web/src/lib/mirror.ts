@@ -144,6 +144,11 @@ export function normalizeMirrorTransactionId(transactionId: string): string {
   return transactionId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
 }
 
+/** Stable redemption key: mirror transaction id plus the receipt consensus time. */
+export function paymentRedemptionKey(transactionId: string, consensusTimestamp: string): string {
+  return `${normalizeMirrorTransactionId(transactionId)}|${consensusTimestamp}`;
+}
+
 async function fetchWithBackoff(fetchImpl: typeof fetch, url: string): Promise<Response> {
   let delay = 400;
   for (let attempt = 0; attempt < 5; attempt++) {

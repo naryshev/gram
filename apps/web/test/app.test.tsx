@@ -52,6 +52,7 @@ function mockRuntime(overrides: Partial<AppRuntime> = {}): AppRuntime {
       async sendHbar(_peer, tinybars) {
         return { transactionId: "0.0.1@1.0", tinybars };
       },
+      async announcePayment() {},
       async pollInbox() {
         return [];
       },

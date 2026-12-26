@@ -27,7 +27,7 @@ import {
   transferHbar,
 } from "./hcs.js";
 import { indexedDbKeyStore } from "./keystore-idb.js";
-import { createMirrorClient, type MirrorClient } from "./mirror.js";
+import { createMirrorClient, paymentRedemptionKey, type MirrorClient } from "./mirror.js";
 import {
   createMlsEngine,
   decodeKeyPackageBytes,
@@ -49,6 +49,7 @@ export interface ChatService {
   loadThread(peer: AccountId): Promise<ChatBubble[]>;
   sendText(peer: AccountId, text: string): Promise<void>;
   sendHbar(peer: AccountId, tinybars: bigint): Promise<{ transactionId: string; tinybars: bigint }>;
+  announcePayment(peer: AccountId, transactionId: string, tinybars: bigint): Promise<void>;
   pollInbox(): Promise<AccountId[]>;
 }
 
@@ -69,16 +70,16 @@ function nowConsensusTimestamp(): string {
   return `${Math.floor(Date.now() / 1000)}.000000000`;
 }
 
-function redeemedPayments(topicId: string): Set<string> {
+function redeemedPayments(accountId: string): Set<string> {
   const stored = readJson<Record<string, string[]>>(PAYMENT_KEY, {});
-  return new Set(stored[topicId] ?? []);
+  return new Set(stored[accountId] ?? []);
 }
 
-function rememberPayment(topicId: string, transactionId: string): void {
+function rememberPayment(accountId: string, redemptionKey: string): void {
   const stored = readJson<Record<string, string[]>>(PAYMENT_KEY, {});
-  const current = new Set(stored[topicId] ?? []);
-  current.add(transactionId);
-  stored[topicId] = [...current];
+  const current = new Set(stored[accountId] ?? []);
+  current.add(redemptionKey);
+  stored[accountId] = [...current];
   writeJson(PAYMENT_KEY, stored);
 }
 
@@ -311,20 +312,24 @@ export function createChatService(
           const app = decodeAppMessage(decoded.plaintext);
           if (!app) continue;
           if (app.t === "hbar" && "transactionId" in app) {
-            const redeemed = redeemedPayments(thread.topicId);
-            if (redeemed.has(app.transactionId)) continue;
             const receipt = await mirror.getTransaction(app.transactionId);
             const tinybars = BigInt(app.tinybars);
             const peerAccount = decoded.sender;
             const own = requireSession().accountId;
             const from = peerAccount;
             const to = from === own ? peer : own;
+            const redemptionKey =
+              receipt?.consensusTimestamp != null
+                ? paymentRedemptionKey(receipt.transactionId || app.transactionId, receipt.consensusTimestamp)
+                : null;
             if (
               receipt &&
+              redemptionKey &&
+              !redeemedPayments(own).has(redemptionKey) &&
               !receiptPredatesThread(receipt.consensusTimestamp, thread.startedAt) &&
               paymentMatchesTransfer(receipt, from, to, tinybars)
             ) {
-              rememberPayment(thread.topicId, app.transactionId);
+              rememberPayment(own, redemptionKey);
               bubbles.push({
                 from,
                 amount: formatTinybars(tinybars),
@@ -379,26 +384,34 @@ export function createChatService(
       if (!receipt || !paymentMatchesTransfer(receipt, current.accountId, peer, tinybars)) {
         throw new Error("The HBAR transfer was submitted, but the mirror node has not confirmed it yet.");
       }
-      const thread = threads.get(peer);
-      if (thread?.mls) {
-        await syncDirectory();
-        const mls = requireEngine();
-        const previous = thread.mls;
-        const encrypted = await mls.encryptBytes(
-          thread.mls,
-          encodePaymentMessage(sent.transactionId, tinybars),
+      if (receipt.consensusTimestamp) {
+        rememberPayment(
+          current.accountId,
+          paymentRedemptionKey(receipt.transactionId || sent.transactionId, receipt.consensusTimestamp),
         );
-        thread.mls = encrypted.state;
-        try {
-          await submitTopicMessage(current, thread.topicId, encrypted.envelope);
-          await persistThread(peer, thread);
-          rememberPayment(thread.topicId, sent.transactionId);
-        } catch (cause) {
-          thread.mls = previous;
-          throw cause;
-        }
       }
+      await this.announcePayment(peer, sent.transactionId, tinybars);
       return { transactionId: sent.transactionId, tinybars };
+    },
+
+    async announcePayment(peer, transactionId, tinybars) {
+      const thread = threads.get(peer);
+      if (!thread?.mls) return;
+      await syncDirectory();
+      const mls = requireEngine();
+      const previous = thread.mls;
+      const encrypted = await mls.encryptBytes(
+        thread.mls,
+        encodePaymentMessage(transactionId, tinybars),
+      );
+      thread.mls = encrypted.state;
+      try {
+        await submitTopicMessage(requireSession(), thread.topicId, encrypted.envelope);
+        await persistThread(peer, thread);
+      } catch (cause) {
+        thread.mls = previous;
+        throw cause;
+      }
     },
 
     async pollInbox() {
