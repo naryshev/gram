@@ -290,6 +290,28 @@ describe("Gram web shell", () => {
     expect(screen.getByText(/Kabila profile · display only/)).toBeInTheDocument();
   });
 
+  it("clears prior session threads when a different account connects", async () => {
+    const user = userEvent.setup();
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+    useSession.getState().openThread("0.0.5678");
+    useSession.getState().appendMessage("0.0.5678", { from: "0.0.5678", text: "old thread" });
+    const runtime = mockRuntime({
+      projectId: "test-project",
+      connector: {
+        async connect() {
+          return createMemorySession({ accountId: "0.0.9999" });
+        },
+        async restore() {
+          return null;
+        },
+      },
+    });
+    renderApp("/connect", runtime);
+    await user.click(screen.getByRole("button", { name: /connect wallet/i }));
+    expect(useSession.getState().session?.accountId).toBe("0.0.9999");
+    expect(useSession.getState().threads["0.0.5678"]).toBeUndefined();
+  });
+
   it("falls back to the account ID when a peer has no wallet profile", async () => {
     const user = userEvent.setup();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));

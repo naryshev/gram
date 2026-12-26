@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { memoryKeyStore, type KeyStore } from "@gram/crypto";
 import { encodeBase64Url } from "@gram/protocol";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
@@ -185,6 +185,38 @@ describe("PR7 review blockers", () => {
     const current = aliceChat.currentDeviceId();
     await aliceChat.revokeDevice(current!);
     await expect(aliceChat.sendText("0.0.200", "should fail")).rejects.toThrow(/revoked.*reload/i);
+    await expect(aliceChat.announcePayment("0.0.200", "0.0.100@1.0", 1n)).rejects.toThrow(
+      /revoked.*reload/i,
+    );
+  });
+
+  it("rejects DM and group sendAttachment after self-revocation without uploading", async () => {
+    await import("../src/polyfills.js");
+    const { createMemoryBlobStore } = await import("../src/adapters/blob-store.js");
+    const ledger = createFakeLedger();
+    const alice = await walletFor("0.0.100", ledger);
+    const bob = await walletFor("0.0.200", ledger);
+    const carol = await walletFor("0.0.300", ledger);
+    const blobs = createMemoryBlobStore();
+    const upload = vi.spyOn(blobs, "uploadAttachment");
+    const aliceChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), blobs);
+    const bobChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), blobs);
+    const carolChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), blobs);
+    await aliceChat.ensureReady(alice);
+    await bobChat.ensureReady(bob);
+    await carolChat.ensureReady(carol);
+    expect((await aliceChat.openPeer("0.0.200")).topicId).toBeTruthy();
+    const group = await aliceChat.createGroup("Crew", ["0.0.200", "0.0.300"]);
+    const current = aliceChat.currentDeviceId();
+    await aliceChat.revokeDevice(current!);
+    const file = new File([new TextEncoder().encode("secret")], "note.txt", { type: "text/plain" });
+    await expect(aliceChat.sendAttachment({ kind: "dm", peer: "0.0.200" }, file)).rejects.toThrow(
+      /revoked.*reload/i,
+    );
+    await expect(aliceChat.sendAttachment({ kind: "group", groupId: group.id }, file)).rejects.toThrow(
+      /revoked.*reload/i,
+    );
+    expect(upload).not.toHaveBeenCalled();
   });
 
   it("does not promote a pending account when a channel group record is missing", async () => {

@@ -526,6 +526,7 @@ export function createChatService(
       const thread = threads.get(peer);
       if (!thread?.mls) return;
       await syncDirectory();
+      assertLocalDeviceActive();
       const mls = requireEngine();
       const previous = thread.mls;
       const encrypted = await mls.encryptBytes(
@@ -773,6 +774,8 @@ export function createChatService(
       const threadKey = target.kind === "dm" ? target.peer : `group:${target.groupId}`;
       const thread = threads.get(threadKey);
       if (!thread?.mls) throw new Error("Open the conversation before sending an attachment.");
+      await syncDirectory();
+      assertLocalDeviceActive();
       const bytes = new Uint8Array(await file.arrayBuffer());
       const encrypted = encryptAttachmentBytes(bytes);
       onProgress?.(0.15);
