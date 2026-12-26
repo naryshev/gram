@@ -40,6 +40,16 @@ function mockRuntime(overrides: Partial<AppRuntime> = {}): AppRuntime {
         return null;
       },
     },
+    blobEndpoint: null,
+    blobs: {
+      configured: false,
+      async uploadAttachment() {
+        throw new Error("no blob store");
+      },
+      async downloadAttachment() {
+        throw new Error("no blob store");
+      },
+    },
     chat: {
       async ensureReady() {},
       async openPeer(peer) {
@@ -55,6 +65,114 @@ function mockRuntime(overrides: Partial<AppRuntime> = {}): AppRuntime {
       async announcePayment() {},
       async pollInbox() {
         return [];
+      },
+      async listDevices() {
+        return [];
+      },
+      currentDeviceId() {
+        return "139e3940e64b5491";
+      },
+      async revokeDevice() {},
+      listGroups() {
+        return [];
+      },
+      async createGroup(name) {
+        return {
+          id: "group-1",
+          name,
+          topicId: "0.0.8002",
+          owner: "0.0.1234",
+          members: ["0.0.1234"],
+          kind: "group" as const,
+        };
+      },
+      async addGroupMembers() {
+        return {
+          id: "group-1",
+          name: "Crew",
+          topicId: "0.0.8002",
+          owner: "0.0.1234",
+          members: ["0.0.1234"],
+          kind: "group" as const,
+        };
+      },
+      async removeGroupMember() {
+        return {
+          id: "group-1",
+          name: "Crew",
+          topicId: "0.0.8002",
+          owner: "0.0.1234",
+          members: ["0.0.1234"],
+          kind: "group" as const,
+        };
+      },
+      async leaveGroup() {},
+      async loadGroupThread() {
+        return [];
+      },
+      async sendGroupText() {},
+      async sendAttachment() {
+        return { from: "0.0.1234" };
+      },
+      async downloadAttachment() {
+        return new Uint8Array();
+      },
+      blobStoreConfigured() {
+        return false;
+      },
+      listServers() {
+        return [];
+      },
+      async createServer(name) {
+        return {
+          id: "server-1",
+          name,
+          owner: "0.0.1234",
+          admins: ["0.0.1234"],
+          members: ["0.0.1234"],
+          pending: [],
+          channels: [{ id: "channel-1", name: "general", groupId: "group-1" }],
+        };
+      },
+      async createChannel() {
+        return {
+          id: "server-1",
+          name: "Hangout",
+          owner: "0.0.1234",
+          admins: ["0.0.1234"],
+          members: ["0.0.1234"],
+          pending: [],
+          channels: [{ id: "channel-1", name: "general", groupId: "group-1" }],
+        };
+      },
+      async createInvite() {
+        return {
+          invite: {
+            code: "abcdefghijklmnopqrstuv",
+            serverId: "server-1",
+            createdBy: "0.0.1234",
+            createdAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 1000).toISOString(),
+          },
+          url: "https://app.usegram.app/i/abcdefghijklmnopqrstuv",
+        };
+      },
+      lookupInvite() {
+        return null;
+      },
+      async redeemInvite() {
+        return { status: "unknown" as const, server: null };
+      },
+      async approvePending() {
+        return {
+          id: "server-1",
+          name: "Hangout",
+          owner: "0.0.1234",
+          admins: ["0.0.1234"],
+          members: ["0.0.1234"],
+          pending: [],
+          channels: [{ id: "channel-1", name: "general", groupId: "group-1" }],
+        };
       },
     },
     profileProviders: [
@@ -170,6 +288,28 @@ describe("Gram web shell", () => {
     expect(await screen.findByText("kabila-user")).toBeInTheDocument();
     expect(screen.getByText("Verified account 0.0.5678")).toBeInTheDocument();
     expect(screen.getByText(/Kabila profile · display only/)).toBeInTheDocument();
+  });
+
+  it("clears prior session threads when a different account connects", async () => {
+    const user = userEvent.setup();
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+    useSession.getState().openThread("0.0.5678");
+    useSession.getState().appendMessage("0.0.5678", { from: "0.0.5678", text: "old thread" });
+    const runtime = mockRuntime({
+      projectId: "test-project",
+      connector: {
+        async connect() {
+          return createMemorySession({ accountId: "0.0.9999" });
+        },
+        async restore() {
+          return null;
+        },
+      },
+    });
+    renderApp("/connect", runtime);
+    await user.click(screen.getByRole("button", { name: /connect wallet/i }));
+    expect(useSession.getState().session?.accountId).toBe("0.0.9999");
+    expect(useSession.getState().threads["0.0.5678"]).toBeUndefined();
   });
 
   it("falls back to the account ID when a peer has no wallet profile", async () => {

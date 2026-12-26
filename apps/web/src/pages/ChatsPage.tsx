@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
+import { AttachmentBubble, AttachmentPicker } from "../components/AttachmentControls.js";
+import { ConversationSidebar } from "../components/ConversationSidebar.js";
 import { IdentityChip } from "../components/IdentityChip.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
@@ -162,7 +164,9 @@ export function ChatsPage() {
   }
 
   return (
-    <>
+    <div className="chat-layout">
+      <ConversationSidebar />
+      <div className="stack">
       <section className="card stack">
         <h2>New chat by account ID</h2>
         <p>
@@ -229,6 +233,15 @@ export function ChatsPage() {
           <div className="log" role="log" tabIndex={0} aria-label="Messages">
             {messages.map((message, index) => {
               const mine = message.from === current.accountId;
+              if (message.attachment) {
+                return (
+                  <AttachmentBubble
+                    key={`${message.from}-${index}`}
+                    message={message}
+                    mine={mine}
+                  />
+                );
+              }
               return (
                 <div
                   key={`${message.from}-${index}`}
@@ -258,6 +271,14 @@ export function ChatsPage() {
             <button type="submit" disabled={busy}>
               Send
             </button>
+            <AttachmentPicker
+              disabled={busy || !peerId}
+              onPicked={async (file) => {
+                if (!peerId) return;
+                const sent = await runtime.chat.sendAttachment({ kind: "dm", peer: peerId }, file);
+                appendMessage(peerId, sent);
+              }}
+            />
             <div className="pay-row">
               {[1, 5, 25].map((amount) => (
                 <button
@@ -295,6 +316,7 @@ export function ChatsPage() {
           signed in your wallet.
         </p>
       )}
-    </>
+      </div>
+    </div>
   );
 }

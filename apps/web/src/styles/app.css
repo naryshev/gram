@@ -167,6 +167,88 @@ select {
   margin: 0 auto;
 }
 
+.chat-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) 1fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.sidebar .thread {
+  text-decoration: none;
+}
+
+.sidebar .channel {
+  margin-left: 12px;
+}
+
+.member-roster,
+.device-list {
+  display: grid;
+  gap: 10px;
+  max-height: 420px;
+  overflow: auto;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.member-row,
+.device-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.attach-row,
+.file-picker {
+  grid-column: 1 / -1;
+}
+
+.file-picker {
+  position: relative;
+  overflow: hidden;
+}
+
+.file-picker input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.card input,
+.stack input,
+.pane .attach-row {
+  width: 100%;
+}
+
+.card input,
+.stack > input,
+.stack form input {
+  height: 46px;
+  min-height: 46px;
+  padding: 0 16px;
+  border: 2px solid var(--deep);
+  border-radius: 23px;
+  background: #fff;
+  color: var(--deep);
+  font: 400 16px Figtree, sans-serif;
+}
+
+.bubble.attach small {
+  display: block;
+  font: 400 14px Figtree, sans-serif;
+}
+
+@media (max-width: 720px) {
+  .chat-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
 .card {
   background: var(--panel);
   color: var(--ink);
