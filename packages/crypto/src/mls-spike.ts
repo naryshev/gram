@@ -32,10 +32,12 @@ import {
   type CredentialBatchItem,
   type KeyPackage,
   type PrivateKeyPackage,
+  type CreateCommitParams,
+  type CreateCommitResult,
   type Proposal,
   type RatchetTree,
   createApplicationMessage,
-  createCommit,
+  createCommit as tsCreateCommit,
   createGroup,
   decode,
   defaultCapabilities,
@@ -61,6 +63,7 @@ import {
   wireformats,
 } from "ts-mls";
 import { MemoryDirectory } from "./directory.js";
+import { ratchetTreeDecoder } from "ts-mls/dist/src/ratchetTree.js";
 
 /** RFC 9420 suite 1. §6.2. */
 export const SUITE_NAME = "MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519" as const;
@@ -95,6 +98,13 @@ export interface DeviceMaterial {
 const privateKeys = new WeakMap<KeyPackage, PrivateKeyPackage>();
 /** Key packages whose private keys are aliased into a live ClientState. */
 const attachedPackages = new WeakSet<KeyPackage>();
+/** `(topicId, lastSeq)` pairs already applied on this context. */
+const processedDeliveries = new WeakMap<SpikeContext, Set<string>>();
+
+export interface DeviceSecret {
+  publicPackage: KeyPackage;
+  privatePackage: PrivateKeyPackage;
+}
 
 export function loadSuite(): Promise<CiphersuiteImpl> {
   return getCiphersuiteImpl(SUITE_NAME);
@@ -204,13 +214,12 @@ export async function generateDevice(
 }
 
 export function policyExtension(
-  network: Network,
+  _network: Network,
   owner: string,
 ): ReturnType<typeof makeCustomExtension> {
   const payload = new TextEncoder().encode(
     JSON.stringify({
       v: 1,
-      network,
       owner,
       admins: [owner],
       addPolicy: "admins",
@@ -219,6 +228,73 @@ export function policyExtension(
     }),
   );
   return makeCustomExtension({ extensionType: POLICY_EXTENSION_TYPE, extensionData: payload });
+}
+
+/**
+ * MLS commit builder. Welcome trees travel only in `WelcomeBody`; the MLS
+ * `ratchet_tree` extension is rejected.
+ */
+export async function createCommit(params: CreateCommitParams): Promise<CreateCommitResult> {
+  if (params.ratchetTreeExtension === true) {
+    throw new Error("ratchetTreeExtension is not a Welcome tree carriage");
+  }
+  return tsCreateCommit({ ...params, ratchetTreeExtension: false });
+}
+
+/** Private keys for a device that has not been zeroed. Used to persist and restore. */
+export function takeDeviceSecret(material: DeviceMaterial): DeviceSecret {
+  return {
+    publicPackage: material.publicPackage,
+    privatePackage: privateKeyFor(material.publicPackage),
+  };
+}
+
+/**
+ * Reload persisted device keys into this context. Network, account, and
+ * device-id come from the key package credential, not from a caller field.
+ */
+export function restoreDevice(
+  ctx: SpikeContext,
+  input: { account: string; publicPackage: KeyPackage; privatePackage: PrivateKeyPackage },
+): DeviceMaterial {
+  const identityBytes = basicIdentity(input.publicPackage.leafNode.credential);
+  if (!identityBytes) throw new Error("credential type is not basic");
+  const identity = new TextDecoder().decode(identityBytes);
+  const parsed = parseGramIdentity(identity);
+  if (!parsed) throw new Error("credential identity is not a gram device id");
+  if (parsed.account !== input.account) {
+    throw new Error("restored account does not match the key package");
+  }
+  const derived = deriveDeviceId(input.publicPackage.leafNode.signaturePublicKey);
+  if (derived !== parsed.deviceId) {
+    throw new Error("device-id is not deriveDeviceId(signature key)");
+  }
+  if (
+    parsed.network !== "mainnet" &&
+    parsed.network !== "testnet" &&
+    parsed.network !== "previewnet"
+  ) {
+    throw new Error("own leaf network is not a gram network");
+  }
+  privateKeys.set(input.publicPackage, input.privatePackage);
+  const material: DeviceMaterial = {
+    network: parsed.network,
+    account: parsed.account,
+    deviceId: parsed.deviceId,
+    identity,
+    publicPackage: input.publicPackage,
+  };
+  registerDevice(ctx, material);
+  return material;
+}
+
+/** Decode a TLS ratchet tree. Trailing bytes are rejected. */
+export function decodeRatchetTree(bytes: Bytes): RatchetTree {
+  const decoded = ratchetTreeDecoder(bytes, 0);
+  if (!decoded) throw new Error("ratchet tree did not decode");
+  const [tree, consumed] = decoded;
+  if (consumed !== bytes.length) throw new Error("ratchet tree has trailing bytes");
+  return tree;
 }
 
 /**
@@ -319,11 +395,12 @@ export async function joinFromWelcome(params: {
   /** The Welcome body's tree. The MLS Welcome itself does not carry `ratchet_tree`. */
   tree: RatchetTree;
 }): Promise<ClientState> {
+  const network = networkFromPackage(params.joiner.publicPackage);
   const state = await joinGroup({
     context: {
       cipherSuite: params.ctx.cipherSuite,
       authService: authServiceFor(params.ctx, params.asOf, {
-        network: params.joiner.network,
+        network,
         allowRevoked: true,
       }),
     },
@@ -334,6 +411,47 @@ export async function joinFromWelcome(params: {
   });
   attachedPackages.add(params.joiner.publicPackage);
   return state;
+}
+
+/**
+ * Join from a §6.1 WelcomeBody. Inline TLS trees are decoded here so callers
+ * do not import ts-mls ratchet-tree internals. A 59-byte reference needs the
+ * fetched tree bytes, which are checked against the reference hash and size.
+ */
+export async function joinFromWelcomeBody(params: {
+  ctx: SpikeContext;
+  welcomeBody: Bytes;
+  joiner: DeviceMaterial;
+  asOf: number;
+  treeBytes?: Bytes;
+}): Promise<ClientState> {
+  const body = decodeWelcomeBody(params.welcomeBody);
+  if (!body) throw new Error("welcome body did not decode");
+  const field = classifyRatchetTree(body.ratchetTree);
+  if (!field || field.form === "invalid") throw new Error("ratchet tree reference rejected");
+  let treeBytes = body.ratchetTree;
+  if (field.form === "reference") {
+    if (!params.treeBytes) throw new Error("off-chain ratchet tree is required");
+    if (params.treeBytes.length !== field.size) throw new Error("ratchet tree size mismatch");
+    const digest = sha256(params.treeBytes);
+    if (digest.length !== field.sha256.length) throw new Error("ratchet tree hash mismatch");
+    for (let i = 0; i < digest.length; i++) {
+      if (digest[i] !== field.sha256[i]) throw new Error("ratchet tree hash mismatch");
+    }
+    treeBytes = params.treeBytes;
+  }
+  const decoded = mlsMessageDecoder(body.welcome, 0);
+  if (!decoded) throw new Error("Welcome MLS message did not decode");
+  const [message, consumed] = decoded;
+  if (consumed !== body.welcome.length) throw new Error("Welcome has trailing bytes");
+  if (message.wireformat !== wireformats.mls_welcome) throw new Error("bytes are not a Welcome");
+  return joinFromWelcome({
+    ctx: params.ctx,
+    welcomeMessage: message,
+    joiner: params.joiner,
+    asOf: params.asOf,
+    tree: decodeRatchetTree(treeBytes),
+  });
 }
 
 export async function encryptApplication(
@@ -525,6 +643,18 @@ export async function process(params: {
   message: LedgerMessage;
 }): Promise<Awaited<ReturnType<typeof processMessage>>> {
   if (params.message.topicId !== params.topicId) throw new Error("topic id does not match");
+  const delivery = `${params.topicId}:${params.message.lastSeq}`;
+  const seen = deliveriesFor(params.ctx);
+  if (seen.has(delivery)) {
+    return {
+      kind: "newState",
+      newState: params.state,
+      actionTaken: "accept",
+      consumed: [],
+      aad: new Uint8Array(),
+      senderLeafIndex: undefined,
+    };
+  }
   const asOf = params.ctx.directory.asOfAt(params.message.consensusTimestamp);
   const decoded = decodeEnvelope(params.message.payload);
   if (!decoded) throw new Error("envelope did not decode");
@@ -539,7 +669,16 @@ export async function process(params: {
   if (result.senderLeafIndex !== undefined) {
     await assertLeafActive(params.ctx, params.state, result.senderLeafIndex, asOf);
   }
+  seen.add(delivery);
   return result;
+}
+
+function deliveriesFor(ctx: SpikeContext): Set<string> {
+  const existing = processedDeliveries.get(ctx);
+  if (existing) return existing;
+  const created = new Set<string>();
+  processedDeliveries.set(ctx, created);
+  return created;
 }
 
 function welcomeMlsBytes(body: Bytes): Bytes {
@@ -667,7 +806,18 @@ async function assertLeafActive(
 function groupNetwork(state: ClientState): Network {
   const own = leavesOf(state).find((leaf) => leaf.index === state.privatePath.leafIndex);
   if (!own) throw new Error("own leaf is missing");
-  const parsed = parseGramIdentity(own.identity);
+  return networkFromIdentity(own.identity);
+}
+
+/** Joiner network comes from their key package credential, not DeviceMaterial.network. */
+function networkFromPackage(keyPackage: KeyPackage): Network {
+  const identityBytes = basicIdentity(keyPackage.leafNode.credential);
+  if (!identityBytes) throw new Error("credential type is not basic");
+  return networkFromIdentity(new TextDecoder().decode(identityBytes));
+}
+
+function networkFromIdentity(identity: string): Network {
+  const parsed = parseGramIdentity(identity);
   if (!parsed) throw new Error("own leaf identity is not a gram device");
   if (
     parsed.network !== "mainnet" &&
