@@ -112,6 +112,9 @@ export const BlobIdSchema = z
     { message: "blobId must be 22 characters of unpadded base64url" },
   );
 
+/** Auth challenge nonce: 16 random bytes as 22-char unpadded base64url. */
+export const AuthNonceSchema = BlobIdSchema;
+
 export const BlobPurposeSchema = z.enum(["body", "mls", "attachment"]);
 
 export const BLOB_SIZE_CAPS = {

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AccountIdSchema, DevicePkSchema, SignatureSchema } from "./primitives.js";
+import { AccountIdSchema, AuthNonceSchema, DevicePkSchema, SignatureSchema } from "./primitives.js";
 
 export const AuthChallengeRequestSchema = z
   .object({
@@ -10,7 +10,7 @@ export const AuthChallengeRequestSchema = z
 
 export const AuthChallengeResponseSchema = z
   .object({
-    nonce: z.string().min(1),
+    nonce: AuthNonceSchema,
     text: z.string().min(1),
   })
   .strict();
@@ -19,7 +19,7 @@ export const AuthTokenRequestSchema = z
   .object({
     account: AccountIdSchema,
     devicePk: DevicePkSchema,
-    nonce: z.string().min(1),
+    nonce: AuthNonceSchema,
     sig: SignatureSchema,
   })
   .strict();

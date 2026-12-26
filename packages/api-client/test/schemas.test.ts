@@ -15,13 +15,14 @@ import {
 
 const devicePk = encodeBase64Url(new Uint8Array(32));
 const sig = encodeBase64Url(new Uint8Array(64));
+const nonce = encodeBase64Url(new Uint8Array(16));
 
 describe("auth schemas", () => {
   it("accepts a well-formed challenge and token request", () => {
     expect(AuthChallengeRequestSchema.parse({ account: "0.0.1", devicePk }).account).toBe("0.0.1");
-    expect(
-      AuthTokenRequestSchema.parse({ account: "0.0.1", devicePk, nonce: "abc", sig }).nonce,
-    ).toBe("abc");
+    expect(AuthTokenRequestSchema.parse({ account: "0.0.1", devicePk, nonce, sig }).nonce).toBe(
+      nonce,
+    );
   });
 
   it("rejects a 0x account on challenge and token", () => {
@@ -35,7 +36,7 @@ describe("auth schemas", () => {
       AuthTokenRequestSchema.safeParse({
         account: "0xabc",
         devicePk,
-        nonce: "n",
+        nonce,
         sig,
       }).success,
     ).toBe(false);

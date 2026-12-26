@@ -2,6 +2,7 @@ export {
   AccountIdSchema,
   AccountKeyTypeSchema,
   AfterSequenceSchema,
+  AuthNonceSchema,
   BLOB_SIZE_CAPS,
   BlobIdSchema,
   BlobPurposeSchema,

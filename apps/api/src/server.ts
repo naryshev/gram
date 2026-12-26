@@ -13,6 +13,15 @@ import type { Database } from "./db/client.js";
 import { HttpError, sendError, zodToHttpError } from "./errors.js";
 import { authRoutes } from "./routes/auth.js";
 
+function requestErrorSource(request: { body: unknown; params: unknown; query: unknown }): unknown {
+  const parts = [request.params, request.body, request.query].filter(
+    (part) => part !== undefined && part !== null,
+  );
+  if (parts.length === 0) return undefined;
+  if (parts.length === 1) return parts[0];
+  return Object.assign({}, ...parts.filter((part) => typeof part === "object"));
+}
+
 const redactPaths = [
   "req.headers.authorization",
   "req.headers.cookie",
@@ -62,13 +71,12 @@ export async function buildServer(config: ApiConfig, db: Database) {
       return sendError(reply, error.status, error.code, error.message);
     }
     if (error instanceof ZodError) {
-      const mapped = zodToHttpError(error, request.body ?? request.params ?? request.query);
+      const mapped = zodToHttpError(error, requestErrorSource(request));
       return sendError(reply, mapped.status, mapped.code, mapped.message);
     }
     const err = error as { validation?: unknown; message?: string };
     if (err.validation) {
-      const raw = request.body ?? request.params ?? request.query;
-      const mapped = zodToHttpError(new ZodError([]), raw);
+      const mapped = zodToHttpError(new ZodError([]), requestErrorSource(request));
       if (mapped.code === ErrorCode.INVALID_ACCOUNT) {
         return sendError(reply, 400, mapped.code, mapped.message);
       }

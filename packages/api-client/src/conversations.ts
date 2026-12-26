@@ -1,7 +1,6 @@
 import { z } from "zod";
 import {
   AccountIdSchema,
-  AfterSequenceSchema,
   ConsensusTimestampSchema,
   ConversationIdSchema,
   SequenceSchema,
@@ -82,8 +81,8 @@ export const TopicsMessagesPostResponseSchema = z
 
 export const TopicsMessagesGetQuerySchema = z
   .object({
-    after: AfterSequenceSchema.optional(),
-    limit: z.number().int().min(1).max(100).optional(),
+    after: z.coerce.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+    limit: z.coerce.number().int().min(1).max(100).optional(),
   })
   .strict();
 

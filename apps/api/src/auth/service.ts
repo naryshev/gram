@@ -1,4 +1,4 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, gt, isNull } from "drizzle-orm";
 import { ErrorCode } from "@gram/api-client";
 import type { Database } from "../db/client.js";
 import { authChallenges, devices, refreshTokens } from "../db/schema.js";
@@ -81,10 +81,24 @@ export async function consumeChallenge(
   const consumed = await db
     .update(authChallenges)
     .set({ consumedAt: new Date() })
-    .where(and(eq(authChallenges.nonce, nonce), isNull(authChallenges.consumedAt)))
+    .where(
+      and(
+        eq(authChallenges.nonce, nonce),
+        isNull(authChallenges.consumedAt),
+        gt(authChallenges.expiresAt, new Date()),
+      ),
+    )
     .returning();
   if (consumed.length === 0) {
-    throw new HttpError(401, ErrorCode.CHALLENGE_REPLAY, "challenge has already been used");
+    const again = await db
+      .select()
+      .from(authChallenges)
+      .where(eq(authChallenges.nonce, nonce))
+      .limit(1);
+    if (again[0]?.consumedAt !== null && again[0]?.consumedAt !== undefined) {
+      throw new HttpError(401, ErrorCode.CHALLENGE_REPLAY, "challenge has already been used");
+    }
+    throw new HttpError(401, ErrorCode.CHALLENGE_INVALID, "challenge has expired");
   }
   return challenge;
 }

@@ -39,6 +39,7 @@ Done:
 - Shared `/v1` Zod request/response schemas and typed client scaffold in `packages/api-client` (auth, devices/directory, keypackages including claim-batch, conversations/messages, blobs, push, WebSocket, should-have servers).
 - BE-1 scaffold: Fastify + Zod type provider, Pino redaction, `/healthz`, OpenAPI at `/v1/openapi.json`, Drizzle schema + SQL migrations for §10.9 tables plus auth challenges and refresh tokens, `docker-compose.yml` (Postgres + MinIO).
 - BE-2: device-key Ed25519 challenge/response, JWT access (15 min) and refresh (7 d), single-use challenge consumption, rejection of non-active/revoked devices.
+- Eng review fixes: production `JWT_SECRET` hardening, JWT issuer/audience/`sub` checks, and Postgres-free unit tests for config, JWT, and auth crypto.
 - Aligned with spec v0.4.1: `/v1` account fields accept only native `0.0.<num>` on mainnet; `0x…` EVM addresses are `INVALID_ACCOUNT`; blob `purpose` is only `body` | `mls` | `attachment`.
 
 Next:
@@ -47,4 +48,4 @@ Next:
 
 Blocked:
 
-- None. Spec gaps recorded on the backend PR: `devicePk` REST encoding, auth `nonce`/`exp` formats, refresh request shape, and several unspecified success bodies.
+- None. Spec gaps recorded on the backend PR: `devicePk` REST encoding, auth `exp` format, refresh request shape, and several unspecified success bodies. Auth `nonce` is 22-char unpadded base64url of 16 bytes.

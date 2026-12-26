@@ -4,6 +4,7 @@ import { loadConfig } from "../src/config.js";
 import { createDb } from "../src/db/client.js";
 import { migrate } from "../src/db/migrate.js";
 import { accounts, devices } from "../src/db/schema.js";
+import { createAuthGuards } from "../src/auth/middleware.js";
 import { buildServer } from "../src/server.js";
 
 export const TEST_DATABASE_URL =
@@ -24,6 +25,7 @@ export function signAuthText(secretKey: Uint8Array, text: string): string {
 }
 
 export async function setupApi() {
+  process.env.NODE_ENV = "test";
   process.env.DATABASE_URL = TEST_DATABASE_URL;
   process.env.JWT_SECRET = process.env.JWT_SECRET ?? "test-jwt-secret-value-32bytes-min";
   process.env.LOG_LEVEL = "silent";
@@ -31,6 +33,12 @@ export async function setupApi() {
   const config = loadConfig();
   const { db, sql } = createDb(TEST_DATABASE_URL);
   const app = await buildServer(config, db);
+  const guards = createAuthGuards(db, config.jwtSecret);
+  app.get(
+    "/__test/session",
+    { preHandler: guards.requireAccess },
+    async (request) => request.device,
+  );
   await app.ready();
   return { app, db, sql, config };
 }
