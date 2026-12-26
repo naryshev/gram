@@ -169,4 +169,43 @@ describe("PR7 review blockers", () => {
     expect(latest?.pending).toContain("0.0.400");
     expect(latest?.members).not.toContain("0.0.400");
   });
+
+  it("rejects sendText after the current device is revoked in the same session", async () => {
+    await import("../src/polyfills.js");
+    const ledger = createFakeLedger();
+    const alice = await walletFor("0.0.100", ledger);
+    const bob = await walletFor("0.0.200", ledger);
+    const aliceChat = createChatService(ledger.mirror, "0.0.77", sharedStores());
+    const bobChat = createChatService(ledger.mirror, "0.0.77", sharedStores());
+    await aliceChat.ensureReady(alice);
+    await bobChat.ensureReady(bob);
+    const opened = await aliceChat.openPeer("0.0.200");
+    expect(opened.topicId).toBeTruthy();
+    await bobChat.pollInbox();
+    const current = aliceChat.currentDeviceId();
+    await aliceChat.revokeDevice(current!);
+    await expect(aliceChat.sendText("0.0.200", "should fail")).rejects.toThrow(/revoked.*reload/i);
+  });
+
+  it("does not promote a pending account when a channel group record is missing", async () => {
+    await import("../src/polyfills.js");
+    const ledger = createFakeLedger();
+    const alice = await walletFor("0.0.100", ledger);
+    const bob = await walletFor("0.0.200", ledger);
+    const aliceStores = sharedStores();
+    const aliceChat = createChatService(ledger.mirror, "0.0.77", aliceStores);
+    const bobChat = createChatService(ledger.mirror, "0.0.77", sharedStores());
+    await aliceChat.ensureReady(alice);
+    await bobChat.ensureReady(bob);
+    const server = await aliceChat.createServer("Hangout");
+    const invite = await aliceChat.createInvite(server.id);
+    redeemInviteRecord(invite.invite.code, "0.0.200");
+    localStorage.setItem("gram-groups", "[]");
+    const reloaded = createChatService(ledger.mirror, "0.0.77", aliceStores);
+    await reloaded.ensureReady(alice);
+    await expect(reloaded.approvePending(server.id, "0.0.200")).rejects.toThrow(/missing its MLS group/);
+    const latest = getServer(server.id);
+    expect(latest?.pending).toContain("0.0.200");
+    expect(latest?.members).not.toContain("0.0.200");
+  });
 });

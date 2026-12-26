@@ -205,6 +205,14 @@ export function createChatService(
     return engine;
   }
 
+  function assertLocalDeviceActive(): void {
+    const current = requireSession();
+    const deviceId = engine?.device.deviceId;
+    if (deviceId && revoked.has(`${current.accountId}/${deviceId}`)) {
+      throw new Error("This device was revoked. Reload Gram and link a new device.");
+    }
+  }
+
   async function persistThread(peer: string, thread: ThreadState): Promise<void> {
     if (!thread.mls || !session) return;
     const store = keyStoreFor(`${session.accountId}:${thread.topicId}`);
@@ -476,6 +484,7 @@ export function createChatService(
       const thread = threads.get(peer);
       if (!thread?.mls) throw new Error("Open the thread after both wallets are ready.");
       await syncDirectory();
+      assertLocalDeviceActive();
       const mls = requireEngine();
       const previous = thread.mls;
       const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text));
@@ -744,6 +753,7 @@ export function createChatService(
       const thread = threads.get(`group:${groupId}`);
       if (!thread?.mls) throw new Error("Open the group after both wallets are ready.");
       await syncDirectory();
+      assertLocalDeviceActive();
       const mls = requireEngine();
       const previous = thread.mls;
       const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text));
@@ -872,7 +882,10 @@ export function createChatService(
       }
       for (const channel of server.channels) {
         const group = groups.get(channel.groupId);
-        if (group) await this.addGroupMembers(group.id, [parsed.accountId]);
+        if (!group) {
+          throw new Error(`Channel #${channel.name} is missing its MLS group record on this device.`);
+        }
+        await this.addGroupMembers(group.id, [parsed.accountId]);
       }
       const approved = approvePendingMember(serverId, parsed.accountId, current.accountId);
       return getServer(serverId) ?? approved;

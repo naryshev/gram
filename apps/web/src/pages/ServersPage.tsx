@@ -6,10 +6,11 @@ import { IdentityChip } from "../components/IdentityChip.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
-import type { ChatBubble } from "../lib/chat-service.js";
-import { mergeChatBubbles } from "../lib/bubbles.js";
 import { isServerAdmin } from "../lib/servers.js";
-import { useSession } from "../state/session.js";
+import { groupThreadKey, useSession } from "../state/session.js";
+import type { ChatBubble } from "../lib/chat-service.js";
+
+const EMPTY_BUBBLES: ChatBubble[] = [];
 
 function MemberRow({ accountId }: { accountId: string }) {
   const profile = useWalletProfile(accountId);
@@ -27,21 +28,22 @@ export function ServersPage() {
   const [error, setError] = useState(false);
   const [inviteUrl, setInviteUrl] = useState("");
   const [draft, setDraft] = useState("");
-  const [bubbles, setBubbles] = useState<ChatBubble[]>([]);
+  const mergeThread = useSession((state) => state.mergeThread);
+  const appendMessage = useSession((state) => state.appendMessage);
   const servers = runtime.chat.listServers();
   const server = serverId ? servers.find((item) => item.id === serverId) ?? null : null;
   const channel = server?.channels.find((item) => item.id === channelId) ?? server?.channels[0] ?? null;
   const group = channel ? runtime.chat.listGroups().find((item) => item.id === channel.groupId) : null;
+  const threadKey = group ? groupThreadKey(group.id) : "";
+  const bubbles = useSession((state) => (threadKey ? (state.threads[threadKey] ?? EMPTY_BUBBLES) : EMPTY_BUBBLES));
 
   useEffect(() => {
     if (!session || !group) return;
     let cancelled = false;
-    setBubbles([]);
+    const key = groupThreadKey(group.id);
     const tick = async () => {
       const loaded = await runtime.chat.loadGroupThread(group.id);
-      if (!cancelled && loaded.length > 0) {
-        setBubbles((previous) => mergeChatBubbles(previous, loaded));
-      }
+      if (!cancelled && loaded.length > 0) mergeThread(key, loaded);
     };
     void tick();
     const timer = window.setInterval(() => void tick(), 4000);
@@ -49,7 +51,7 @@ export function ServersPage() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [group, runtime.chat, session]);
+  }, [group, mergeThread, runtime.chat, session]);
 
   if (!session) {
     return (
@@ -235,7 +237,7 @@ export function ServersPage() {
                     void runtime.chat
                       .sendGroupText(group.id, text)
                       .then(() => {
-                        setBubbles((currentBubbles) => [...currentBubbles, { from: current.accountId, text }]);
+                        appendMessage(groupThreadKey(group.id), { from: current.accountId, text });
                         setDraft("");
                       })
                       .catch((cause) => {
@@ -255,7 +257,7 @@ export function ServersPage() {
                     disabled={false}
                     onPicked={async (file) => {
                       const sent = await runtime.chat.sendAttachment({ kind: "group", groupId: group.id }, file);
-                      setBubbles((currentBubbles) => [...currentBubbles, sent]);
+                      appendMessage(groupThreadKey(group.id), sent);
                     }}
                   />
                 </form>
