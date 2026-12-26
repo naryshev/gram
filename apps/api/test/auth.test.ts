@@ -221,7 +221,7 @@ describe("auth §10.1", () => {
     const device = generateDevice();
     await insertActiveDevice(api().db, account, device);
 
-    const expiredNonce = encodeBase64Url(new Uint8Array(16).fill(9));
+    const expiredNonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
     const expiredText = `gram auth v1\nnonce:${expiredNonce}\nexp:2020-01-01T00:00:00Z`;
     await api()
       .db.insert(authChallenges)
