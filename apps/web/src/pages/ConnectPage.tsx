@@ -1,9 +1,10 @@
 import { useState } from "react";
 import { useNavigate } from "react-router";
-import { connectWallet, SUPPORTED_WALLETS } from "../adapters/chain-wallet.js";
+import { connectWallet } from "../adapters/chain-wallet.js";
 import { IdentityChip } from "../components/IdentityChip.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
+import { MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
 import { resolveWalletProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
 
@@ -17,33 +18,18 @@ export function ConnectPage() {
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const profileQuery = useWalletProfile(session?.accountId);
+  const configured = Boolean(runtime.projectId);
 
-  async function afterConnect(demo: boolean, next: Awaited<ReturnType<typeof connectWallet>>) {
-    setSession(next, demo);
-    const profile = await resolveWalletProfile(next.accountId, runtime.profileProviders);
-    setProfile(next.accountId, profile);
-    navigate("/chats");
-  }
-
-  async function connectDemo() {
+  async function connect() {
     setPending(true);
     setError("");
     try {
-      const next = await connectWallet(runtime.demoConnector);
-      await afterConnect(true, next);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not start demo mode.");
-    } finally {
-      setPending(false);
-    }
-  }
-
-  async function connectLive(label: string, id: (typeof SUPPORTED_WALLETS)[number]["id"]) {
-    setPending(true);
-    setError("");
-    try {
-      const next = await connectWallet(runtime.liveConnector(id, label));
-      await afterConnect(false, next);
+      const next = await connectWallet(runtime.connector);
+      setSession(next);
+      const profile = await resolveWalletProfile(next.accountId, runtime.profileProviders);
+      setProfile(next.accountId, profile);
+      await runtime.chat.ensureReady(next);
+      navigate("/chats");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Wallet connection failed.");
     } finally {
@@ -60,25 +46,18 @@ export function ConnectPage() {
     <section className="card stack">
       <h2>Connect a Hedera wallet</h2>
       <p>
-        Any standard Hedera wallet that returns a <strong>0.0.x</strong> account on mainnet can
-        connect. A <strong>0x</strong> EVM address is rejected and is not converted. Wallet profile
-        customizations load by default when the connected wallet has them.
+        Connect HashPack, Kabila, Blade, or another standard Hedera wallet through WalletConnect.
+        Gram accepts native <strong>0.0.x</strong> accounts on mainnet only. A <strong>0x</strong>{" "}
+        EVM address is rejected and is not converted.
       </p>
-      <div className="wallet-grid">
-        {SUPPORTED_WALLETS.map((wallet) => (
-          <button
-            key={wallet.id}
-            type="button"
-            disabled={pending}
-            onClick={() => void connectLive(wallet.label, wallet.id)}
-          >
-            {wallet.label}
-          </button>
-        ))}
-      </div>
+      {!configured ? (
+        <p className="hint err" role="alert">
+          {MISSING_PROJECT_ID_NOTICE}
+        </p>
+      ) : null}
       <div className="hero-actions">
-        <button className="btn" type="button" disabled={pending} onClick={() => void connectDemo()}>
-          Try demo mode
+        <button className="btn" type="button" disabled={pending || !configured} onClick={() => void connect()}>
+          Connect wallet
         </button>
         {session ? (
           <button className="ghost" type="button" onClick={() => void disconnect()}>
@@ -92,8 +71,7 @@ export function ConnectPage() {
         </p>
       ) : (
         <p className="hint" role="status">
-          Demo mode uses a local TestWallet stand-in and FakeLedger so the app stays interactive
-          before Chain and Backend land.
+          Your wallet will ask you to approve the connection. Gram never asks for a recovery phrase.
         </p>
       )}
       {session ? (

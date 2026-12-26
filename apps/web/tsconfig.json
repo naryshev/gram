@@ -7,6 +7,9 @@
     "module": "ESNext",
     "moduleResolution": "bundler",
     "types": ["vite/client"],
+    "paths": {
+      "ts-mls-ratchet": ["./node_modules/ts-mls/dist/src/ratchetTree.d.ts"]
+    },
     "verbatimModuleSyntax": true,
     "allowImportingTsExtensions": false,
     "noUnusedLocals": true,

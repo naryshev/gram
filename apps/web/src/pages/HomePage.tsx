@@ -8,9 +8,9 @@ export function HomePage() {
     <section className="card stack">
       <h1>Chat from one Hedera wallet to another</h1>
       <p>
-        Gram uses native Hedera <strong>0.0.x</strong> account IDs on mainnet. Connect HashPack,
-        Kabila, Blade, or another WalletConnect wallet. If that wallet has a display name or avatar
-        set, Gram shows it beside the verified account ID.
+        Gram is a mainnet Beta. Connect HashPack, Kabila, Blade, or another Hedera WalletConnect
+        wallet. Native <strong>0.0.x</strong> account IDs are the only addresses. Wallet profile
+        names and pictures load by default and stay display-only beside the verified account ID.
       </p>
       <div className="hero-actions">
         <Link className="btn" to={session ? "/chats" : "/connect"}>

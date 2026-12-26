@@ -243,8 +243,5 @@ export async function resolveWalletProfile(
 export function defaultProfileProviders(
   extra: readonly WalletProfileProvider[] = [],
 ): WalletProfileProvider[] {
-  // HashPack publishes an unauthenticated profile lookup. Kabila's per-account
-  // GET currently 500s, so Kabila/Blade customizations arrive through the
-  // wallet adapter `readProfile` hook (or a later working public API).
-  return [...extra, createHashPackProfileProvider()];
+  return [...extra, createHashPackProfileProvider(), createKabilaProfileProvider()];
 }

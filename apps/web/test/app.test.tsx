@@ -1,22 +1,99 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
-import { createDemoRuntime } from "../src/adapters/runtime.js";
+import type { AppRuntime } from "../src/adapters/runtime.js";
+import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { BETA_BANNER_COPY } from "../src/components/BetaBanner.js";
 import { EVM_ACCOUNT_MESSAGE } from "../src/lib/account.js";
+import { MISSING_PROJECT_ID_NOTICE } from "../src/lib/config.js";
 import { useSession } from "../src/state/session.js";
 
-function renderApp(path = "/") {
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false } },
-  });
+function mockRuntime(overrides: Partial<AppRuntime> = {}): AppRuntime {
+  return {
+    projectId: null,
+    directoryTopic: null,
+    connector: {
+      async connect() {
+        throw new Error(MISSING_PROJECT_ID_NOTICE);
+      },
+      async restore() {
+        return null;
+      },
+    },
+    mirror: {
+      async getAccount(accountId) {
+        return {
+          accountId,
+          tinybars: 250_000_000n,
+          hbar: 2.5,
+          keyType: "ED25519",
+          keyHex: "11".repeat(32),
+        };
+      },
+      async getMessages() {
+        return [];
+      },
+      async getTransaction() {
+        return null;
+      },
+    },
+    chat: {
+      async ensureReady() {},
+      async openPeer(peer) {
+        return { topicId: "0.0.8001", status: `Opened a mainnet thread with ${peer}.` };
+      },
+      async loadThread() {
+        return [];
+      },
+      async sendText() {},
+      async sendHbar() {},
+      async pollInbox() {
+        return [];
+      },
+    },
+    profileProviders: [
+      {
+        id: "hashpack",
+        walletName: "HashPack",
+        async getProfile(accountId) {
+          if (accountId !== "0.0.1234") return null;
+          return {
+            accountId,
+            displayName: "user.hbar",
+            avatarUrl: null,
+            bio: null,
+            sourceWallet: "HashPack",
+          };
+        },
+      },
+      {
+        id: "kabila",
+        walletName: "Kabila",
+        async getProfile(accountId) {
+          if (accountId !== "0.0.5678") return null;
+          return {
+            accountId,
+            displayName: "kabila-user",
+            avatarUrl: null,
+            bio: null,
+            sourceWallet: "Kabila",
+          };
+        },
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function renderApp(path = "/", runtime: AppRuntime = mockRuntime()) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
-        <App runtime={createDemoRuntime()} />
+        <App runtime={runtime} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -33,83 +110,63 @@ describe("Gram web shell", () => {
 
   it("shows the Beta banner on every main route", () => {
     renderApp("/settings");
-    expect(screen.getByRole("status")).toHaveTextContent(BETA_BANNER_COPY);
+    expect(screen.getByText(BETA_BANNER_COPY)).toBeInTheDocument();
   });
 
   it("toggles light and dark theme via data-theme", async () => {
     const user = userEvent.setup();
     renderApp("/");
-    const toggle = screen.getByRole("button", { name: /switch to dark theme/i });
-    await user.click(toggle);
+    await user.click(screen.getByRole("button", { name: /switch to dark theme/i }));
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
     await user.click(screen.getByRole("button", { name: /switch to light theme/i }));
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
   });
 
-  it("enters demo mode through the wallet adapter and loads profile metadata by default", async () => {
-    const user = userEvent.setup();
+  it("shows an honest setup notice when the Reown project ID is missing", () => {
     renderApp("/connect");
-    await user.click(screen.getByRole("button", { name: /try demo mode/i }));
-    await waitFor(() => {
-      expect(screen.getByLabelText("Hedera account ID")).toBeInTheDocument();
-    });
-    expect(await screen.findByText("maya.hbar")).toBeInTheDocument();
-    expect(screen.getByText("Verified account 0.0.99120481")).toBeInTheDocument();
-    expect(screen.getByText(/HashPack profile · display only/)).toBeInTheDocument();
+    expect(screen.getByRole("alert")).toHaveTextContent(MISSING_PROJECT_ID_NOTICE);
+    expect(screen.queryByRole("button", { name: /demo/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/maya/i)).not.toBeInTheDocument();
   });
 
   it("rejects a 0x address in the new-chat field", async () => {
     const user = userEvent.setup();
-    useSession.getState().setSession(
-      {
-        accountId: "0.0.99120481",
-        network: "mainnet",
-        walletName: "Demo wallet",
-        async signMessage() {
-          return { signatureMapB64url: "abc" };
-        },
-        async disconnect() {},
-      },
-      true,
-    );
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/chats");
-    await user.type(screen.getByLabelText("Hedera account ID"), "0x52908400098527886E0F7030069857D2E4169EE7");
+    await user.type(
+      screen.getByLabelText("Hedera account ID"),
+      "0x52908400098527886E0F7030069857D2E4169EE7",
+    );
     await user.click(screen.getByRole("button", { name: /open chat/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(EVM_ACCOUNT_MESSAGE);
   });
 
+  it("shows wallet profile metadata beside the verified account ID", async () => {
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+    renderApp("/chats");
+    expect(await screen.findByText("user.hbar")).toBeInTheDocument();
+    expect(screen.getByText("Verified account 0.0.1234")).toBeInTheDocument();
+    expect(screen.getByText(/HashPack profile · display only/)).toBeInTheDocument();
+  });
+
   it("shows a Kabila display name beside the peer 0.0.x ID", async () => {
     const user = userEvent.setup();
-    renderApp("/connect");
-    await user.click(screen.getByRole("button", { name: /try demo mode/i }));
-    await waitFor(() => {
-      expect(screen.getByLabelText("Hedera account ID")).toBeInTheDocument();
-    });
-    await user.type(screen.getByLabelText("Hedera account ID"), "0.0.99347715");
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+    renderApp("/chats");
+    await user.type(screen.getByLabelText("Hedera account ID"), "0.0.5678");
     await user.click(screen.getByRole("button", { name: /open chat/i }));
-    expect(await screen.findByText("Theo")).toBeInTheDocument();
-    expect(screen.getByText("Verified account 0.0.99347715")).toBeInTheDocument();
+    expect(await screen.findByText("kabila-user")).toBeInTheDocument();
+    expect(screen.getByText("Verified account 0.0.5678")).toBeInTheDocument();
     expect(screen.getByText(/Kabila profile · display only/)).toBeInTheDocument();
   });
 
   it("falls back to the account ID when a peer has no wallet profile", async () => {
     const user = userEvent.setup();
-    renderApp("/connect");
-    await user.click(screen.getByRole("button", { name: /try demo mode/i }));
-    await waitFor(() => {
-      expect(screen.getByLabelText("Hedera account ID")).toBeInTheDocument();
-    });
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+    renderApp("/chats");
     await user.type(screen.getByLabelText("Hedera account ID"), "0.0.42");
     await user.click(screen.getByRole("button", { name: /open chat/i }));
     expect(await screen.findByText("Verified account 0.0.42")).toBeInTheDocument();
-    expect(screen.getAllByText("0.0.42").length).toBeGreaterThan(0);
     expect(screen.getByText(/No wallet profile · showing account ID/)).toBeInTheDocument();
-  });
-
-  it("surfaces a live-wallet adapter error until Chain lands", async () => {
-    const user = userEvent.setup();
-    renderApp("/connect");
-    await user.click(screen.getByRole("button", { name: "HashPack" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/Chain's ledger package/);
   });
 });

@@ -1,6 +1,9 @@
 import { MAX_DEVICES_PER_ACCOUNT, MAX_GROUP_ACCOUNTS } from "@gram/protocol";
+import { useRuntime } from "../components/RuntimeProvider.js";
+import { MISSING_DIRECTORY_NOTICE, MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
 
 export function SettingsPage() {
+  const runtime = useRuntime();
   return (
     <section className="card stack">
       <h2>Settings</h2>
@@ -16,6 +19,18 @@ export function SettingsPage() {
         Use the Light/Dark control in the header. Wallet profile names and pictures stay display-only
         and never replace the verified account ID.
       </p>
+      {!runtime.projectId ? (
+        <p className="hint err" role="alert">
+          {MISSING_PROJECT_ID_NOTICE}
+        </p>
+      ) : null}
+      {!runtime.directoryTopic ? (
+        <p className="hint err" role="alert">
+          {MISSING_DIRECTORY_NOTICE}
+        </p>
+      ) : (
+        <p className="note">Directory topic {runtime.directoryTopic}</p>
+      )}
     </section>
   );
 }

@@ -21,12 +21,13 @@ Blocked:
 Done:
 
 - CL-1 scaffold in `apps/web`: React + Vite + TypeScript, §14.3.1 theme, routing, Beta banner.
-- Native `0.0.x` validation, demo `TestWallet` / `FakeLedger` adapter boundary, and display-only wallet profile metadata for HashPack, Kabila, and other wallets.
+- Mainnet Beta: WalletConnect via `@hashgraph/hedera-wallet-connect`, live mirror balances and account checks, wallet-signed HBAR transfers, and serverless HCS messaging with `@gram/protocol` envelopes and `@gram/crypto` MLS.
+- Native `0.0.x` validation and display-only wallet profile metadata for HashPack, Kabila, and other wallets.
 
 Next:
 
-- CL-2 live WalletConnect once Chain lands `packages/chain`.
+- Set `VITE_REOWN_PROJECT_ID` and `VITE_GRAM_DIRECTORY_TOPIC` on the Vercel project for `app.usegram.app`.
 
 Blocked:
 
-- Live HashPack / Kabila / Blade connect waits on Chain's `WalletConnector`.
+- Live wallet pairing needs a Reown project ID in the deployment environment.

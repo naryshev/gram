@@ -145,6 +145,12 @@ select {
   color: var(--btnt);
 }
 
+.btn:disabled,
+.ghost:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .ghost,
 .theme {
   min-height: 44px;

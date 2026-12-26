@@ -2,48 +2,37 @@ import { create } from "zustand";
 import type { AccountId } from "@gram/protocol";
 import type { WalletProfile } from "../lib/profile.js";
 import type { WalletSession } from "../adapters/interfaces.js";
-
-export interface ChatMessage {
-  from: AccountId;
-  text?: string;
-  amount?: number;
-}
+import type { ChatBubble } from "../lib/chat-service.js";
 
 interface SessionState {
   session: WalletSession | null;
-  demo: boolean;
   profiles: Record<string, WalletProfile | null>;
-  threads: Record<string, ChatMessage[]>;
-  balances: Record<string, number>;
-  setSession(session: WalletSession | null, demo: boolean): void;
+  threads: Record<string, ChatBubble[]>;
+  setSession(session: WalletSession | null): void;
   setProfile(accountId: string, profile: WalletProfile | null): void;
-  openThread(peer: AccountId, seed: ChatMessage[]): void;
-  appendMessage(peer: AccountId, message: ChatMessage): void;
-  setBalance(accountId: string, amount: number): void;
+  openThread(peer: AccountId): void;
+  setThread(peer: AccountId, messages: ChatBubble[]): void;
+  appendMessage(peer: AccountId, message: ChatBubble): void;
   reset(): void;
 }
 
-const INITIAL_BALANCES: Record<string, number> = {
-  "0.0.99120481": 340,
-  "0.0.99347715": 125,
-};
-
 export const useSession = create<SessionState>((set) => ({
   session: null,
-  demo: false,
   profiles: {},
   threads: {},
-  balances: { ...INITIAL_BALANCES },
-  setSession(session, demo) {
-    set({ session, demo });
+  setSession(session) {
+    set({ session });
   },
   setProfile(accountId, profile) {
     set((state) => ({ profiles: { ...state.profiles, [accountId]: profile } }));
   },
-  openThread(peer, seed) {
+  openThread(peer) {
     set((state) => ({
-      threads: state.threads[peer] ? state.threads : { ...state.threads, [peer]: seed },
+      threads: state.threads[peer] ? state.threads : { ...state.threads, [peer]: [] },
     }));
+  },
+  setThread(peer, messages) {
+    set((state) => ({ threads: { ...state.threads, [peer]: messages } }));
   },
   appendMessage(peer, message) {
     set((state) => ({
@@ -53,16 +42,7 @@ export const useSession = create<SessionState>((set) => ({
       },
     }));
   },
-  setBalance(accountId, amount) {
-    set((state) => ({ balances: { ...state.balances, [accountId]: amount } }));
-  },
   reset() {
-    set({
-      session: null,
-      demo: false,
-      profiles: {},
-      threads: {},
-      balances: { ...INITIAL_BALANCES },
-    });
+    set({ session: null, profiles: {}, threads: {} });
   },
 }));

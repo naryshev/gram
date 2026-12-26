@@ -6,7 +6,6 @@ import { ThemeToggle } from "./ThemeToggle.js";
 
 export function AppShell({ children }: { children: ReactNode }) {
   const session = useSession((state) => state.session);
-  const demo = useSession((state) => state.demo);
 
   return (
     <>
@@ -15,7 +14,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <NavLink className="logo" to="/">
           Gram
         </NavLink>
-        <span className="badge">{demo ? "Mainnet · Demo" : "Hedera mainnet"}</span>
+        <span className="badge">Hedera mainnet</span>
         <nav className="nav-links" aria-label="App">
           <NavLink to="/" end>
             Home
