@@ -45,7 +45,8 @@ describe("loadConfig", () => {
       S3_SECRET_KEY: "prod-secret-value",
     };
     expect(loadConfig(production).jwtSecret).toBe("production-secret-value-32bytes!!");
-    expect(loadConfig(production).hcs.live).toBe(true);
+    expect(loadConfig(production).hcs.live).toBe(false);
+    expect(loadConfig(production).hcs.backend).toBe("postgres");
     expect(loadConfig(production).blobStore).toBe("s3");
     expect(loadConfig(production).exploreIndexerEnabled).toBe(true);
   });
@@ -98,36 +99,92 @@ describe("loadConfig", () => {
     );
   });
 
+  it("selects the Postgres relay in production without Hedera operator keys", () => {
+    const config = loadConfig({
+      NODE_ENV: "production",
+      DATABASE_URL: "postgres://gram:gram@127.0.0.1:5432/gram",
+      JWT_SECRET: "production-secret-value-32bytes!!",
+      S3_ENDPOINT: "https://s3.example",
+      S3_BUCKET: "gram-prod",
+      S3_ACCESS_KEY: "prod-access",
+      S3_SECRET_KEY: "prod-secret-value",
+    });
+    expect(config.hcs.live).toBe(false);
+    expect(config.hcs.backend).toBe("postgres");
+    expect(config.hcs.operatorId).toBeNull();
+    expect(config.hcs.operatorKey).toBeNull();
+    expect(config.blobStore).toBe("s3");
+  });
+
   it("fails fast in production when live HCS is enabled without operator keys", () => {
     expect(() =>
       loadConfig({
         NODE_ENV: "production",
         DATABASE_URL: "postgres://gram:gram@127.0.0.1:5432/gram",
         JWT_SECRET: "production-secret-value-32bytes!!",
+        HCS_LIVE: "1",
+        S3_ENDPOINT: "https://s3.example",
+        S3_BUCKET: "gram-prod",
+        S3_ACCESS_KEY: "prod-access",
+        S3_SECRET_KEY: "prod-secret-value",
+      }),
+    ).toThrow(/HEDERA_OPERATOR_ID/);
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        DATABASE_URL: "postgres://gram:gram@127.0.0.1:5432/gram",
+        JWT_SECRET: "production-secret-value-32bytes!!",
+        HCS_LIVE: "true",
+        S3_ENDPOINT: "https://s3.example",
+        S3_BUCKET: "gram-prod",
+        S3_ACCESS_KEY: "prod-access",
+        S3_SECRET_KEY: "prod-secret-value",
       }),
     ).toThrow(/HEDERA_OPERATOR_ID/);
   });
 
-  it("rejects FakeHcsRelay, MemoryBlobStore, and missing S3 env in production", () => {
-    const production = {
+  it("selects Hedera HCS in production only when HCS_LIVE is opted in with operator keys", () => {
+    const config = loadConfig({
       NODE_ENV: "production",
       DATABASE_URL: "postgres://gram:gram@127.0.0.1:5432/gram",
       JWT_SECRET: "production-secret-value-32bytes!!",
+      HCS_LIVE: "1",
       HEDERA_OPERATOR_ID: "0.0.1001",
       HEDERA_OPERATOR_KEY: "prod-operator-key",
       S3_ENDPOINT: "https://s3.example",
       S3_BUCKET: "gram-prod",
       S3_ACCESS_KEY: "prod-access",
       S3_SECRET_KEY: "prod-secret-value",
+    });
+    expect(config.hcs.live).toBe(true);
+    expect(config.hcs.backend).toBe("hedera");
+  });
+
+  it("rejects MemoryBlobStore, default S3 creds, weak JWT, and missing S3 env in production", () => {
+    const production = {
+      NODE_ENV: "production",
+      DATABASE_URL: "postgres://gram:gram@127.0.0.1:5432/gram",
+      JWT_SECRET: "production-secret-value-32bytes!!",
+      S3_ENDPOINT: "https://s3.example",
+      S3_BUCKET: "gram-prod",
+      S3_ACCESS_KEY: "prod-access",
+      S3_SECRET_KEY: "prod-secret-value",
     };
-    expect(() => loadConfig({ ...production, HCS_LIVE: "0" })).toThrow(/FakeHcsRelay|MemoryBlobStore/);
+    expect(loadConfig({ ...production, HCS_LIVE: "0" }).hcs.backend).toBe("postgres");
     expect(() => loadConfig({ ...production, BLOB_STORE: "memory" })).toThrow(
-      /FakeHcsRelay|MemoryBlobStore/,
+      /MemoryBlobStore|FakeHcsRelay/,
     );
     expect(() => loadConfig({ ...production, S3_ENDPOINT: "" })).toThrow(/S3_ENDPOINT/);
     expect(() => loadConfig({ ...production, S3_BUCKET: "" })).toThrow(/S3_BUCKET/);
     expect(() => loadConfig({ ...production, S3_ACCESS_KEY: "gram" })).toThrow(/development defaults/);
-    const { S3_SECRET_KEY: _, ...missingSecret } = production;
+    expect(() => loadConfig({ ...production, S3_SECRET_KEY: "gramgram" })).toThrow(
+      /development defaults/,
+    );
+    expect(() => loadConfig({ ...production, JWT_SECRET: DEV_JWT_SECRET })).toThrow(/placeholder/);
+    expect(() => loadConfig({ ...production, JWT_SECRET: "too-short" })).toThrow(/32 bytes/);
+    const { DATABASE_URL: _, ...missingDb } = production;
+    expect(() => loadConfig(missingDb)).toThrow(/DATABASE_URL/);
+    const { S3_SECRET_KEY: __, ...missingSecret } = production;
     expect(() => loadConfig(missingSecret)).toThrow(/S3_SECRET_KEY/);
   });
 });

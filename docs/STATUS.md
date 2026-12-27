@@ -47,6 +47,7 @@ Done:
 - BE-3 devices/directory: prepare/register/revoke, B1–B6 checks, 5-device cap, cryptographic directory reads, fee-sponsored Directory submits.
 - BE-4 KeyPackages: PUT, atomic `SKIP LOCKED` claim, last-resort fallback, claim-batch, remaining count; revoke deletes unclaimed packages.
 - BE-5/BE-6 relay: `HcsRelay` with FakeLedger locally and a mainnet operator in production; `hcs_cache` pagination; 30 msgs/min; authenticated `/v1/ws` fanout.
+- Production default relay is durable `PostgresMessageRelay` on Railway Postgres (`hcs_cache` + `relay_topics`). MLS messages, topics, and directory bindings survive restarts with zero per-message or per-topic HCS fees. Hedera mainnet is used for free Mirror Node wallet identity/signature verification, `/v1/explore/*` discovery, and user-initiated HBAR transfers. Live HCS remains opt-in via `HCS_LIVE=1` with `HEDERA_OPERATOR_ID` and `HEDERA_OPERATOR_KEY`.
 - BE-7 blobs: presigned upload/download, purpose caps, 50 MB/day quota, no content logging.
 - BE-9 invites: create/get/join, expiry/max uses, pending member queue.
 - Hardening: random auth-test nonces, migrate without forced `NODE_ENV`, explicit `bodyLimit`, CORS for `https://app.usegram.app` + `CORS_ORIGINS`, 429s on challenge and relay.
@@ -55,7 +56,7 @@ Done:
 
 Next:
 
-- BE-8 Web Push, reconciler worker, staging deploy/runbook.
+- BE-8 Web Push, reconciler worker, staging deploy/runbook. Production no longer needs Hedera operator keys unless `HCS_LIVE=1`.
 
 Blocked:
 

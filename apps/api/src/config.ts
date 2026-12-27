@@ -18,6 +18,7 @@ export interface ApiConfig {
   relayMsgsPerMin: number;
   hcs: {
     live: boolean;
+    backend: "hedera" | "postgres" | "fake";
     operatorId: string | null;
     operatorKey: string | null;
     mirrorUrl: string;
@@ -100,19 +101,27 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
 
   const operatorId = env.HEDERA_OPERATOR_ID?.trim() || null;
   const operatorKey = env.HEDERA_OPERATOR_KEY?.trim() || null;
+  const hcsLiveRequested = parseBooleanFlag(env.HCS_LIVE) === true;
 
   if (!allowDevFallbacks) {
-    if (!operatorId || !operatorKey) {
-      throw new Error("HEDERA_OPERATOR_ID and HEDERA_OPERATOR_KEY are required in production");
+    if (hcsLiveRequested && (!operatorId || !operatorKey)) {
+      throw new Error("HEDERA_OPERATOR_ID and HEDERA_OPERATOR_KEY are required when HCS_LIVE is enabled");
     }
-    if (env.HCS_LIVE === "0" || env.BLOB_STORE === "memory") {
-      throw new Error("FakeHcsRelay and MemoryBlobStore are not allowed in production");
+    if (env.BLOB_STORE === "memory") {
+      throw new Error("MemoryBlobStore is not allowed in production");
     }
   }
 
-  const live = allowDevFallbacks
-    ? Boolean(operatorId && operatorKey && env.HCS_LIVE !== "0")
-    : true;
+  const live = hcsLiveRequested && Boolean(operatorId && operatorKey);
+  const backend: ApiConfig["hcs"]["backend"] = live
+    ? "hedera"
+    : allowDevFallbacks
+      ? "fake"
+      : "postgres";
+
+  if (!allowDevFallbacks && backend === "fake") {
+    throw new Error("FakeHcsRelay is not allowed in production");
+  }
 
   const blobStore = allowDevFallbacks
     ? env.BLOB_STORE === "s3"
@@ -148,6 +157,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     relayMsgsPerMin: Number(env.RELAY_MSGS_PER_MIN ?? "30"),
     hcs: {
       live,
+      backend,
       operatorId,
       operatorKey,
       mirrorUrl: env.HEDERA_MIRROR_URL ?? "https://mainnet.mirrornode.hedera.com/api/v1",
