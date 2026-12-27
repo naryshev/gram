@@ -1,5 +1,4 @@
-import { MAX_GROUP_ACCOUNTS } from "@gram/protocol";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { MessageComposer } from "../components/MessageComposer.js";
@@ -8,7 +7,6 @@ import { ThreadHeader } from "../components/ThreadHeader.js";
 import { paymentReceiptCopy } from "../components/ThreadInspector.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
-import { parseMemberAccounts } from "../lib/groups.js";
 import { formatHandle } from "../lib/handles.js";
 import { formatTinybars, parseHbarToTinybars } from "../lib/hbar.js";
 import { viewProfile } from "../lib/profile.js";
@@ -24,12 +22,7 @@ export function ChatsPage() {
   const openThread = useSession((state) => state.openThread);
   const appendMessage = useSession((state) => state.appendMessage);
   const setThread = useSession((state) => state.setThread);
-  const [groupName, setGroupName] = useState("");
-  const [memberDraft, setMemberDraft] = useState("");
-  const [groupMessage, setGroupMessage] = useState("");
-  const [groupError, setGroupError] = useState(false);
   const [balanceTinybars, setBalanceTinybars] = useState<bigint | null>(null);
-  const [busy, setBusy] = useState(false);
   const threadQuery = useShell((state) => state.threadQuery);
 
   const routeParse = routeAccount ? parseAccountId(routeAccount) : null;
@@ -152,67 +145,14 @@ export function ChatsPage() {
     setBalanceTinybars(account?.tinybars ?? 0n);
   }
 
-  async function createGroup(event: FormEvent) {
-    event.preventDefault();
-    const members = memberDraft.split(/[\s,]+/).filter(Boolean);
-    const parsed = parseMemberAccounts(members, current.accountId);
-    if (!parsed.ok) {
-      setGroupError(true);
-      setGroupMessage(parsed.message);
-      return;
-    }
-    setBusy(true);
-    try {
-      const created = await runtime.chat.createGroup(groupName, parsed.members);
-      setGroupError(false);
-      setGroupMessage(`Created ${created.name}.`);
-      navigate(`/groups/${created.id}`);
-    } catch (cause) {
-      setGroupError(true);
-      setGroupMessage(cause instanceof Error ? cause.message : "Could not create that group.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   const peerHandle = peerView ? formatHandle(peerView.displayName) : "";
 
   return (
-    <div className="stage-stack">
+    <div className="stage-stack chat-stage">
       {runtime.chat.relayNotice() ? (
         <p className="hint" role="status">
           {runtime.chat.relayNotice()}
         </p>
-      ) : null}
-
-      {selfChat || !routeAccount ? (
-        <section className="card stack">
-          <h2>New group chat</h2>
-          <p>
-            Groups hold up to {MAX_GROUP_ACCOUNTS} accounts. Member IDs must be native{" "}
-            <strong>0.0.x</strong> accounts.
-          </p>
-          <form className="stack" onSubmit={(event) => void createGroup(event)}>
-            <input
-              value={groupName}
-              onChange={(event) => setGroupName(event.target.value)}
-              aria-label="Group name"
-              placeholder="Group name"
-            />
-            <input
-              value={memberDraft}
-              onChange={(event) => setMemberDraft(event.target.value)}
-              aria-label="Group member account IDs"
-              placeholder="0.0.12345 0.0.67890"
-            />
-            <button className="btn" type="submit" disabled={busy}>
-              Create group
-            </button>
-          </form>
-          <p className={groupError ? "hint err" : "hint"} role={groupError ? "alert" : "status"}>
-            {groupMessage}
-          </p>
-        </section>
       ) : null}
 
       {routeAccount && routeParse && !routeParse.ok ? (
@@ -276,7 +216,7 @@ export function ChatsPage() {
             conversationId={peerId}
             placeholder={selfChat ? "Write a saved note" : `Message ${peerView.accountId}`}
             inputAriaLabel="Message"
-            disabled={busy || !peerId}
+            disabled={!peerId}
             allowPayment={!selfChat}
             balanceTinybars={balanceTinybars}
             onSendText={sendText}

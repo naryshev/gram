@@ -1,5 +1,4 @@
 import { screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { useSession } from "../src/state/session.js";
@@ -30,22 +29,20 @@ describe("Home chat inbox", () => {
     expect(screen.queryByLabelText("Hedera account ID")).not.toBeInTheDocument();
   });
 
-  it("creates a group chat from Home", async () => {
-    const user = userEvent.setup();
-    const runtime = composerRuntime();
-    const createGroup = vi.fn(async (name: string) => ({
-      id: "group-1",
-      name,
-      topicId: "0.0.8002",
-      owner: "0.0.1234",
-      members: ["0.0.1234", "0.0.5678"],
-      kind: "group" as const,
-    }));
-    runtime.chat.createGroup = createGroup;
-    renderApp("/", runtime);
-    await user.type(await screen.findByLabelText("Group name"), "Crew");
-    await user.type(screen.getByLabelText("Group member account IDs"), "0.0.5678");
-    await user.click(screen.getByRole("button", { name: /create group/i }));
-    expect(createGroup).toHaveBeenCalled();
+  it("does not render the New group chat creation card on Home", async () => {
+    renderApp("/", composerRuntime());
+    expect((await screen.findAllByText("Saved Notes · You")).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("heading", { name: "New group chat" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Group name")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Group member account IDs")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /create group/i })).not.toBeInTheDocument();
+  });
+
+  it("does not render the New group chat creation card on an open Home DM", async () => {
+    useSession.getState().openThread("0.0.5678");
+    renderApp("/chats/0.0.5678", composerRuntime());
+    expect(await screen.findByRole("log", { name: "Messages" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "New group chat" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Group name")).not.toBeInTheDocument();
   });
 });

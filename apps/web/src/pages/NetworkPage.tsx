@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { IdentityChip } from "../components/IdentityChip.js";
+import { NewGroupChatCard } from "../components/NewGroupChatCard.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { APP_ORIGIN } from "../lib/config.js";
@@ -104,7 +105,9 @@ function WalletCard({
       />
       {wallet.handle ? <p className="note">Handle {wallet.handle}</p> : null}
       <p className="note">{wallet.hbar === null ? "Balance unavailable" : `${wallet.hbar} ℏ`}</p>
-      <p className={wallet.onGram ? "badge" : "note"}>{wallet.onGram ? "On Gram" : "Not on Gram yet"}</p>
+      <p className={wallet.onGram ? "badge" : "note"}>
+        {wallet.onGram ? "On Gram" : "Not on Gram yet"}
+      </p>
       {wallet.nftTokenIds.length > 0 ? (
         <p className="note">NFT collections {wallet.nftTokenIds.join(", ")}</p>
       ) : null}
@@ -151,7 +154,12 @@ function WalletCard({
               </button>
             )}
             {wallet.onGram ? (
-              <button className="btn" type="button" disabled={busy} onClick={() => void messageWallet()}>
+              <button
+                className="btn"
+                type="button"
+                disabled={busy}
+                onClick={() => void messageWallet()}
+              >
                 Message
               </button>
             ) : (
@@ -386,16 +394,19 @@ export function NetworkPage() {
     }
   }
 
-  const visible = searchHit ? [searchHit, ...items.filter((item) => item.account !== searchHit.account)] : items;
+  const visible = searchHit
+    ? [searchHit, ...items.filter((item) => item.account !== searchHit.account)]
+    : items;
 
   return (
     <div className="stage-stack">
+      <NewGroupChatCard />
       <section className="card stack">
         <h2>Wallet directory</h2>
         <p>
           Search native <strong>0.0.&lt;num&gt;</strong> IDs or <strong>.hbar</strong> handles. A{" "}
-          <strong>0x</strong> EVM address is rejected. Directory names and pictures stay display-only
-          beside the verified account ID.
+          <strong>0x</strong> EVM address is rejected. Directory names and pictures stay
+          display-only beside the verified account ID.
         </p>
         <form
           className="row"
@@ -462,11 +473,16 @@ export function NetworkPage() {
           </p>
         ) : null}
         {collectionError || message ? (
-          <p className={error || collectionError ? "hint err" : "hint"} role={error || collectionError ? "alert" : "status"}>
+          <p
+            className={error || collectionError ? "hint err" : "hint"}
+            role={error || collectionError ? "alert" : "status"}
+          >
             {collectionError ?? message}
           </p>
         ) : null}
-        {visible.length === 0 && !unavailable ? <p className="note">No wallets match this filter.</p> : null}
+        {visible.length === 0 && !unavailable ? (
+          <p className="note">No wallets match this filter.</p>
+        ) : null}
         {visible.map((wallet) => (
           <WalletCard
             key={wallet.account}
