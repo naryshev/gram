@@ -4,7 +4,7 @@ import { authChallenges, devices } from "../src/db/schema.js";
 import { eq } from "drizzle-orm";
 import { generateDevice, insertActiveDevice, setupApi, signAuthText } from "./helpers.js";
 
-const fixtureNonce = encodeBase64Url(new Uint8Array(16).fill(3));
+const fixtureNonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
 
 describe("auth §10.1", () => {
   let ctx: Awaited<ReturnType<typeof setupApi>> | undefined;

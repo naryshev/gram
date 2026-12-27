@@ -144,6 +144,21 @@ export const DirectoryBatchResponseSchema = z
   })
   .strict();
 
+export const DirectorySubmitRequestSchema = z
+  .object({
+    envelope: UnpaddedBase64UrlSchema.optional(),
+    text: z.string().min(1).optional(),
+    sig: WalletSignatureSchema.optional(),
+    keyType: AccountKeyTypeSchema.optional(),
+  })
+  .strict();
+
+export const DirectoryBatchRequestSchema = z
+  .object({
+    accounts: z.array(AccountIdSchema).min(1).max(50),
+  })
+  .strict();
+
 export const DIRECTORY_BATCH_MAX = 50;
 
 export type DevicesPrepareRequest = z.infer<typeof DevicesPrepareRequestSchema>;
@@ -156,3 +171,5 @@ export type DevicesListResponse = z.infer<typeof DevicesListResponseSchema>;
 export type DevicesLabelRequest = z.infer<typeof DevicesLabelRequestSchema>;
 export type DirectoryResponse = z.infer<typeof DirectoryResponseSchema>;
 export type DirectoryBatchResponse = z.infer<typeof DirectoryBatchResponseSchema>;
+export type DirectorySubmitRequest = z.infer<typeof DirectorySubmitRequestSchema>;
+export type DirectoryBatchRequest = z.infer<typeof DirectoryBatchRequestSchema>;

@@ -1,0 +1,147 @@
+import type { FastifyPluginAsync } from "fastify";
+import type { ZodTypeProvider } from "@fastify/type-provider-zod";
+import {
+  ConversationIdParamsSchema,
+  ConversationsAclRequestSchema,
+  DmsCreateRequestSchema,
+  DmsCreateResponseSchema,
+  ErrorBodySchema,
+  GroupsCreateRequestSchema,
+  GroupsCreateResponseSchema,
+  TopicIdParamsSchema,
+  TopicsMessagesGetQuerySchema,
+  TopicsMessagesGetResponseSchema,
+  TopicsMessagesPostRequestSchema,
+  TopicsMessagesPostResponseSchema,
+} from "@gram/api-client";
+import { z } from "zod";
+import type { ApiConfig } from "../config.js";
+import type { Database } from "../db/client.js";
+import type { ApiRuntime } from "../runtime.js";
+import { createAuthGuards } from "../auth/middleware.js";
+import {
+  createDm,
+  createGroup,
+  createSponsoredTopic,
+  getTopicMessages,
+  submitTopicMessage,
+  updateAcl,
+} from "../relay/service.js";
+
+const TopicsCreateRequestSchema = z
+  .object({
+    kind: z.enum(["inbox", "conversation", "dm", "group", "channel"]).default("conversation"),
+    peer: z.string().optional(),
+    members: z.array(z.string()).optional(),
+  })
+  .strict();
+
+export const topicRoutes: FastifyPluginAsync<{
+  db: Database;
+  jwtSecret: string;
+  runtime: ApiRuntime;
+  config: ApiConfig;
+}> = async (app, opts) => {
+  const typed = app.withTypeProvider<ZodTypeProvider>();
+  const guards = createAuthGuards(opts.db, opts.jwtSecret);
+
+  typed.post("/v1/topics", { preHandler: guards.requireAccess }, async (request) => {
+    const body = TopicsCreateRequestSchema.parse(request.body ?? {});
+    return createSponsoredTopic(opts.db, opts.runtime, request.device!.account, body);
+  });
+
+  typed.post(
+    "/v1/dms",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        body: DmsCreateRequestSchema,
+        response: { 200: DmsCreateResponseSchema, 400: ErrorBodySchema },
+      },
+    },
+    async (request) => createDm(opts.db, opts.runtime, request.device!.account, request.body.peer),
+  );
+
+  typed.post(
+    "/v1/groups",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        body: GroupsCreateRequestSchema,
+        response: { 200: GroupsCreateResponseSchema, 400: ErrorBodySchema },
+      },
+    },
+    async (request) =>
+      createGroup(
+        opts.db,
+        opts.runtime,
+        request.device!.account,
+        request.body.members,
+        request.body.serverId,
+        request.body.channelId,
+      ),
+  );
+
+  typed.put(
+    "/v1/conversations/:id/acl",
+    {
+      preHandler: guards.requireAccess,
+      schema: { params: ConversationIdParamsSchema, body: ConversationsAclRequestSchema },
+    },
+    async (request) => {
+      await updateAcl(
+        opts.db,
+        request.params.id,
+        request.device!.account,
+        request.body.add,
+        request.body.remove,
+      );
+      return { conversationId: request.params.id };
+    },
+  );
+
+  typed.post(
+    "/v1/topics/:topicId/messages",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: TopicIdParamsSchema,
+        body: TopicsMessagesPostRequestSchema,
+        response: { 200: TopicsMessagesPostResponseSchema, 400: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      const header = request.headers["idempotency-key"];
+      const key = typeof header === "string" ? header : undefined;
+      return submitTopicMessage(
+        opts.db,
+        opts.runtime,
+        opts.config,
+        request.device!,
+        request.params.topicId,
+        request.body.envelope,
+        key,
+      );
+    },
+  );
+
+  typed.get(
+    "/v1/topics/:topicId/messages",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: TopicIdParamsSchema,
+        querystring: TopicsMessagesGetQuerySchema,
+        response: { 200: TopicsMessagesGetResponseSchema },
+      },
+    },
+    async (request) =>
+      getTopicMessages(
+        opts.db,
+        opts.runtime,
+        request.params.topicId,
+        request.query.after ?? 0,
+        request.query.limit ?? 100,
+      ),
+  );
+};

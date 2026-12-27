@@ -58,6 +58,22 @@ export const ConversationsAclResponseSchema = z
   })
   .strict();
 
+export const TopicsCreateRequestSchema = z
+  .object({
+    kind: z.enum(["inbox", "conversation", "dm", "group", "channel"]).optional(),
+    peer: AccountIdSchema.optional(),
+    members: z.array(AccountIdSchema).optional(),
+  })
+  .strict();
+
+export const TopicsCreateResponseSchema = z
+  .object({
+    topicId: TopicIdSchema,
+    conversationId: ConversationIdSchema.optional(),
+    created: z.boolean().optional(),
+  })
+  .strict();
+
 export const TopicIdParamsSchema = z
   .object({
     topicId: TopicIdSchema,
@@ -107,5 +123,7 @@ export type GroupsCreateRequest = z.infer<typeof GroupsCreateRequestSchema>;
 export type GroupsCreateResponse = z.infer<typeof GroupsCreateResponseSchema>;
 export type ConversationsAclRequest = z.infer<typeof ConversationsAclRequestSchema>;
 export type TopicsMessagesPostRequest = z.infer<typeof TopicsMessagesPostRequestSchema>;
+export type TopicsCreateRequest = z.infer<typeof TopicsCreateRequestSchema>;
+export type TopicsCreateResponse = z.infer<typeof TopicsCreateResponseSchema>;
 export type TopicsMessagesPostResponse = z.infer<typeof TopicsMessagesPostResponseSchema>;
 export type TopicsMessagesGetResponse = z.infer<typeof TopicsMessagesGetResponseSchema>;

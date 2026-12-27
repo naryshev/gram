@@ -25,6 +25,11 @@ export const ErrorCode = {
   NOT_FOUND: "NOT_FOUND",
   CONFLICT: "CONFLICT",
   RATE_LIMITED: "RATE_LIMITED",
+  FORBIDDEN: "FORBIDDEN",
+  QUOTA_EXCEEDED: "QUOTA_EXCEEDED",
+  PAYLOAD_TOO_LARGE: "PAYLOAD_TOO_LARGE",
+  INVITE_EXPIRED: "INVITE_EXPIRED",
+  INVITE_REVOKED: "INVITE_REVOKED",
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

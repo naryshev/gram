@@ -1,0 +1,405 @@
+import { and, eq } from "drizzle-orm";
+import { ErrorCode } from "@gram/api-client";
+import {
+  EnvelopeKind,
+  MAX_DEVICES_PER_ACCOUNT,
+  MAX_ENVELOPE_BYTES,
+  buildBindingText,
+  decodeBase64Url,
+  decodeEnvelope,
+  decodeKeyBindingBody,
+  decodeKeyRevokeBody,
+  deriveDeviceId,
+  deviceRevokeSigningBytes,
+  encodeBase64Url,
+  encodeEnvelope,
+  encodeKeyBindingBody,
+  parseBindingText,
+  parseRevocationText,
+} from "@gram/protocol";
+import { ed25519 } from "@noble/curves/ed25519.js";
+import type { Database } from "../db/client.js";
+import { accounts, devicePrepares, devices, keyPackages } from "../db/schema.js";
+import { HttpError } from "../errors.js";
+import { deviceIdFromPk } from "../auth/crypto.js";
+import { revokeDeviceTokens } from "../auth/service.js";
+import { persistSubmit } from "../relay/cache.js";
+import type { ApiRuntime } from "../runtime.js";
+import { keyTypeFromMirror, verifyWalletSignature } from "../crypto/wallet.js";
+import type { WsHub } from "../ws/hub.js";
+
+const PREPARE_TTL_MS = 30 * 60 * 1000;
+const BINDING_SKEW_MS = 5 * 60 * 1000;
+
+function hexFromPk(devicePk: string): string {
+  const raw = decodeBase64Url(devicePk);
+  if (!raw || raw.length !== 32) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "devicePk must decode to 32 bytes");
+  }
+  return Buffer.from(raw).toString("hex");
+}
+
+function isoNow(date = new Date()): string {
+  return date.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function randomBindingNonce(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Buffer.from(bytes).toString("hex");
+}
+
+async function activeDeviceCount(db: Database, account: string): Promise<number> {
+  const rows = await db.select().from(devices).where(eq(devices.account, account));
+  return rows.filter((row) => row.status === "active").length;
+}
+
+export async function prepareDevice(
+  db: Database,
+  runtime: ApiRuntime,
+  account: string,
+  devicePk: string,
+) {
+  const key = await runtime.relay.getAccountKey(account);
+  if (key.type === "UNSUPPORTED") {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "account key is missing or unsupported");
+  }
+  const existingPk = await db.select().from(devices).where(eq(devices.devicePk, devicePk)).limit(1);
+  if (existingPk[0]) {
+    throw new HttpError(409, ErrorCode.CONFLICT, "device signing key is already bound");
+  }
+  if ((await activeDeviceCount(db, account)) >= MAX_DEVICES_PER_ACCOUNT) {
+    throw new HttpError(409, ErrorCode.DEVICE_LIMIT_REACHED, "account already has 5 active devices");
+  }
+  const deviceId = deviceIdFromPk(devicePk);
+  const prior = await db
+    .select()
+    .from(devicePrepares)
+    .where(and(eq(devicePrepares.account, account), eq(devicePrepares.devicePk, devicePk)))
+    .limit(1);
+  let inboxTopic = prior[0]?.inboxTopic;
+  if (!inboxTopic) {
+    inboxTopic = await runtime.relay.createTopic({
+      memo: "gram/1 inbox",
+      submitKey: true,
+      adminKey: true,
+    });
+  }
+  const expiresAt = new Date(Date.now() + PREPARE_TTL_MS);
+  await db
+    .insert(devicePrepares)
+    .values({
+      account,
+      devicePk,
+      deviceId,
+      inboxTopic,
+      expiresAt,
+    })
+    .onConflictDoUpdate({
+      target: [devicePrepares.account, devicePrepares.devicePk],
+      set: { inboxTopic, expiresAt, deviceId },
+    });
+  const issuedAt = isoNow();
+  const bindingExpires = isoNow(new Date(Date.now() + 180 * 24 * 60 * 60 * 1000));
+  const template = buildBindingText({
+    network: "mainnet",
+    account,
+    deviceId,
+    deviceSigningKeyHex: hexFromPk(devicePk),
+    inboxTopic,
+    dirTopic: runtime.directoryTopic,
+    issuedAt,
+    expiresAt: bindingExpires,
+    nonce: randomBindingNonce(),
+  });
+  return {
+    inboxTopic,
+    dirTopic: runtime.directoryTopic,
+    network: "mainnet" as const,
+    template,
+  };
+}
+
+async function assertBindingPolicy(
+  db: Database,
+  runtime: ApiRuntime,
+  text: string,
+  consensusTimestamp?: string,
+) {
+  const parsed = parseBindingText(text);
+  if (!parsed) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "binding text is invalid");
+  if (parsed.network !== "mainnet") {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "binding network must be mainnet");
+  }
+  if (parsed.dirTopic !== runtime.directoryTopic) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "dir-topic does not match this deployment");
+  }
+  const now = Date.now();
+  const issued = Date.parse(parsed.issuedAt);
+  const expires = Date.parse(parsed.expiresAt);
+  if (!Number.isFinite(issued) || !Number.isFinite(expires) || expires <= now) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "binding is expired or has invalid timestamps");
+  }
+  if (issued > now + BINDING_SKEW_MS) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "issued-at is too far in the future");
+  }
+  if (consensusTimestamp) {
+    const consensusMs = Number(consensusTimestamp.split(".")[0]) * 1000;
+    if (issued > consensusMs + BINDING_SKEW_MS) {
+      throw new HttpError(400, ErrorCode.INVALID_REQUEST, "issued-at is after consensus time");
+    }
+  }
+  const raw = Buffer.from(parsed.deviceSigningKeyHex, "hex");
+  if (deriveDeviceId(raw) !== parsed.deviceId) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "device-id does not match signing key");
+  }
+  const devicePk = encodeBase64Url(raw);
+  const bound = await db.select().from(devices).where(eq(devices.devicePk, devicePk)).limit(1);
+  if (bound[0] && (bound[0].account !== parsed.account || bound[0].deviceId !== parsed.deviceId)) {
+    throw new HttpError(409, ErrorCode.CONFLICT, "device signing key is already bound to another identity");
+  }
+  if (bound[0]?.status === "revoked") {
+    throw new HttpError(409, ErrorCode.CONFLICT, "revoked device keys cannot be rebound");
+  }
+  const same = await db
+    .select()
+    .from(devices)
+    .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, parsed.deviceId)))
+    .limit(1);
+  if (same[0]?.status === "revoked") {
+    throw new HttpError(409, ErrorCode.CONFLICT, "revoked device cannot be reactivated");
+  }
+  if (!same[0] && (await activeDeviceCount(db, parsed.account)) >= MAX_DEVICES_PER_ACCOUNT) {
+    throw new HttpError(409, ErrorCode.DEVICE_LIMIT_REACHED, "account already has 5 active devices");
+  }
+  return { parsed, devicePk };
+}
+
+export async function registerDevice(
+  db: Database,
+  runtime: ApiRuntime,
+  input: { text: string; sig: string; keyType: "ed25519" | "ecdsa" },
+) {
+  const { parsed, devicePk } = await assertBindingPolicy(db, runtime, input.text);
+  const prepare = await db
+    .select()
+    .from(devicePrepares)
+    .where(and(eq(devicePrepares.account, parsed.account), eq(devicePrepares.devicePk, devicePk)))
+    .limit(1);
+  if (!prepare[0] || prepare[0].inboxTopic !== parsed.inboxTopic) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "device prepare is missing or inbox topic mismatch");
+  }
+  const accountKey = await runtime.relay.getAccountKey(parsed.account);
+  const expectedType = keyTypeFromMirror(accountKey);
+  if (!expectedType || expectedType !== input.keyType) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "keyType does not match the account key");
+  }
+  if (!verifyWalletSignature({ text: input.text, signatureMapB64url: input.sig, key: accountKey })) {
+    throw new HttpError(401, ErrorCode.UNAUTHORIZED, "wallet signature verification failed");
+  }
+  const body = encodeKeyBindingBody({ v: 1, kt: input.keyType, text: input.text, sig: input.sig });
+  const envelope = encodeEnvelope({
+    ver: 1,
+    kind: EnvelopeKind.KEY_BINDING,
+    offchain: false,
+    body,
+  });
+  if (envelope.length > MAX_ENVELOPE_BYTES) {
+    throw new HttpError(400, ErrorCode.PAYLOAD_TOO_LARGE, "KEY_BINDING must fit inline");
+  }
+  const submitted = await runtime.relay.submit(runtime.directoryTopic, envelope, { maxChunks: 6 });
+  await persistSubmit(
+    db,
+    runtime.relay,
+    runtime.directoryTopic,
+    submitted.firstSeq,
+    submitted.lastSeq,
+  );
+  await db.insert(accounts).values({ account: parsed.account, network: "mainnet" }).onConflictDoNothing();
+  await db
+    .insert(devices)
+    .values({
+      account: parsed.account,
+      deviceId: parsed.deviceId,
+      devicePk,
+      inboxTopic: parsed.inboxTopic,
+      status: "active",
+      linkedSeq: submitted.lastSeq,
+      bindingText: input.text,
+      bindingSig: input.sig,
+      bindingKeyType: input.keyType,
+      linkedAt: new Date(),
+      expiresAt: new Date(parsed.expiresAt),
+      linkedConsensusTs: submitted.consensusTimestamp,
+      dirTopic: runtime.directoryTopic,
+    })
+    .onConflictDoUpdate({
+      target: [devices.account, devices.deviceId],
+      set: {
+        status: "active",
+        linkedSeq: submitted.lastSeq,
+        bindingText: input.text,
+        bindingSig: input.sig,
+        bindingKeyType: input.keyType,
+        expiresAt: new Date(parsed.expiresAt),
+        linkedConsensusTs: submitted.consensusTimestamp,
+        inboxTopic: parsed.inboxTopic,
+      },
+    });
+  runtime.hub.publishDir({ type: "dir", account: parsed.account });
+  return { sequence: submitted.lastSeq, consensusTimestamp: submitted.consensusTimestamp };
+}
+
+export async function submitDirectoryEnvelope(
+  db: Database,
+  runtime: ApiRuntime,
+  envelopeB64: string,
+) {
+  const bytes = decodeBase64Url(envelopeB64);
+  if (!bytes) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "envelope must be unpadded base64url");
+  const envelope = decodeEnvelope(bytes);
+  if (!envelope || envelope.offchain) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "directory envelopes are inline-only");
+  }
+  if (envelope.kind === EnvelopeKind.KEY_BINDING) {
+    const body = decodeKeyBindingBody(envelope.body);
+    if (!body) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "KEY_BINDING body is invalid");
+    return registerDevice(db, runtime, { text: body.text, sig: body.sig, keyType: body.kt });
+  }
+  if (envelope.kind === EnvelopeKind.KEY_REVOKE) {
+    return revokeDevice(db, runtime, envelopeB64, null);
+  }
+  throw new HttpError(400, ErrorCode.INVALID_REQUEST, "directory accepts KEY_BINDING or KEY_REVOKE only");
+}
+
+export async function revokeDevice(
+  db: Database,
+  runtime: ApiRuntime,
+  envelopeB64: string,
+  caller: { account: string; deviceId: string; devicePk: string } | null,
+) {
+  const bytes = decodeBase64Url(envelopeB64);
+  if (!bytes || bytes.length > MAX_ENVELOPE_BYTES) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "envelope is invalid or too large");
+  }
+  const envelope = decodeEnvelope(bytes);
+  if (!envelope || envelope.offchain || envelope.kind !== EnvelopeKind.KEY_REVOKE) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "KEY_REVOKE must be an inline envelope");
+  }
+  const body = decodeKeyRevokeBody(envelope.body);
+  if (!body) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "KEY_REVOKE body is invalid");
+  const parsed = parseRevocationText(body.text);
+  if (!parsed) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "revocation text is invalid");
+  if (parsed.network !== "mainnet" || parsed.dirTopic !== runtime.directoryTopic) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "revocation network or dir-topic is invalid");
+  }
+  const target = await db
+    .select()
+    .from(devices)
+    .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, parsed.deviceId)))
+    .limit(1);
+  if (!target[0] || target[0].status !== "active") {
+    throw new HttpError(404, ErrorCode.NOT_FOUND, "device is not active");
+  }
+  if (body.by === "wallet") {
+    const accountKey = await runtime.relay.getAccountKey(parsed.account);
+    if (!verifyWalletSignature({ text: body.text, signatureMapB64url: body.sig, key: accountKey })) {
+      throw new HttpError(401, ErrorCode.UNAUTHORIZED, "wallet signature verification failed");
+    }
+  } else {
+    if (caller && caller.account !== parsed.account) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, "device revoke must come from the same account");
+    }
+    const signer = await db
+      .select()
+      .from(devices)
+      .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, body.signerDeviceId)))
+      .limit(1);
+    if (!signer[0] || signer[0].status !== "active") {
+      throw new HttpError(401, ErrorCode.DEVICE_NOT_ACTIVE, "signer device is not active");
+    }
+    const pk = decodeBase64Url(signer[0].devicePk);
+    const sig = decodeBase64Url(body.sig);
+    if (!pk || !sig || sig.length !== 64) {
+      throw new HttpError(401, ErrorCode.UNAUTHORIZED, "device revoke signature is invalid");
+    }
+    const ok = ed25519.verify(sig, deviceRevokeSigningBytes(body.text), pk);
+    if (!ok) throw new HttpError(401, ErrorCode.UNAUTHORIZED, "device revoke signature is invalid");
+  }
+  const submitted = await runtime.relay.submit(runtime.directoryTopic, bytes, { maxChunks: 6 });
+  await persistSubmit(
+    db,
+    runtime.relay,
+    runtime.directoryTopic,
+    submitted.firstSeq,
+    submitted.lastSeq,
+  );
+  await db
+    .update(devices)
+    .set({
+      status: "revoked",
+      revokedSeq: submitted.lastSeq,
+      revokedAt: new Date(),
+    })
+    .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, parsed.deviceId)));
+  await revokeDeviceTokens(db, parsed.account, parsed.deviceId);
+  await db
+    .delete(keyPackages)
+    .where(and(eq(keyPackages.account, parsed.account), eq(keyPackages.deviceId, parsed.deviceId)));
+  runtime.hub.publishDir({ type: "dir", account: parsed.account });
+  return { sequence: submitted.lastSeq };
+}
+
+export async function directoryForAccount(db: Database, runtime: ApiRuntime, account: string) {
+  const rows = await db.select().from(devices).where(eq(devices.account, account));
+  const inboxTopics: Record<string, string> = {};
+  const list = [];
+  for (const row of rows) {
+    if (row.inboxTopic) inboxTopics[row.deviceId] = row.inboxTopic;
+    if (!row.bindingText || !row.bindingSig || !row.bindingKeyType || !row.linkedSeq) continue;
+    list.push({
+      deviceId: row.deviceId,
+      binding: {
+        text: row.bindingText,
+        sig: row.bindingSig,
+        keyType: row.bindingKeyType as "ed25519" | "ecdsa",
+      },
+      hcs: {
+        topicId: row.dirTopic ?? runtime.directoryTopic,
+        sequence: row.linkedSeq,
+        consensusTimestamp: row.linkedConsensusTs ?? "0.000000000",
+      },
+      status: row.status as "active" | "revoked",
+    });
+  }
+  return { devices: list, inboxTopics };
+}
+
+export async function listOwnDevices(db: Database, account: string) {
+  const rows = await db.select().from(devices).where(eq(devices.account, account));
+  return rows
+    .filter((row) => row.inboxTopic)
+    .map((row) => ({
+      deviceId: row.deviceId,
+      ...(row.label ? { label: row.label } : {}),
+      inboxTopic: row.inboxTopic as string,
+      linkedAt: (row.linkedAt ?? new Date()).toISOString(),
+      ...(row.revokedAt ? { revokedAt: row.revokedAt.toISOString() } : {}),
+    }));
+}
+
+export async function setDeviceLabel(
+  db: Database,
+  account: string,
+  deviceId: string,
+  label: string,
+) {
+  const updated = await db
+    .update(devices)
+    .set({ label })
+    .where(and(eq(devices.account, account), eq(devices.deviceId, deviceId)))
+    .returning();
+  if (updated.length === 0) throw new HttpError(404, ErrorCode.NOT_FOUND, "device not found");
+}
+
+export type { WsHub };

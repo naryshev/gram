@@ -34,8 +34,22 @@ describe("loadConfig", () => {
     expect(() => loadConfig(base)).toThrow(/JWT_SECRET/);
     expect(() => loadConfig({ ...base, JWT_SECRET: DEV_JWT_SECRET })).toThrow(/placeholder/);
     expect(() => loadConfig({ ...base, JWT_SECRET: "too-short" })).toThrow(/32 bytes/);
-    expect(loadConfig({ ...base, JWT_SECRET: "production-secret-value-32bytes!!" }).jwtSecret).toBe(
-      "production-secret-value-32bytes!!",
-    );
+    expect(
+      loadConfig({
+        ...base,
+        JWT_SECRET: "production-secret-value-32bytes!!",
+        HCS_LIVE: "0",
+      }).jwtSecret,
+    ).toBe("production-secret-value-32bytes!!");
+  });
+
+  it("fails fast in production when live HCS is enabled without operator keys", () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        DATABASE_URL: "postgres://gram:gram@127.0.0.1:5432/gram",
+        JWT_SECRET: "production-secret-value-32bytes!!",
+      }),
+    ).toThrow(/HEDERA_OPERATOR_ID/);
   });
 });

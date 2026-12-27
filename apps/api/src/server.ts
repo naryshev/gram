@@ -1,5 +1,7 @@
 import Fastify from "fastify";
+import cors from "@fastify/cors";
 import swagger from "@fastify/swagger";
+import websocket from "@fastify/websocket";
 import {
   jsonSchemaTransform,
   serializerCompiler,
@@ -12,6 +14,13 @@ import type { ApiConfig } from "./config.js";
 import type { Database } from "./db/client.js";
 import { HttpError, sendError, zodToHttpError } from "./errors.js";
 import { authRoutes } from "./routes/auth.js";
+import { blobRoutes } from "./routes/blobs.js";
+import { deviceRoutes } from "./routes/devices.js";
+import { inviteRoutes } from "./routes/invites.js";
+import { keyPackageRoutes } from "./routes/keypackages.js";
+import { topicRoutes } from "./routes/topics.js";
+import { wsRoutes } from "./routes/ws.js";
+import { createRuntime, type ApiRuntime } from "./runtime.js";
 
 function requestErrorSource(request: { body: unknown; params: unknown; query: unknown }): unknown {
   const parts = [request.params, request.body, request.query].filter(
@@ -44,16 +53,29 @@ const redactPaths = [
   "*.authorization",
 ];
 
-export async function buildServer(config: ApiConfig, db: Database) {
+export async function buildServer(config: ApiConfig, db: Database, runtime?: ApiRuntime) {
   const app = Fastify({
     logger: {
       level: config.logLevel,
       redact: { paths: redactPaths, censor: "[redacted]" },
     },
+    bodyLimit: config.bodyLimit,
   }).withTypeProvider<ZodTypeProvider>();
 
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
+
+  const allowedOrigins = new Set(config.corsOrigins);
+  await app.register(cors, {
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.has(origin)) {
+        callback(null, true);
+        return;
+      }
+      callback(null, false);
+    },
+    credentials: true,
+  });
 
   await app.register(swagger, {
     openapi: {
@@ -66,6 +88,8 @@ export async function buildServer(config: ApiConfig, db: Database) {
     transform: jsonSchemaTransform,
   });
 
+  await app.register(websocket);
+
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof HttpError) {
       return sendError(reply, error.status, error.code, error.message);
@@ -74,7 +98,10 @@ export async function buildServer(config: ApiConfig, db: Database) {
       const mapped = zodToHttpError(error, requestErrorSource(request));
       return sendError(reply, mapped.status, mapped.code, mapped.message);
     }
-    const err = error as { validation?: unknown; message?: string };
+    const err = error as { validation?: unknown; message?: string; statusCode?: number; code?: string };
+    if (err.statusCode === 413 || err.code === "FST_ERR_CTP_BODY_TOO_LARGE") {
+      return sendError(reply, 413, ErrorCode.PAYLOAD_TOO_LARGE, "request body is too large");
+    }
     if (err.validation) {
       const mapped = zodToHttpError(new ZodError([]), requestErrorSource(request));
       if (mapped.code === ErrorCode.INVALID_ACCOUNT) {
@@ -90,7 +117,29 @@ export async function buildServer(config: ApiConfig, db: Database) {
 
   app.get("/v1/openapi.json", async () => app.swagger());
 
+  const resolved = runtime ?? (await createRuntime(config, db));
+
   await app.register(authRoutes, { db, jwtSecret: config.jwtSecret });
+  await app.register(deviceRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
+  await app.register(keyPackageRoutes, { db, jwtSecret: config.jwtSecret });
+  await app.register(topicRoutes, {
+    db,
+    jwtSecret: config.jwtSecret,
+    runtime: resolved,
+    config,
+  });
+  await app.register(blobRoutes, {
+    db,
+    jwtSecret: config.jwtSecret,
+    runtime: resolved,
+    config,
+  });
+  await app.register(inviteRoutes, { db, jwtSecret: config.jwtSecret });
+  await app.register(wsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
+
+  app.addHook("onClose", async () => {
+    await resolved.relay.close();
+  });
 
   return app;
 }

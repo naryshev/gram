@@ -42,6 +42,14 @@ export const devices = pgTable(
     status: text("status").notNull(),
     linkedSeq: bigint("linked_seq", { mode: "number" }),
     revokedSeq: bigint("revoked_seq", { mode: "number" }),
+    bindingText: text("binding_text"),
+    bindingSig: text("binding_sig"),
+    bindingKeyType: text("binding_key_type"),
+    linkedAt: timestamp("linked_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    linkedConsensusTs: text("linked_consensus_ts"),
+    dirTopic: text("dir_topic"),
   },
   (table) => [
     primaryKey({ columns: [table.account, table.deviceId] }),
@@ -124,12 +132,55 @@ export const serverMembers = pgTable(
 
 export const invites = pgTable("invites", {
   code: text("code").primaryKey(),
-  serverId: text("server_id")
-    .notNull()
-    .references(() => servers.id),
+  serverId: text("server_id").references(() => servers.id),
+  conversationId: text("conversation_id"),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   createdBy: text("created_by").notNull(),
+  maxUses: integer("max_uses"),
+  uses: integer("uses").notNull().default(0),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const inviteRedemptions = pgTable(
+  "invite_redemptions",
+  {
+    code: text("code")
+      .notNull()
+      .references(() => invites.code),
+    account: text("account").notNull(),
+    redeemedAt: timestamp("redeemed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.code, table.account] })],
+);
+
+export const devicePrepares = pgTable(
+  "device_prepares",
+  {
+    account: text("account").notNull(),
+    devicePk: text("device_pk").notNull(),
+    deviceId: text("device_id").notNull(),
+    inboxTopic: text("inbox_topic").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.account, table.devicePk] })],
+);
+
+export const relayState = pgTable("relay_state", {
+  key: text("key").primaryKey(),
+  value: text("value").notNull(),
+});
+
+export const blobUsage = pgTable(
+  "blob_usage",
+  {
+    account: text("account").notNull(),
+    day: text("day").notNull(),
+    bytes: bigint("bytes", { mode: "number" }).notNull().default(0),
+  },
+  (table) => [primaryKey({ columns: [table.account, table.day] })],
+);
 
 export const blobs = pgTable("blobs", {
   id: text("id").primaryKey(),

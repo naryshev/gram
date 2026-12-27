@@ -1,0 +1,167 @@
+import { and, eq } from "drizzle-orm";
+import { ErrorCode } from "@gram/api-client";
+import type { Database } from "../db/client.js";
+import { inviteRedemptions, invites, serverMembers, servers } from "../db/schema.js";
+import { HttpError } from "../errors.js";
+import { randomNonce } from "../auth/crypto.js";
+
+const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function inviteCode(): string {
+  return randomNonce().replace(/[^A-Za-z0-9_-]/g, "A").slice(0, 22);
+}
+
+export async function createServer(
+  db: Database,
+  owner: string,
+  input: { name: string; icon?: string },
+) {
+  const id = randomNonce();
+  await db.insert(servers).values({ id, name: input.name, icon: input.icon ?? null, owner });
+  await db.insert(serverMembers).values({
+    serverId: id,
+    account: owner,
+    role: "owner",
+    status: "member",
+  });
+  return { id, name: input.name, ...(input.icon ? { icon: input.icon } : {}), owner };
+}
+
+export async function getServer(db: Database, id: string) {
+  const rows = await db.select().from(servers).where(eq(servers.id, id)).limit(1);
+  const row = rows[0];
+  if (!row) throw new HttpError(404, ErrorCode.NOT_FOUND, "server not found");
+  return { id: row.id, name: row.name, ...(row.icon ? { icon: row.icon } : {}), owner: row.owner };
+}
+
+async function requireServerAdmin(db: Database, serverId: string, account: string) {
+  const rows = await db
+    .select()
+    .from(serverMembers)
+    .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.account, account)))
+    .limit(1);
+  const member = rows[0];
+  if (!member || member.status !== "member" || (member.role !== "owner" && member.role !== "admin")) {
+    throw new HttpError(403, ErrorCode.FORBIDDEN, "only owners or admins may manage invites");
+  }
+}
+
+export async function createInvite(
+  db: Database,
+  account: string,
+  input: { serverId?: string; conversationId?: string; expiresAt?: string; maxUses?: number },
+) {
+  if (!input.serverId && !input.conversationId) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "serverId or conversationId is required");
+  }
+  if (input.serverId) await requireServerAdmin(db, input.serverId, account);
+  const expiresAt = input.expiresAt ? new Date(input.expiresAt) : new Date(Date.now() + DEFAULT_TTL_MS);
+  if (Number.isNaN(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "invite expiry must be in the future");
+  }
+  const code = inviteCode();
+  await db.insert(invites).values({
+    code,
+    serverId: input.serverId ?? null,
+    conversationId: input.conversationId ?? null,
+    expiresAt,
+    createdBy: account,
+    maxUses: input.maxUses ?? null,
+    uses: 0,
+  });
+  return { code, expires: expiresAt.toISOString() };
+}
+
+export async function getInvite(db: Database, code: string) {
+  const rows = await db.select().from(invites).where(eq(invites.code, code)).limit(1);
+  const invite = rows[0];
+  if (!invite) throw new HttpError(404, ErrorCode.NOT_FOUND, "invite not found");
+  const expired = invite.expiresAt.getTime() <= Date.now();
+  const exhausted = invite.maxUses !== null && invite.uses >= invite.maxUses;
+  return {
+    code: invite.code,
+    serverId: invite.serverId,
+    conversationId: invite.conversationId,
+    expires: invite.expiresAt.toISOString(),
+    revoked: invite.revokedAt !== null,
+    expired: expired || exhausted,
+    uses: invite.uses,
+    maxUses: invite.maxUses,
+  };
+}
+
+export async function joinInvite(db: Database, account: string, code: string) {
+  const rows = await db.select().from(invites).where(eq(invites.code, code)).limit(1);
+  const invite = rows[0];
+  if (!invite) throw new HttpError(404, ErrorCode.NOT_FOUND, "invite not found");
+  if (invite.revokedAt) throw new HttpError(410, ErrorCode.INVITE_REVOKED, "invite has been revoked");
+  if (invite.expiresAt.getTime() <= Date.now()) {
+    throw new HttpError(410, ErrorCode.INVITE_EXPIRED, "invite has expired");
+  }
+  if (invite.maxUses !== null && invite.uses >= invite.maxUses) {
+    throw new HttpError(410, ErrorCode.INVITE_EXPIRED, "invite has no remaining uses");
+  }
+  const existing = await db
+    .select()
+    .from(inviteRedemptions)
+    .where(and(eq(inviteRedemptions.code, code), eq(inviteRedemptions.account, account)))
+    .limit(1);
+  if (existing[0]) {
+    return { serverId: invite.serverId, conversationId: invite.conversationId, status: "pending" as const };
+  }
+  if (invite.serverId) {
+    const member = await db
+      .select()
+      .from(serverMembers)
+      .where(and(eq(serverMembers.serverId, invite.serverId), eq(serverMembers.account, account)))
+      .limit(1);
+    if (member[0]?.status === "member") {
+      return { serverId: invite.serverId, conversationId: invite.conversationId, status: "member" as const };
+    }
+    await db
+      .insert(serverMembers)
+      .values({
+        serverId: invite.serverId,
+        account,
+        role: "member",
+        status: "pending",
+      })
+      .onConflictDoUpdate({
+        target: [serverMembers.serverId, serverMembers.account],
+        set: { status: "pending", role: "member" },
+      });
+  }
+  await db.insert(inviteRedemptions).values({ code, account });
+  await db
+    .update(invites)
+    .set({ uses: invite.uses + 1 })
+    .where(eq(invites.code, code));
+  return {
+    serverId: invite.serverId,
+    conversationId: invite.conversationId,
+    status: "pending" as const,
+  };
+}
+
+export async function pendingMembers(db: Database, serverId: string, account: string) {
+  await requireServerAdmin(db, serverId, account);
+  const rows = await db
+    .select()
+    .from(serverMembers)
+    .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.status, "pending")));
+  return { accounts: rows.map((row) => row.account) };
+}
+
+export async function setMemberRole(
+  db: Database,
+  serverId: string,
+  caller: string,
+  account: string,
+  role: string,
+) {
+  await requireServerAdmin(db, serverId, caller);
+  await db
+    .update(serverMembers)
+    .set({ role, status: "member" })
+    .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.account, account)));
+}

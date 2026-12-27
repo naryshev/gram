@@ -11,6 +11,7 @@ import {
 import type { Database } from "../db/client.js";
 import { createAuthGuards } from "../auth/middleware.js";
 import { exchangeToken, issueChallenge, refreshAccessToken } from "../auth/service.js";
+import { rateLimiter } from "../rate-limit.js";
 
 export const authRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string }> = async (
   app,
@@ -27,7 +28,10 @@ export const authRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string }>
         response: { 200: AuthChallengeResponseSchema, 400: ErrorBodySchema },
       },
     },
-    async (request) => issueChallenge(opts.db, request.body.account, request.body.devicePk),
+    async (request) => {
+      rateLimiter.hit(`challenge:${request.ip}`, 20, 60_000);
+      return issueChallenge(opts.db, request.body.account, request.body.devicePk);
+    },
   );
 
   typed.post(

@@ -5,7 +5,7 @@ import * as schema from "./schema.js";
 export type Database = ReturnType<typeof createDb>["db"];
 
 export function createDb(databaseUrl: string) {
-  const sql = postgres(databaseUrl, { max: 10, onnotice: () => undefined });
+  const sql = postgres(databaseUrl, { max: 20, onnotice: () => undefined });
   const db = drizzle(sql, { schema });
   return { db, sql };
 }

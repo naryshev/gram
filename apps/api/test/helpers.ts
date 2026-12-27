@@ -6,6 +6,10 @@ import { migrate } from "../src/db/migrate.js";
 import { accounts, devices } from "../src/db/schema.js";
 import { createAuthGuards } from "../src/auth/middleware.js";
 import { buildServer } from "../src/server.js";
+import { createRuntime } from "../src/runtime.js";
+import { rateLimiter } from "../src/rate-limit.js";
+import { resetChunkIndex } from "../src/relay/cache.js";
+import type { FakeHcsRelay } from "../src/relay/fake.js";
 
 export const TEST_DATABASE_URL =
   process.env.DATABASE_URL ?? "postgres://gram:gram@127.0.0.1:5432/gram";
@@ -24,15 +28,81 @@ export function signAuthText(secretKey: Uint8Array, text: string): string {
   return encodeBase64Url(ed25519.sign(new TextEncoder().encode(text), secretKey));
 }
 
+export function generateAccountKey() {
+  const { secretKey, publicKey } = ed25519.keygen();
+  return {
+    secretKey,
+    publicKey,
+    keyHex: Buffer.from(publicKey).toString("hex"),
+  };
+}
+
+export function signWalletText(secretKey: Uint8Array, text: string): string {
+  const prefixed = new TextEncoder().encode(`\x19Hedera Signed Message:\n${text.length}${text}`);
+  return encodeBase64Url(ed25519.sign(prefixed, secretKey));
+}
+
+export async function issueAccess(
+  ctx: Awaited<ReturnType<typeof setupApi>>,
+  account: string,
+  device: ReturnType<typeof generateDevice>,
+) {
+  await insertActiveDevice(ctx.db, account, device);
+  const challenge = await ctx.app.inject({
+    method: "POST",
+    url: "/v1/auth/challenge",
+    payload: { account, devicePk: device.devicePk },
+  });
+  const issued = challenge.json() as { nonce: string; text: string };
+  const token = await ctx.app.inject({
+    method: "POST",
+    url: "/v1/auth/token",
+    payload: {
+      account,
+      devicePk: device.devicePk,
+      nonce: issued.nonce,
+      sig: signAuthText(device.secretKey, issued.text),
+    },
+  });
+  return token.json() as { access: string; refresh: string };
+}
+
 export async function setupApi() {
   process.env.NODE_ENV = "test";
   process.env.DATABASE_URL = TEST_DATABASE_URL;
   process.env.JWT_SECRET = process.env.JWT_SECRET ?? "test-jwt-secret-value-32bytes-min";
   process.env.LOG_LEVEL = "silent";
   await migrate(TEST_DATABASE_URL);
+  rateLimiter.reset();
+  resetChunkIndex();
   const config = loadConfig();
   const { db, sql } = createDb(TEST_DATABASE_URL);
-  const app = await buildServer(config, db);
+  await sql`
+    TRUNCATE TABLE
+      invite_redemptions,
+      invites,
+      server_members,
+      channels,
+      servers,
+      device_conversations,
+      acl,
+      conversations,
+      key_packages,
+      device_prepares,
+      devices,
+      accounts,
+      blobs,
+      blob_usage,
+      hcs_cache,
+      idempotency,
+      auth_challenges,
+      refresh_tokens,
+      push_subs,
+      relay_state
+    RESTART IDENTITY CASCADE
+  `;
+  const runtime = await createRuntime(config, db);
+  const app = await buildServer(config, db, runtime);
   const guards = createAuthGuards(db, config.jwtSecret);
   app.get(
     "/__test/session",
@@ -40,7 +110,7 @@ export async function setupApi() {
     async (request) => request.device,
   );
   await app.ready();
-  return { app, db, sql, config };
+  return { app, db, sql, config, runtime, fakeRelay: runtime.fakeRelay as FakeHcsRelay };
 }
 
 export async function insertActiveDevice(

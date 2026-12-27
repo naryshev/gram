@@ -56,10 +56,33 @@ export const InviteCodeParamsSchema = z
   })
   .strict();
 
+export const InvitesCreateRequestSchema = z
+  .object({
+    serverId: ServerIdSchema.optional(),
+    conversationId: z.string().min(1).max(128).optional(),
+    expiresAt: z.string().min(1).optional(),
+    maxUses: z.number().int().min(1).optional(),
+  })
+  .strict();
+
+export const InviteGetResponseSchema = z
+  .object({
+    code: InviteCodeSchema,
+    serverId: ServerIdSchema.nullable(),
+    conversationId: z.string().nullable(),
+    expires: z.string().min(1),
+    revoked: z.boolean(),
+    expired: z.boolean(),
+    uses: z.number().int().min(0),
+    maxUses: z.number().int().nullable(),
+  })
+  .strict();
+
 export const InvitesRedeemResponseSchema = z
   .object({
-    serverId: ServerIdSchema,
-    status: z.literal("pending"),
+    serverId: ServerIdSchema.nullable(),
+    conversationId: z.string().nullable().optional(),
+    status: z.enum(["pending", "member"]),
   })
   .strict();
 
@@ -86,5 +109,8 @@ export type ServersCreateRequest = z.infer<typeof ServersCreateRequestSchema>;
 export type Server = z.infer<typeof ServerSchema>;
 export type ServersChannelCreateRequest = z.infer<typeof ServersChannelCreateRequestSchema>;
 export type ServersInviteResponse = z.infer<typeof ServersInviteResponseSchema>;
+export type InvitesCreateRequest = z.infer<typeof InvitesCreateRequestSchema>;
+export type InviteGetResponse = z.infer<typeof InviteGetResponseSchema>;
+export type InvitesRedeemResponse = z.infer<typeof InvitesRedeemResponseSchema>;
 export type ServersRoleRequest = z.infer<typeof ServersRoleRequestSchema>;
 export type ServersPendingResponse = z.infer<typeof ServersPendingResponseSchema>;

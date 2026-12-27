@@ -12,14 +12,20 @@ import {
   AuthRefreshResponseSchema,
   AuthTokenResponseSchema,
 } from "./auth.js";
-import type { BlobsCreateRequest, BlobsCreateResponse } from "./blobs.js";
-import { BlobsCreateResponseSchema } from "./blobs.js";
+import type {
+  BlobsCreateRequest,
+  BlobsCreateResponse,
+  BlobsPresignDownloadResponse,
+} from "./blobs.js";
+import { BlobsCreateResponseSchema, BlobsPresignDownloadResponseSchema } from "./blobs.js";
 import type {
   ConversationsAclRequest,
   DmsCreateRequest,
   DmsCreateResponse,
   GroupsCreateRequest,
   GroupsCreateResponse,
+  TopicsCreateRequest,
+  TopicsCreateResponse,
   TopicsMessagesGetResponse,
   TopicsMessagesPostRequest,
   TopicsMessagesPostResponse,
@@ -27,6 +33,7 @@ import type {
 import {
   DmsCreateResponseSchema,
   GroupsCreateResponseSchema,
+  TopicsCreateResponseSchema,
   TopicsMessagesGetResponseSchema,
   TopicsMessagesPostResponseSchema,
 } from "./conversations.js";
@@ -41,6 +48,7 @@ import type {
   DevicesRevokeResponse,
   DirectoryBatchResponse,
   DirectoryResponse,
+  DirectorySubmitRequest,
 } from "./devices.js";
 import {
   DevicesListResponseSchema,
@@ -68,6 +76,9 @@ import {
 import type { PushSubscribeRequest, PushSubscribeResponse } from "./push.js";
 import { PushSubscribeResponseSchema } from "./push.js";
 import type {
+  InviteGetResponse,
+  InvitesCreateRequest,
+  InvitesRedeemResponse,
   Server,
   ServersChannelCreateRequest,
   ServersCreateRequest,
@@ -76,6 +87,7 @@ import type {
   ServersRoleRequest,
 } from "./servers.js";
 import {
+  InviteGetResponseSchema,
   InvitesRedeemResponseSchema,
   ServerSchema,
   ServersChannelCreateResponseSchema,
@@ -116,10 +128,12 @@ export interface ApiClient {
   devicesLabel(deviceId: string, body: DevicesLabelRequest): Promise<void>;
   directoryGet(account: string): Promise<DirectoryResponse>;
   directoryBatch(accounts: string[]): Promise<DirectoryBatchResponse>;
+  directorySubmit(body: DirectorySubmitRequest): Promise<DevicesRegisterResponse | { sequence: number }>;
   keypackagesPut(body: KeyPackagesPutRequest): Promise<KeyPackagesPutResponse>;
   keypackagesClaim(body: KeyPackagesClaimRequest): Promise<KeyPackagesClaimResponse>;
   keypackagesClaimBatch(body: KeyPackagesClaimBatchRequest): Promise<KeyPackagesClaimBatchResponse>;
   keypackagesCount(): Promise<KeyPackagesCountResponse>;
+  topicsCreate(body?: TopicsCreateRequest): Promise<TopicsCreateResponse>;
   dmsCreate(body: DmsCreateRequest): Promise<DmsCreateResponse>;
   groupsCreate(body: GroupsCreateRequest): Promise<GroupsCreateResponse>;
   conversationsAcl(id: string, body: ConversationsAclRequest): Promise<void>;
@@ -133,6 +147,8 @@ export interface ApiClient {
     query?: { after?: number; limit?: number },
   ): Promise<TopicsMessagesGetResponse>;
   blobsCreate(body: BlobsCreateRequest): Promise<BlobsCreateResponse>;
+  blobsPresignUpload(body: BlobsCreateRequest): Promise<BlobsCreateResponse>;
+  blobsPresignDownload(blobId: string): Promise<BlobsPresignDownloadResponse>;
   blobsGetUrl(blobId: string): string;
   pushSubscribe(body: PushSubscribeRequest): Promise<PushSubscribeResponse>;
   pushUnsubscribe(id: string): Promise<void>;
@@ -143,7 +159,10 @@ export interface ApiClient {
     body: ServersChannelCreateRequest,
   ): Promise<z.infer<typeof ServersChannelCreateResponseSchema>>;
   serversInvite(id: string): Promise<ServersInviteResponse>;
-  invitesRedeem(code: string): Promise<z.infer<typeof InvitesRedeemResponseSchema>>;
+  invitesCreate(body: InvitesCreateRequest): Promise<ServersInviteResponse>;
+  invitesGet(code: string): Promise<InviteGetResponse>;
+  invitesJoin(code: string): Promise<InvitesRedeemResponse>;
+  invitesRedeem(code: string): Promise<InvitesRedeemResponse>;
   serversSetRole(id: string, account: string, body: ServersRoleRequest): Promise<void>;
   serversPending(id: string): Promise<ServersPendingResponse>;
   wsUrl(ticket: string): string;
@@ -246,6 +265,11 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         auth: "none",
         schema: DirectoryBatchResponseSchema,
       }),
+    directorySubmit: (body) =>
+      request("POST", "/v1/directory/submit", {
+        body,
+        schema: DevicesRegisterResponseSchema.or(DevicesRevokeResponseSchema),
+      }),
     keypackagesPut: (body) =>
       request("PUT", "/v1/keypackages", { body, schema: KeyPackagesPutResponseSchema }),
     keypackagesClaim: (body) =>
@@ -257,6 +281,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       }),
     keypackagesCount: () =>
       request("GET", "/v1/keypackages/count", { schema: KeyPackagesCountResponseSchema }),
+    topicsCreate: (body) =>
+      request("POST", "/v1/topics", { body: body ?? {}, schema: TopicsCreateResponseSchema }),
     dmsCreate: (body) => request("POST", "/v1/dms", { body, schema: DmsCreateResponseSchema }),
     groupsCreate: (body) =>
       request("POST", "/v1/groups", { body, schema: GroupsCreateResponseSchema }),
@@ -282,6 +308,12 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     },
     blobsCreate: (body) =>
       request("POST", "/v1/blobs", { body, schema: BlobsCreateResponseSchema }),
+    blobsPresignUpload: (body) =>
+      request("POST", "/v1/blobs/presign-upload", { body, schema: BlobsCreateResponseSchema }),
+    blobsPresignDownload: (blobId) =>
+      request("GET", `/v1/blobs/${encodeURIComponent(blobId)}/presign-download`, {
+        schema: BlobsPresignDownloadResponseSchema,
+      }),
     blobsGetUrl: (blobId) => joinUrl(options.baseUrl, `/v1/blobs/${encodeURIComponent(blobId)}`),
     pushSubscribe: (body) =>
       request("POST", "/v1/push/subscriptions", { body, schema: PushSubscribeResponseSchema }),
@@ -298,6 +330,17 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     serversInvite: (id) =>
       request("POST", `/v1/servers/${encodeURIComponent(id)}/invites`, {
         schema: ServersInviteResponseSchema,
+      }),
+    invitesCreate: (body) =>
+      request("POST", "/v1/invites", { body, schema: ServersInviteResponseSchema }),
+    invitesGet: (code) =>
+      request("GET", `/v1/invites/${encodeURIComponent(code)}`, {
+        auth: "none",
+        schema: InviteGetResponseSchema,
+      }),
+    invitesJoin: (code) =>
+      request("POST", `/v1/invites/${encodeURIComponent(code)}/join`, {
+        schema: InvitesRedeemResponseSchema,
       }),
     invitesRedeem: (code) =>
       request("POST", `/v1/invites/${encodeURIComponent(code)}/redeem`, {
