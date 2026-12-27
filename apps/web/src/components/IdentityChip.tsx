@@ -4,9 +4,11 @@ import { viewProfile, type WalletProfile } from "../lib/profile.js";
 export function IdentityChip({
   accountId,
   profile,
+  compact = false,
 }: {
   accountId: string;
   profile: WalletProfile | null;
+  compact?: boolean;
 }) {
   const view = viewProfile(accountId, profile);
   const [imageFailed, setImageFailed] = useState(false);
@@ -15,9 +17,13 @@ export function IdentityChip({
   }, [view.avatarUrl]);
   const showImage = Boolean(view.avatarUrl) && !imageFailed;
   const initial = view.displayName.slice(0, 1).toUpperCase();
+  const handle = view.source === "wallet" ? view.displayName : null;
 
   return (
-    <div className="identity" data-testid="identity-chip">
+    <div
+      className={compact ? "identity identity-compact" : "identity"}
+      data-testid={compact ? "header-profile-chip" : "identity-chip"}
+    >
       {showImage ? (
         <img
           className="avatar"
@@ -31,13 +37,13 @@ export function IdentityChip({
         </div>
       )}
       <div>
-        <b>{view.displayName}</b>
+        {handle ? <b>{handle}</b> : compact ? null : <b>{view.displayName}</b>}
         <small>Verified account {view.accountId}</small>
         {view.source === "wallet" ? (
           <span className="hp">
             {view.sourceWallet} profile · display only
           </span>
-        ) : (
+        ) : compact ? null : (
           <span className="hp">No wallet profile · showing account ID</span>
         )}
       </div>

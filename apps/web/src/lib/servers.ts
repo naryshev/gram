@@ -85,14 +85,14 @@ export function upsertServer(server: ServerRecord): ServerRecord {
   return server;
 }
 
-export function createServerRecord(name: string, owner: AccountId): ServerRecord {
+export function createServerRecord(name: string, owner: AccountId, id?: string): ServerRecord {
   const trimmed = name.trim();
   if (trimmed.length === 0) throw new Error("Enter a server name.");
   const parsed = parseAccountId(owner);
   if (!parsed.ok) throw new Error(parsed.message);
   const channelId = newConversationId();
   const server: ServerRecord = {
-    id: newConversationId(),
+    id: id && id.trim().length > 0 ? id.trim() : newConversationId(),
     name: trimmed,
     owner: parsed.accountId,
     admins: [parsed.accountId],

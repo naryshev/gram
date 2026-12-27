@@ -4,6 +4,7 @@ import { encodeBase64Url } from "@gram/protocol";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { createMemoryBlobStore } from "../src/adapters/blob-store.js";
 import { createChatService } from "../src/lib/chat-service.js";
+import { apiChatOptions, createFakeV1 } from "./fake-v1.js";
 import type { MirrorClient } from "../src/lib/mirror.js";
 
 function sharedStores(): (name: string) => KeyStore {
@@ -107,15 +108,16 @@ async function walletSession(accountId: string, ledger: ReturnType<typeof create
 
 describe("MLS groups and encrypted attachments", () => {
   it("creates a group, delivers an MLS message, and round-trips an encrypted attachment", async () => {
+    const fake = createFakeV1();
     await import("../src/polyfills.js");
     const ledger = createFakeLedger();
     const alice = await walletSession("0.0.100", ledger);
     const bob = await walletSession("0.0.200", ledger);
     const carol = await walletSession("0.0.300", ledger);
     const blobs = createMemoryBlobStore();
-    const aliceChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), blobs);
-    const bobChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), blobs);
-    const carolChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), blobs);
+    const aliceChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), blobs, apiChatOptions(fake));
+    const bobChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), blobs, apiChatOptions(fake));
+    const carolChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), blobs, apiChatOptions(fake));
     await aliceChat.ensureReady(alice);
     await bobChat.ensureReady(bob);
     await carolChat.ensureReady(carol);

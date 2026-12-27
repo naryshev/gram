@@ -325,6 +325,25 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
   };
 }
 
+export function accountsFromWelcomeBody(welcomeBody: Uint8Array): string[] {
+  const welcome = decodeWelcomeBody(welcomeBody);
+  if (!welcome) return [];
+  const field = classifyRatchetTree(welcome.ratchetTree);
+  if (!field || field.form !== "tls") return [];
+  const tree = decode(ratchetTreeDecoder, welcome.ratchetTree);
+  if (!tree) return [];
+  const accounts = new Set<string>();
+  for (let i = 0; i < tree.length; i += 2) {
+    const node = tree[i];
+    if (!node || node.nodeType !== nodeTypes.leaf) continue;
+    const identity = node.leaf.credential;
+    if (identity.credentialType !== 1 || !("identity" in identity)) continue;
+    const parsed = parseGramIdentity(new TextDecoder().decode(identity.identity));
+    if (parsed) accounts.add(parsed.account);
+  }
+  return [...accounts];
+}
+
 export function accountsFromState(state: ClientState): string[] {
   const accounts = new Set<string>();
   for (let i = 0; i < state.ratchetTree.length; i += 2) {

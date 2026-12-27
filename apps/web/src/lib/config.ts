@@ -30,6 +30,20 @@ export function isAllowedBlobTransferUrl(raw: string): boolean {
   }
 }
 
+export function gramApiUrl(): string | null {
+  const value = import.meta.env.VITE_GRAM_API_URL;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim().replace(/\/+$/, "");
+  if (trimmed.length === 0) return null;
+  try {
+    const url = new URL(trimmed);
+    if (!isAllowedBlobOrigin(url)) return null;
+    return trimmed;
+  } catch {
+    return null;
+  }
+}
+
 export function blobStoreEndpoint(): string | null {
   const value = import.meta.env.VITE_GRAM_BLOB_ENDPOINT;
   if (typeof value !== "string") return null;
@@ -51,7 +65,10 @@ export const MISSING_DIRECTORY_NOTICE =
   "Peer discovery needs a mainnet Directory topic. Set VITE_GRAM_DIRECTORY_TOPIC to a 0.0.x topic ID so two wallets can find each other.";
 
 export const MISSING_BLOB_STORE_NOTICE =
-  "Encrypted attachments need a blob store. Set VITE_GRAM_BLOB_ENDPOINT to the Backend R2 presigned blob origin before uploading or downloading files.";
+  "Encrypted attachments need a blob store. Set VITE_GRAM_API_URL (or VITE_GRAM_BLOB_ENDPOINT) to the Backend origin before uploading or downloading files.";
+
+export const MISSING_API_NOTICE =
+  "The zero-fee relay API is not configured yet. Set VITE_GRAM_API_URL to the Gram Backend origin. You can still sign in with a free wallet connection; Gram will not ask your wallet to pay Create Topic or Submit Message fees.";
 
 export const DEVICE_LIMIT_NOTICE =
   "This account already has 5 active devices. Revoke one before linking another.";

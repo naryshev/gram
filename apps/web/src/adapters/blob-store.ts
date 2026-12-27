@@ -91,6 +91,54 @@ function putWithProgress(
   });
 }
 
+export function createApiBlobStore(
+  api: {
+    blobsPresignUpload(body: {
+      size: number;
+      sha256: string;
+      purpose: "body" | "mls" | "attachment";
+    }): Promise<{ blobId: string; uploadUrl: string }>;
+    blobsPresignDownload(blobId: string): Promise<{ blobId: string; downloadUrl: string }>;
+  },
+  fetchImpl: typeof fetch = fetch,
+): BlobStore {
+  return {
+    configured: true,
+    async uploadAttachment(ciphertext, sha256, onProgress) {
+      if (ciphertext.byteLength <= 0 || ciphertext.byteLength > MAX_BLOB_ATTACHMENT) {
+        throw new Error("Attachment ciphertext is outside the 8 MB blob cap.");
+      }
+      const presign = await api.blobsPresignUpload({
+        size: ciphertext.byteLength,
+        sha256: encodeBase64Url(sha256),
+        purpose: BlobPurpose.attachment,
+      });
+      if (!isBlobId(presign.blobId)) {
+        throw new Error("Blob store returned an invalid blob id.");
+      }
+      if (!isAllowedBlobTransferUrl(presign.uploadUrl)) {
+        throw new Error("Blob store returned an upload URL that is not https or local http.");
+      }
+      await putWithProgress(presign.uploadUrl, ciphertext, onProgress);
+      return { blobId: presign.blobId };
+    },
+    async downloadAttachment(blobId, onProgress) {
+      if (!isBlobId(blobId)) throw new Error("Attachment blob id is invalid.");
+      const presign = await api.blobsPresignDownload(blobId);
+      if (!isAllowedBlobTransferUrl(presign.downloadUrl)) {
+        throw new Error("Blob store returned a download URL that is not https or local http.");
+      }
+      const response = await fetchImpl(presign.downloadUrl);
+      if (!response.ok) {
+        throw new Error(`Blob download failed with HTTP ${response.status}.`);
+      }
+      const buffer = new Uint8Array(await response.arrayBuffer());
+      onProgress?.(1);
+      return buffer;
+    },
+  };
+}
+
 /** Talks to Backend `POST /v1/blobs` and the returned R2 presigned URLs. */
 export function createHttpBlobStore(endpoint: string, fetchImpl: typeof fetch = fetch): BlobStore {
   const origin = endpoint.replace(/\/+$/, "");

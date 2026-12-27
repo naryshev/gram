@@ -10,11 +10,13 @@ import { BETA_BANNER_COPY } from "../src/components/BetaBanner.js";
 import { EVM_ACCOUNT_MESSAGE } from "../src/lib/account.js";
 import { MISSING_PROJECT_ID_NOTICE } from "../src/lib/config.js";
 import { useSession } from "../src/state/session.js";
+import { chatMethodStubs } from "./chat-stubs.js";
 
 function mockRuntime(overrides: Partial<AppRuntime> = {}): AppRuntime {
   return {
     projectId: null,
     directoryTopic: null,
+    apiUrl: null,
     connector: {
       async connect() {
         throw new Error(MISSING_PROJECT_ID_NOTICE);
@@ -51,6 +53,7 @@ function mockRuntime(overrides: Partial<AppRuntime> = {}): AppRuntime {
       },
     },
     chat: {
+      ...chatMethodStubs(),
       async ensureReady() {},
       async openPeer(peer) {
         return { topicId: "0.0.8001", status: `Opened a mainnet thread with ${peer}.` };
@@ -234,13 +237,33 @@ describe("Gram web shell", () => {
     expect(screen.getByText(BETA_BANNER_COPY)).toBeInTheDocument();
   });
 
-  it("toggles light and dark theme via data-theme", async () => {
+  it("toggles light and dark theme via data-theme from Settings", async () => {
     const user = userEvent.setup();
-    renderApp("/");
+    renderApp("/settings");
+    expect(screen.queryByRole("button", { name: /switch to dark theme/i })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /switch to dark theme/i }));
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
     await user.click(screen.getByRole("button", { name: /switch to light theme/i }));
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
+  });
+
+  it("keeps Settings off the main nav and opens it from the top-right gear", async () => {
+    const user = userEvent.setup();
+    renderApp("/");
+    expect(screen.getByRole("navigation", { name: "App" })).not.toHaveTextContent("Settings");
+    expect(screen.queryByRole("button", { name: /switch to dark theme/i })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: "Settings" }));
+    expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /switch to dark theme/i })).toBeInTheDocument();
+  });
+
+  it("shows the connected wallet profile chip in the top-right header", async () => {
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+    renderApp("/");
+    const chip = await screen.findByTestId("header-profile-chip");
+    expect(chip).toHaveTextContent("user.hbar");
+    expect(chip).toHaveTextContent("Verified account 0.0.1234");
+    expect(chip).toHaveTextContent(/display only/);
   });
 
   it("shows an honest setup notice when the Reown project ID is missing", () => {
@@ -269,7 +292,7 @@ describe("Gram web shell", () => {
       screen.getByLabelText("Hedera account ID"),
       "0x52908400098527886E0F7030069857D2E4169EE7",
     );
-    await user.click(screen.getByRole("button", { name: /open chat/i }));
+    await user.click(screen.getByRole("button", { name: /look up/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(EVM_ACCOUNT_MESSAGE);
   });
 
@@ -286,7 +309,7 @@ describe("Gram web shell", () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/chats");
     await user.type(screen.getByLabelText("Hedera account ID"), "0.0.5678");
-    await user.click(screen.getByRole("button", { name: /open chat/i }));
+    await user.click(screen.getByRole("button", { name: /look up/i }));
     expect(await screen.findByText("kabila-user")).toBeInTheDocument();
     expect(screen.getByText("Verified account 0.0.5678")).toBeInTheDocument();
     expect(screen.getByText(/Kabila profile · display only/)).toBeInTheDocument();
@@ -319,7 +342,7 @@ describe("Gram web shell", () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/chats");
     await user.type(screen.getByLabelText("Hedera account ID"), "0.0.42");
-    await user.click(screen.getByRole("button", { name: /open chat/i }));
+    await user.click(screen.getByRole("button", { name: /look up/i }));
     expect(await screen.findByText("Verified account 0.0.42")).toBeInTheDocument();
     expect(screen.getByText(/No wallet profile · showing account ID/)).toBeInTheDocument();
   });

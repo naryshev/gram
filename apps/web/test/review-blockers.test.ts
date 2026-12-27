@@ -3,6 +3,7 @@ import { memoryKeyStore, type KeyStore } from "@gram/crypto";
 import { encodeBase64Url } from "@gram/protocol";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { createChatService } from "../src/lib/chat-service.js";
+import { apiChatOptions, createFakeV1 } from "./fake-v1.js";
 import { getServer, redeemInviteRecord } from "../src/lib/servers.js";
 import type { MirrorClient } from "../src/lib/mirror.js";
 import type { HederaWalletSession } from "../src/adapters/hedera-session.js";
@@ -112,21 +113,22 @@ async function walletFor(
 
 describe("PR7 review blockers", () => {
   it("reloads after self-revoke and can still MLS with a previously bound peer", async () => {
+    const fake = createFakeV1();
     await import("../src/polyfills.js");
     const ledger = createFakeLedger();
     const alice = await walletFor("0.0.100", ledger);
     const bob = await walletFor("0.0.200", ledger);
     const aliceStores = sharedStores();
     const bobStores = sharedStores();
-    const aliceChat = createChatService(ledger.mirror, "0.0.77", aliceStores);
-    const bobChat = createChatService(ledger.mirror, "0.0.77", bobStores);
+    const aliceChat = createChatService(ledger.mirror, "0.0.77", aliceStores, undefined, apiChatOptions(fake));
+    const bobChat = createChatService(ledger.mirror, "0.0.77", bobStores, undefined, apiChatOptions(fake));
     await aliceChat.ensureReady(alice);
     await bobChat.ensureReady(bob);
     const current = aliceChat.currentDeviceId();
     expect(current).toMatch(/^[0-9a-f]{16}$/);
     await aliceChat.revokeDevice(current!);
 
-    const reloaded = createChatService(ledger.mirror, "0.0.77", aliceStores);
+    const reloaded = createChatService(ledger.mirror, "0.0.77", aliceStores, undefined, apiChatOptions(fake));
     await reloaded.ensureReady(alice);
     expect(reloaded.currentDeviceId()).not.toBe(current);
     const group = await reloaded.createGroup("After revoke", ["0.0.200"]);
@@ -136,14 +138,15 @@ describe("PR7 review blockers", () => {
   });
 
   it("keeps both devices revoked after sequential KEY_REVOKE publishes", async () => {
+    const fake = createFakeV1();
     await import("../src/polyfills.js");
     const { PrivateKey } = await import("@hiero-ledger/sdk");
     const ledger = createFakeLedger();
     const wallet = PrivateKey.generateED25519();
     const first = await walletFor("0.0.100", ledger, wallet);
     const second = await walletFor("0.0.100", ledger, wallet);
-    const firstChat = createChatService(ledger.mirror, "0.0.77", sharedStores());
-    const secondChat = createChatService(ledger.mirror, "0.0.77", sharedStores());
+    const firstChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), undefined, apiChatOptions(fake));
+    const secondChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), undefined, apiChatOptions(fake));
     await firstChat.ensureReady(first);
     await secondChat.ensureReady(second);
     const devices = await firstChat.listDevices();
@@ -156,10 +159,11 @@ describe("PR7 review blockers", () => {
   });
 
   it("leaves an unbound pending account in pending when approvePending cannot add MLS members", async () => {
+    const fake = createFakeV1();
     await import("../src/polyfills.js");
     const ledger = createFakeLedger();
     const alice = await walletFor("0.0.100", ledger);
-    const aliceChat = createChatService(ledger.mirror, "0.0.77", sharedStores());
+    const aliceChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), undefined, apiChatOptions(fake));
     await aliceChat.ensureReady(alice);
     const server = await aliceChat.createServer("Hangout");
     const invite = await aliceChat.createInvite(server.id);
@@ -171,12 +175,13 @@ describe("PR7 review blockers", () => {
   });
 
   it("rejects sendText after the current device is revoked in the same session", async () => {
+    const fake = createFakeV1();
     await import("../src/polyfills.js");
     const ledger = createFakeLedger();
     const alice = await walletFor("0.0.100", ledger);
     const bob = await walletFor("0.0.200", ledger);
-    const aliceChat = createChatService(ledger.mirror, "0.0.77", sharedStores());
-    const bobChat = createChatService(ledger.mirror, "0.0.77", sharedStores());
+    const aliceChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), undefined, apiChatOptions(fake));
+    const bobChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), undefined, apiChatOptions(fake));
     await aliceChat.ensureReady(alice);
     await bobChat.ensureReady(bob);
     const opened = await aliceChat.openPeer("0.0.200");
@@ -191,6 +196,7 @@ describe("PR7 review blockers", () => {
   });
 
   it("rejects DM and group sendAttachment after self-revocation without uploading", async () => {
+    const fake = createFakeV1();
     await import("../src/polyfills.js");
     const { createMemoryBlobStore } = await import("../src/adapters/blob-store.js");
     const ledger = createFakeLedger();
@@ -199,9 +205,9 @@ describe("PR7 review blockers", () => {
     const carol = await walletFor("0.0.300", ledger);
     const blobs = createMemoryBlobStore();
     const upload = vi.spyOn(blobs, "uploadAttachment");
-    const aliceChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), blobs);
-    const bobChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), blobs);
-    const carolChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), blobs);
+    const aliceChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), blobs, apiChatOptions(fake));
+    const bobChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), blobs, apiChatOptions(fake));
+    const carolChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), blobs, apiChatOptions(fake));
     await aliceChat.ensureReady(alice);
     await bobChat.ensureReady(bob);
     await carolChat.ensureReady(carol);
@@ -220,13 +226,14 @@ describe("PR7 review blockers", () => {
   });
 
   it("does not promote a pending account when a channel group record is missing", async () => {
+    const fake = createFakeV1();
     await import("../src/polyfills.js");
     const ledger = createFakeLedger();
     const alice = await walletFor("0.0.100", ledger);
     const bob = await walletFor("0.0.200", ledger);
     const aliceStores = sharedStores();
-    const aliceChat = createChatService(ledger.mirror, "0.0.77", aliceStores);
-    const bobChat = createChatService(ledger.mirror, "0.0.77", sharedStores());
+    const aliceChat = createChatService(ledger.mirror, "0.0.77", aliceStores, undefined, apiChatOptions(fake));
+    const bobChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), undefined, apiChatOptions(fake));
     await aliceChat.ensureReady(alice);
     await bobChat.ensureReady(bob);
     const server = await aliceChat.createServer("Hangout");
@@ -234,7 +241,7 @@ describe("PR7 review blockers", () => {
     redeemInviteRecord(invite.invite.code, "0.0.200");
     localStorage.setItem("gram-groups", "[]");
     localStorage.setItem("gram-groups:0.0.100", "[]");
-    const reloaded = createChatService(ledger.mirror, "0.0.77", aliceStores);
+    const reloaded = createChatService(ledger.mirror, "0.0.77", aliceStores, undefined, apiChatOptions(fake));
     await reloaded.ensureReady(alice);
     await expect(reloaded.approvePending(server.id, "0.0.200")).rejects.toThrow(/missing its MLS group/);
     const latest = getServer(server.id);

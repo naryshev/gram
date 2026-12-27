@@ -7,6 +7,7 @@ import type { AppRuntime } from "../src/adapters/runtime.js";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { mergeChatBubbles } from "../src/lib/bubbles.js";
 import { useSession } from "../src/state/session.js";
+import { chatMethodStubs } from "./chat-stubs.js";
 
 function pollRuntime(kind: "group" | "channel"): AppRuntime {
   let loads = 0;
@@ -32,6 +33,7 @@ function pollRuntime(kind: "group" | "channel"): AppRuntime {
   return {
     projectId: "test",
     directoryTopic: "0.0.77",
+    apiUrl: null,
     blobEndpoint: null,
     connector: {
       async connect() {
@@ -68,6 +70,7 @@ function pollRuntime(kind: "group" | "channel"): AppRuntime {
       },
     },
     chat: {
+      ...chatMethodStubs(),
       async ensureReady() {},
       async openPeer() {
         return { topicId: null, status: "" };

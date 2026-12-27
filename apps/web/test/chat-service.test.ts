@@ -5,6 +5,7 @@ import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { createChatService } from "../src/lib/chat-service.js";
 import type { MirrorClient } from "../src/lib/mirror.js";
 import { EVM_ACCOUNT_MESSAGE } from "../src/lib/account.js";
+import { apiChatOptions, createFakeV1 } from "./fake-v1.js";
 
 function sharedStores(): (name: string) => KeyStore {
   const stores = new Map<string, KeyStore>();
@@ -113,10 +114,11 @@ describe("chat service guards", () => {
       },
     });
     const stores = sharedStores();
-    const first = createChatService(mirror, "0.0.77", stores);
+    const fake = createFakeV1();
+    const first = createChatService(mirror, "0.0.77", stores, undefined, apiChatOptions(fake));
     await first.ensureReady(session);
     expect(signCount).toBe(1);
-    const second = createChatService(mirror, "0.0.77", stores);
+    const second = createChatService(mirror, "0.0.77", stores, undefined, apiChatOptions(fake));
     await second.ensureReady(session);
     expect(signCount).toBe(1);
   });
@@ -126,8 +128,9 @@ describe("chat service guards", () => {
     const ledger = createFakeLedger();
     const alice = await walletSession("0.0.100", ledger);
     const bob = await walletSession("0.0.200", ledger);
-    const aliceChat = createChatService(ledger.mirror, "0.0.77", sharedStores());
-    const bobChat = createChatService(ledger.mirror, "0.0.77", sharedStores());
+    const fake = createFakeV1();
+    const aliceChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), undefined, apiChatOptions(fake));
+    const bobChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), undefined, apiChatOptions(fake));
     await aliceChat.ensureReady(alice.session);
     await bobChat.ensureReady(bob.session);
     const opened = await aliceChat.openPeer("0.0.200");

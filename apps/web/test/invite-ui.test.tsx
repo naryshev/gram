@@ -9,6 +9,7 @@ import { EVM_ACCOUNT_MESSAGE } from "../src/lib/account.js";
 import { INVITE_PENDING_COPY, createInviteRecord, createServerRecord } from "../src/lib/servers.js";
 import { useSession } from "../src/state/session.js";
 import { MISSING_BLOB_STORE_NOTICE } from "../src/lib/config.js";
+import { chatMethodStubs } from "./chat-stubs.js";
 
 function runtimeWithInvite(): { runtime: AppRuntime; code: string } {
   const server = createServerRecord("Hangout", "0.0.1234");
@@ -16,6 +17,7 @@ function runtimeWithInvite(): { runtime: AppRuntime; code: string } {
   const runtime = {
     projectId: "test",
     directoryTopic: "0.0.77",
+    apiUrl: null,
     blobEndpoint: null,
     connector: {
       async connect() {
@@ -52,6 +54,10 @@ function runtimeWithInvite(): { runtime: AppRuntime; code: string } {
       },
     },
     chat: {
+      ...chatMethodStubs(),
+      async lookupInviteRemote(code: string) {
+        return code === invite.code ? invite : null;
+      },
       async ensureReady() {},
       async openPeer() {
         return { topicId: null, status: "" };

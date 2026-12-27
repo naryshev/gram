@@ -1,9 +1,22 @@
-import { EnvelopeKind, decodeEnvelope, type AccountId } from "@gram/protocol";
+import {
+  EnvelopeKind,
+  decodeBase64Url,
+  decodeEnvelope,
+  encodeBase64Url,
+  encodeEnvelope,
+  encodeKeyRevokeBody,
+  buildRevocationText,
+  parseBindingText,
+  type AccountId,
+  type LedgerMessage,
+} from "@gram/protocol";
 import {
   exportWrappedState,
   importWrappedState,
+  type DeviceMaterial,
   type KeyStore,
 } from "@gram/crypto";
+import { ApiError, type DirectoryResponse } from "@gram/api-client";
 import type { ClientState } from "ts-mls";
 import type { HederaWalletSession } from "../adapters/hedera-session.js";
 import { isHederaWalletSession } from "../adapters/hedera-session.js";
@@ -23,6 +36,8 @@ import {
   type AttachDesc,
 } from "./attachments.js";
 import {
+  createApiBlobStore,
+  createHttpBlobStore,
   createUnconfiguredBlobStore,
   type BlobStore,
 } from "../adapters/blob-store.js";
@@ -30,10 +45,10 @@ import {
   blobStoreEndpoint,
   DEVICE_LIMIT_NOTICE,
   directoryTopicId,
+  gramApiUrl,
+  MISSING_API_NOTICE,
   MISSING_BLOB_STORE_NOTICE,
-  MISSING_DIRECTORY_NOTICE,
 } from "./config.js";
-import { createHttpBlobStore } from "../adapters/blob-store.js";
 import {
   activeBindingsForAccount,
   deviceRows,
@@ -55,9 +70,11 @@ import {
   getServer,
   inviteUrl,
   isServerAdmin,
+  listInvites,
   listServers,
   lookupInvite,
   redeemInviteRecord,
+  saveInvites,
   upsertServer,
   type InviteRecord,
   type ServerRecord,
@@ -65,30 +82,31 @@ import {
 import {
   applyDirectoryMessage,
   latestBinding,
-  publishKeyBinding,
-  publishKeyRevoke,
+  verifyDirectoryBinding,
   type VerifiedBinding,
 } from "./directory.js";
 import { formatTinybars } from "./hbar.js";
-import { createDevice, loadDevice, saveDevice } from "./device-keys.js";
 import {
-  createTopic,
-  paymentMatchesTransfer,
-  receiptPredatesThread,
-  submitTopicMessage,
-  transferHbar,
-} from "./hcs.js";
+  createDevice,
+  devicePkB64,
+  loadDevice,
+  saveDevice,
+  type StoredDevice,
+} from "./device-keys.js";
+import { paymentMatchesTransfer, receiptPredatesThread, transferHbar } from "./hcs.js";
 import { indexedDbKeyStore } from "./keystore-idb.js";
 import { createMirrorClient, paymentRedemptionKey, type MirrorClient } from "./mirror.js";
 import {
   accountsFromState,
+  accountsFromWelcomeBody,
   createMlsEngine,
   decodeKeyPackageBytes,
   frameWelcomeForTopic,
   peerAccountFromState,
   type MlsEngine,
 } from "./mls-chat.js";
-import type { DeviceMaterial } from "@gram/crypto";
+import { apiErrorMessage, createGramApiSession, type GramApiSession } from "./api-session.js";
+import { createTopicSync, type TopicSync } from "./ws-sync.js";
 
 export interface ChatBubble {
   from: AccountId;
@@ -98,9 +116,27 @@ export interface ChatBubble {
   attachment?: AttachDesc;
 }
 
+export interface WalletLookup {
+  accountId: string;
+  found: boolean;
+  tinybars: bigint | null;
+  hbar: string | null;
+  keyType: string | null;
+  gramDeviceActive: boolean;
+  inboxTopic: string | null;
+  status: string;
+}
+
+export interface ChatServiceOptions {
+  apiUrl?: string | null;
+  fetch?: typeof fetch;
+}
+
 export interface ChatService {
   ensureReady(session: WalletSession): Promise<void>;
+  openSelf(): Promise<{ topicId: string | null; status: string }>;
   openPeer(peer: AccountId): Promise<{ topicId: string | null; status: string }>;
+  lookupWallet(raw: string): Promise<WalletLookup>;
   loadThread(peer: AccountId): Promise<ChatBubble[]>;
   sendText(peer: AccountId, text: string): Promise<void>;
   sendHbar(peer: AccountId, tinybars: bigint): Promise<{ transactionId: string; tinybars: bigint }>;
@@ -116,19 +152,28 @@ export interface ChatService {
   leaveGroup(groupId: string): Promise<void>;
   loadGroupThread(groupId: string): Promise<ChatBubble[]>;
   sendGroupText(groupId: string, text: string): Promise<void>;
-  sendAttachment(target: { kind: "dm"; peer: AccountId } | { kind: "group"; groupId: string }, file: File, onProgress?: (ratio: number) => void): Promise<ChatBubble>;
+  sendAttachment(
+    target: { kind: "dm"; peer: AccountId } | { kind: "group"; groupId: string },
+    file: File,
+    onProgress?: (ratio: number) => void,
+  ): Promise<ChatBubble>;
   downloadAttachment(desc: AttachDesc, onProgress?: (ratio: number) => void): Promise<Uint8Array>;
   blobStoreConfigured(): boolean;
+  apiConfigured(): boolean;
+  relayNotice(): string | null;
   listServers(): ServerRecord[];
   createServer(name: string): Promise<ServerRecord>;
   createChannel(serverId: string, name: string): Promise<ServerRecord>;
   createInvite(serverId: string): Promise<{ invite: InviteRecord; url: string }>;
   lookupInvite(code: string): InviteRecord | null;
+  lookupInviteRemote(code: string): Promise<InviteRecord | null>;
   redeemInvite(code: string): Promise<{
     status: "pending" | "member" | "unknown" | "expired" | "invalid";
     server: ServerRecord | null;
   }>;
   approvePending(serverId: string, account: string): Promise<ServerRecord>;
+  disconnect(): void;
+  onRealtime(listener: () => void): () => void;
 }
 
 interface ThreadState {
@@ -138,12 +183,21 @@ interface ThreadState {
   startedAt: string;
 }
 
+interface LocalEnvelope {
+  payload: string;
+  consensusTimestamp: string;
+  lastSeq: number;
+}
+
 const INBOX_KEY = "gram-inbox";
 const THREAD_KEY = "gram-threads";
 const CURSOR_KEY = "gram-cursors";
 const THREAD_START_KEY = "gram-thread-starts";
 const PAYMENT_KEY = "gram-payments";
 const GROUP_KEY = "gram-groups";
+const LOCAL_SELF_KEY = "gram-self-notes";
+const SELF_BUBBLE_KEY = "gram-self-bubbles";
+const DIR_TOPIC_KEY = "gram-dir-topic";
 
 function nowConsensusTimestamp(): string {
   return `${Math.floor(Date.now() / 1000)}.000000000`;
@@ -181,12 +235,33 @@ function defaultBlobStore(): BlobStore {
   return endpoint ? createHttpBlobStore(endpoint) : createUnconfiguredBlobStore();
 }
 
+function utcStamp(date: Date): string {
+  return date.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function nonceHex(): string {
+  return [...crypto.getRandomValues(new Uint8Array(16))]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 export function createChatService(
   mirror: MirrorClient = createMirrorClient(),
   directoryTopic: string | null = directoryTopicId(),
   keyStoreFor: (name: string) => KeyStore = indexedDbKeyStore,
   blobStore: BlobStore = defaultBlobStore(),
+  options: ChatServiceOptions = {},
 ): ChatService {
+  const apiUrl = options.apiUrl === undefined ? gramApiUrl() : options.apiUrl;
+  const fetchImpl = options.fetch ?? fetch;
+  let apiSession: GramApiSession | null = apiUrl
+    ? createGramApiSession({ baseUrl: apiUrl, fetch: fetchImpl })
+    : null;
+  let liveBlobs = blobStore;
+  if (apiSession && !liveBlobs.configured) {
+    liveBlobs = createApiBlobStore(apiSession.client, fetchImpl);
+  }
+
   function redeemedPayments(accountId: string): Set<string> {
     const stored = readJson<Record<string, string[]>>(PAYMENT_KEY, {});
     return new Set(stored[accountId] ?? []);
@@ -199,7 +274,9 @@ export function createChatService(
     stored[accountId] = [...current];
     writeJson(PAYMENT_KEY, stored);
   }
+
   let engine: MlsEngine | null = null;
+  let storedDevice: StoredDevice | null = null;
   let session: HederaWalletSession | null = null;
   const threads = new Map<string, ThreadState>();
   const groups = new Map<string, GroupRecord>();
@@ -207,6 +284,33 @@ export function createChatService(
   const bindings: VerifiedBinding[] = [];
   const revoked = new Set<string>();
   const activeDevices = new Map<string, Set<string>>();
+  let activeDirectoryTopic = directoryTopic;
+  let inboxTopic: string | null = null;
+  let topicSync: TopicSync | null = null;
+  const watchedAccounts = new Set<string>();
+  const realtimeListeners = new Set<() => void>();
+
+  function directoryStorageKey(accountId: string): string {
+    return `${DIR_TOPIC_KEY}:${accountId}:${apiUrl ?? "local"}`;
+  }
+
+  function rememberDirectoryTopic(topic: string | null | undefined): void {
+    if (!topic) return;
+    const parsed = parseAccountId(topic);
+    if (!parsed.ok) return;
+    activeDirectoryTopic = parsed.accountId;
+    if (session) localStorage.setItem(directoryStorageKey(session.accountId), parsed.accountId);
+  }
+
+  function restoreDirectoryTopic(accountId: string): void {
+    if (activeDirectoryTopic) return;
+    const stored = localStorage.getItem(directoryStorageKey(accountId));
+    if (stored) rememberDirectoryTopic(stored);
+  }
+
+  function notifyRealtime(): void {
+    for (const listener of realtimeListeners) listener();
+  }
 
   function requireSession(): HederaWalletSession {
     if (!session) throw new Error("Connect a Hedera wallet first.");
@@ -216,6 +320,11 @@ export function createChatService(
   function requireEngine(): MlsEngine {
     if (!engine) throw new Error("Messaging is not ready yet.");
     return engine;
+  }
+
+  function requireApi(): GramApiSession {
+    if (!apiSession) throw new Error(MISSING_API_NOTICE);
+    return apiSession;
   }
 
   function assertLocalDeviceActive(): void {
@@ -253,24 +362,96 @@ export function createChatService(
     activeDevices.clear();
   }
 
+  function rememberBinding(binding: VerifiedBinding | null): void {
+    if (binding && !revoked.has(`${binding.account}/${binding.deviceId}`)) bindings.push(binding);
+  }
+
+  async function ingestDirectory(account: string, directory: DirectoryResponse): Promise<void> {
+    if (!engine) return;
+    if (!activeDirectoryTopic) {
+      for (const device of directory.devices) {
+        rememberDirectoryTopic(parseBindingText(device.binding.text)?.dirTopic ?? device.hcs.topicId);
+        if (activeDirectoryTopic) break;
+      }
+    }
+    if (!activeDirectoryTopic) return;
+    watchedAccounts.add(account);
+    for (const device of directory.devices) {
+      const verified = await verifyDirectoryBinding({
+        directory: engine.directory,
+        mirror,
+        directoryTopic: activeDirectoryTopic,
+        account,
+        deviceId: device.deviceId,
+        text: device.binding.text,
+        sig: device.binding.sig,
+        keyType: device.binding.keyType,
+        topicId: device.hcs.topicId,
+        sequence: device.hcs.sequence,
+        consensusTimestamp: device.hcs.consensusTimestamp,
+        status: device.status,
+        activeDevices,
+        revoked,
+      });
+      rememberBinding(verified);
+    }
+  }
+
   async function syncDirectory(): Promise<void> {
-    if (!directoryTopic || !engine) return;
-    const messages = await mirror.getMessages(directoryTopic, { afterSequence: directoryCursor });
+    if (!engine) return;
+    if (apiSession) {
+      const accounts = new Set<string>(watchedAccounts);
+      if (session) accounts.add(session.accountId);
+      for (const peer of threads.keys()) {
+        if (!peer.startsWith("group:")) accounts.add(peer);
+      }
+      for (const group of groups.values()) {
+        for (const member of group.members) accounts.add(member);
+      }
+      const list = [...accounts];
+      if (list.length === 0) return;
+      if (list.length === 1) {
+        const account = list[0]!;
+        await ingestDirectory(account, await apiSession.client.directoryGet(account));
+        return;
+      }
+      const batch = await apiSession.client.directoryBatch(list.slice(0, 50));
+      for (const row of batch.results) {
+        await ingestDirectory(row.account, row.directory);
+      }
+      return;
+    }
+    if (!activeDirectoryTopic) return;
+    const messages = await mirror.getMessages(activeDirectoryTopic, { afterSequence: directoryCursor });
     for (const message of messages) {
       const binding = await applyDirectoryMessage({
         directory: engine.directory,
         mirror,
-        directoryTopic,
+        directoryTopic: activeDirectoryTopic,
         message,
         activeDevices,
         revoked,
       });
-      if (binding && !revoked.has(`${binding.account}/${binding.deviceId}`)) bindings.push(binding);
+      rememberBinding(binding);
       directoryCursor = Math.max(directoryCursor, message.lastSeq);
     }
   }
 
   async function findPeerKeyPackage(binding: VerifiedBinding): Promise<Uint8Array | null> {
+    if (apiSession) {
+      try {
+        const claimed = await apiSession.client.keypackagesClaim({
+          account: binding.account,
+          deviceId: binding.deviceId,
+        });
+        return decodeBase64Url(claimed.keyPackage);
+      } catch (cause) {
+        if (cause instanceof ApiError && (cause.status === 404 || cause.code === "NOT_FOUND")) {
+          return null;
+        }
+        throw cause;
+      }
+    }
     const messages = await mirror.getMessages(binding.inboxTopic, { limit: 100 });
     let found: Uint8Array | null = null;
     for (const message of messages) {
@@ -288,6 +469,119 @@ export function createChatService(
     return found;
   }
 
+  async function submitEnvelope(topicId: string, payload: Uint8Array): Promise<LedgerMessage> {
+    const api = requireApi();
+    const posted = await api.client.topicsMessagesPost(
+      topicId,
+      { envelope: encodeBase64Url(payload) },
+      encodeBase64Url(crypto.getRandomValues(new Uint8Array(16))),
+    );
+    return {
+      topicId,
+      firstSeq: posted.firstSeq,
+      lastSeq: posted.lastSeq,
+      consensusTimestamp: posted.consensusTimestamp,
+      payload,
+    };
+  }
+
+  async function readTopic(
+    topicId: string,
+    afterSequence: number,
+  ): Promise<LedgerMessage[]> {
+    if (apiSession) {
+      const result = await apiSession.client.topicsMessagesGet(topicId, {
+        after: afterSequence,
+        limit: 100,
+      });
+      return result.messages.flatMap((message) => {
+        const payload = decodeBase64Url(message.payload);
+        if (!payload) return [];
+        return [
+          {
+            topicId,
+            firstSeq: message.firstSeq,
+            lastSeq: message.lastSeq,
+            consensusTimestamp: message.consensusTimestamp,
+            payload,
+          },
+        ];
+      });
+    }
+    return mirror.getMessages(topicId, { afterSequence, limit: 100 });
+  }
+
+  function localSelfNotes(accountId: string): LocalEnvelope[] {
+    return readAccountJson<LocalEnvelope[]>(LOCAL_SELF_KEY, accountId, []);
+  }
+
+  function writeLocalSelfNotes(accountId: string, notes: LocalEnvelope[]): void {
+    writeAccountJson(LOCAL_SELF_KEY, accountId, notes);
+  }
+
+  async function uploadKeyPackages(): Promise<void> {
+    if (!apiSession || !engine) return;
+    const remaining = await apiSession.client.keypackagesCount();
+    if (remaining.remaining >= 1) return;
+    const own = encodeBase64Url(engine.encodeOwnKeyPackage());
+    await apiSession.client.keypackagesPut({ packages: [own], lastResort: true });
+  }
+
+  function watchedTopics(): string[] {
+    const topics = new Set<string>();
+    if (inboxTopic) topics.add(inboxTopic);
+    for (const thread of threads.values()) topics.add(thread.topicId);
+    return [...topics];
+  }
+
+  function startRealtime(): void {
+    if (!apiSession) return;
+    topicSync?.stop();
+    topicSync = createTopicSync({
+      client: apiSession.client,
+      onEvent: () => {
+        notifyRealtime();
+      },
+    });
+    topicSync.start(watchedTopics());
+  }
+
+  async function bindDeviceIfNeeded(next: HederaWalletSession, device: StoredDevice): Promise<void> {
+    const api = requireApi();
+    const own = await api.client.directoryGet(next.accountId);
+    const currentRow = own.devices.find((item) => item.deviceId === device.material.deviceId);
+    if (currentRow?.status === "active") {
+      rememberDirectoryTopic(
+        parseBindingText(currentRow.binding.text)?.dirTopic ?? currentRow.hcs.topicId,
+      );
+      inboxTopic = own.inboxTopics[device.material.deviceId] ?? inboxTopic;
+      return;
+    }
+    if (currentRow?.status === "revoked") {
+      throw new Error("revoked-device");
+    }
+    const activeCount = own.devices.filter((item) => item.status === "active").length;
+    if (wouldExceedDeviceCap(activeCount, false)) {
+      throw new Error(DEVICE_LIMIT_NOTICE);
+    }
+    const prepared = await api.client.devicesPrepare({
+      account: next.accountId,
+      devicePk: devicePkB64(device),
+    });
+    rememberDirectoryTopic(prepared.dirTopic);
+    inboxTopic = prepared.inboxTopic;
+    const account = await mirror.getAccount(next.accountId);
+    if (!account || (account.keyType !== "ED25519" && account.keyType !== "ECDSA_SECP256K1")) {
+      throw new Error("This account key type cannot sign a Gram device binding.");
+    }
+    const signed = await next.signMessage(prepared.template);
+    await api.client.devicesRegister({
+      text: prepared.template,
+      sig: signed.signatureMapB64url,
+      keyType: account.keyType === "ED25519" ? "ed25519" : "ecdsa",
+    });
+  }
+
   return {
     async ensureReady(next) {
       if (!isHederaWalletSession(next)) {
@@ -299,65 +593,54 @@ export function createChatService(
         threads.clear();
         groups.clear();
         resetDirectoryState();
+        topicSync?.stop();
+        apiSession?.clear();
+        if (apiUrl) apiSession = createGramApiSession({ baseUrl: apiUrl, fetch: fetchImpl });
+        if (apiSession && !blobStore.configured) {
+          liveBlobs = createApiBlobStore(apiSession.client, fetchImpl);
+        }
+        activeDirectoryTopic = directoryTopic;
       }
       const deviceStore = keyStoreFor(`${next.accountId}:device`);
-      let storedDevice = await loadDevice(deviceStore, next.accountId);
+      storedDevice = await loadDevice(deviceStore, next.accountId);
       if (!storedDevice) {
         storedDevice = await createDevice(next.accountId);
         await saveDevice(deviceStore, storedDevice);
       }
       engine = await createMlsEngine(storedDevice);
-      const inboxKey = accountStorageKey(INBOX_KEY, next.accountId);
-      let inbox = localStorage.getItem(inboxKey);
-      if (!inbox) {
-        inbox = readJson<Record<string, string>>(INBOX_KEY, {})[next.accountId] ?? null;
-      }
-      if (!inbox) {
-        inbox = await createTopic(next, mirror, "gram/1 inbox");
-        localStorage.setItem(inboxKey, inbox);
-        const storedInbox = readJson<Record<string, string>>(INBOX_KEY, {});
-        storedInbox[next.accountId] = inbox;
-        writeJson(INBOX_KEY, storedInbox);
-      } else {
-        localStorage.setItem(inboxKey, inbox);
-      }
-      if (directoryTopic) {
-        await syncDirectory();
-        const mls = requireEngine();
-        const alreadyBound = bindings.some(
-          (binding) =>
-            binding.account === next.accountId &&
-            binding.deviceId === mls.device.deviceId &&
-            !revoked.has(`${binding.account}/${binding.deviceId}`),
-        );
-        if (!alreadyBound) {
-          const activeCount = activeDevices.get(next.accountId)?.size ?? 0;
-          if (wouldExceedDeviceCap(activeCount, false)) {
-            throw new Error(DEVICE_LIMIT_NOTICE);
-          }
-          if (revoked.has(`${next.accountId}/${mls.device.deviceId}`)) {
+      watchedAccounts.add(next.accountId);
+      restoreDirectoryTopic(next.accountId);
+
+      if (apiSession) {
+        try {
+          try {
+            await bindDeviceIfNeeded(next, storedDevice);
+          } catch (cause) {
+            if (!(cause instanceof Error) || cause.message !== "revoked-device") throw cause;
             storedDevice = await createDevice(next.accountId);
             await saveDevice(deviceStore, storedDevice);
             engine = await createMlsEngine(storedDevice);
             resetDirectoryState();
-            await syncDirectory();
+            await bindDeviceIfNeeded(next, storedDevice);
           }
-          const active = requireEngine();
-          await publishKeyBinding({
-            session: next,
-            mirror,
-            directoryTopic,
-            inboxTopic: inbox,
-            deviceId: active.device.deviceId,
-            deviceSigningKeyHex: active.signingKeyHex(),
-            submit: async (topicId, payload) => {
-              await submitTopicMessage(next, topicId, payload);
-            },
-          });
-          await submitTopicMessage(next, inbox, active.encodeOwnKeyPackage());
+          await apiSession.authenticate(next.accountId, storedDevice);
+          const listed = await apiSession.client.devicesList();
+          const mine = listed.find((item) => item.deviceId === storedDevice!.material.deviceId);
+          if (mine) inboxTopic = mine.inboxTopic;
+          await uploadKeyPackages();
           await syncDirectory();
+          startRealtime();
+        } catch (cause) {
+          throw new Error(apiErrorMessage(cause, "Could not reach the Gram relay API."));
         }
+      } else {
+        inboxTopic = localStorage.getItem(accountStorageKey(INBOX_KEY, next.accountId));
       }
+
+      if (inboxTopic) {
+        localStorage.setItem(accountStorageKey(INBOX_KEY, next.accountId), inboxTopic);
+      }
+
       const storedThreads = readAccountJson<Record<string, string>>(THREAD_KEY, next.accountId, {});
       const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, next.accountId, {});
       const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, next.accountId, {});
@@ -382,14 +665,114 @@ export function createChatService(
       }
     },
 
+    async openSelf() {
+      const current = requireSession();
+      const existing = threads.get(current.accountId);
+      if (existing) return { topicId: existing.topicId, status: "Saved Notes ready." };
+      const mls = requireEngine();
+      const opened = await mls.createGroup([]);
+      let topicId = `self:${current.accountId}`;
+      if (apiSession) {
+        const created = await apiSession.client.topicsCreate({
+          kind: "conversation",
+          members: [current.accountId],
+        });
+        topicId = created.topicId;
+      }
+      const thread = {
+        topicId,
+        mls: opened.state,
+        cursor: 0,
+        startedAt: nowConsensusTimestamp(),
+      };
+      threads.set(current.accountId, thread);
+      await persistThread(current.accountId, thread);
+      const stored = readAccountJson<Record<string, string>>(THREAD_KEY, current.accountId, {});
+      stored[current.accountId] = topicId;
+      writeAccountJson(THREAD_KEY, current.accountId, stored);
+      const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, current.accountId, {});
+      starts[topicId] = thread.startedAt;
+      writeAccountJson(THREAD_START_KEY, current.accountId, starts);
+      topicSync?.update(watchedTopics());
+      return { topicId, status: `Opened Saved Notes for ${current.accountId}.` };
+    },
+
+    async lookupWallet(raw) {
+      const parsed = parseAccountId(raw);
+      if (!parsed.ok) {
+        return {
+          accountId: raw.trim(),
+          found: false,
+          tinybars: null,
+          hbar: null,
+          keyType: null,
+          gramDeviceActive: false,
+          inboxTopic: null,
+          status: parsed.message,
+        };
+      }
+      const account = await mirror.getAccount(parsed.accountId);
+      if (!account) {
+        return {
+          accountId: parsed.accountId,
+          found: false,
+          tinybars: null,
+          hbar: null,
+          keyType: null,
+          gramDeviceActive: false,
+          inboxTopic: null,
+          status: `Account ${parsed.accountId} was not found on Hedera mainnet.`,
+        };
+      }
+      let gramDeviceActive = false;
+      let inbox: string | null = null;
+      if (apiSession) {
+        try {
+          watchedAccounts.add(parsed.accountId);
+          await ingestDirectory(parsed.accountId, await apiSession.client.directoryGet(parsed.accountId));
+          const binding = latestBinding(
+            bindings.filter((item) => !revoked.has(`${item.account}/${item.deviceId}`)),
+            parsed.accountId,
+          );
+          gramDeviceActive = Boolean(binding);
+          inbox = binding?.inboxTopic ?? null;
+        } catch {
+          gramDeviceActive = false;
+        }
+      } else {
+        await syncDirectory();
+        const binding = latestBinding(
+          bindings.filter((item) => !revoked.has(`${item.account}/${item.deviceId}`)),
+          parsed.accountId,
+        );
+        gramDeviceActive = Boolean(binding);
+        inbox = binding?.inboxTopic ?? null;
+      }
+      return {
+        accountId: parsed.accountId,
+        found: true,
+        tinybars: account.tinybars,
+        hbar: account.hbar,
+        keyType: account.keyType,
+        gramDeviceActive,
+        inboxTopic: inbox,
+        status: gramDeviceActive
+          ? `${parsed.accountId} has an active Gram device.`
+          : `${parsed.accountId} is on Hedera mainnet and has no active Gram device yet.`,
+      };
+    },
+
     async openPeer(peer) {
       const parsed = parseAccountId(peer);
       if (!parsed.ok) throw new Error(parsed.message);
+      const current = requireSession();
+      if (parsed.accountId === current.accountId) return this.openSelf();
       const account = await mirror.getAccount(parsed.accountId);
       if (!account) throw new Error(`Account ${parsed.accountId} was not found on Hedera mainnet.`);
       const existing = threads.get(parsed.accountId);
       if (existing) return { topicId: existing.topicId, status: "Thread ready." };
-      if (!directoryTopic) return { topicId: null, status: MISSING_DIRECTORY_NOTICE };
+      if (!apiSession) return { topicId: null, status: MISSING_API_NOTICE };
+      watchedAccounts.add(parsed.accountId);
       await syncDirectory();
       const binding = latestBinding(
         bindings.filter((item) => !revoked.has(`${item.account}/${item.deviceId}`)),
@@ -405,35 +788,39 @@ export function createChatService(
       if (!keyPackage) {
         return {
           topicId: null,
-          status: `${parsed.accountId} has a verified binding, but no KeyPackage is on their inbox yet.`,
+          status: `${parsed.accountId} has a verified binding, but no KeyPackage is available yet.`,
         };
       }
-      const current = requireSession();
       const mls = requireEngine();
       const peerDevice = mls.importPeer({
         account: binding.account,
         deviceId: binding.deviceId,
         keyPackage,
       });
-      const topicId = await createTopic(current, mirror, "gram/1 conv");
+      const dm = await apiSession.client.dmsCreate({ peer: parsed.accountId });
       const opened = await mls.openDirect(peerDevice);
-      await submitTopicMessage(current, topicId, opened.commitEnvelope);
-      await submitTopicMessage(
-        current,
+      await submitEnvelope(dm.topicId, opened.commitEnvelope);
+      await submitEnvelope(
         binding.inboxTopic,
-        frameWelcomeForTopic(topicId, opened.welcomeBytes, opened.tree),
+        frameWelcomeForTopic(dm.topicId, opened.welcomeBytes, opened.tree),
       );
-      const thread = { topicId, mls: opened.state, cursor: 0, startedAt: nowConsensusTimestamp() };
+      const thread = {
+        topicId: dm.topicId,
+        mls: opened.state,
+        cursor: 0,
+        startedAt: nowConsensusTimestamp(),
+      };
       threads.set(parsed.accountId, thread);
       await persistThread(parsed.accountId, thread);
       const stored = readAccountJson<Record<string, string>>(THREAD_KEY, current.accountId, {});
-      stored[parsed.accountId] = topicId;
+      stored[parsed.accountId] = dm.topicId;
       writeAccountJson(THREAD_KEY, current.accountId, stored);
       const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, current.accountId, {});
-      starts[topicId] = thread.startedAt;
+      starts[dm.topicId] = thread.startedAt;
       writeAccountJson(THREAD_START_KEY, current.accountId, starts);
+      topicSync?.update(watchedTopics());
       return {
-        topicId,
+        topicId: dm.topicId,
         status: `Opened a mainnet thread with ${parsed.accountId}.`,
       };
     },
@@ -442,11 +829,12 @@ export function createChatService(
       const thread = threads.get(peer);
       if (!thread) return [];
       const mls = requireEngine();
+      const current = requireSession();
+      if (peer === current.accountId) {
+        return readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
+      }
       await syncDirectory();
-      const messages = await mirror.getMessages(thread.topicId, {
-        afterSequence: thread.cursor,
-        limit: 100,
-      });
+      const messages = await readTopic(thread.topicId, thread.cursor);
       const bubbles: ChatBubble[] = [];
       for (const message of messages) {
         thread.cursor = Math.max(thread.cursor, message.lastSeq);
@@ -461,14 +849,17 @@ export function createChatService(
             const receipt = await mirror.getTransaction(app.transactionId);
             const tinybars = BigInt(app.tinybars);
             const peerAccount = decoded.sender;
-            const own = requireSession().accountId;
+            const own = current.accountId;
             const from = peerAccount;
             const dmPeer = peer.startsWith("group:") ? null : peer;
             if (!dmPeer) continue;
             const to = from === own ? dmPeer : own;
             const redemptionKey =
               receipt?.consensusTimestamp != null
-                ? paymentRedemptionKey(receipt.transactionId || app.transactionId, receipt.consensusTimestamp)
+                ? paymentRedemptionKey(
+                    receipt.transactionId || app.transactionId,
+                    receipt.consensusTimestamp,
+                  )
                 : null;
             if (
               receipt &&
@@ -519,7 +910,26 @@ export function createChatService(
       const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text));
       thread.mls = encrypted.state;
       try {
-        await submitTopicMessage(requireSession(), thread.topicId, encrypted.envelope);
+        const current = requireSession();
+        if (peer === current.accountId) {
+          const notes = localSelfNotes(current.accountId);
+          const lastSeq = (notes.at(-1)?.lastSeq ?? 0) + 1;
+          const consensusTimestamp = nowConsensusTimestamp();
+          notes.push({
+            payload: encodeBase64Url(encrypted.envelope),
+            consensusTimestamp,
+            lastSeq,
+          });
+          writeLocalSelfNotes(current.accountId, notes);
+          const bubbles = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
+          bubbles.push({ from: current.accountId, text, consensusTimestamp });
+          writeAccountJson(SELF_BUBBLE_KEY, current.accountId, bubbles);
+          if (apiSession && !thread.topicId.startsWith("self:")) {
+            await submitEnvelope(thread.topicId, encrypted.envelope);
+          }
+        } else {
+          await submitEnvelope(thread.topicId, encrypted.envelope);
+        }
         await persistThread(peer, thread);
       } catch (cause) {
         thread.mls = previous;
@@ -529,6 +939,9 @@ export function createChatService(
 
     async sendHbar(peer, tinybars) {
       const current = requireSession();
+      if (peer === current.accountId) {
+        throw new Error("Saved Notes cannot send an HBAR payment to the same wallet.");
+      }
       const account = await mirror.getAccount(current.accountId);
       if (!account) throw new Error("Could not read the connected account balance.");
       if (tinybars > account.tinybars) throw new Error("That amount is more than the wallet balance.");
@@ -564,7 +977,7 @@ export function createChatService(
       );
       thread.mls = encrypted.state;
       try {
-        await submitTopicMessage(requireSession(), thread.topicId, encrypted.envelope);
+        await submitEnvelope(thread.topicId, encrypted.envelope);
         await persistThread(peer, thread);
       } catch (cause) {
         thread.mls = previous;
@@ -578,12 +991,13 @@ export function createChatService(
       if (!current || !mls) return [];
       await syncDirectory();
       const inbox =
+        inboxTopic ??
         localStorage.getItem(accountStorageKey(INBOX_KEY, current.accountId)) ??
         readJson<Record<string, string>>(INBOX_KEY, {})[current.accountId];
-      if (!inbox) return [];
+      if (!inbox || !apiSession) return [];
       const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, current.accountId, {});
       const after = cursors[inbox] ?? 0;
-      const messages = await mirror.getMessages(inbox, { afterSequence: after, limit: 100 });
+      const messages = await readTopic(inbox, after);
       const opened: AccountId[] = [];
       let cursor = after;
       for (const message of messages) {
@@ -591,13 +1005,26 @@ export function createChatService(
         const envelope = decodeEnvelope(message.payload);
         if (!envelope || envelope.kind !== EnvelopeKind.MLS_WELCOME) continue;
         try {
-          const state = await mls.joinWelcome(envelope.body, mls.directory.asOfAt(message.consensusTimestamp));
+          if (apiSession) {
+            for (const account of accountsFromWelcomeBody(envelope.body)) {
+              watchedAccounts.add(account);
+            }
+            await syncDirectory();
+          }
+          const state = await mls.joinWelcome(
+            envelope.body,
+            mls.directory.asOfAt(message.consensusTimestamp),
+          );
           const topicId = readWelcomeTopic(envelope.body);
           if (!topicId) continue;
           const members = accountsFromState(state);
           const others = members.filter((account) => account !== current.accountId);
           const thread = { topicId, mls: state, cursor: 0, startedAt: message.consensusTimestamp };
-          const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, current.accountId, {});
+          const starts = readAccountJson<Record<string, string>>(
+            THREAD_START_KEY,
+            current.accountId,
+            {},
+          );
           starts[topicId] = thread.startedAt;
           writeAccountJson(THREAD_START_KEY, current.accountId, starts);
           if (members.length <= 2) {
@@ -630,6 +1057,7 @@ export function createChatService(
       }
       cursors[inbox] = cursor;
       writeAccountJson(CURSOR_KEY, current.accountId, cursors);
+      topicSync?.update(watchedTopics());
       return opened;
     },
 
@@ -645,7 +1073,8 @@ export function createChatService(
 
     async revokeDevice(deviceId) {
       const current = requireSession();
-      if (!directoryTopic) throw new Error(MISSING_DIRECTORY_NOTICE);
+      if (!apiSession) throw new Error(MISSING_API_NOTICE);
+      if (!activeDirectoryTopic) throw new Error(MISSING_API_NOTICE);
       await syncDirectory();
       const target = bindings.find(
         (binding) =>
@@ -654,16 +1083,40 @@ export function createChatService(
           !revoked.has(`${binding.account}/${binding.deviceId}`),
       );
       if (!target) throw new Error("That device is not an active bound device of this account.");
-      await publishKeyRevoke({
-        session: current,
-        mirror,
-        directoryTopic,
+      const account = await mirror.getAccount(current.accountId);
+      if (!account || (account.keyType !== "ED25519" && account.keyType !== "ECDSA_SECP256K1")) {
+        throw new Error("This account key type cannot sign a Gram device revocation.");
+      }
+      const text = buildRevocationText({
+        network: "mainnet",
+        account: current.accountId,
         deviceId: target.deviceId,
         deviceSigningKeyHex: target.deviceSigningKeyHex,
-        submit: async (topicId, payload) => {
-          await submitTopicMessage(current, topicId, payload);
-        },
+        dirTopic: activeDirectoryTopic,
+        issuedAt: utcStamp(new Date()),
+        nonce: nonceHex(),
       });
+      const signed = await current.signMessage(text);
+      const body = new Uint8Array(
+        encodeKeyRevokeBody({
+          v: 1,
+          by: "wallet",
+          kt: account.keyType === "ED25519" ? "ed25519" : "ecdsa",
+          text,
+          sig: signed.signatureMapB64url,
+        }),
+      );
+      await apiSession.client.devicesRevoke({
+        envelope: encodeBase64Url(
+          encodeEnvelope({ ver: 1, kind: EnvelopeKind.KEY_REVOKE, offchain: false, body }),
+        ),
+      });
+      if (deviceId === engine?.device.deviceId) {
+        topicSync?.stop();
+        topicSync = null;
+        apiSession.clear();
+      }
+      resetDirectoryState();
       await syncDirectory();
     },
 
@@ -673,37 +1126,44 @@ export function createChatService(
 
     async createGroup(name, members) {
       const current = requireSession();
-      if (!directoryTopic) throw new Error(MISSING_DIRECTORY_NOTICE);
+      if (!apiSession) throw new Error(MISSING_API_NOTICE);
       const parsed = parseMemberAccounts(members, current.accountId);
       if (!parsed.ok) throw new Error(parsed.message);
+      for (const member of parsed.members) watchedAccounts.add(member);
       await syncDirectory();
       const peers = await collectPeerDevices(parsed.members);
       const mls = requireEngine();
-      const topicId = await createTopic(current, mirror, "gram/1 conv");
+      const created = await apiSession.client.groupsCreate({ members: parsed.members });
       const opened = await mls.createGroup(peers.devices);
       if (opened.commitEnvelope.byteLength > 0) {
-        await submitTopicMessage(current, topicId, opened.commitEnvelope);
-        const welcome = frameWelcomeForTopic(topicId, opened.welcomeBytes, opened.tree);
+        await submitEnvelope(created.topicId, opened.commitEnvelope);
+        const welcome = frameWelcomeForTopic(created.topicId, opened.welcomeBytes, opened.tree);
         for (const inbox of peers.inboxes) {
-          await submitTopicMessage(current, inbox, welcome);
+          await submitEnvelope(inbox, welcome);
         }
       }
       const group: GroupRecord = {
-        id: newConversationId(),
+        id: created.conversationId,
         name: name.trim() || `Group ${parsed.members.length + 1}`,
-        topicId,
+        topicId: created.topicId,
         owner: current.accountId,
         members: [current.accountId, ...parsed.members],
         kind: "group",
       };
       groups.set(group.id, group);
       writeAccountJson(GROUP_KEY, current.accountId, [...groups.values()]);
-      const thread = { topicId, mls: opened.state, cursor: 0, startedAt: nowConsensusTimestamp() };
+      const thread = {
+        topicId: created.topicId,
+        mls: opened.state,
+        cursor: 0,
+        startedAt: nowConsensusTimestamp(),
+      };
       threads.set(`group:${group.id}`, thread);
       await persistThread(`group:${group.id}`, thread);
       const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, current.accountId, {});
-      starts[topicId] = thread.startedAt;
+      starts[created.topicId] = thread.startedAt;
       writeAccountJson(THREAD_START_KEY, current.accountId, starts);
+      topicSync?.update(watchedTopics());
       return group;
     },
 
@@ -717,16 +1177,18 @@ export function createChatService(
       const adding = parsed.members.filter((account) => !group.members.includes(account));
       if (!canAddMembers(group.members.length, adding.length)) throw new Error(GROUP_CAP_MESSAGE);
       if (adding.length === 0) return group;
+      if (!apiSession) throw new Error(MISSING_API_NOTICE);
+      for (const member of adding) watchedAccounts.add(member);
       await syncDirectory();
       const peers = await collectPeerDevices(adding);
       const thread = threads.get(`group:${groupId}`);
       if (!thread?.mls) throw new Error("Open the group after messaging is ready.");
       const mls = requireEngine();
       const added = await mls.addMembers(thread.mls, peers.devices);
-      await submitTopicMessage(current, thread.topicId, added.commitEnvelope);
+      await submitEnvelope(thread.topicId, added.commitEnvelope);
       const welcome = frameWelcomeForTopic(thread.topicId, added.welcomeBytes, added.tree);
       for (const inbox of peers.inboxes) {
-        await submitTopicMessage(current, inbox, welcome);
+        await submitEnvelope(inbox, welcome);
       }
       thread.mls = added.state;
       group.members = [...new Set([...group.members, ...adding])];
@@ -743,12 +1205,14 @@ export function createChatService(
       const group = groups.get(groupId);
       if (!group) throw new Error("That group was not found on this device.");
       if (group.owner !== current.accountId) throw new Error("Only the group owner can remove members.");
-      if (parsed.accountId === current.accountId) throw new Error("Leave the group instead of removing yourself.");
+      if (parsed.accountId === current.accountId) {
+        throw new Error("Leave the group instead of removing yourself.");
+      }
       const thread = threads.get(`group:${groupId}`);
       if (!thread?.mls) throw new Error("Open the group after messaging is ready.");
       const mls = requireEngine();
       const removed = await mls.removeAccounts(thread.mls, [parsed.accountId]);
-      await submitTopicMessage(current, thread.topicId, removed.commitEnvelope);
+      await submitEnvelope(thread.topicId, removed.commitEnvelope);
       thread.mls = removed.state;
       group.members = group.members.filter((item) => item !== parsed.accountId);
       groups.set(group.id, group);
@@ -767,7 +1231,7 @@ export function createChatService(
         if (others.length > 0) {
           const mls = requireEngine();
           const removed = await mls.removeAccounts(thread.mls, [current.accountId]);
-          await submitTopicMessage(current, thread.topicId, removed.commitEnvelope);
+          await submitEnvelope(thread.topicId, removed.commitEnvelope);
         }
       }
       groups.delete(groupId);
@@ -791,7 +1255,7 @@ export function createChatService(
       const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text));
       thread.mls = encrypted.state;
       try {
-        await submitTopicMessage(requireSession(), thread.topicId, encrypted.envelope);
+        await submitEnvelope(thread.topicId, encrypted.envelope);
         await persistThread(`group:${groupId}`, thread);
       } catch (cause) {
         thread.mls = previous;
@@ -800,7 +1264,7 @@ export function createChatService(
     },
 
     async sendAttachment(target, file, onProgress) {
-      if (!blobStore.configured) throw new Error(MISSING_BLOB_STORE_NOTICE);
+      if (!liveBlobs.configured) throw new Error(MISSING_BLOB_STORE_NOTICE);
       assertAttachmentPlaintextSize(file.size);
       const threadKey = target.kind === "dm" ? target.peer : `group:${target.groupId}`;
       const thread = threads.get(threadKey);
@@ -810,7 +1274,7 @@ export function createChatService(
       const bytes = new Uint8Array(await file.arrayBuffer());
       const encrypted = encryptAttachmentBytes(bytes);
       onProgress?.(0.15);
-      const uploaded = await blobStore.uploadAttachment(encrypted.ciphertext, encrypted.ctSha256, (ratio) => {
+      const uploaded = await liveBlobs.uploadAttachment(encrypted.ciphertext, encrypted.ctSha256, (ratio) => {
         onProgress?.(0.15 + ratio * 0.7);
       });
       const desc = attachmentDescriptor({
@@ -825,7 +1289,7 @@ export function createChatService(
       const sealed = await mls.encryptBytes(thread.mls, encodeAttachMessage(desc));
       thread.mls = sealed.state;
       try {
-        await submitTopicMessage(requireSession(), thread.topicId, sealed.envelope);
+        await submitEnvelope(thread.topicId, sealed.envelope);
         await persistThread(threadKey, thread);
       } catch (cause) {
         thread.mls = previous;
@@ -839,13 +1303,21 @@ export function createChatService(
     },
 
     async downloadAttachment(desc, onProgress) {
-      if (!blobStore.configured) throw new Error(MISSING_BLOB_STORE_NOTICE);
-      const ciphertext = await blobStore.downloadAttachment(desc.blob, onProgress);
+      if (!liveBlobs.configured) throw new Error(MISSING_BLOB_STORE_NOTICE);
+      const ciphertext = await liveBlobs.downloadAttachment(desc.blob, onProgress);
       return decryptAttachmentBytes(ciphertext, desc);
     },
 
     blobStoreConfigured() {
-      return blobStore.configured;
+      return liveBlobs.configured;
+    },
+
+    apiConfigured() {
+      return Boolean(apiSession);
+    },
+
+    relayNotice() {
+      return apiSession ? null : MISSING_API_NOTICE;
     },
 
     listServers() {
@@ -854,7 +1326,12 @@ export function createChatService(
 
     async createServer(name) {
       const current = requireSession();
-      const server = createServerRecord(name, current.accountId);
+      let backendId: string | undefined;
+      if (apiSession) {
+        const created = await apiSession.client.serversCreate({ name });
+        backendId = created.id;
+      }
+      const server = createServerRecord(name, current.accountId, backendId);
       const channel = server.channels[0];
       if (channel) {
         const group = await this.createGroup(`#${channel.name}`, []);
@@ -889,6 +1366,18 @@ export function createChatService(
 
     async createInvite(serverId) {
       const current = requireSession();
+      if (apiSession) {
+        const created = await apiSession.client.invitesCreate({ serverId });
+        const invite: InviteRecord = {
+          code: created.code,
+          serverId,
+          createdBy: current.accountId,
+          createdAt: new Date().toISOString(),
+          expiresAt: created.expires,
+        };
+        saveInvites([...listInvites().filter((item) => item.code !== invite.code), invite]);
+        return { invite, url: inviteUrl(invite.code) };
+      }
       const invite = createInviteRecord(serverId, current.accountId);
       return { invite, url: inviteUrl(invite.code) };
     },
@@ -897,9 +1386,58 @@ export function createChatService(
       return lookupInvite(code);
     },
 
+    async lookupInviteRemote(code) {
+      if (!apiSession) return lookupInvite(code);
+      try {
+        const invite = await apiSession.client.invitesGet(code);
+        return {
+          code: invite.code,
+          serverId: invite.serverId ?? "",
+          createdBy: session?.accountId ?? "0.0.0",
+          createdAt: new Date().toISOString(),
+          expiresAt: invite.expires,
+        };
+      } catch {
+        return lookupInvite(code);
+      }
+    },
+
     async redeemInvite(code) {
       const current = requireSession();
+      if (apiSession) {
+        try {
+          const redeemed = await apiSession.client.invitesJoin(code);
+          return {
+            status: redeemed.status,
+            server: redeemed.serverId ? getServer(redeemed.serverId) : null,
+          };
+        } catch (cause) {
+          if (cause instanceof ApiError && cause.code === "INVITE_EXPIRED") {
+            return { status: "expired", server: null };
+          }
+          return { status: "unknown", server: null };
+        }
+      }
       return redeemInviteRecord(code, current.accountId);
+    },
+
+    disconnect() {
+      topicSync?.stop();
+      topicSync = null;
+      apiSession?.clear();
+      session = null;
+      engine = null;
+      storedDevice = null;
+      threads.clear();
+      groups.clear();
+      resetDirectoryState();
+    },
+
+    onRealtime(listener) {
+      realtimeListeners.add(listener);
+      return () => {
+        realtimeListeners.delete(listener);
+      };
     },
 
     async approvePending(serverId, account) {
@@ -943,7 +1481,7 @@ export function createChatService(
       for (const binding of active) {
         const keyPackage = await findPeerKeyPackage(binding);
         if (!keyPackage) {
-          throw new Error(`${account} has a verified binding, but no KeyPackage is on their inbox yet.`);
+          throw new Error(`${account} has a verified binding, but no KeyPackage is available yet.`);
         }
         devices.push(
           mls.importPeer({

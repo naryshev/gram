@@ -9,6 +9,7 @@ import { App } from "../src/App.js";
 import type { AppRuntime } from "../src/adapters/runtime.js";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { createChatService } from "../src/lib/chat-service.js";
+import { apiChatOptions, createFakeV1 } from "./fake-v1.js";
 import type { MirrorClient } from "../src/lib/mirror.js";
 import { useSession } from "../src/state/session.js";
 
@@ -119,6 +120,7 @@ function runtimeFor(
   return {
     projectId: "test",
     directoryTopic: "0.0.77",
+    apiUrl: "https://gram.test",
     blobEndpoint: null,
     connector: {
       async connect() {
@@ -165,14 +167,15 @@ describe("group history across remount and StrictMode", () => {
   });
 
   it("keeps a real MLS group message after remount and under StrictMode", async () => {
+    const fake = createFakeV1();
     await import("../src/polyfills.js");
     const ledger = createFakeLedger();
     const alice = await walletSession("0.0.100", ledger);
     const bob = await walletSession("0.0.200", ledger);
     const carol = await walletSession("0.0.300", ledger);
-    const aliceChat = createChatService(ledger.mirror, "0.0.77", sharedStores());
-    const bobChat = createChatService(ledger.mirror, "0.0.77", sharedStores());
-    const carolChat = createChatService(ledger.mirror, "0.0.77", sharedStores());
+    const aliceChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), undefined, apiChatOptions(fake));
+    const bobChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), undefined, apiChatOptions(fake));
+    const carolChat = createChatService(ledger.mirror, "0.0.77", sharedStores(), undefined, apiChatOptions(fake));
     await aliceChat.ensureReady(alice);
     await bobChat.ensureReady(bob);
     await carolChat.ensureReady(carol);

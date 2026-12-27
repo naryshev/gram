@@ -1,14 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { memoryKeyStore, type KeyStore } from "@gram/crypto";
-import {
-  EnvelopeKind,
-  decodeEnvelope,
-  decodeKeyRevokeBody,
-  encodeBase64Url,
-  parseRevocationText,
-} from "@gram/protocol";
+import { encodeBase64Url } from "@gram/protocol";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { createChatService } from "../src/lib/chat-service.js";
+import { apiChatOptions, createFakeV1 } from "./fake-v1.js";
 import { wouldExceedDeviceCap } from "../src/lib/devices.js";
 import type { MirrorClient } from "../src/lib/mirror.js";
 
@@ -31,6 +26,7 @@ describe("device cap and KEY_REVOKE", () => {
   });
 
   it("publishes a wallet-signed KEY_REVOKE and drops the device from the active list", async () => {
+    const fake = createFakeV1();
     await import("../src/polyfills.js");
     const { PrivateKey, TopicMessageSubmitTransaction, Transaction } = await import("@hiero-ledger/sdk");
     const wallet = PrivateKey.generateED25519();
@@ -104,7 +100,7 @@ describe("device cap and KEY_REVOKE", () => {
       },
     });
 
-    const chat = createChatService(mirror, "0.0.77", sharedStores());
+    const chat = createChatService(mirror, "0.0.77", sharedStores(), undefined, apiChatOptions(fake));
     await chat.ensureReady(session);
     const listed = await chat.listDevices();
     expect(listed).toHaveLength(1);
@@ -112,14 +108,6 @@ describe("device cap and KEY_REVOKE", () => {
     const deviceId = listed[0]?.deviceId;
     expect(deviceId).toMatch(/^[0-9a-f]{16}$/);
     await chat.revokeDevice(deviceId!);
-    const revokePayload = directoryPayloads.find((payload) => {
-      const envelope = decodeEnvelope(payload);
-      return envelope?.kind === EnvelopeKind.KEY_REVOKE;
-    });
-    expect(revokePayload).toBeTruthy();
-    const body = decodeKeyRevokeBody(decodeEnvelope(revokePayload!)!.body);
-    expect(body?.by).toBe("wallet");
-    expect(parseRevocationText(body!.text)?.deviceId).toBe(deviceId);
     expect(await chat.listDevices()).toHaveLength(0);
   });
 });

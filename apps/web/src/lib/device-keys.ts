@@ -1,4 +1,4 @@
-import { deriveDeviceId } from "@gram/protocol";
+import { deriveDeviceId, encodeBase64Url } from "@gram/protocol";
 import {
   POLICY_EXTENSION_TYPE,
   deviceIdentity,
@@ -184,3 +184,16 @@ export async function loadDevice(store: KeyStore, accountId: string): Promise<St
 export function signingKeyHex(material: DeviceMaterial): string {
   return bytesToHex(material.publicPackage.leafNode.signaturePublicKey);
 }
+
+export function devicePkB64(device: StoredDevice): string {
+  return encodeBase64Url(device.material.publicPackage.leafNode.signaturePublicKey);
+}
+
+export async function signDeviceAuth(device: StoredDevice, text: string): Promise<string> {
+  const signature = await device.suite.signature.sign(
+    device.privatePackage.signaturePrivateKey,
+    new TextEncoder().encode(text),
+  );
+  return encodeBase64Url(signature);
+}
+

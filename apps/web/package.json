@@ -13,6 +13,7 @@
     "lint": "eslint src test vite.config.ts vitest.config.ts"
   },
   "dependencies": {
+    "@gram/api-client": "workspace:*",
     "@gram/crypto": "workspace:*",
     "@gram/protocol": "workspace:*",
     "@hashgraph/hedera-wallet-connect": "2.1.3",

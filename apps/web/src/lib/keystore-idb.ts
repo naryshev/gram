@@ -68,8 +68,19 @@ export function indexedDbKeyStore(namespace: string): KeyStore {
   };
 }
 
+export function clearGramApiTokens(): void {
+  if (typeof sessionStorage === "undefined") return;
+  const keys: string[] = [];
+  for (let i = 0; i < sessionStorage.length; i++) {
+    const key = sessionStorage.key(i);
+    if (key?.startsWith("gram-api-tokens:")) keys.push(key);
+  }
+  for (const key of keys) sessionStorage.removeItem(key);
+}
+
 export async function clearGramLocalData(): Promise<void> {
   localStorage.clear();
+  clearGramApiTokens();
   if (typeof indexedDB === "undefined") return;
   await new Promise<void>((resolve, reject) => {
     const request = indexedDB.deleteDatabase(DB_NAME);
