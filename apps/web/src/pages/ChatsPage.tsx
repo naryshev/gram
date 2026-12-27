@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { MAX_GROUP_ACCOUNTS } from "@gram/protocol";
+import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ConversationSidebar } from "../components/ConversationSidebar.js";
@@ -7,17 +8,9 @@ import { MessageComposer } from "../components/MessageComposer.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
-import {
-  bookmarkFriend,
-  isFriend,
-  listFriends,
-  unbookmarkFriend,
-  updateFriend,
-  type FriendBookmark,
-} from "../lib/friends.js";
+import { parseMemberAccounts } from "../lib/groups.js";
 import { formatTinybars, parseHbarToTinybars } from "../lib/hbar.js";
 import { viewProfile } from "../lib/profile.js";
-import type { WalletLookup } from "../lib/chat-service.js";
 import { useSession } from "../state/session.js";
 
 export function ChatsPage() {
@@ -29,13 +22,10 @@ export function ChatsPage() {
   const openThread = useSession((state) => state.openThread);
   const appendMessage = useSession((state) => state.appendMessage);
   const setThread = useSession((state) => state.setThread);
-  const [draftAccount, setDraftAccount] = useState("");
-  const [accountMessage, setAccountMessage] = useState("");
-  const [accountError, setAccountError] = useState(false);
-  const [lookup, setLookup] = useState<WalletLookup | null>(null);
-  const [nickname, setNickname] = useState("");
-  const [note, setNote] = useState("");
-  const [friends, setFriends] = useState<FriendBookmark[]>([]);
+  const [groupName, setGroupName] = useState("");
+  const [memberDraft, setMemberDraft] = useState("");
+  const [groupMessage, setGroupMessage] = useState("");
+  const [groupError, setGroupError] = useState(false);
   const [balanceTinybars, setBalanceTinybars] = useState<bigint | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -46,16 +36,10 @@ export function ChatsPage() {
       : ""
     : (session?.accountId ?? "");
   const peerProfile = useWalletProfile(session && peerId ? peerId : undefined);
-  const lookupProfile = useWalletProfile(lookup?.found ? lookup.accountId : undefined);
   const peerView = peerId ? viewProfile(peerId, peerProfile.data ?? null) : null;
   const messages = peerId ? (threads[peerId] ?? []) : [];
   const selfChat = Boolean(session && peerId === session.accountId);
   const threadIds = useMemo(() => Object.keys(threads), [threads]);
-
-  useEffect(() => {
-    if (!session) return;
-    setFriends(listFriends(session.accountId));
-  }, [session]);
 
   useEffect(() => {
     if (!session) return;
@@ -123,7 +107,7 @@ export function ChatsPage() {
     return (
       <section className="card stack">
         <h2>Connect to open chats</h2>
-        <p>Connect a Hedera wallet, then start a thread with a native 0.0.x account.</p>
+        <p>Connect a Hedera wallet, then open Saved Notes, DMs, and group chats from Home.</p>
         <Link className="btn" to="/connect">
           Connect a wallet
         </Link>
@@ -132,59 +116,6 @@ export function ChatsPage() {
   }
 
   const current = session;
-
-  async function discoverAccount(raw: string) {
-    const parsed = parseAccountId(raw);
-    if (!parsed.ok) {
-      setAccountError(true);
-      setAccountMessage(parsed.message);
-      setLookup(null);
-      return;
-    }
-    setBusy(true);
-    try {
-      const result = await runtime.chat.lookupWallet(parsed.accountId);
-      setLookup(result);
-      setAccountError(!result.found);
-      setAccountMessage(result.status);
-      setNickname("");
-      setNote("");
-    } catch (cause) {
-      setAccountError(true);
-      setLookup(null);
-      setAccountMessage(cause instanceof Error ? cause.message : "Could not look up that account.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function openAccount(raw: string) {
-    const parsed = parseAccountId(raw);
-    if (!parsed.ok) {
-      setAccountError(true);
-      setAccountMessage(parsed.message);
-      return;
-    }
-    setBusy(true);
-    try {
-      const opened =
-        parsed.accountId === current.accountId
-          ? await runtime.chat.openSelf()
-          : await runtime.chat.openPeer(parsed.accountId);
-      setAccountError(!opened.topicId);
-      setAccountMessage(opened.status);
-      if (opened.topicId) {
-        openThread(parsed.accountId);
-        setDraftAccount("");
-        navigate(`/chats/${parsed.accountId}`);
-      }
-    } catch (cause) {
-      setAccountError(true);
-      setAccountMessage(cause instanceof Error ? cause.message : "Could not open that account.");
-    } finally {
-      setBusy(false);
-    }
-  }
 
   async function sendText(text: string) {
     const target = peerId;
@@ -210,137 +141,65 @@ export function ChatsPage() {
     setBalanceTinybars(account?.tinybars ?? 0n);
   }
 
-  function refreshFriends() {
-    setFriends(listFriends(current.accountId));
+  async function createGroup(event: FormEvent) {
+    event.preventDefault();
+    const members = memberDraft.split(/[\s,]+/).filter(Boolean);
+    const parsed = parseMemberAccounts(members, current.accountId);
+    if (!parsed.ok) {
+      setGroupError(true);
+      setGroupMessage(parsed.message);
+      return;
+    }
+    setBusy(true);
+    try {
+      const created = await runtime.chat.createGroup(groupName, parsed.members);
+      setGroupError(false);
+      setGroupMessage(`Created ${created.name}.`);
+      navigate(`/groups/${created.id}`);
+    } catch (cause) {
+      setGroupError(true);
+      setGroupMessage(cause instanceof Error ? cause.message : "Could not create that group.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
     <div className="chat-layout">
-      <ConversationSidebar />
+      <ConversationSidebar variant="home" />
       <div className="stack">
         {runtime.chat.relayNotice() ? (
           <p className="hint" role="status">
             {runtime.chat.relayNotice()}
           </p>
         ) : null}
+
         <section className="card stack">
-          <h2>Wallet Discovery</h2>
+          <h2>New group chat</h2>
           <p>
-            Look up any native <strong>0.0.&lt;num&gt;</strong> Hedera wallet. Gram checks mainnet
-            status, display-only wallet profile metadata, and whether an active Gram device is bound.
-            A <strong>0x</strong> EVM address is rejected.
+            Groups hold up to {MAX_GROUP_ACCOUNTS} accounts. Member IDs must be native{" "}
+            <strong>0.0.x</strong> accounts.
           </p>
-          <form
-            className="row"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void discoverAccount(draftAccount);
-            }}
-          >
+          <form className="stack" onSubmit={(event) => void createGroup(event)}>
             <input
-              value={draftAccount}
-              onChange={(event) => setDraftAccount(event.target.value)}
-              inputMode="text"
-              autoComplete="off"
-              spellCheck={false}
-              aria-label="Hedera account ID"
-              placeholder="0.0.12345"
+              value={groupName}
+              onChange={(event) => setGroupName(event.target.value)}
+              aria-label="Group name"
+              placeholder="Group name"
+            />
+            <input
+              value={memberDraft}
+              onChange={(event) => setMemberDraft(event.target.value)}
+              aria-label="Group member account IDs"
+              placeholder="0.0.12345 0.0.67890"
             />
             <button className="btn" type="submit" disabled={busy}>
-              Look up
+              Create group
             </button>
           </form>
-          <p className={accountError ? "hint err" : "hint"} role={accountError ? "alert" : "status"}>
-            {accountMessage}
+          <p className={groupError ? "hint err" : "hint"} role={groupError ? "alert" : "status"}>
+            {groupMessage}
           </p>
-          {lookup?.found ? (
-            <div className="stack discovery-card">
-              <IdentityChip accountId={lookup.accountId} profile={lookupProfile.data ?? null} />
-              <p className="note">
-                Hedera status: {lookup.keyType ?? "unknown"} · {lookup.hbar ?? "0"} ℏ
-              </p>
-              <p className={lookup.gramDeviceActive ? "badge" : "note"}>
-                {lookup.gramDeviceActive ? "Active Gram device" : "No active Gram device"}
-              </p>
-              {lookup.accountId !== current.accountId ? (
-                <>
-                  <label>
-                    Friend nickname
-                    <input
-                      value={nickname}
-                      onChange={(event) => setNickname(event.target.value)}
-                      aria-label="Friend nickname"
-                    />
-                  </label>
-                  <label>
-                    Friend note
-                    <input
-                      value={note}
-                      onChange={(event) => setNote(event.target.value)}
-                      aria-label="Friend note"
-                    />
-                  </label>
-                  <div className="row">
-                    {isFriend(current.accountId, lookup.accountId) ? (
-                      <button
-                        className="ghost"
-                        type="button"
-                        onClick={() => {
-                          unbookmarkFriend(current.accountId, lookup.accountId);
-                          refreshFriends();
-                        }}
-                      >
-                        Unbookmark Friend
-                      </button>
-                    ) : (
-                      <button
-                        className="ghost"
-                        type="button"
-                        onClick={() => {
-                          bookmarkFriend(current.accountId, lookup.accountId, { nickname, note });
-                          refreshFriends();
-                        }}
-                      >
-                        Bookmark Friend
-                      </button>
-                    )}
-                    <button
-                      className="btn"
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void openAccount(lookup.accountId)}
-                    >
-                      Open chat
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <button className="btn" type="button" onClick={() => void openAccount(lookup.accountId)}>
-                  Open Saved Notes
-                </button>
-              )}
-            </div>
-          ) : null}
-        </section>
-
-        <section className="card stack" aria-label="Friends">
-          <h2>Friends</h2>
-          {friends.length === 0 ? <p className="note">No Friend bookmarks yet.</p> : null}
-          {friends.map((friend) => (
-            <FriendRow
-              key={friend.accountId}
-              friend={friend}
-              onChange={(next) => {
-                updateFriend(current.accountId, friend.accountId, next);
-                refreshFriends();
-              }}
-              onRemove={() => {
-                unbookmarkFriend(current.accountId, friend.accountId);
-                refreshFriends();
-              }}
-              onOpen={() => void openAccount(friend.accountId)}
-            />
-          ))}
         </section>
 
         <div className="threads" aria-label="Open threads">
@@ -439,60 +298,11 @@ export function ChatsPage() {
           </section>
         ) : (
           <p className="note">
-            Open Saved Notes or look up a mainnet 0.0.x account to start a thread. Messages go
-            through the zero-fee relay when it is configured. HBAR transfers are signed in your
-            wallet only when you use the payment stepper.
+            Open Saved Notes or a conversation from Home. Find wallets and Friends on Connect.
+            Messages go through the zero-fee relay when it is configured. HBAR transfers are signed
+            in your wallet only when you use the payment stepper.
           </p>
         )}
-      </div>
-    </div>
-  );
-}
-
-function FriendRow({
-  friend,
-  onChange,
-  onRemove,
-  onOpen,
-}: {
-  friend: FriendBookmark;
-  onChange: (next: { nickname: string; note: string }) => void;
-  onRemove: () => void;
-  onOpen: () => void;
-}) {
-  const [nickname, setNickname] = useState(friend.nickname);
-  const [note, setNote] = useState(friend.note);
-  return (
-    <div className="stack friend-row">
-      <strong>{friend.nickname || friend.accountId}</strong>
-      <small>Verified account {friend.accountId}</small>
-      {friend.note ? <p className="note">{friend.note}</p> : null}
-      <label>
-        Nickname
-        <input
-          value={nickname}
-          onChange={(event) => setNickname(event.target.value)}
-          aria-label={`Nickname for ${friend.accountId}`}
-        />
-      </label>
-      <label>
-        Note
-        <input
-          value={note}
-          onChange={(event) => setNote(event.target.value)}
-          aria-label={`Note for ${friend.accountId}`}
-        />
-      </label>
-      <div className="row">
-        <button className="ghost" type="button" onClick={() => onChange({ nickname, note })}>
-          Save Friend
-        </button>
-        <button className="ghost" type="button" onClick={onRemove}>
-          Remove Friend
-        </button>
-        <button className="btn" type="button" onClick={onOpen}>
-          Message
-        </button>
       </div>
     </div>
   );

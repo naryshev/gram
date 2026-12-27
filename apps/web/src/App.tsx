@@ -6,9 +6,10 @@ import { AppShell } from "./components/AppShell.js";
 import { RuntimeProvider } from "./components/RuntimeProvider.js";
 import { ChatsPage } from "./pages/ChatsPage.js";
 import { ConnectPage } from "./pages/ConnectPage.js";
+import { DevicesPage } from "./pages/DevicesPage.js";
 import { GroupsPage } from "./pages/GroupsPage.js";
-import { HomePage } from "./pages/HomePage.js";
 import { InvitePage } from "./pages/InvitePage.js";
+import { NetworkPage } from "./pages/NetworkPage.js";
 import { ServersPage } from "./pages/ServersPage.js";
 import { SettingsPage } from "./pages/SettingsPage.js";
 import { resolveWalletProfile } from "./lib/profile.js";
@@ -42,8 +43,9 @@ export function App({ runtime }: { runtime: AppRuntime }) {
     <RuntimeProvider runtime={runtime}>
       <AppShell>
         <Routes>
-          <Route path="/" element={<HomePage />} />
+          <Route path="/" element={<ChatsPage />} />
           <Route path="/connect" element={<ConnectPage />} />
+          <Route path="/network" element={<NetworkPage />} />
           <Route path="/chats" element={<ChatsPage />} />
           <Route path="/chats/:accountId" element={<ChatsPage />} />
           <Route path="/groups" element={<GroupsPage />} />
@@ -53,6 +55,7 @@ export function App({ runtime }: { runtime: AppRuntime }) {
           <Route path="/servers/:serverId/:channelId" element={<ServersPage />} />
           <Route path="/i/:code" element={<InvitePage />} />
           <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/devices" element={<DevicesPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </AppShell>

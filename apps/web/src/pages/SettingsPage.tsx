@@ -1,5 +1,6 @@
 import { MAX_DEVICES_PER_ACCOUNT, MAX_GROUP_ACCOUNTS } from "@gram/protocol";
 import { useState } from "react";
+import { Link } from "react-router";
 import { DevicesPanel } from "../components/DevicesPanel.js";
 import { ThemeToggle } from "../components/ThemeToggle.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
@@ -30,6 +31,11 @@ export function SettingsPage() {
       <div className="row">
         <ThemeToggle />
       </div>
+      <p>
+        <Link className="btn" to="/devices">
+          Manage Devices
+        </Link>
+      </p>
       <p className="note">
         Use the Light/Dark control here. Wallet profile names and pictures stay display-only and
         never replace the verified account ID.

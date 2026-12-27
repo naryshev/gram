@@ -95,7 +95,7 @@ export function GroupsPage() {
 
   return (
     <div className="chat-layout">
-      <ConversationSidebar />
+      <ConversationSidebar variant="home" />
       <div className="stack">
         <section className="card stack">
           <h2>Create a group</h2>

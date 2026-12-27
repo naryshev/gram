@@ -1,5 +1,10 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
+import {
+  SERVER_DISCOVERY_NEEDS_API,
+  fetchExploreServers,
+  type ExploreServerItem,
+} from "../lib/explore.js";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ConversationSidebar } from "../components/ConversationSidebar.js";
 import { IdentityChip } from "../components/IdentityChip.js";
@@ -28,6 +33,10 @@ export function ServersPage() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState(false);
   const [inviteUrl, setInviteUrl] = useState("");
+  const [serverQuery, setServerQuery] = useState("");
+  const [discovered, setDiscovered] = useState<ExploreServerItem[]>([]);
+  const [discoveryUnavailable, setDiscoveryUnavailable] = useState(!runtime.apiUrl);
+  const searchAbort = useRef<AbortController | null>(null);
   const mergeThread = useSession((state) => state.mergeThread);
   const appendMessage = useSession((state) => state.appendMessage);
   const servers = runtime.chat.listServers();
@@ -36,6 +45,39 @@ export function ServersPage() {
   const group = channel ? runtime.chat.listGroups().find((item) => item.id === channel.groupId) : null;
   const threadKey = group ? groupThreadKey(group.id) : "";
   const bubbles = useSession((state) => (threadKey ? (state.threads[threadKey] ?? EMPTY_BUBBLES) : EMPTY_BUBBLES));
+
+  useEffect(() => {
+    if (!session) return;
+    if (!runtime.apiUrl) {
+      setDiscoveryUnavailable(true);
+      setDiscovered([]);
+      return;
+    }
+    const controller = new AbortController();
+    void fetchExploreServers({
+      apiUrl: runtime.apiUrl,
+      q: "",
+      signal: controller.signal,
+    })
+      .then((result) => {
+        if (controller.signal.aborted) return;
+        if (!result.ok) {
+          setDiscoveryUnavailable(true);
+          setDiscovered([]);
+          return;
+        }
+        setDiscoveryUnavailable(false);
+        setDiscovered(result.data.items);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setDiscoveryUnavailable(true);
+        setDiscovered([]);
+      });
+    return () => {
+      controller.abort();
+    };
+  }, [runtime.apiUrl, session]);
 
   useEffect(() => {
     if (!session || !group) return;
@@ -67,6 +109,37 @@ export function ServersPage() {
   const current = session;
   const admin = server ? isServerAdmin(server, current.accountId) : false;
 
+  async function searchServers(event: FormEvent) {
+    event.preventDefault();
+    if (!runtime.apiUrl) {
+      setDiscoveryUnavailable(true);
+      setDiscovered([]);
+      return;
+    }
+    searchAbort.current?.abort();
+    const controller = new AbortController();
+    searchAbort.current = controller;
+    try {
+      const result = await fetchExploreServers({
+        apiUrl: runtime.apiUrl,
+        q: serverQuery.trim(),
+        signal: controller.signal,
+      });
+      if (controller.signal.aborted) return;
+      if (!result.ok) {
+        setDiscoveryUnavailable(true);
+        setDiscovered([]);
+        return;
+      }
+      setDiscoveryUnavailable(false);
+      setDiscovered(result.data.items);
+    } catch (cause) {
+      if (controller.signal.aborted) return;
+      setError(true);
+      setMessage(cause instanceof Error ? cause.message : "Could not search servers.");
+    }
+  }
+
   async function createServer(event: FormEvent) {
     event.preventDefault();
     try {
@@ -83,8 +156,41 @@ export function ServersPage() {
 
   return (
     <div className="chat-layout">
-      <ConversationSidebar />
+      <ConversationSidebar variant="servers" />
       <div className="stack">
+        <section className="card stack">
+          <h2>Server browser</h2>
+          <p>Browse public Gram servers. Join with an invite link at /i/&lt;code&gt;.</p>
+          <form className="row" onSubmit={(event) => void searchServers(event)}>
+            <input
+              value={serverQuery}
+              onChange={(event) => setServerQuery(event.target.value)}
+              aria-label="Search servers"
+              placeholder="Search servers"
+            />
+            <button className="btn" type="submit">
+              Search servers
+            </button>
+          </form>
+          {discoveryUnavailable ? (
+            <p className="hint" role="status">
+              {SERVER_DISCOVERY_NEEDS_API}
+            </p>
+          ) : null}
+          {discovered.length === 0 && !discoveryUnavailable ? (
+            <p className="note">No public servers match this search.</p>
+          ) : null}
+          {discovered.map((item) => (
+            <article key={item.id} className="stack discovery-card" aria-label={`Server ${item.name}`}>
+              <strong>{item.name}</strong>
+              {item.description ? <p className="note">{item.description}</p> : null}
+              <p className="note">
+                {item.memberCount} members · {item.channelCount} channels
+              </p>
+            </article>
+          ))}
+        </section>
+
         <section className="card stack">
           <h2>Create a server</h2>
           <p>Servers hold channels. Each channel is an MLS group. Invite links use /i/&lt;code&gt;.</p>
