@@ -233,6 +233,7 @@ describe("PR7 review blockers", () => {
     const invite = await aliceChat.createInvite(server.id);
     redeemInviteRecord(invite.invite.code, "0.0.200");
     localStorage.setItem("gram-groups", "[]");
+    localStorage.setItem("gram-groups:0.0.100", "[]");
     const reloaded = createChatService(ledger.mirror, "0.0.77", aliceStores);
     await reloaded.ensureReady(alice);
     await expect(reloaded.approvePending(server.id, "0.0.200")).rejects.toThrow(/missing its MLS group/);
