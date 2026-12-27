@@ -5,20 +5,42 @@ import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
 import { createLiveRuntime } from "../src/adapters/runtime.js";
+import { createMemorySession } from "../src/adapters/hedera-session.js";
+import { SIMULATED_SESSION_KEY } from "../src/adapters/simulated-wallet.js";
 import { BETA_BANNER_COPY } from "../src/components/BetaBanner.js";
 import { EVM_ACCOUNT_MESSAGE } from "../src/lib/account.js";
 import { resetBrowserFakeLedgerForTests } from "../src/lib/simulated-ledger.js";
 import { useSession } from "../src/state/session.js";
+import type { AppRuntime } from "../src/adapters/runtime.js";
+import type { WalletConnector } from "../src/adapters/interfaces.js";
 
-function renderLiveApp(path = "/connect") {
+function renderLiveApp(path = "/connect", runtime: AppRuntime = createLiveRuntime()) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[path]}>
-        <App runtime={createLiveRuntime()} />
+        <App runtime={runtime} />
       </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+function runtimeForLiveSwitch(connector: WalletConnector): AppRuntime {
+  const runtime = createLiveRuntime();
+  runtime.projectId = "test-project";
+  runtime.connector = connector;
+  const skipReady = async () => undefined;
+  const activateLive = runtime.activateLive?.bind(runtime);
+  const activateSimulated = runtime.activateSimulated?.bind(runtime);
+  runtime.activateLive = () => {
+    activateLive?.();
+    runtime.chat = { ...runtime.chat, ensureReady: skipReady };
+  };
+  runtime.activateSimulated = async () => {
+    await activateSimulated?.();
+    runtime.chat = { ...runtime.chat, ensureReady: skipReady };
+  };
+  return runtime;
 }
 
 describe("simulated connect screen", () => {
@@ -83,5 +105,54 @@ describe("simulated connect screen", () => {
     await user.click(screen.getByRole("button", { name: "0.0.1002" }));
     expect(useSession.getState().session?.accountId).toBe("0.0.1002");
     expect(useSession.getState().threads["0.0.1002"]).toBeUndefined();
+  });
+
+  it("R2-B1: live connect clears the simulated session so reload does not restore simulated mode", async () => {
+    const user = userEvent.setup();
+    const runtime = runtimeForLiveSwitch({
+      async connect() {
+        return createMemorySession({ accountId: "0.0.5555", walletName: "Hedera wallet" });
+      },
+      async restore() {
+        return null;
+      },
+    });
+    renderLiveApp("/connect", runtime);
+    await user.click(screen.getByRole("button", { name: "0.0.1001" }));
+    expect(
+      await screen.findByRole("heading", { name: /new chat by account id/i }, { timeout: 10_000 }),
+    ).toBeInTheDocument();
+    expect(sessionStorage.getItem(SIMULATED_SESSION_KEY)).toBe("0.0.1001");
+    await user.click(screen.getByRole("link", { name: /^connect$/i }));
+    await user.click(screen.getByRole("button", { name: /connect wallet/i }));
+    expect(await screen.findByRole("heading", { name: /new chat by account id/i })).toBeInTheDocument();
+    expect(sessionStorage.getItem(SIMULATED_SESSION_KEY)).toBeNull();
+    expect(runtime.mode).toBe("live");
+    const restored = await runtime.restoreSession?.();
+    expect(restored?.walletName).not.toBe("Simulated local");
+    expect(runtime.mode).toBe("live");
+  });
+
+  it("R2-B1: cancelling live WalletConnect restores the simulated runtime", async () => {
+    const user = userEvent.setup();
+    const runtime = runtimeForLiveSwitch({
+      async connect() {
+        throw new Error("WalletConnect cancelled");
+      },
+      async restore() {
+        return null;
+      },
+    });
+    renderLiveApp("/connect", runtime);
+    await user.click(screen.getByRole("button", { name: "0.0.1001" }));
+    expect(
+      await screen.findByRole("heading", { name: /new chat by account id/i }, { timeout: 10_000 }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: /^connect$/i }));
+    await user.click(screen.getByRole("button", { name: /connect wallet/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("WalletConnect cancelled");
+    expect(runtime.mode).toBe("simulated");
+    expect(sessionStorage.getItem(SIMULATED_SESSION_KEY)).toBe("0.0.1001");
+    expect(useSession.getState().session?.accountId).toBe("0.0.1001");
   });
 });

@@ -17,6 +17,14 @@ export function isSimulatedSession(session: WalletSession | null | undefined): b
   return session?.walletName === SIMULATED_WALLET_NAME;
 }
 
+export function clearSimulatedSession(): void {
+  try {
+    sessionStorage.removeItem(SIMULATED_SESSION_KEY);
+  } catch {
+    // sessionStorage can be unavailable in some environments.
+  }
+}
+
 function readKeys(): Record<string, string> {
   try {
     const raw = localStorage.getItem(SIMULATED_KEYS_KEY);

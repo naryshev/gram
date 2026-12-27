@@ -92,6 +92,8 @@ describe("PR #8 review blockers", () => {
     expect(chat.listGroups()).toEqual([]);
     const opened = await chat.openPeer("0.0.1001");
     expect(opened.topicId).toBeTruthy();
+    expect(opened.status).toMatch(/simulated local thread/);
+    expect(opened.status).not.toMatch(/mainnet thread/);
   });
 
   it("B3: simulated session account is stored per-tab in sessionStorage", async () => {
@@ -154,6 +156,24 @@ describe("PR #8 review blockers", () => {
     };
     const newBalanceOps = after.ops.filter((op) => op.t === "balance").slice(balanceOpsBefore);
     expect(newBalanceOps.map((op) => op.account).sort()).toEqual(["0.0.1001", "0.0.1002"]);
+  });
+
+  it("R2: rejects a simulated transfer whose negative rows are not all from the connected account", async () => {
+    await import("../src/polyfills.js");
+    const { Hbar, TransferTransaction } = await import("@hiero-ledger/sdk");
+    const ledger = createBrowserFakeLedger();
+    await ledger.ensureReady();
+    const connector = createSimulatedWalletConnector(ledger);
+    await connector.connectAccount("0.0.1001");
+    await connector.connectAccount("0.0.1002");
+    await connector.connectAccount("0.0.1003");
+    const tx = new TransferTransaction()
+      .addHbarTransfer("0.0.1001", Hbar.fromTinybars("-100000000"))
+      .addHbarTransfer("0.0.1002", Hbar.fromTinybars("-50000000"))
+      .addHbarTransfer("0.0.1003", Hbar.fromTinybars("150000000"));
+    await expect(ledger.execute("0.0.1001", tx.toBytes())).rejects.toThrow(
+      /debit must come from the connected account/,
+    );
   });
 
   it("stores simulated attachment blobs under the sim: prefix so another handle can read them", async () => {

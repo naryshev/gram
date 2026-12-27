@@ -2,7 +2,11 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 import { connectWallet } from "../adapters/chain-wallet.js";
 import type { WalletSession } from "../adapters/interfaces.js";
-import { isSimulatedSession, SIMULATED_PRESET_ACCOUNTS } from "../adapters/simulated-wallet.js";
+import {
+  clearSimulatedSession,
+  isSimulatedSession,
+  SIMULATED_PRESET_ACCOUNTS,
+} from "../adapters/simulated-wallet.js";
 import { IdentityChip } from "../components/IdentityChip.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
@@ -36,13 +40,16 @@ export function ConnectPage() {
   }
 
   async function connect() {
+    const resumeSimulated = runtime.mode === "simulated" || isSimulatedSession(session);
     setPending(true);
     setError("");
     try {
       runtime.activateLive?.();
       const next = await connectWallet(runtime.connector);
+      clearSimulatedSession();
       await finishConnect(next);
     } catch (cause) {
+      if (resumeSimulated) await runtime.activateSimulated?.();
       setError(cause instanceof Error ? cause.message : "Wallet connection failed.");
     } finally {
       setPending(false);

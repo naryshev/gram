@@ -455,8 +455,8 @@ export function createBrowserFakeLedger(): BrowserFakeLedger {
           if (sum !== 0n) {
             throw new Error("Simulated HBAR transfers must sum to zero.");
           }
-          const debit = transfers.find((transfer) => transfer.tinybars < 0n);
-          if (!debit || debit.account !== accountId) {
+          const debits = transfers.filter((transfer) => transfer.tinybars < 0n);
+          if (debits.length === 0 || debits.some((transfer) => transfer.account !== accountId)) {
             throw new Error("Simulated HBAR debit must come from the connected account.");
           }
           const nextBalances = new Map(balances);

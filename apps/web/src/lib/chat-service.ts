@@ -478,7 +478,13 @@ export function createChatService(
       );
       starts[topicId] = thread.startedAt;
       writeAccountJson(storagePrefix, THREAD_START_KEY, current.accountId, starts);
-      return { topicId, status: `Opened a mainnet thread with ${parsed.accountId}.` };
+      return {
+        topicId,
+        status:
+          storagePrefix.length > 0
+            ? `Opened a simulated local thread with ${parsed.accountId}.`
+            : `Opened a mainnet thread with ${parsed.accountId}.`,
+      };
     },
 
     async loadThread(peer) {
