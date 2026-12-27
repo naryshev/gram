@@ -21,6 +21,7 @@ import { inviteRoutes } from "./routes/invites.js";
 import { keyPackageRoutes } from "./routes/keypackages.js";
 import { topicRoutes } from "./routes/topics.js";
 import { wsRoutes } from "./routes/ws.js";
+import { RelayTopicNotFoundError } from "./relay/postgres-relay.js";
 import { createRuntime, type ApiRuntime } from "./runtime.js";
 
 function requestErrorSource(request: { body: unknown; params: unknown; query: unknown }): unknown {
@@ -94,6 +95,9 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof HttpError) {
       return sendError(reply, error.status, error.code, error.message);
+    }
+    if (error instanceof RelayTopicNotFoundError) {
+      return sendError(reply, 404, ErrorCode.NOT_FOUND, error.message);
     }
     if (error instanceof ZodError) {
       const mapped = zodToHttpError(error, requestErrorSource(request));

@@ -67,6 +67,15 @@ function parseBooleanFlag(value: string | undefined): boolean | null {
   return null;
 }
 
+function parseHcsLiveFlag(value: string | undefined): boolean {
+  if (value === undefined) return false;
+  const normalized = value.trim().toLowerCase();
+  if (normalized.length === 0) return false;
+  if (normalized === "1" || normalized === "true") return true;
+  if (normalized === "0" || normalized === "false") return false;
+  throw new Error('HCS_LIVE must be unset, "", "0", "false", "1", or "true"');
+}
+
 function parseOrigins(env: NodeJS.ProcessEnv, allowDevFallbacks: boolean): string[] {
   const extra = (env.CORS_ORIGINS ?? "")
     .split(",")
@@ -101,7 +110,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
 
   const operatorId = env.HEDERA_OPERATOR_ID?.trim() || null;
   const operatorKey = env.HEDERA_OPERATOR_KEY?.trim() || null;
-  const hcsLiveRequested = parseBooleanFlag(env.HCS_LIVE) === true;
+  const hcsLiveRequested = parseHcsLiveFlag(env.HCS_LIVE);
 
   if (!allowDevFallbacks) {
     if (hcsLiveRequested && (!operatorId || !operatorKey)) {

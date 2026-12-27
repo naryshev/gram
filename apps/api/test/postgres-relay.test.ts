@@ -131,6 +131,21 @@ describe("PostgresMessageRelay", () => {
     await relay.close();
   });
 
+  it("skips allocated topic IDs that already exist", async () => {
+    const relay = new PostgresMessageRelay(relayDb(), {
+      mirrorUrl: "https://mainnet.mirrornode.hedera.com/api/v1",
+    });
+    const first = await relay.createTopic({ memo: "gram/1 conv" });
+    const nextNum = Number(first.slice(4)) + 1;
+    await relayDb()
+      .insert(relayTopics)
+      .values({ topicId: `0.0.${nextNum}`, memo: "occupied", nextSeq: 0, isDirectory: false });
+    const created = await relay.createTopic({ memo: "gram/1 conv" });
+    expect(created).not.toBe(`0.0.${nextNum}`);
+    expect(Number(created.slice(4))).toBeGreaterThan(nextNum);
+    await relay.close();
+  });
+
   it("rejects submits to nonexistent topics cleanly", async () => {
     const relay = new PostgresMessageRelay(relayDb(), {
       mirrorUrl: "https://mainnet.mirrornode.hedera.com/api/v1",
@@ -324,8 +339,72 @@ describe("Postgres relay production server durability", () => {
     expect(again.directoryTopic).toBe(configured);
     const rows = await setup.db.select().from(relayTopics).where(eq(relayTopics.topicId, configured));
     expect(rows).toHaveLength(1);
+    expect(rows[0]?.isDirectory).toBe(true);
     await runtime.relay.close();
     await again.relay.close();
     await setup.sql.end({ timeout: 5 });
+  });
+
+  it("maps a missing relay topic submit to HTTP 404", async () => {
+    await migrate(TEST_DATABASE_URL);
+    const setup = createDb(TEST_DATABASE_URL);
+    await truncateRelayTables(setup.sql);
+    await setup.sql.end({ timeout: 5 });
+
+    const ctx = await boot();
+    const account = `0.0.${Date.now()}88`;
+    const wallet = generateAccountKey();
+    accountKeys.set(account, { type: "ED25519", keyHex: wallet.keyHex });
+    const device = generateDevice();
+    const prepared = await ctx.app.inject({
+      method: "POST",
+      url: "/v1/devices/prepare",
+      payload: { account, devicePk: device.devicePk },
+    });
+    const prep = prepared.json() as { template: string };
+    await ctx.app.inject({
+      method: "POST",
+      url: "/v1/devices/register",
+      payload: {
+        text: prep.template,
+        sig: signWalletText(wallet.secretKey, prep.template),
+        keyType: "ed25519",
+      },
+    });
+    const challenge = await ctx.app.inject({
+      method: "POST",
+      url: "/v1/auth/challenge",
+      payload: { account, devicePk: device.devicePk },
+    });
+    const issued = challenge.json() as { nonce: string; text: string };
+    const token = await ctx.app.inject({
+      method: "POST",
+      url: "/v1/auth/token",
+      payload: {
+        account,
+        devicePk: device.devicePk,
+        nonce: issued.nonce,
+        sig: signAuthText(device.secretKey, issued.text),
+      },
+    });
+    const access = (token.json() as { access: string }).access;
+    const created = await ctx.app.inject({
+      method: "POST",
+      url: "/v1/topics",
+      headers: { authorization: `Bearer ${access}` },
+      payload: { kind: "conversation" },
+    });
+    const topicId = (created.json() as { topicId: string }).topicId;
+    await ctx.sql`DELETE FROM relay_topics WHERE topic_id = ${topicId}`;
+    const submitted = await ctx.app.inject({
+      method: "POST",
+      url: `/v1/topics/${topicId}/messages`,
+      headers: { authorization: `Bearer ${access}` },
+      payload: { envelope: mlsAppEnvelope(3) },
+    });
+    expect(submitted.statusCode).toBe(404);
+    expect(submitted.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
+    await ctx.app.close();
+    await ctx.sql.end({ timeout: 5 });
   });
 });

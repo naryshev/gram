@@ -2,7 +2,7 @@ import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { splitChunks, type AccountKey, type RawChunk } from "@gram/ledger";
 import { MAX_CHUNKS, type Bytes, type TopicId } from "@gram/protocol";
 import type { Database } from "../db/client.js";
-import { hcsCache, relayTopics } from "../db/schema.js";
+import { hcsCache, relayState, relayTopics } from "../db/schema.js";
 import { fetchMirrorAccountKey } from "./mirror-account.js";
 import type { HcsRelay, SubmitResult } from "./types.js";
 
@@ -45,6 +45,15 @@ function asNumber(value: unknown): number {
   return parsed;
 }
 
+function isUniqueViolation(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth++) {
+    if ("code" in current && (current as { code?: string }).code === "23505") return true;
+    current = "cause" in current ? (current as { cause?: unknown }).cause : undefined;
+  }
+  return false;
+}
+
 export class PostgresMessageRelay implements HcsRelay {
   private readonly db: Database;
   private readonly mirrorUrl: string;
@@ -65,35 +74,20 @@ export class PostgresMessageRelay implements HcsRelay {
   }
 
   async ensureDirectoryTopic(configured: string | null): Promise<TopicId> {
-    if (configured) {
-      await this.db
-        .insert(relayTopics)
-        .values({
-          topicId: configured,
-          memo: "gram/1 dir",
-          nextSeq: 0,
-          isDirectory: false,
-        })
-        .onConflictDoNothing();
-      return configured;
+    const saved = configured ?? (await this.readSavedDirectoryTopic());
+    if (saved) {
+      await this.materializeTopic(saved, { memo: "gram/1 dir", isDirectory: true });
+      await this.persistDirectoryState(saved);
+      return saved;
     }
 
-    const existing = await this.db
-      .select({ topicId: relayTopics.topicId })
-      .from(relayTopics)
-      .where(eq(relayTopics.isDirectory, true))
-      .limit(1);
-    if (existing[0]) return existing[0].topicId;
-
     try {
-      return await this.insertTopic("gram/1 dir", true);
+      const created = await this.insertTopic("gram/1 dir", true);
+      await this.persistDirectoryState(created);
+      return created;
     } catch (error) {
-      const raced = await this.db
-        .select({ topicId: relayTopics.topicId })
-        .from(relayTopics)
-        .where(eq(relayTopics.isDirectory, true))
-        .limit(1);
-      if (raced[0]) return raced[0].topicId;
+      const raced = await this.readSavedDirectoryTopic();
+      if (raced) return raced;
       throw error;
     }
   }
@@ -178,19 +172,91 @@ export class PostgresMessageRelay implements HcsRelay {
     return;
   }
 
-  private async insertTopic(memo: string, isDirectory: boolean): Promise<TopicId> {
-    const allocated = asRows<{ num: unknown }>(
-      await this.db.execute(sql`SELECT nextval('relay_topic_num_seq') AS num`),
+  private async readSavedDirectoryTopic(): Promise<string | null> {
+    const flagged = await this.db
+      .select({ topicId: relayTopics.topicId })
+      .from(relayTopics)
+      .where(eq(relayTopics.isDirectory, true))
+      .limit(1);
+    if (flagged[0]) return flagged[0].topicId;
+    const state = await this.db
+      .select({ value: relayState.value })
+      .from(relayState)
+      .where(eq(relayState.key, "directory_topic"))
+      .limit(1);
+    return state[0]?.value ?? null;
+  }
+
+  private async persistDirectoryState(topicId: string): Promise<void> {
+    await this.db
+      .insert(relayState)
+      .values({ key: "directory_topic", value: topicId })
+      .onConflictDoUpdate({ target: relayState.key, set: { value: topicId } });
+  }
+
+  private async maxCachedSequence(topicId: string): Promise<number> {
+    const rows = asRows<{ max_seq: unknown }>(
+      await this.db.execute(sql`
+        SELECT COALESCE(MAX(sequence), 0) AS max_seq
+        FROM hcs_cache
+        WHERE topic_id = ${topicId}
+      `),
     );
-    const num = allocated[0]?.num;
-    if (num === undefined) throw new Error("failed to allocate relay topic id");
-    const topicId = `0.0.${String(num)}`;
-    await this.db.insert(relayTopics).values({
-      topicId,
-      memo,
-      nextSeq: 0,
-      isDirectory,
+    return asNumber(rows[0]?.max_seq ?? 0);
+  }
+
+  private async materializeTopic(
+    topicId: string,
+    options: { memo: string; isDirectory: boolean },
+  ): Promise<void> {
+    const nextSeq = await this.maxCachedSequence(topicId);
+    await this.db
+      .insert(relayTopics)
+      .values({
+        topicId,
+        memo: options.memo,
+        nextSeq,
+        isDirectory: false,
+      })
+      .onConflictDoUpdate({
+        target: relayTopics.topicId,
+        set: {
+          nextSeq: sql`GREATEST(${relayTopics.nextSeq}, ${nextSeq})`,
+        },
+      });
+    if (!options.isDirectory) return;
+    await this.db.transaction(async (tx) => {
+      await tx
+        .update(relayTopics)
+        .set({ isDirectory: false })
+        .where(and(eq(relayTopics.isDirectory, true), sql`${relayTopics.topicId} <> ${topicId}`));
+      await tx
+        .update(relayTopics)
+        .set({ isDirectory: true })
+        .where(eq(relayTopics.topicId, topicId));
     });
-    return topicId;
+  }
+
+  private async insertTopic(memo: string, isDirectory: boolean): Promise<TopicId> {
+    for (let attempt = 0; attempt < 32; attempt++) {
+      const allocated = asRows<{ num: unknown }>(
+        await this.db.execute(sql`SELECT nextval('relay_topic_num_seq') AS num`),
+      );
+      const num = allocated[0]?.num;
+      if (num === undefined) throw new Error("failed to allocate relay topic id");
+      const topicId = `0.0.${String(num)}`;
+      try {
+        await this.db.insert(relayTopics).values({
+          topicId,
+          memo,
+          nextSeq: 0,
+          isDirectory,
+        });
+        return topicId;
+      } catch (error) {
+        if (!isUniqueViolation(error)) throw error;
+      }
+    }
+    throw new Error("failed to allocate a unique relay topic id");
   }
 }

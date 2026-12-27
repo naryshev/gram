@@ -171,6 +171,9 @@ describe("loadConfig", () => {
       S3_SECRET_KEY: "prod-secret-value",
     };
     expect(loadConfig({ ...production, HCS_LIVE: "0" }).hcs.backend).toBe("postgres");
+    expect(loadConfig({ ...production, HCS_LIVE: "" }).hcs.backend).toBe("postgres");
+    expect(loadConfig({ ...production, HCS_LIVE: "FALSE" }).hcs.backend).toBe("postgres");
+    expect(loadConfig({ ...production, HCS_LIVE: "True", HEDERA_OPERATOR_ID: "0.0.1001", HEDERA_OPERATOR_KEY: "prod-operator-key" }).hcs.backend).toBe("hedera");
     expect(() => loadConfig({ ...production, BLOB_STORE: "memory" })).toThrow(
       /MemoryBlobStore|FakeHcsRelay/,
     );
@@ -186,5 +189,14 @@ describe("loadConfig", () => {
     expect(() => loadConfig(missingDb)).toThrow(/DATABASE_URL/);
     const { S3_SECRET_KEY: __, ...missingSecret } = production;
     expect(() => loadConfig(missingSecret)).toThrow(/S3_SECRET_KEY/);
+  });
+
+  it("rejects unrecognized HCS_LIVE values instead of defaulting them to false", () => {
+    expect(() => loadConfig({ NODE_ENV: "test", HCS_LIVE: "yes" })).toThrow(/HCS_LIVE/);
+    expect(() => loadConfig({ NODE_ENV: "test", HCS_LIVE: "no" })).toThrow(/HCS_LIVE/);
+    expect(() => loadConfig({ NODE_ENV: "test", HCS_LIVE: "on" })).toThrow(/HCS_LIVE/);
+    expect(() => loadConfig({ NODE_ENV: "test", HCS_LIVE: "2" })).toThrow(/HCS_LIVE/);
+    expect(loadConfig({ NODE_ENV: "test", HCS_LIVE: "TRUE" }).hcs.live).toBe(false);
+    expect(loadConfig({ NODE_ENV: "test" }).hcs.backend).toBe("fake");
   });
 });
