@@ -62,7 +62,9 @@ export function ChatsPage() {
     void runtime.chat.openSelf().then((opened) => {
       if (cancelled || !opened.topicId) return;
       openThread(session.accountId);
-      if (!routeAccount) navigate(`/chats/${session.accountId}`, { replace: true });
+      const mobile =
+        typeof window.matchMedia === "function" && window.matchMedia("(max-width: 767px)").matches;
+      if (!routeAccount && !mobile) navigate(`/chats/${session.accountId}`, { replace: true });
     });
     return () => {
       cancelled = true;
@@ -107,11 +109,21 @@ export function ChatsPage() {
     };
   }, [peerId, runtime.chat, session, setThread]);
 
+  if (routeAccount && routeParse && !routeParse.ok) {
+    return (
+      <section className="card stack">
+        <p className="hint err" role="alert">
+          {routeParse.message}
+        </p>
+      </section>
+    );
+  }
+
   if (!session) {
     return (
       <section className="card stack">
         <h2>Connect to open chats</h2>
-        <p>Connect a Hedera wallet, then open Saved Notes, DMs, and group chats from Home.</p>
+        <p>Connect a Hedera wallet, then open Saved Notes, DMs, and group chats from Chats.</p>
         <Link className="btn" to="/connect">
           Connect a wallet
         </Link>
@@ -183,6 +195,7 @@ export function ChatsPage() {
             verified={!selfChat}
           />
           <div className="log" role="log" tabIndex={0} aria-label="Messages">
+            <p className="encrypt-pill">Messages are end-to-end encrypted</p>
             {visibleMessages.map((message, index) => {
               const mine = message.from === current.accountId;
               if (message.attachment) {
@@ -214,7 +227,7 @@ export function ChatsPage() {
           <MessageComposer
             key={peerId}
             conversationId={peerId}
-            placeholder={selfChat ? "Write a saved note" : `Message ${peerView.accountId}`}
+            placeholder="Type a message"
             inputAriaLabel="Message"
             disabled={!peerId}
             allowPayment={!selfChat}
@@ -242,11 +255,13 @@ export function ChatsPage() {
           />
         </section>
       ) : (
-        <p className="note">
-          Open Saved Notes or a conversation from Home. Find wallets and Friends on Connect.
-          Messages go through the zero-fee relay when it is configured. HBAR transfers are signed in
-          your wallet only when you use the payment stepper.
-        </p>
+        <div className="empty-canvas">
+          <p className="note">
+            Open Saved Notes or a conversation from Chats. Find wallets and Friends on Connect.
+            Messages go through the zero-fee relay when it is configured. HBAR transfers are signed
+            in your wallet only when you use the payment stepper.
+          </p>
+        </div>
       )}
     </div>
   );

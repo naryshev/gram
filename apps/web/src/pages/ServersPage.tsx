@@ -348,6 +348,7 @@ export function ServersPage() {
                 subtitle={`${server.members.length} members`}
               />
               <div className="log" role="log" tabIndex={0} aria-label="Channel messages">
+                <p className="encrypt-pill">Messages are end-to-end encrypted</p>
                 {visibleBubbles.map((bubble, index) =>
                   bubble.attachment ? (
                     <AttachmentBubble
@@ -368,7 +369,7 @@ export function ServersPage() {
               <MessageComposer
                 key={channel.id}
                 conversationId={channel.id}
-                placeholder={`Message #${channel.name}`}
+                placeholder="Type a message"
                 inputAriaLabel="Channel message"
                 allowPayment={false}
                 balanceTinybars={null}

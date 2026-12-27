@@ -18,12 +18,11 @@ describe("primary navigation", () => {
   it("shows only Home and Connect in the main nav", () => {
     renderApp("/chats");
     const nav = screen.getByRole("navigation", { name: "App" });
-    const labels = [...nav.querySelectorAll("a")].map((link) => link.textContent);
-    expect(labels).toEqual(["Home", "Connect"]);
+    expect(nav.querySelector('[aria-label="Chats"]')).not.toBeNull();
+    expect(nav.querySelector('[aria-label="Connect"]')).not.toBeNull();
+    expect(nav.querySelector('[aria-label="Settings"]')).not.toBeNull();
     expect(nav).not.toHaveTextContent("Servers");
-    expect(nav).not.toHaveTextContent("Chats");
     expect(nav).not.toHaveTextContent("Groups");
-    expect(nav).not.toHaveTextContent("Settings");
     expect(nav).not.toHaveTextContent("Devices");
   });
 
@@ -59,21 +58,20 @@ describe("primary navigation", () => {
     const chats = renderApp("/chats/0.0.1234");
     expect(
       screen.getByRole("navigation", { name: "App" }).querySelector('[aria-current="page"]'),
-    ).toHaveTextContent("Home");
+    ).toHaveAttribute("aria-label", "Chats");
     chats.unmount();
 
     const groups = renderApp("/groups");
     expect(
       screen.getByRole("navigation", { name: "App" }).querySelector('[aria-current="page"]'),
-    ).toHaveTextContent("Home");
+    ).toHaveAttribute("aria-label", "Chats");
     groups.unmount();
 
     renderApp("/i/abcdefghijklmnopqrstuv");
     const nav = screen.getByRole("navigation", { name: "App" });
-    expect([...nav.querySelectorAll("a")].map((link) => link.textContent)).toEqual([
-      "Home",
-      "Connect",
-    ]);
+    expect(nav.querySelector('[aria-label="Chats"]')).not.toBeNull();
+    expect(nav.querySelector('[aria-label="Connect"]')).not.toBeNull();
+    expect(nav).not.toHaveTextContent("Servers");
     expect(nav.querySelector('[aria-current="page"]')).toBeNull();
   });
 });

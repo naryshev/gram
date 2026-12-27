@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useLocation } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
 import type { ChatBubble } from "../lib/chat-service.js";
@@ -159,10 +159,14 @@ export function ThreadInspector() {
     runtime.chat.listServers(),
   );
   const peerProfile = useWalletProfile(target?.accountId);
+  const navigate = useNavigate();
   const [tab, setTab] = useState("media");
   const [friend, setFriend] = useState(false);
   const [notify, setNotify] = useState(true);
   const [copied, setCopied] = useState(false);
+  const [addDraft, setAddDraft] = useState("");
+  const [groupStatus, setGroupStatus] = useState("");
+  const [groupError, setGroupError] = useState(false);
   const messages = target ? (threads[target.threadId] ?? []) : [];
 
   useEffect(() => {
@@ -216,7 +220,7 @@ export function ThreadInspector() {
       />
       <aside
         id="conversation-inspector"
-        className="float-card inspector-card"
+        className="inspector-card"
         aria-label="Conversation inspector"
       >
         <button
@@ -243,6 +247,78 @@ export function ThreadInspector() {
             {target.accountId ? <small>{target.accountId}</small> : null}
             {target.description ? <p className="note">{target.description}</p> : null}
           </div>
+
+          {target.kind === "group" ? (
+            <div className="stack">
+              {runtime.chat.listGroups().find((item) => groupThreadKey(item.id) === target.threadId)
+                ?.owner === session.accountId ? (
+                <form
+                  className="row"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const parsed = parseAccountId(addDraft);
+                    const group = runtime.chat
+                      .listGroups()
+                      .find((item) => groupThreadKey(item.id) === target.threadId);
+                    if (!parsed.ok || !group) {
+                      setGroupError(true);
+                      setGroupStatus(parsed.ok ? "That group is not on this device." : parsed.message);
+                      return;
+                    }
+                    void runtime.chat
+                      .addGroupMembers(group.id, [parsed.accountId])
+                      .then(() => {
+                        setAddDraft("");
+                        setGroupError(false);
+                        setGroupStatus(`Added ${parsed.accountId}.`);
+                      })
+                      .catch((cause) => {
+                        setGroupError(true);
+                        setGroupStatus(
+                          cause instanceof Error ? cause.message : "Could not add that member.",
+                        );
+                      });
+                  }}
+                >
+                  <input
+                    value={addDraft}
+                    onChange={(event) => setAddDraft(event.target.value)}
+                    aria-label="Add group member account ID"
+                    placeholder="0.0.12345"
+                  />
+                  <button className="btn compact" type="submit">
+                    Add member
+                  </button>
+                </form>
+              ) : null}
+              <button
+                className="ghost"
+                type="button"
+                onClick={() => {
+                  const group = runtime.chat
+                    .listGroups()
+                    .find((item) => groupThreadKey(item.id) === target.threadId);
+                  if (!group) return;
+                  void runtime.chat
+                    .leaveGroup(group.id)
+                    .then(() => navigate("/groups"))
+                    .catch((cause) => {
+                      setGroupError(true);
+                      setGroupStatus(
+                        cause instanceof Error ? cause.message : "Could not leave that group.",
+                      );
+                    });
+                }}
+              >
+                Leave group
+              </button>
+              {groupStatus ? (
+                <p className={groupError ? "hint err" : "hint"} role={groupError ? "alert" : "status"}>
+                  {groupStatus}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
 
           {target.kind === "dm" && target.accountId && parseAccountId(target.accountId).ok ? (
             <button
@@ -314,9 +390,45 @@ export function ThreadInspector() {
 
           {tab === "members" ? (
             <div className="member-roster" aria-label="Member list">
-              {target.members.map((accountId) => (
-                <MemberLine key={accountId} accountId={accountId} />
-              ))}
+              {target.members.map((accountId) => {
+                const group =
+                  target.kind === "group"
+                    ? runtime.chat
+                        .listGroups()
+                        .find((item) => groupThreadKey(item.id) === target.threadId)
+                    : null;
+                return (
+                  <div key={accountId} className="member-row">
+                    <MemberLine accountId={accountId} />
+                    {group &&
+                    group.owner === session.accountId &&
+                    accountId !== session.accountId ? (
+                      <button
+                        className="ghost compact"
+                        type="button"
+                        onClick={() => {
+                          void runtime.chat
+                            .removeGroupMember(group.id, accountId)
+                            .then(() => {
+                              setGroupError(false);
+                              setGroupStatus(`Removed ${accountId}.`);
+                            })
+                            .catch((cause) => {
+                              setGroupError(true);
+                              setGroupStatus(
+                                cause instanceof Error
+                                  ? cause.message
+                                  : "Could not remove that member.",
+                              );
+                            });
+                        }}
+                      >
+                        Remove
+                      </button>
+                    ) : null}
+                  </div>
+                );
+              })}
             </div>
           ) : null}
           {tab === "media" ? (

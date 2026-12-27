@@ -34,7 +34,7 @@ describe("desktop viewport fit and header pill", () => {
     expect(desktop).toMatch(/height:\s*100dvh/);
     expect(desktop).toMatch(/overflow:\s*hidden/);
     expect(desktop).toMatch(/min-height:\s*0/);
-    expect(css).not.toMatch(/\.sidebar-card \{[^}]*min-height:\s*calc\(100vh - 64px\)/);
+    expect(css).not.toMatch(/\.chat-list-pane \{[^}]*min-height:\s*calc\(100vh - 64px\)/);
     expect(css).not.toMatch(/\.inspector-card \{[^}]*min-height:\s*calc\(100vh - 64px\)/);
   });
 
@@ -46,9 +46,9 @@ describe("desktop viewport fit and header pill", () => {
   });
 
   it("sizes the floating thread header pill to its content", () => {
-    expect(css).toMatch(/\.thread-header \{[^}]*width:\s*fit-content/);
+    expect(css).toMatch(/\.thread-header \{[^}]*width:\s*100%/);
     expect(css).toMatch(/\.thread-header \{[^}]*max-width:\s*100%/);
-    expect(css).toMatch(/\.thread-header \{[^}]*align-self:\s*center/);
+    expect(css).toMatch(/\.thread-header \{[^}]*align-self:\s*stretch/);
   });
 
   it("renders a content-sized thread header on Home, groups, and servers", async () => {
@@ -70,8 +70,8 @@ describe("desktop viewport fit and header pill", () => {
   it("keeps the left profile footer inside the sidebar card", async () => {
     renderApp("/chats/0.0.1234", composerRuntime());
     const footer = await screen.findByTestId("profile-footer");
-    expect(footer.closest(".sidebar-card")).not.toBeNull();
+    expect(footer.closest(".icon-rail")).not.toBeNull();
     expect(document.querySelector(".app-frame")).not.toBeNull();
-    expect(document.querySelector(".float-shell")).not.toBeNull();
+    expect(document.querySelector(".split-shell")).not.toBeNull();
   });
 });
