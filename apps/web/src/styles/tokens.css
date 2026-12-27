@@ -25,8 +25,8 @@
   --card-border: light-dark(transparent, rgba(255, 243, 230, 0.12));
   --nav-pill: light-dark(#2b1238, #190820);
   --nav-pill-text: #fff3e6;
-  --nav-active: light-dark(#fff4cc, #3c1d4d);
-  --nav-active-text: light-dark(#2b1238, #fff3e6);
+  --nav-active: light-dark(#fff4cc, #ffd02e);
+  --nav-active-text: light-dark(#2b1238, #2b1238);
   --verified: light-dark(#2b1238, #ffd02e);
   --verified-tick: light-dark(#fff4cc, #2b1238);
   --pay-bg: light-dark(#f9b81f, #2b1238);

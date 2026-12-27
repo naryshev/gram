@@ -67,7 +67,8 @@ export function ThreadHeader({
             className="icon-btn"
             type="button"
             aria-label="Open inspector"
-            aria-pressed={inspectorOpen}
+            aria-expanded={inspectorOpen}
+            aria-controls="conversation-inspector"
             onClick={() => toggleInspector()}
           >
             <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">

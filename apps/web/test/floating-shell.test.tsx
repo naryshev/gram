@@ -209,4 +209,26 @@ describe("floating 3-pane shell", () => {
       await screen.findByText("15 ℏ sent · Confirmed", { selector: ".pay-receipt" }),
     ).toBeInTheDocument();
   });
+
+  it("does not crash the shell on a malformed percent-encoded chat URL", async () => {
+    renderApp("/chats/%E0%A4%A", signedInRuntime());
+    expect(await screen.findByText(BETA_BANNER_COPY)).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "App" })).toBeInTheDocument();
+    expect(
+      screen.queryByRole("complementary", { name: "Conversation inspector" }),
+    ).not.toBeInTheDocument();
+    expect(document.body.textContent ?? "").not.toHaveLength(0);
+  });
+
+  it("does not treat a 0x chat route as a verified DM inspector peer", async () => {
+    renderApp("/chats/0x52908400098527886E0F7030069857D2E4169EE7", signedInRuntime());
+    expect(await screen.findByRole("alert")).toHaveTextContent(/0\.0\.x account IDs only/i);
+    expect(
+      screen.queryByRole("complementary", { name: "Conversation inspector" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /bookmark friend/i })).not.toBeInTheDocument();
+    expect(
+      screen.queryByText("0x52908400098527886E0F7030069857D2E4169EE7"),
+    ).not.toBeInTheDocument();
+  });
 });

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useLocation } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
+import { parseAccountId } from "../lib/account.js";
 import type { ChatBubble } from "../lib/chat-service.js";
 import { bookmarkFriend, isFriend, unbookmarkFriend } from "../lib/friends.js";
 import { formatHandle } from "../lib/handles.js";
@@ -26,13 +27,32 @@ interface InspectorTarget {
   invite?: string | null;
 }
 
+function trimUrlPunctuation(raw: string): string {
+  return raw.replace(/[),.;:!?]+$/g, "");
+}
+
 function extractLinks(messages: ChatBubble[]): string[] {
   const found = new Set<string>();
   for (const message of messages) {
     const text = message.text ?? "";
-    for (const match of text.match(URL_RE) ?? []) found.add(match);
+    for (const match of text.match(URL_RE) ?? []) {
+      const cleaned = trimUrlPunctuation(match);
+      if (cleaned) found.add(cleaned);
+    }
   }
   return [...found];
+}
+
+function decodeChatSegment(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
+export function paymentReceiptCopy(amount: string, mine: boolean): string {
+  return `${amount} ℏ ${mine ? "sent" : "received"} · Confirmed`;
 }
 
 function isMedia(mime: string | undefined): boolean {
@@ -60,11 +80,12 @@ function MemberLine({ accountId }: { accountId: string }) {
 }
 
 export function inspectorAvailable(pathname: string): boolean {
-  return (
-    /^\/chats\/[^/]+$/.test(pathname) ||
-    /^\/groups\/[^/]+$/.test(pathname) ||
-    /^\/servers\/[^/]+/.test(pathname)
-  );
+  const chatMatch = pathname.match(/^\/chats\/([^/]+)$/);
+  if (chatMatch) {
+    const decoded = decodeChatSegment(chatMatch[1] ?? "");
+    return Boolean(decoded && parseAccountId(decoded).ok);
+  }
+  return /^\/groups\/[^/]+$/.test(pathname) || /^\/servers\/[^/]+/.test(pathname);
 }
 
 function resolveTarget(
@@ -77,7 +98,11 @@ function resolveTarget(
 
   const chatMatch = pathname.match(/^\/chats\/([^/]+)$/);
   if (chatMatch) {
-    const accountId = decodeURIComponent(chatMatch[1] ?? "");
+    const decoded = decodeChatSegment(chatMatch[1] ?? "");
+    if (!decoded) return null;
+    const parsed = parseAccountId(decoded);
+    if (!parsed.ok) return null;
+    const accountId = parsed.accountId;
     const self = accountId === selfId;
     return {
       kind: self ? "self" : "dm",
@@ -189,7 +214,11 @@ export function ThreadInspector() {
         aria-label="Dismiss inspector"
         onClick={() => setInspectorOpen(false)}
       />
-      <aside className="float-card inspector-card" aria-label="Conversation inspector">
+      <aside
+        id="conversation-inspector"
+        className="float-card inspector-card"
+        aria-label="Conversation inspector"
+      >
         <button
           className="icon-btn inspector-close"
           type="button"
@@ -204,13 +233,17 @@ export function ThreadInspector() {
           </div>
           <div className="thread-header-title">
             <strong>{handle}</strong>
-            {target.kind === "dm" || target.kind === "self" ? <VerifiedMark /> : null}
+            {(target.kind === "dm" || target.kind === "self") &&
+            target.accountId &&
+            parseAccountId(target.accountId).ok ? (
+              <VerifiedMark />
+            ) : null}
           </div>
           {target.accountId ? <small>{target.accountId}</small> : null}
           {target.description ? <p className="note">{target.description}</p> : null}
         </div>
 
-        {target.kind === "dm" && target.accountId ? (
+        {target.kind === "dm" && target.accountId && parseAccountId(target.accountId).ok ? (
           <button
             className="ghost"
             type="button"
@@ -305,7 +338,9 @@ export function ThreadInspector() {
           <div className="stack">
             {payments.length === 0 ? <p className="note">No HBAR payments yet.</p> : null}
             {payments.map((message, index) => (
-              <p key={`${message.from}-${index}`}>{message.amount} ℏ sent · Confirmed</p>
+              <p key={`${message.from}-${index}`}>
+                {paymentReceiptCopy(message.amount ?? "", message.from === session.accountId)}
+              </p>
             ))}
           </div>
         ) : null}
@@ -313,7 +348,7 @@ export function ThreadInspector() {
           <div className="stack">
             {links.length === 0 ? <p className="note">No links shared yet.</p> : null}
             {links.map((link) => (
-              <a key={link} href={link}>
+              <a key={link} href={link} target="_blank" rel="noopener noreferrer">
                 {link}
               </a>
             ))}

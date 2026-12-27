@@ -39,12 +39,15 @@ function ThreadAvatar({ accountId, label }: { accountId?: string; label: string 
   );
 }
 
-function previewFor(threadId: string): { preview: string; stamp: string } {
+function previewFor(threadId: string, selfId: string): { preview: string; stamp: string } {
   const messages = useSession.getState().threads[threadId] ?? [];
   const last = messages[messages.length - 1];
   if (!last) return { preview: "No messages yet", stamp: "" };
   if (last.amount)
-    return { preview: `${last.amount} ℏ sent · Confirmed`, stamp: last.consensusTimestamp ?? "" };
+    return {
+      preview: `${last.amount} ℏ ${last.from === selfId ? "sent" : "received"} · Confirmed`,
+      stamp: last.consensusTimestamp ?? "",
+    };
   if (last.attachment)
     return { preview: last.attachment.name, stamp: last.consensusTimestamp ?? "" };
   return { preview: last.text ?? "", stamp: last.consensusTimestamp ?? "" };
@@ -63,7 +66,7 @@ function DmRow({ accountId, selfId, query }: { accountId: string; selfId: string
   const handle = formatHandle(view.displayName);
   const location = useLocation();
   const active = location.pathname === `/chats/${accountId}`;
-  const { preview } = previewFor(accountId);
+  const { preview } = previewFor(accountId, selfId);
   const unread = unreadCount(accountId, selfId, active);
   if (!matchesQuery(query, handle, accountId, preview)) return null;
   return (
@@ -177,7 +180,7 @@ export function ConversationSidebar() {
       <nav className="stack" aria-label="Groups">
         {groups.map((group) => {
           const key = `group:${group.id}`;
-          const { preview } = previewFor(key);
+          const { preview } = previewFor(key, session.accountId);
           if (!matchesQuery(search, group.name, preview)) return null;
           const unread = unreadCount(
             key,

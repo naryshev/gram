@@ -5,6 +5,7 @@ import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { MessageComposer } from "../components/MessageComposer.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
+import { paymentReceiptCopy } from "../components/ThreadInspector.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
 import { parseMemberAccounts } from "../lib/groups.js";
@@ -259,7 +260,7 @@ export function ChatsPage() {
                     key={`${message.from}-${index}`}
                     className={`pay-receipt${mine ? " me" : ""}`}
                   >
-                    {message.amount} ℏ sent · Confirmed
+                    {paymentReceiptCopy(message.amount, mine)}
                   </div>
                 );
               }

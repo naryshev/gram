@@ -223,7 +223,7 @@ select {
   padding: 0 6px;
   border-radius: 999px;
   background: var(--coral);
-  color: #fff;
+  color: var(--deep);
   font:
     800 12px Gabarito,
     sans-serif;
