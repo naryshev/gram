@@ -63,10 +63,10 @@ describe("simulated connect screen", () => {
       await screen.findByRole("heading", { name: /new chat by account id/i }, { timeout: 10_000 }),
     ).toBeInTheDocument();
     expect(screen.getByText("simulated • local")).toBeInTheDocument();
-    expect(screen.getByText("mainnet • beta")).toBeInTheDocument();
+    expect(screen.queryByText("mainnet • beta")).not.toBeInTheDocument();
+    expect(screen.getAllByText(/simulated local ledger/i).length).toBeGreaterThan(0);
     expect(useSession.getState().session?.accountId).toBe("0.0.1001");
 
-    expect(await screen.findByText(/simulated local ledger/i)).toBeInTheDocument();
     expect(screen.getByText(/simulated hbar payments/i)).toBeInTheDocument();
   });
 

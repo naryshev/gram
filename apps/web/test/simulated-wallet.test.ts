@@ -75,6 +75,7 @@ describe("simulated local wallet", () => {
 
     resetBrowserFakeLedgerForTests({ keepStorage: true });
     const secondLedger = createBrowserFakeLedger();
+    sessionStorage.setItem("gram-sim-session", "0.0.1002");
     const restored = await createSimulatedWalletConnector(secondLedger).restore();
     expect(restored?.accountId).toBe("0.0.1002");
     const secondAccount = await secondLedger.mirror.getAccount("0.0.1002");

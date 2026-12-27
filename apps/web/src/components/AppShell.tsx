@@ -15,8 +15,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <NavLink className="logo" to="/">
           Gram
         </NavLink>
-        <span className="badge">mainnet • beta</span>
-        {isSimulatedSession(session) ? <span className="badge">simulated • local</span> : null}
+        <span className="badge">{isSimulatedSession(session) ? "simulated • local" : "mainnet • beta"}</span>
         <nav className="nav-links" aria-label="App">
           <NavLink to="/" end>
             Home

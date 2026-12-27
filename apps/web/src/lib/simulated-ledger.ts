@@ -6,6 +6,7 @@ import type { MirrorClient, MirrorTransaction } from "./mirror.js";
 
 export const SIMULATED_LEDGER_STORAGE_KEY = "gram-simulated-ledger";
 export const SIMULATED_LEDGER_CHANNEL = "gram-simulated-ledger";
+export const SIMULATED_LEDGER_LOCK = "gram-simulated-ledger";
 export const SIMULATED_STARTING_TINYBARS = 100_000_000_000n;
 
 type LedgerOp =
@@ -31,6 +32,7 @@ interface StoredTx {
 
 interface LedgerSnapshot {
   version: number;
+  revision: string;
   directoryTopic: string | null;
   ops: LedgerOp[];
   txs: Record<string, StoredTx>;
@@ -52,18 +54,27 @@ export interface BrowserFakeLedger {
 
 const listeners = new Set<() => void>();
 let channel: BroadcastChannel | null = null;
-let memorySnapshot: LedgerSnapshot | null = null;
+let storageListening = false;
+let localLock: Promise<void> = Promise.resolve();
 
 function emptySnapshot(): LedgerSnapshot {
-  return { version: 0, directoryTopic: null, ops: [], txs: {} };
+  return { version: 0, revision: "0:0", directoryTopic: null, ops: [], txs: {} };
+}
+
+function nextRevision(version: number): string {
+  const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(8)));
+  return `${version}:${nonce}`;
 }
 
 function readSnapshot(): LedgerSnapshot {
   try {
     const raw = localStorage.getItem(SIMULATED_LEDGER_STORAGE_KEY);
-    if (!raw) return memorySnapshot ?? emptySnapshot();
+    if (!raw) return emptySnapshot();
     const parsed = JSON.parse(raw) as LedgerSnapshot;
     if (!parsed || !Array.isArray(parsed.ops)) return emptySnapshot();
+    if (typeof parsed.revision !== "string") {
+      parsed.revision = `${parsed.version ?? 0}:legacy`;
+    }
     return parsed;
   } catch {
     return emptySnapshot();
@@ -71,7 +82,6 @@ function readSnapshot(): LedgerSnapshot {
 }
 
 function writeSnapshot(snapshot: LedgerSnapshot): void {
-  memorySnapshot = snapshot;
   localStorage.setItem(SIMULATED_LEDGER_STORAGE_KEY, JSON.stringify(snapshot));
 }
 
@@ -93,19 +103,45 @@ function b64ToBytes(value: string): Uint8Array {
 function notify(): void {
   for (const listener of listeners) listener();
   try {
-    channel?.postMessage({ type: "updated", version: readSnapshot().version });
+    channel?.postMessage({ type: "updated", revision: readSnapshot().revision });
   } catch {
     // BroadcastChannel can be missing in some test environments.
   }
 }
 
+function onExternalUpdate(): void {
+  for (const listener of listeners) listener();
+}
+
 function ensureChannel(): void {
-  if (channel || typeof BroadcastChannel === "undefined") return;
-  channel = new BroadcastChannel(SIMULATED_LEDGER_CHANNEL);
-  channel.onmessage = () => {
-    memorySnapshot = null;
-    for (const listener of listeners) listener();
-  };
+  if (!channel && typeof BroadcastChannel !== "undefined") {
+    channel = new BroadcastChannel(SIMULATED_LEDGER_CHANNEL);
+    channel.onmessage = () => onExternalUpdate();
+  }
+  if (!storageListening && typeof window !== "undefined") {
+    storageListening = true;
+    window.addEventListener("storage", (event) => {
+      if (event.key === SIMULATED_LEDGER_STORAGE_KEY || event.key === null) onExternalUpdate();
+    });
+  }
+}
+
+async function withLedgerLock<T>(fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== "undefined" ? navigator.locks : undefined;
+  if (locks?.request) {
+    return locks.request(SIMULATED_LEDGER_LOCK, fn);
+  }
+  let release: () => void = () => undefined;
+  const previous = localLock;
+  localLock = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
 }
 
 async function replay(snapshot: LedgerSnapshot): Promise<{
@@ -164,8 +200,11 @@ function deserializeTx(tx: StoredTx): MirrorTransaction {
   };
 }
 
+export function clearSimulatedLedgerMemory(): void {
+  for (const listener of listeners) listener();
+}
+
 export function resetBrowserFakeLedgerForTests(options: { keepStorage?: boolean } = {}): void {
-  memorySnapshot = null;
   listeners.clear();
   if (channel) {
     channel.close();
@@ -186,31 +225,39 @@ export function createBrowserFakeLedger(): BrowserFakeLedger {
   let stamps = new Map<string, string>();
   let balances = new Map<string, bigint>();
   let snapshot = emptySnapshot();
-  let loadedVersion = -1;
+  let loadedRevision = "";
   let ready: Promise<void> | null = null;
   let txCounter = 1;
 
-  async function load(): Promise<void> {
+  async function loadUnlocked(): Promise<void> {
     snapshot = readSnapshot();
-    if (snapshot.version === loadedVersion && loadedVersion >= 0) return;
+    if (snapshot.revision === loadedRevision && loadedRevision.length > 0) return;
     const replayed = await replay(snapshot);
     ledger = replayed.ledger;
     stamps = replayed.stamps;
     balances = replayed.balances;
-    loadedVersion = snapshot.version;
+    loadedRevision = snapshot.revision;
     txCounter = Object.keys(snapshot.txs).length + 1;
   }
 
-  async function persist(next: LedgerSnapshot): Promise<void> {
+  async function persistUnlocked(next: LedgerSnapshot): Promise<void> {
     next.version = snapshot.version + 1;
+    next.revision = nextRevision(next.version);
     writeSnapshot(next);
     snapshot = next;
-    loadedVersion = next.version;
+    loadedRevision = next.revision;
     notify();
   }
 
   function stampFor(topicId: string, seq: number, fallback: string): string {
     return stamps.get(`${topicId}:${seq}`) ?? fallback;
+  }
+
+  function nextTransactionId(accountId: string, stamp: string): string {
+    const suffix = encodeBase64Url(crypto.getRandomValues(new Uint8Array(4)));
+    const id = `simulated:${accountId}@${stamp}.${String(txCounter).padStart(4, "0")}.${suffix}`;
+    txCounter += 1;
+    return id;
   }
 
   const handle: BrowserFakeLedger = {
@@ -251,18 +298,17 @@ export function createBrowserFakeLedger(): BrowserFakeLedger {
 
     async ensureReady() {
       if (!ready) {
-        ready = (async () => {
-          await load();
+        ready = withLedgerLock(async () => {
+          await loadUnlocked();
           if (!snapshot.directoryTopic) {
             const topicId = await ledger.createTopic({ memo: "gram/1 dir" });
-            const next: LedgerSnapshot = {
+            await persistUnlocked({
               ...snapshot,
               directoryTopic: topicId,
               ops: [...snapshot.ops, { t: "topic", memo: "gram/1 dir", topicId }],
-            };
-            await persist(next);
+            });
           }
-        })();
+        });
       }
       await ready;
       await handle.reload();
@@ -274,53 +320,57 @@ export function createBrowserFakeLedger(): BrowserFakeLedger {
 
     async registerAccount(accountId, keyHex) {
       await handle.ensureReady();
-      await load();
-      const parsed = parseAccountId(accountId);
-      if (!parsed.ok) throw new Error(parsed.message);
-      const existing = snapshot.ops.find((op) => op.t === "key" && op.account === parsed.accountId);
-      if (existing && existing.t === "key") {
-        if (existing.keyHex !== keyHex) {
-          throw new Error("That simulated account is already bound to a different local key.");
+      await withLedgerLock(async () => {
+        await loadUnlocked();
+        const parsed = parseAccountId(accountId);
+        if (!parsed.ok) throw new Error(parsed.message);
+        const existing = snapshot.ops.find((op) => op.t === "key" && op.account === parsed.accountId);
+        if (existing && existing.t === "key") {
+          if (existing.keyHex !== keyHex) {
+            throw new Error("That simulated account is already bound to a different local key.");
+          }
+          return;
         }
-        return;
-      }
-      ledger.setAccountKey(parsed.accountId, { type: "ED25519", keyHex });
-      balances.set(parsed.accountId, SIMULATED_STARTING_TINYBARS);
-      await persist({
-        ...snapshot,
-        ops: [
-          ...snapshot.ops,
-          { t: "key", account: parsed.accountId, keyHex },
-          { t: "balance", account: parsed.accountId, tinybars: SIMULATED_STARTING_TINYBARS.toString() },
-        ],
+        ledger.setAccountKey(parsed.accountId, { type: "ED25519", keyHex });
+        balances.set(parsed.accountId, SIMULATED_STARTING_TINYBARS);
+        await persistUnlocked({
+          ...snapshot,
+          ops: [
+            ...snapshot.ops,
+            { t: "key", account: parsed.accountId, keyHex },
+            { t: "balance", account: parsed.accountId, tinybars: SIMULATED_STARTING_TINYBARS.toString() },
+          ],
+        });
       });
     },
 
     async submit(topicId, payload) {
       await handle.ensureReady();
-      await load();
-      const result = await ledger.submit(topicId, payload);
-      const stamp = nowStamp();
-      const stampMap: Record<string, string> = {};
-      for (let seq = result.firstSeq; seq <= result.lastSeq; seq++) {
-        stamps.set(`${topicId}:${seq}`, stamp);
-        stampMap[String(seq)] = stamp;
-      }
-      await persist({
-        ...snapshot,
-        ops: [
-          ...snapshot.ops,
-          {
-            t: "submit",
-            topicId,
-            payloadB64: bytesToB64(payload),
-            firstSeq: result.firstSeq,
-            lastSeq: result.lastSeq,
-            stamps: stampMap,
-          },
-        ],
+      return withLedgerLock(async () => {
+        await loadUnlocked();
+        const result = await ledger.submit(topicId, payload);
+        const stamp = nowStamp();
+        const stampMap: Record<string, string> = {};
+        for (let seq = result.firstSeq; seq <= result.lastSeq; seq++) {
+          stamps.set(`${topicId}:${seq}`, stamp);
+          stampMap[String(seq)] = stamp;
+        }
+        await persistUnlocked({
+          ...snapshot,
+          ops: [
+            ...snapshot.ops,
+            {
+              t: "submit",
+              topicId,
+              payloadB64: bytesToB64(payload),
+              firstSeq: result.firstSeq,
+              lastSeq: result.lastSeq,
+              stamps: stampMap,
+            },
+          ],
+        });
+        return { ...result, consensusTimestamp: stamp };
       });
-      return { ...result, consensusTimestamp: stamp };
     },
 
     async execute(accountId, bytes) {
@@ -330,78 +380,128 @@ export function createBrowserFakeLedger(): BrowserFakeLedger {
         await import("@hiero-ledger/sdk");
       const tx = Transaction.fromBytes(new Uint8Array(bytes));
       const stamp = nowStamp();
-      const transactionId = `simulated:${accountId}@${stamp}.${String(txCounter).padStart(4, "0")}`;
-      txCounter += 1;
       if (tx instanceof TopicCreateTransaction) {
-        await load();
-        const topicId = await ledger.createTopic({ memo: tx.topicMemo ?? "gram/1" });
-        snapshot.txs[transactionId] = serializeTx({
-          transactionId,
-          entityId: topicId,
-          consensusTimestamp: stamp,
-          result: "SUCCESS",
-          transfers: [],
+        return withLedgerLock(async () => {
+          await loadUnlocked();
+          const transactionId = nextTransactionId(accountId, stamp);
+          const topicId = await ledger.createTopic({ memo: tx.topicMemo ?? "gram/1" });
+          await persistUnlocked({
+            ...snapshot,
+            ops: [...snapshot.ops, { t: "topic", memo: tx.topicMemo ?? "gram/1", topicId }],
+            txs: {
+              ...snapshot.txs,
+              [transactionId]: serializeTx({
+                transactionId,
+                entityId: topicId,
+                consensusTimestamp: stamp,
+                result: "SUCCESS",
+                transfers: [],
+              }),
+            },
+          });
+          return { transactionId };
         });
-        await persist({
-          ...snapshot,
-          ops: [...snapshot.ops, { t: "topic", memo: tx.topicMemo ?? "gram/1", topicId }],
-          txs: { ...snapshot.txs },
-        });
-        return { transactionId };
       }
       if (tx instanceof TopicMessageSubmitTransaction) {
         const topicId = tx.topicId?.toString() ?? "";
         const message = tx.message;
         const payload =
           typeof message === "string" ? new TextEncoder().encode(message) : new Uint8Array(message ?? []);
-        const submitted = await handle.submit(topicId, payload);
-        snapshot.txs[transactionId] = serializeTx({
-          transactionId,
-          entityId: topicId,
-          consensusTimestamp: submitted.consensusTimestamp,
-          result: "SUCCESS",
-          transfers: [],
+        return withLedgerLock(async () => {
+          await loadUnlocked();
+          const transactionId = nextTransactionId(accountId, stamp);
+          const result = await ledger.submit(topicId, payload);
+          const submitStamp = nowStamp();
+          const stampMap: Record<string, string> = {};
+          for (let seq = result.firstSeq; seq <= result.lastSeq; seq++) {
+            stamps.set(`${topicId}:${seq}`, submitStamp);
+            stampMap[String(seq)] = submitStamp;
+          }
+          await persistUnlocked({
+            ...snapshot,
+            ops: [
+              ...snapshot.ops,
+              {
+                t: "submit",
+                topicId,
+                payloadB64: bytesToB64(payload),
+                firstSeq: result.firstSeq,
+                lastSeq: result.lastSeq,
+                stamps: stampMap,
+              },
+            ],
+            txs: {
+              ...snapshot.txs,
+              [transactionId]: serializeTx({
+                transactionId,
+                entityId: topicId,
+                consensusTimestamp: submitStamp,
+                result: "SUCCESS",
+                transfers: [],
+              }),
+            },
+          });
+          return { transactionId };
         });
-        await persist({ ...snapshot, txs: { ...snapshot.txs } });
-        return { transactionId };
       }
       if (tx instanceof TransferTransaction) {
-        await load();
-        const transfers = tx.hbarTransfersList.map((transfer) => ({
-          account: transfer.accountId.toString(),
-          tinybars: BigInt(transfer.amount.toTinybars().toString()),
-        }));
-        for (const transfer of transfers) {
-          const current = balances.get(transfer.account) ?? SIMULATED_STARTING_TINYBARS;
-          balances.set(transfer.account, current + transfer.tinybars);
-        }
-        const balanceOps: LedgerOp[] = [...balances.entries()].map(([account, tinybars]) => ({
-          t: "balance" as const,
-          account,
-          tinybars: tinybars.toString(),
-        }));
-        snapshot.txs[transactionId] = serializeTx({
-          transactionId,
-          entityId: null,
-          consensusTimestamp: stamp,
-          result: "SUCCESS",
-          transfers,
+        return withLedgerLock(async () => {
+          await loadUnlocked();
+          const transfers = tx.hbarTransfersList.map((transfer) => ({
+            account: transfer.accountId.toString(),
+            tinybars: BigInt(transfer.amount.toTinybars().toString()),
+          }));
+          const sum = transfers.reduce((total, transfer) => total + transfer.tinybars, 0n);
+          if (sum !== 0n) {
+            throw new Error("Simulated HBAR transfers must sum to zero.");
+          }
+          const debit = transfers.find((transfer) => transfer.tinybars < 0n);
+          if (!debit || debit.account !== accountId) {
+            throw new Error("Simulated HBAR debit must come from the connected account.");
+          }
+          const nextBalances = new Map(balances);
+          const modified = new Set<string>();
+          for (const transfer of transfers) {
+            const current = nextBalances.get(transfer.account) ?? SIMULATED_STARTING_TINYBARS;
+            const updated = current + transfer.tinybars;
+            if (updated < 0n) {
+              throw new Error("That amount is more than the simulated wallet balance.");
+            }
+            nextBalances.set(transfer.account, updated);
+            modified.add(transfer.account);
+          }
+          for (const [account, tinybars] of nextBalances) balances.set(account, tinybars);
+          const transactionId = nextTransactionId(accountId, stamp);
+          const balanceOps: LedgerOp[] = [...modified].map((account) => ({
+            t: "balance" as const,
+            account,
+            tinybars: (nextBalances.get(account) ?? 0n).toString(),
+          }));
+          await persistUnlocked({
+            ...snapshot,
+            ops: [...snapshot.ops, ...balanceOps],
+            txs: {
+              ...snapshot.txs,
+              [transactionId]: serializeTx({
+                transactionId,
+                entityId: null,
+                consensusTimestamp: stamp,
+                result: "SUCCESS",
+                transfers,
+              }),
+            },
+          });
+          return { transactionId };
         });
-        await persist({
-          ...snapshot,
-          ops: [...snapshot.ops, ...balanceOps],
-          txs: { ...snapshot.txs },
-        });
-        return { transactionId };
       }
       throw new Error("Simulated wallet can only create topics, submit HCS messages, or send simulated HBAR.");
     },
 
     async reload() {
       const latest = readSnapshot();
-      if (latest.version !== loadedVersion) {
+      if (latest.revision !== loadedRevision) {
         ready = null;
-        await load();
+        await loadUnlocked();
       }
     },
 

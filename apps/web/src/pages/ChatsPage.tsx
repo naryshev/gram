@@ -173,7 +173,8 @@ export function ChatsPage() {
         <h2>New chat by account ID</h2>
         <p>
           The start field accepts only <strong>0.0.&lt;num&gt;</strong>. Gram checks the account on
-          the mainnet mirror node. A wallet username is display only and is not an address.
+          the {simulated ? "simulated local ledger" : "mainnet mirror node"}. A wallet username is
+          display only and is not an address.
         </p>
         {simulated ? (
           <p className="note">
@@ -259,7 +260,10 @@ export function ChatsPage() {
                   {message.amount ? (
                     <>
                       {message.amount} ℏ
-                      <small>{mine ? "You sent this" : `From ${message.from}`}</small>
+                      <small>
+                        {simulated ? "Simulated HBAR · " : ""}
+                        {mine ? "You sent this" : `From ${message.from}`}
+                      </small>
                     </>
                   ) : (
                     message.text

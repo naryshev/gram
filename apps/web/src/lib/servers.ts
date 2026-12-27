@@ -34,6 +34,20 @@ const INVITE_KEY = "gram-invites";
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const INVITE_CODE = /^[A-Za-z0-9_-]{8,64}$/;
 
+let storagePrefix = "";
+
+export function setServerStoragePrefix(prefix: string): void {
+  storagePrefix = prefix;
+}
+
+function serverKey(): string {
+  return `${storagePrefix}${SERVER_KEY}`;
+}
+
+function inviteKey(): string {
+  return `${storagePrefix}${INVITE_KEY}`;
+}
+
 function readJson<T>(key: string, fallback: T): T {
   try {
     const raw = localStorage.getItem(key);
@@ -59,11 +73,11 @@ export function parseInviteCode(raw: string): string | null {
 }
 
 export function listServers(): ServerRecord[] {
-  return readJson<ServerRecord[]>(SERVER_KEY, []);
+  return readJson<ServerRecord[]>(serverKey(), []);
 }
 
 export function saveServers(servers: ServerRecord[]): void {
-  writeJson(SERVER_KEY, servers);
+  writeJson(serverKey(), servers);
 }
 
 export function getServer(serverId: string): ServerRecord | null {
@@ -108,11 +122,11 @@ export function addChannelRecord(serverId: string, name: string, actor: AccountI
 }
 
 export function listInvites(): InviteRecord[] {
-  return readJson<InviteRecord[]>(INVITE_KEY, []);
+  return readJson<InviteRecord[]>(inviteKey(), []);
 }
 
 export function saveInvites(invites: InviteRecord[]): void {
-  writeJson(INVITE_KEY, invites);
+  writeJson(inviteKey(), invites);
 }
 
 export function createInviteRecord(serverId: string, createdBy: AccountId): InviteRecord {

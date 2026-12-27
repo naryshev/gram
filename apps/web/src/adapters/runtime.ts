@@ -5,10 +5,13 @@ import { blobStoreEndpoint, directoryTopicId, reownProjectId } from "../lib/conf
 import { indexedDbKeyStore } from "../lib/keystore-idb.js";
 import { createMirrorClient, type MirrorClient } from "../lib/mirror.js";
 import { defaultProfileProviders, type WalletProfileProvider } from "../lib/profile.js";
+import { setServerStoragePrefix } from "../lib/servers.js";
 import {
+  clearSimulatedLedgerMemory,
   createBrowserFakeLedger,
   type BrowserFakeLedger,
 } from "../lib/simulated-ledger.js";
+import { clearGramLocalData } from "../lib/keystore-idb.js";
 import {
   createSimulatedWalletConnector,
   isSimulatedSession,
@@ -16,7 +19,7 @@ import {
 } from "./simulated-wallet.js";
 import {
   createHttpBlobStore,
-  createMemoryBlobStore,
+  createPrefixedLocalBlobStore,
   createUnconfiguredBlobStore,
   type BlobStore,
 } from "./blob-store.js";
@@ -37,6 +40,7 @@ export interface AppRuntime {
   activateLive?(): void;
   activateSimulated?(): Promise<void>;
   restoreSession?(): Promise<WalletSession | null>;
+  clearLocalData?(): Promise<void>;
 }
 
 export function createLiveRuntime(): AppRuntime {
@@ -47,15 +51,17 @@ export function createLiveRuntime(): AppRuntime {
   const liveConnector = createWalletConnectConnector();
   const ledger: BrowserFakeLedger = createBrowserFakeLedger();
   const simulatedConnector = createSimulatedWalletConnector(ledger);
-  const simulatedBlobs = createMemoryBlobStore();
+  const simulatedBlobs = createPrefixedLocalBlobStore("sim:");
   let simulatedChat: ChatService | null = null;
 
   function activateLive() {
+    setServerStoragePrefix("");
     runtime.mode = "live";
     runtime.mirror = liveMirror;
     runtime.chat = liveChat;
     runtime.blobs = liveBlobs;
     runtime.directoryTopic = directoryTopicId();
+    runtime.profileProviders = defaultProfileProviders();
   }
 
   async function activateSimulated() {
@@ -63,14 +69,17 @@ export function createLiveRuntime(): AppRuntime {
     simulatedChat ??= createChatService(
       ledger.mirror,
       ledger.directoryTopic(),
-      indexedDbKeyStore,
+      (name) => indexedDbKeyStore(`sim:${name}`),
       simulatedBlobs,
+      "sim:",
     );
+    setServerStoragePrefix("sim:");
     runtime.mode = "simulated";
     runtime.mirror = ledger.mirror;
     runtime.chat = simulatedChat;
     runtime.blobs = simulatedBlobs;
     runtime.directoryTopic = ledger.directoryTopic();
+    runtime.profileProviders = [];
   }
 
   const runtime: AppRuntime = {
@@ -94,6 +103,12 @@ export function createLiveRuntime(): AppRuntime {
       }
       activateLive();
       return liveConnector.restore();
+    },
+    async clearLocalData() {
+      await clearGramLocalData();
+      clearSimulatedLedgerMemory();
+      simulatedChat = null;
+      activateLive();
     },
   };
 

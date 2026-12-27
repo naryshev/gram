@@ -62,7 +62,7 @@ function sessionFor(
       return ledger.execute(accountId, transactionBytes);
     },
     async disconnect() {
-      localStorage.removeItem(SIMULATED_SESSION_KEY);
+      sessionStorage.removeItem(SIMULATED_SESSION_KEY);
     },
   };
 }
@@ -74,7 +74,7 @@ export function createSimulatedWalletConnector(ledger: BrowserFakeLedger): Simul
     await ledger.ensureReady();
     const key = await loadOrCreateKey(parsed.accountId);
     await ledger.registerAccount(parsed.accountId, key.publicKey.toStringRaw());
-    localStorage.setItem(SIMULATED_SESSION_KEY, parsed.accountId);
+    sessionStorage.setItem(SIMULATED_SESSION_KEY, parsed.accountId);
     return sessionFor(parsed.accountId, ledger, key);
   }
 
@@ -84,7 +84,7 @@ export function createSimulatedWalletConnector(ledger: BrowserFakeLedger): Simul
       throw new Error("Enter a native 0.0.x account ID to connect a simulated local wallet.");
     },
     async restore() {
-      const stored = localStorage.getItem(SIMULATED_SESSION_KEY);
+      const stored = sessionStorage.getItem(SIMULATED_SESSION_KEY);
       if (!stored) return null;
       try {
         return await connectAccount(stored);

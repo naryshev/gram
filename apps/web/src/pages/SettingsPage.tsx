@@ -35,7 +35,7 @@ export function SettingsPage() {
         className="ghost"
         type="button"
         onClick={() => {
-          void clearGramLocalData().then(() => {
+          void (runtime.clearLocalData ? runtime.clearLocalData() : clearGramLocalData()).then(() => {
             reset();
             setCleared(true);
           });
