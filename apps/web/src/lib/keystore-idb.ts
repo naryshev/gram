@@ -70,13 +70,6 @@ export function indexedDbKeyStore(namespace: string): KeyStore {
 
 export async function clearGramLocalData(): Promise<void> {
   localStorage.clear();
-  try {
-    sessionStorage.removeItem("gram-sim-session");
-  } catch {
-    // sessionStorage can be unavailable in some environments.
-  }
-  const { clearSimulatedLedgerMemory } = await import("./simulated-ledger.js");
-  clearSimulatedLedgerMemory();
   if (typeof indexedDB === "undefined") return;
   await new Promise<void>((resolve, reject) => {
     const request = indexedDB.deleteDatabase(DB_NAME);

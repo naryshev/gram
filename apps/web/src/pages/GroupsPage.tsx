@@ -1,9 +1,10 @@
 import { MAX_GROUP_ACCOUNTS } from "@gram/protocol";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { AttachmentBubble, AttachmentPicker } from "../components/AttachmentControls.js";
+import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ConversationSidebar } from "../components/ConversationSidebar.js";
 import { IdentityChip } from "../components/IdentityChip.js";
+import { MessageComposer } from "../components/MessageComposer.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
@@ -29,7 +30,6 @@ export function GroupsPage() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [draft, setDraft] = useState("");
   const mergeThread = useSession((state) => state.mergeThread);
   const appendMessage = useSession((state) => state.appendMessage);
   const groups = runtime.chat.listGroups().filter((group) => group.kind === "group");
@@ -238,40 +238,25 @@ export function GroupsPage() {
                   ),
                 )}
               </div>
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const text = draft.trim();
-                  if (!text) return;
-                  void runtime.chat
-                    .sendGroupText(group.id, text)
-                    .then(() => {
-                      appendMessage(groupThreadKey(group.id), { from: current.accountId, text });
-                      setDraft("");
-                    })
-                    .catch((cause) => {
-                      setError(true);
-                      setMessage(cause instanceof Error ? cause.message : "Message was not submitted.");
-                    });
+              <MessageComposer
+                key={group.id}
+                conversationId={group.id}
+                placeholder={`Message ${group.name}`}
+                inputAriaLabel="Group message"
+                disabled={busy}
+                allowPayment={false}
+                balanceTinybars={null}
+                onSendText={async (text) => {
+                  const target = group.id;
+                  await runtime.chat.sendGroupText(target, text);
+                  appendMessage(groupThreadKey(target), { from: current.accountId, text });
                 }}
-              >
-                <input
-                  value={draft}
-                  onChange={(event) => setDraft(event.target.value)}
-                  aria-label="Group message"
-                  placeholder={`Message ${group.name}`}
-                />
-                <button type="submit" disabled={busy}>
-                  Send
-                </button>
-                <AttachmentPicker
-                  disabled={busy}
-                  onPicked={async (file) => {
-                    const sent = await runtime.chat.sendAttachment({ kind: "group", groupId: group.id }, file);
-                    appendMessage(groupThreadKey(group.id), sent);
-                  }}
-                />
-              </form>
+                onSendAttachment={async (file, onProgress) => {
+                  const target = group.id;
+                  const sent = await runtime.chat.sendAttachment({ kind: "group", groupId: target }, file, onProgress);
+                  appendMessage(groupThreadKey(target), sent);
+                }}
+              />
             </section>
           </>
         ) : null}

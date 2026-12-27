@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { AttachmentBubble, AttachmentPicker } from "../components/AttachmentControls.js";
+import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ConversationSidebar } from "../components/ConversationSidebar.js";
 import { IdentityChip } from "../components/IdentityChip.js";
+import { MessageComposer } from "../components/MessageComposer.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
@@ -27,7 +28,6 @@ export function ServersPage() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState(false);
   const [inviteUrl, setInviteUrl] = useState("");
-  const [draft, setDraft] = useState("");
   const mergeThread = useSession((state) => state.mergeThread);
   const appendMessage = useSession((state) => state.appendMessage);
   const servers = runtime.chat.listServers();
@@ -229,38 +229,24 @@ export function ServersPage() {
                     ),
                   )}
                 </div>
-                <form
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const text = draft.trim();
-                    if (!text) return;
-                    void runtime.chat
-                      .sendGroupText(group.id, text)
-                      .then(() => {
-                        appendMessage(groupThreadKey(group.id), { from: current.accountId, text });
-                        setDraft("");
-                      })
-                      .catch((cause) => {
-                        setError(true);
-                        setMessage(cause instanceof Error ? cause.message : "Message was not submitted.");
-                      });
+                <MessageComposer
+                  key={channel.id}
+                  conversationId={channel.id}
+                  placeholder={`Message #${channel.name}`}
+                  inputAriaLabel="Channel message"
+                  allowPayment={false}
+                  balanceTinybars={null}
+                  onSendText={async (text) => {
+                    const target = group.id;
+                    await runtime.chat.sendGroupText(target, text);
+                    appendMessage(groupThreadKey(target), { from: current.accountId, text });
                   }}
-                >
-                  <input
-                    value={draft}
-                    onChange={(event) => setDraft(event.target.value)}
-                    aria-label="Channel message"
-                    placeholder={`Message #${channel.name}`}
-                  />
-                  <button type="submit">Send</button>
-                  <AttachmentPicker
-                    disabled={false}
-                    onPicked={async (file) => {
-                      const sent = await runtime.chat.sendAttachment({ kind: "group", groupId: group.id }, file);
-                      appendMessage(groupThreadKey(group.id), sent);
-                    }}
-                  />
-                </form>
+                  onSendAttachment={async (file, onProgress) => {
+                    const target = group.id;
+                    const sent = await runtime.chat.sendAttachment({ kind: "group", groupId: target }, file, onProgress);
+                    appendMessage(groupThreadKey(target), sent);
+                  }}
+                />
               </section>
             ) : null}
           </>

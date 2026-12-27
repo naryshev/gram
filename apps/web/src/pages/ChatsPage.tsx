@@ -1,11 +1,11 @@
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
-import { AttachmentBubble, AttachmentPicker } from "../components/AttachmentControls.js";
+import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ConversationSidebar } from "../components/ConversationSidebar.js";
 import { IdentityChip } from "../components/IdentityChip.js";
+import { MessageComposer } from "../components/MessageComposer.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
-import { isSimulatedSession } from "../adapters/simulated-wallet.js";
 import { parseAccountId } from "../lib/account.js";
 import { formatTinybars, parseHbarToTinybars } from "../lib/hbar.js";
 import { viewProfile } from "../lib/profile.js";
@@ -23,8 +23,6 @@ export function ChatsPage() {
   const [draftAccount, setDraftAccount] = useState("");
   const [accountMessage, setAccountMessage] = useState("");
   const [accountError, setAccountError] = useState(false);
-  const [draft, setDraft] = useState("");
-  const [payAmount, setPayAmount] = useState("1");
   const [balanceTinybars, setBalanceTinybars] = useState<bigint | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -89,7 +87,6 @@ export function ChatsPage() {
   }
 
   const current = session;
-  const simulated = isSimulatedSession(current);
 
   async function openAccount(raw: string) {
     const parsed = parseAccountId(raw);
@@ -121,48 +118,24 @@ export function ChatsPage() {
     }
   }
 
-  async function sendText(event: FormEvent) {
-    event.preventDefault();
-    const text = draft.trim();
-    if (!text || !peerId) return;
-    setBusy(true);
-    try {
-      await runtime.chat.sendText(peerId, text);
-      appendMessage(peerId, { from: current.accountId, text });
-      setDraft("");
-    } catch (cause) {
-      setAccountError(true);
-      setAccountMessage(cause instanceof Error ? cause.message : "Message was not submitted.");
-    } finally {
-      setBusy(false);
-    }
+  async function sendText(text: string) {
+    const target = peerId;
+    if (!target) return;
+    await runtime.chat.sendText(target, text);
+    appendMessage(target, { from: current.accountId, text });
   }
 
-  async function sendPay(raw: string) {
-    if (!peerId) return;
+  async function sendPay(raw: string, target = peerId) {
+    if (!target) return;
     const parsed = parseHbarToTinybars(raw);
-    if (!parsed.ok) {
-      setAccountError(true);
-      setAccountMessage(parsed.message);
-      return;
-    }
+    if (!parsed.ok) throw new Error(parsed.message);
     if (balanceTinybars !== null && parsed.tinybars > balanceTinybars) {
-      setAccountError(true);
-      setAccountMessage("That amount is more than the wallet balance.");
-      return;
+      throw new Error("That amount is more than the wallet balance.");
     }
-    setBusy(true);
-    try {
-      const sent = await runtime.chat.sendHbar(peerId, parsed.tinybars);
-      appendMessage(peerId, { from: current.accountId, amount: formatTinybars(sent.tinybars) });
-      const account = await runtime.mirror.getAccount(current.accountId);
-      setBalanceTinybars(account?.tinybars ?? 0n);
-    } catch (cause) {
-      setAccountError(true);
-      setAccountMessage(cause instanceof Error ? cause.message : "HBAR transfer was not completed.");
-    } finally {
-      setBusy(false);
-    }
+    const sent = await runtime.chat.sendHbar(target, parsed.tinybars);
+    appendMessage(target, { from: current.accountId, amount: formatTinybars(sent.tinybars) });
+    const account = await runtime.mirror.getAccount(current.accountId);
+    setBalanceTinybars(account?.tinybars ?? 0n);
   }
 
   return (
@@ -173,16 +146,8 @@ export function ChatsPage() {
         <h2>New chat by account ID</h2>
         <p>
           The start field accepts only <strong>0.0.&lt;num&gt;</strong>. Gram checks the account on
-          the {simulated ? "simulated local ledger" : "mainnet mirror node"}. A wallet username is
-          display only and is not an address.
+          the mainnet mirror node. A wallet username is display only and is not an address.
         </p>
-        {simulated ? (
-          <p className="note">
-            This session uses a simulated local ledger. Directory bindings and MLS messages stay
-            real, and nothing is submitted to Hedera mainnet. Simulated HBAR payments stay on this
-            browser and never produce a live mainnet transaction hash.
-          </p>
-        ) : null}
         <form
           className="row"
           onSubmit={(event) => {
@@ -260,10 +225,7 @@ export function ChatsPage() {
                   {message.amount ? (
                     <>
                       {message.amount} ℏ
-                      <small>
-                        {simulated ? "Simulated HBAR · " : ""}
-                        {mine ? "You sent this" : `From ${message.from}`}
-                      </small>
+                      <small>{mine ? "You sent this" : `From ${message.from}`}</small>
                     </>
                   ) : (
                     message.text
@@ -272,62 +234,32 @@ export function ChatsPage() {
               );
             })}
           </div>
-          <form onSubmit={(event) => void sendText(event)}>
-            <input
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              maxLength={280}
-              autoComplete="off"
-              aria-label="Message"
-              placeholder={`Message ${peerView.accountId}`}
-            />
-            <button type="submit" disabled={busy}>
-              Send
-            </button>
-            <AttachmentPicker
-              disabled={busy || !peerId}
-              onPicked={async (file) => {
-                if (!peerId) return;
-                const sent = await runtime.chat.sendAttachment({ kind: "dm", peer: peerId }, file);
-                appendMessage(peerId, sent);
-              }}
-            />
-            <div className="pay-row">
-              {[1, 5, 25].map((amount) => (
-                <button
-                  key={amount}
-                  type="button"
-                  disabled={
-                    busy ||
-                    (balanceTinybars !== null && BigInt(amount) * 100_000_000n > balanceTinybars)
-                  }
-                  aria-label={`Send ${amount} HBAR`}
-                  onClick={() => void sendPay(String(amount))}
-                >
-                  {amount} ℏ
-                </button>
-              ))}
-              <input
-                value={payAmount}
-                onChange={(event) => setPayAmount(event.target.value)}
-                aria-label="Custom HBAR amount"
-                inputMode="decimal"
-              />
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void sendPay(payAmount)}
-              >
-                {simulated ? "Send simulated HBAR" : "Send HBAR"}
-              </button>
-            </div>
-          </form>
+          <MessageComposer
+            key={peerId}
+            conversationId={peerId}
+            placeholder={`Message ${peerView.accountId}`}
+            inputAriaLabel="Message"
+            disabled={busy || !peerId}
+            allowPayment
+            balanceTinybars={balanceTinybars}
+            onSendText={sendText}
+            onSendAttachment={async (file, onProgress) => {
+              const target = peerId;
+              if (!target) return;
+              const sent = await runtime.chat.sendAttachment({ kind: "dm", peer: target }, file, onProgress);
+              appendMessage(target, sent);
+            }}
+            onSendPayment={async (raw) => {
+              const target = peerId;
+              if (!target) return;
+              await sendPay(raw, target);
+            }}
+          />
         </section>
       ) : (
         <p className="note">
-          {simulated
-            ? "Open a simulated 0.0.x account to start a thread on the local ledger."
-            : "Open a mainnet 0.0.x account to start a thread. Messages go to HCS and HBAR transfers are signed in your wallet."}
+          Open a mainnet 0.0.x account to start a thread. Messages go to HCS and HBAR transfers are
+          signed in your wallet.
         </p>
       )}
       </div>
