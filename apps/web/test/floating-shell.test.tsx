@@ -56,34 +56,33 @@ describe("floating 3-pane shell", () => {
     expect(screen.queryByRole("link", { name: /^gram$/i })).not.toBeInTheDocument();
     expect(document.querySelector(".logo")).toBeNull();
     expect(document.querySelector(".topbar")).toBeNull();
-    const shell = document.querySelector(".float-shell");
+    const shell = document.querySelector(".split-shell");
     expect(shell).not.toBeNull();
     expect(shell?.textContent ?? "").not.toMatch(/^\s*Gram\s*$/);
   });
 
   it("anchors a compact verified profile footer with Settings in the left card", async () => {
+    const user = userEvent.setup();
     renderApp("/chats/0.0.1234", signedInRuntime());
     const footer = await screen.findByTestId("profile-footer");
+    await user.click(within(footer).getByRole("button", { name: "Your profile" }));
     expect(await within(footer).findByText("wunno.ħ")).toBeInTheDocument();
     expect(within(footer).getByLabelText("Verified")).toBeInTheDocument();
     expect(footer).toHaveTextContent("0.0.1234");
     expect(footer).not.toHaveTextContent("Verified account");
     expect(footer).not.toHaveTextContent("HashPack profile · display only");
-    expect(within(footer).getByRole("link", { name: "Settings" })).toHaveAttribute(
-      "href",
-      "/settings",
-    );
+    expect(
+      screen.getByRole("navigation", { name: "App" }).querySelector('[aria-label="Settings"]'),
+    ).toHaveAttribute("href", "/settings");
   });
 
   it("shows Home and Connect as a segmented pill with sidebar search", async () => {
     renderApp("/chats/0.0.1234", signedInRuntime());
     const nav = await screen.findByRole("navigation", { name: "App" });
-    expect([...nav.querySelectorAll("a")].map((link) => link.textContent)).toEqual([
-      "Home",
-      "Connect",
-    ]);
+    expect(within(nav).getByRole("link", { name: "Chats" })).toBeInTheDocument();
+    expect(within(nav).getByRole("link", { name: "Connect" })).toBeInTheDocument();
     expect(nav).not.toHaveTextContent("Servers");
-    expect(screen.getByLabelText("Search conversations")).toBeInTheDocument();
+    expect(screen.getByLabelText("Search chats or 0.0.x")).toBeInTheDocument();
     expect(screen.getAllByText("Saved Notes · You").length).toBeGreaterThan(0);
   });
 
@@ -93,7 +92,7 @@ describe("floating 3-pane shell", () => {
     renderApp("/chats/0.0.1234", signedInRuntime("group"));
     expect(await screen.findByRole("link", { name: /maya\.ħ|0\.0\.5678/ })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Crew/ })).toBeInTheDocument();
-    await user.type(screen.getByLabelText("Search conversations"), "Crew");
+    await user.type(screen.getByLabelText("Search chats or 0.0.x"), "Crew");
     expect(screen.getByRole("link", { name: /Crew/ })).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /maya\.ħ|0\.0\.5678/ })).not.toBeInTheDocument();
   });
@@ -118,6 +117,7 @@ describe("floating 3-pane shell", () => {
     });
     useSession.getState().appendMessage("0.0.5678", { from: "0.0.1234", amount: "15" });
     renderApp("/chats/0.0.5678", signedInRuntime());
+    await user.click(await screen.findByRole("button", { name: "Conversation details" }));
 
     const inspector = await screen.findByRole("complementary", { name: "Conversation inspector" });
     expect(within(inspector).getByRole("tab", { name: "Media" })).toBeInTheDocument();
@@ -149,17 +149,24 @@ describe("floating 3-pane shell", () => {
     const user = userEvent.setup();
     renderApp("/chats/0.0.5678", signedInRuntime());
     expect(
+      screen.queryByRole("complementary", { name: "Conversation inspector" }),
+    ).not.toBeInTheDocument();
+    const details = await screen.findByRole("button", { name: "Conversation details" });
+    expect(details).toHaveAttribute("aria-expanded", "false");
+    await user.click(details);
+    expect(
       await screen.findByRole("complementary", { name: "Conversation inspector" }),
     ).toBeInTheDocument();
+    expect(details).toHaveAttribute("aria-expanded", "true");
     await user.click(screen.getByRole("button", { name: "Close inspector" }));
     expect(
       screen.queryByRole("complementary", { name: "Conversation inspector" }),
     ).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Open inspector" }));
+    await user.click(screen.getByRole("button", { name: "Conversation details" }));
     expect(
       screen.getByRole("complementary", { name: "Conversation inspector" }),
     ).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Open inspector" }));
+    await user.click(screen.getByRole("button", { name: "Conversation details" }));
     expect(
       screen.queryByRole("complementary", { name: "Conversation inspector" }),
     ).not.toBeInTheDocument();
@@ -168,6 +175,7 @@ describe("floating 3-pane shell", () => {
   it("opens a group inspector with Members, Media, Files, Links, and the live member list", async () => {
     const user = userEvent.setup();
     renderApp("/groups/group-1", signedInRuntime("group"));
+    await user.click(await screen.findByRole("button", { name: "Conversation details" }));
     const inspector = await screen.findByRole("complementary", { name: "Conversation inspector" });
     expect(within(inspector).getByRole("tab", { name: "Members" })).toBeInTheDocument();
     expect(within(inspector).getByRole("tab", { name: "Media" })).toBeInTheDocument();
@@ -194,6 +202,7 @@ describe("floating 3-pane shell", () => {
       value: { writeText: vi.fn(async () => undefined) },
     });
     renderApp("/servers/server-1/channel-1", runtime);
+    await user.click(await screen.findByRole("button", { name: "Conversation details" }));
     const inspector = await screen.findByRole("complementary", { name: "Conversation inspector" });
     expect(
       within(inspector).getByText(new RegExp(`app\\.usegram\\.app/i/${invite.code}`)),

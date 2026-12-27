@@ -8,5 +8,5 @@ afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   document.documentElement.removeAttribute("data-theme");
-  useShell.setState({ search: "", inspectorOpen: true, threadQuery: "" });
+  useShell.setState({ search: "", inspectorOpen: false, threadQuery: "", listFilter: "all" });
 });

@@ -39,10 +39,11 @@ describe("PR #9 review blockers", () => {
     useSession.getState().openThread("0.0.5678");
     useSession.getState().openThread("0.0.9999");
     renderApp("/chats/0.0.5678", composerRuntime({ sendHbar }));
-    const input = await screen.findByPlaceholderText("Message 0.0.5678");
+    const input = await screen.findByPlaceholderText("Type a message");
     await user.type(input, "secret for 5678");
     await user.click(screen.getByRole("link", { name: "0.0.9999" }));
-    expect(await screen.findByPlaceholderText("Message 0.0.9999")).toHaveValue("");
+    expect(await screen.findByRole("region", { name: "Chat with 0.0.9999" })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Type a message")).toHaveValue("");
 
     await user.click(screen.getByRole("link", { name: "0.0.5678" }));
     await user.click(screen.getByRole("button", { name: /composer actions/i }));
@@ -50,7 +51,8 @@ describe("PR #9 review blockers", () => {
     await user.click(screen.getByRole("button", { name: /increase amount/i }));
     expect(screen.getByText("2 ℏ")).toBeInTheDocument();
     await user.click(screen.getByRole("link", { name: "0.0.9999" }));
-    expect(await screen.findByPlaceholderText("Message 0.0.9999")).toBeInTheDocument();
+    expect(await screen.findByRole("region", { name: "Chat with 0.0.9999" })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Type a message")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^send ℏ$/i })).not.toBeInTheDocument();
     expect(sendHbar).not.toHaveBeenCalled();
   });
@@ -58,17 +60,19 @@ describe("PR #9 review blockers", () => {
   it("B2: switching groups or channels resets the draft", async () => {
     const user = userEvent.setup();
     const { unmount } = renderApp("/groups/group-1", composerRuntime({ kind: "group" }));
-    const groupInput = await screen.findByPlaceholderText("Message Crew");
+    const groupInput = await screen.findByPlaceholderText("Type a message");
     await user.type(groupInput, "secret group draft");
     await user.click(screen.getByRole("link", { name: /Other crew/i }));
-    expect(await screen.findByPlaceholderText("Message Other crew")).toHaveValue("");
+    expect(await screen.findByRole("region", { name: "Group Other crew" })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Type a message")).toHaveValue("");
     unmount();
 
     renderApp("/servers/server-1/channel-1", composerRuntime({ kind: "channel" }));
-    const channelInput = await screen.findByPlaceholderText("Message #general");
+    const channelInput = await screen.findByPlaceholderText("Type a message");
     await user.type(channelInput, "secret channel draft");
     await user.click(screen.getByRole("link", { name: "#random" }));
-    expect(await screen.findByPlaceholderText("Message #random")).toHaveValue("");
+    expect(await screen.findByRole("region", { name: "Channel random" })).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Type a message")).toHaveValue("");
   });
 
   it("B3: double-clicking Send ℏ submits only one transfer", async () => {
@@ -81,7 +85,7 @@ describe("PR #9 review blockers", () => {
         }),
     );
     renderApp("/chats/0.0.5678", composerRuntime({ sendHbar }));
-    await screen.findByPlaceholderText("Message 0.0.5678");
+    await screen.findByPlaceholderText("Type a message");
     await user.click(screen.getByRole("button", { name: /composer actions/i }));
     await user.click(screen.getByRole("menuitem", { name: /send payment/i }));
     const send = screen.getByRole("button", { name: /^send ℏ$/i });
@@ -100,7 +104,7 @@ describe("PR #9 review blockers", () => {
       return { from: "0.0.1234" };
     });
     renderApp("/chats/0.0.5678", composerRuntime({ sendAttachment }));
-    await screen.findByPlaceholderText("Message 0.0.5678");
+    await screen.findByPlaceholderText("Type a message");
     await user.click(screen.getByRole("button", { name: /composer actions/i }));
     expect(screen.getByRole("menuitem", { name: /attach files/i })).toHaveFocus();
     const file = new File([new Uint8Array([1, 2, 3])], "note.txt", { type: "text/plain" });
@@ -119,7 +123,7 @@ describe("PR #9 review blockers", () => {
 
     const user = userEvent.setup();
     renderApp("/chats/0.0.5678", composerRuntime({ tinybars: 250_000_000n }));
-    await screen.findByPlaceholderText("Message 0.0.5678");
+    await screen.findByPlaceholderText("Type a message");
     await user.click(screen.getByRole("button", { name: /composer actions/i }));
     await user.click(screen.getByRole("menuitem", { name: /send payment/i }));
     await user.click(screen.getByRole("button", { name: /increase amount/i }));

@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { Link } from "react-router";
 import { useShell } from "../state/shell.js";
 import { VerifiedMark } from "./VerifiedMark.js";
 
@@ -23,12 +24,20 @@ export function ThreadHeader({
 
   return (
     <header className="thread-header">
+      <Link className="icon-btn thread-back" to="/chats" aria-label="Back to chats">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <path
+            fill="currentColor"
+            d="M14.7 6.3 9 12l5.7 5.7-1.4 1.4L6.2 12l7.1-7.1 1.4 1.4Z"
+          />
+        </svg>
+      </Link>
       <div className="thread-header-id">
         {avatar}
-        <div>
+        <div className="thread-header-copy">
           <div className="thread-header-title">
             <strong>{title}</strong>
-            {verified ? <VerifiedMark /> : null}
+            {verified ? <VerifiedMark tone="gold" /> : null}
           </div>
           {subtitle ? <p className="note">{subtitle}</p> : null}
         </div>
@@ -66,7 +75,7 @@ export function ThreadHeader({
           <button
             className="icon-btn"
             type="button"
-            aria-label="Open inspector"
+            aria-label="Conversation details"
             aria-expanded={inspectorOpen}
             aria-controls="conversation-inspector"
             onClick={() => toggleInspector()}

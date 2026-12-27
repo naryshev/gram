@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
@@ -81,7 +81,9 @@ describe("Connect networking hub", () => {
     );
     renderApp("/network", exploreRuntime());
     expect(await screen.findByText("kabila-user")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "All" })).not.toBeInTheDocument();
+    const directory = screen.getByRole("heading", { name: "Wallet directory" }).closest("section");
+    expect(directory).not.toBeNull();
+    expect(within(directory!).queryByRole("button", { name: "All" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "On Gram" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Named" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "NFT holders" })).not.toBeInTheDocument();

@@ -42,7 +42,7 @@ export function DevicesPanel() {
         {session.accountId} can link up to {MAX_DEVICES_PER_ACCOUNT} devices. {devices.length} active
         {devices.length === 1 ? " device" : " devices"}.
       </p>
-      {!runtime.directoryTopic ? (
+      {!runtime.directoryTopic && !runtime.apiUrl ? (
         <p className="hint err" role="alert">
           {MISSING_DIRECTORY_NOTICE}
         </p>

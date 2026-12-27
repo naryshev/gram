@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -123,8 +123,9 @@ describe("Saved Notes poll dedupe", () => {
     );
     await user.type(await screen.findByLabelText("Message"), "note to self");
     await user.click(screen.getByRole("button", { name: /send message/i }));
-    expect(await screen.findAllByText("note to self")).toHaveLength(1);
+    const log = await screen.findByRole("log", { name: "Messages" });
+    expect(await within(log).findAllByText("note to self")).toHaveLength(1);
     await vi.advanceTimersByTimeAsync(4000);
-    expect(screen.getAllByText("note to self")).toHaveLength(1);
+    expect(within(log).getAllByText("note to self")).toHaveLength(1);
   });
 });

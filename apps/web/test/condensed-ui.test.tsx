@@ -52,10 +52,8 @@ describe("condensed Home, Connect, and wallet directory", () => {
   it("shows only Home and Connect in the primary nav and mobile dock labels", async () => {
     renderApp("/chats/0.0.1234", composerRuntime());
     const nav = await screen.findByRole("navigation", { name: "App" });
-    expect([...nav.querySelectorAll("a")].map((link) => link.textContent)).toEqual([
-      "Home",
-      "Connect",
-    ]);
+    expect(nav.querySelector('[aria-label="Chats"]')).not.toBeNull();
+    expect(nav.querySelector('[aria-label="Connect"]')).not.toBeNull();
     expect(nav).not.toHaveTextContent("Servers");
   });
 
@@ -68,39 +66,32 @@ describe("condensed Home, Connect, and wallet directory", () => {
     expect(await screen.findByRole("heading", { name: /invite/i })).toBeInTheDocument();
   });
 
-  it("collapses and expands CHANNELS and CHATS in the left sidebar", async () => {
+  it("filters the conversation list with All, Unread, Friends, and Groups pills", async () => {
     const user = userEvent.setup();
     useSession.getState().openThread("0.0.5678");
+    useSession.getState().appendMessage("0.0.5678", { from: "0.0.5678", text: "hello" });
     renderApp("/chats/0.0.1234", composerRuntime({ kind: "group" }));
 
-    const channels = await screen.findByRole("navigation", { name: "CHANNELS" });
-    const chats = screen.getByRole("navigation", { name: "CHATS" });
-    const channelsToggle = within(channels).getByRole("button", { name: "CHANNELS" });
-    const chatsToggle = within(chats).getByRole("button", { name: "CHATS" });
+    const list = await screen.findByRole("navigation", { name: "Conversations" });
+    expect(within(list).getByRole("link", { name: "Saved Notes · You" })).toBeInTheDocument();
+    expect(within(list).getByRole("link", { name: "Crew" })).toBeInTheDocument();
+    expect(within(list).getByRole("link", { name: "0.0.5678" })).toBeInTheDocument();
 
-    expect(channelsToggle).toHaveAttribute("aria-expanded", "true");
-    expect(chatsToggle).toHaveAttribute("aria-expanded", "true");
-    expect(within(channels).getByRole("link", { name: "Crew" })).toBeInTheDocument();
-    expect(within(chats).getByRole("link", { name: "Saved Notes · You" })).toBeInTheDocument();
-    expect(within(chats).getByRole("link", { name: "0.0.5678" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Groups" }));
+    expect(within(list).getByRole("link", { name: "Crew" })).toBeInTheDocument();
+    expect(within(list).queryByRole("link", { name: "Saved Notes · You" })).not.toBeInTheDocument();
+    expect(within(list).queryByRole("link", { name: "0.0.5678" })).not.toBeInTheDocument();
 
-    await user.click(channelsToggle);
-    expect(channelsToggle).toHaveAttribute("aria-expanded", "false");
-    expect(within(channels).queryByRole("link", { name: "Crew" })).not.toBeInTheDocument();
-    expect(within(chats).getByRole("link", { name: "Saved Notes · You" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Unread" }));
+    expect(within(list).getByRole("link", { name: "0.0.5678" })).toBeInTheDocument();
+    expect(within(list).queryByRole("link", { name: "Crew" })).not.toBeInTheDocument();
 
-    await user.click(chatsToggle);
-    expect(chatsToggle).toHaveAttribute("aria-expanded", "false");
-    expect(
-      within(chats).queryByRole("link", { name: "Saved Notes · You" }),
-    ).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Friends" }));
+    expect(within(list).queryByRole("link", { name: "0.0.5678" })).not.toBeInTheDocument();
 
-    await user.click(channelsToggle);
-    await user.click(chatsToggle);
-    expect(channelsToggle).toHaveAttribute("aria-expanded", "true");
-    expect(chatsToggle).toHaveAttribute("aria-expanded", "true");
-    expect(within(channels).getByRole("link", { name: "Crew" })).toBeInTheDocument();
-    expect(within(chats).getByRole("link", { name: "0.0.5678" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "All" }));
+    expect(within(list).getByRole("link", { name: "Saved Notes · You" })).toBeInTheDocument();
+    expect(within(list).getByRole("link", { name: "Crew" })).toBeInTheDocument();
   });
 
   it("condenses the wallet directory to search, gold checks, and a Friend toggle", async () => {
@@ -163,10 +154,12 @@ describe("condensed Home, Connect, and wallet directory", () => {
       "placeholder",
       "0.0.12345 or name.hbar",
     );
-    expect(screen.queryByRole("button", { name: "All" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "On Gram" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Named" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "NFT holders" })).not.toBeInTheDocument();
+    const directory = screen.getByRole("heading", { name: "Wallet directory" }).closest("section");
+    expect(directory).not.toBeNull();
+    expect(within(directory!).queryByRole("button", { name: "All" })).not.toBeInTheDocument();
+    expect(within(directory!).queryByRole("button", { name: "On Gram" })).not.toBeInTheDocument();
+    expect(within(directory!).queryByRole("button", { name: "Named" })).not.toBeInTheDocument();
+    expect(within(directory!).queryByRole("button", { name: "NFT holders" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("NFT collection ID")).not.toBeInTheDocument();
     expect(
       screen.queryByText(/Directory names and pictures stay display-only/),

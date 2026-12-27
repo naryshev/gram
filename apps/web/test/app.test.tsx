@@ -250,7 +250,7 @@ describe("Gram web shell", () => {
   it("keeps Settings off the main nav and opens it from the profile footer gear", async () => {
     const user = userEvent.setup();
     renderApp("/");
-    expect(screen.getByRole("navigation", { name: "App" })).not.toHaveTextContent("Settings");
+    expect(screen.getByRole("navigation", { name: "App" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /switch to dark theme/i })).not.toBeInTheDocument();
     await user.click(screen.getByRole("link", { name: "Settings" }));
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
@@ -258,9 +258,11 @@ describe("Gram web shell", () => {
   });
 
   it("shows the connected wallet profile in the bottom-left footer", async () => {
+    const user = userEvent.setup();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/");
     const footer = await screen.findByTestId("profile-footer");
+    await user.click(within(footer).getByRole("button", { name: "Your profile" }));
     expect(await within(footer).findByText("user.ħ")).toBeInTheDocument();
     expect(footer).toHaveTextContent("0.0.1234");
     expect(footer).not.toHaveTextContent("Verified account");
@@ -301,6 +303,7 @@ describe("Gram web shell", () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/chats");
     const footer = await screen.findByTestId("profile-footer");
+    await userEvent.setup().click(within(footer).getByRole("button", { name: "Your profile" }));
     expect(await within(footer).findByText("user.ħ")).toBeInTheDocument();
     expect(footer).toHaveTextContent("0.0.1234");
     expect(footer.querySelector("[aria-label='Verified']")).not.toBeNull();

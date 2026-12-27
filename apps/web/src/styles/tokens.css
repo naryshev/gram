@@ -1,10 +1,11 @@
-/* Gram brand tokens from SPEC §14.3.1, retinted for the floating 3-pane shell. */
+/* Gram brand tokens from SPEC §14.3.1, retinted for the edge-to-edge split shell. */
 :root {
   color-scheme: light dark;
   --sky: light-dark(#fff4cc, #190820);
   --sun: light-dark(#fff1b0, #ff8b7e);
   --ink: light-dark(#2b1238, #fff3e6);
   --panel: light-dark(#ffffff, #2b1238);
+  --elevated: light-dark(#ffffff, #3c1d4d);
   --coral: #ff6a5c;
   --coral-soft: #ff8f84;
   --violet: #7b4bd1;
@@ -20,9 +21,10 @@
   --outgoing: light-dark(#ffffff, #3c1d4d);
   --h3-text: #fff3e6;
   --backdrop: light-dark(#fff4cc, #190820);
+  --canvas: light-dark(#fff4cc, #190820);
   --card: light-dark(#ffffff, #2b1238);
-  --card-shadow: light-dark(0 8px 28px rgba(43, 18, 56, 0.08), none);
-  --card-border: light-dark(transparent, rgba(255, 243, 230, 0.12));
+  --card-shadow: none;
+  --card-border: light-dark(#2b12381a, rgba(255, 243, 230, 0.12));
   --nav-pill: light-dark(#2b1238, #190820);
   --nav-pill-text: #fff3e6;
   --nav-active: light-dark(#fff4cc, #ffd02e);
@@ -36,6 +38,8 @@
   --pay-fg: light-dark(#2b1238, #ffd02e);
   --pay-border: light-dark(#f9b81f, #ffd02e);
   --gold: #ffd02e;
+  --rail-width: 58px;
+  --list-width: 350px;
 }
 
 :root[data-theme="light"] {
