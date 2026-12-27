@@ -87,7 +87,7 @@ export function MessageRow({
         aria-controls={menuOpen ? menuId : undefined}
         onClick={() => setMenuOpen((open) => !open)}
       >
-        ⋮
+        ⋯
       </button>
       {menuOpen ? (
         <div

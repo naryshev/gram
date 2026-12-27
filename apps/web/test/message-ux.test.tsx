@@ -52,8 +52,13 @@ describe("message action menu, tombstones, timestamps, and reactions", () => {
     const row = outgoing.closest(".message-row");
     expect(row).not.toBeNull();
     const actions = within(row as HTMLElement).getByRole("button", { name: "Message actions" });
-    expect(actions).toHaveTextContent("⋮");
+    expect(actions).toHaveTextContent("⋯");
+    expect(actions).not.toHaveTextContent("⋮");
     expect(actions).toHaveAttribute("aria-haspopup", "menu");
+    const incoming = within(screen.getByRole("log", { name: "Messages" }))
+      .getByText("hey")
+      .closest(".message-row") as HTMLElement;
+    expect(within(incoming).getByRole("button", { name: "Message actions" })).toHaveTextContent("⋯");
 
     await user.click(actions);
     const menu = await screen.findByRole("menu", { name: "Message actions" });
