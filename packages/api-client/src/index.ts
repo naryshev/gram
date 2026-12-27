@@ -69,8 +69,10 @@ export {
   DevicesRevokeResponseSchema,
   DirectoryAccountParamsSchema,
   DirectoryBatchQuerySchema,
+  DirectoryBatchRequestSchema,
   DirectoryBatchResponseSchema,
   DirectoryResponseSchema,
+  DirectorySubmitRequestSchema,
 } from "./devices.js";
 export type {
   DevicesLabelRequest,
@@ -81,8 +83,10 @@ export type {
   DevicesRegisterResponse,
   DevicesRevokeRequest,
   DevicesRevokeResponse,
+  DirectoryBatchRequest,
   DirectoryBatchResponse,
   DirectoryResponse,
+  DirectorySubmitRequest,
 } from "./devices.js";
 
 export {
@@ -117,6 +121,8 @@ export {
   GroupsCreateRequestSchema,
   GroupsCreateResponseSchema,
   TopicIdParamsSchema,
+  TopicsCreateRequestSchema,
+  TopicsCreateResponseSchema,
   TopicsMessagesGetQuerySchema,
   TopicsMessagesGetResponseSchema,
   TopicsMessagesPostRequestSchema,
@@ -128,6 +134,8 @@ export type {
   DmsCreateResponse,
   GroupsCreateRequest,
   GroupsCreateResponse,
+  TopicsCreateRequest,
+  TopicsCreateResponse,
   TopicsMessagesGetResponse,
   TopicsMessagesPostRequest,
   TopicsMessagesPostResponse,
@@ -137,8 +145,13 @@ export {
   BlobIdParamsSchema,
   BlobsCreateRequestSchema,
   BlobsCreateResponseSchema,
+  BlobsPresignDownloadResponseSchema,
 } from "./blobs.js";
-export type { BlobsCreateRequest, BlobsCreateResponse } from "./blobs.js";
+export type {
+  BlobsCreateRequest,
+  BlobsCreateResponse,
+  BlobsPresignDownloadResponse,
+} from "./blobs.js";
 
 export {
   PushPayloadSchema,
@@ -150,6 +163,8 @@ export type { PushPayload, PushSubscribeRequest, PushSubscribeResponse } from ".
 
 export {
   InviteCodeParamsSchema,
+  InviteGetResponseSchema,
+  InvitesCreateRequestSchema,
   InvitesRedeemResponseSchema,
   ServerIdParamsSchema,
   ServerMemberParamsSchema,
@@ -162,6 +177,9 @@ export {
   ServersRoleRequestSchema,
 } from "./servers.js";
 export type {
+  InviteGetResponse,
+  InvitesCreateRequest,
+  InvitesRedeemResponse,
   Server,
   ServersChannelCreateRequest,
   ServersCreateRequest,
@@ -176,8 +194,15 @@ export {
   WsServerEventSchema,
   WsSubscribeMessageSchema,
   WsTicketQuerySchema,
+  WsTicketResponseSchema,
 } from "./ws.js";
-export type { WsDirEvent, WsMsgEvent, WsServerEvent, WsSubscribeMessage } from "./ws.js";
+export type {
+  WsDirEvent,
+  WsMsgEvent,
+  WsServerEvent,
+  WsSubscribeMessage,
+  WsTicketResponse,
+} from "./ws.js";
 
 export { ApiError, createApiClient } from "./client.js";
 export type { ApiClient, ApiClientOptions } from "./client.js";

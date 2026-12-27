@@ -44,10 +44,18 @@ Done:
 - Eng review fixes: production `JWT_SECRET` hardening, JWT issuer/audience/`sub` checks, and Postgres-free unit tests for config, JWT, and auth crypto.
 - Aligned with spec v0.4.1: `/v1` account fields accept only native `0.0.<num>` on mainnet; `0x…` EVM addresses are `INVALID_ACCOUNT`; blob `purpose` is only `body` | `mls` | `attachment`.
 
+- BE-3 devices/directory: prepare/register/revoke, B1–B6 checks, 5-device cap, cryptographic directory reads, fee-sponsored Directory submits.
+- BE-4 KeyPackages: PUT, atomic `SKIP LOCKED` claim, last-resort fallback, claim-batch, remaining count; revoke deletes unclaimed packages.
+- BE-5/BE-6 relay: `HcsRelay` with FakeLedger locally and a mainnet operator in production; `hcs_cache` pagination; 30 msgs/min; authenticated `/v1/ws` fanout.
+- BE-7 blobs: presigned upload/download, purpose caps, 50 MB/day quota, no content logging.
+- BE-9 invites: create/get/join, expiry/max uses, pending member queue.
+- Hardening: random auth-test nonces, migrate without forced `NODE_ENV`, explicit `bodyLimit`, CORS for `https://app.usegram.app` + `CORS_ORIGINS`, 429s on challenge and relay.
+- PR #10 review: topic/WS authorization, Postgres chunk metadata, scoped atomic idempotency, WS tickets, production FakeLedger/memory-blob fail-fast, atomic blob quota and invite maxUses.
+
 Next:
 
-- BE-3 devices/directory, BE-4 KeyPackages, BE-5 relay.
+- BE-8 Web Push, reconciler worker, staging deploy/runbook.
 
 Blocked:
 
-- None. Spec gaps recorded on the backend PR: `devicePk` REST encoding, auth `exp` format, refresh request shape, and several unspecified success bodies. Auth `nonce` is 22-char unpadded base64url of 16 bytes.
+- None. Spec gaps recorded on the backend PR: `devicePk` REST encoding, auth `exp` format, refresh request shape, and several unspecified success bodies. Auth `nonce` is 22-char unpadded base64url of 16 bytes. Production HCS uses `@hiero-ledger/sdk` (the maintained Hedera JS SDK) rather than the frozen `@hashgraph/sdk` name.

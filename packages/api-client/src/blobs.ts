@@ -38,5 +38,13 @@ export const BlobIdParamsSchema = z
   })
   .strict();
 
+export const BlobsPresignDownloadResponseSchema = z
+  .object({
+    blobId: BlobIdSchema,
+    downloadUrl: z.string().url(),
+  })
+  .strict();
+
 export type BlobsCreateRequest = z.infer<typeof BlobsCreateRequestSchema>;
 export type BlobsCreateResponse = z.infer<typeof BlobsCreateResponseSchema>;
+export type BlobsPresignDownloadResponse = z.infer<typeof BlobsPresignDownloadResponseSchema>;

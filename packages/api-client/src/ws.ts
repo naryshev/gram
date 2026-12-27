@@ -13,6 +13,13 @@ export const WsTicketQuerySchema = z
   })
   .strict();
 
+export const WsTicketResponseSchema = z
+  .object({
+    ticket: z.string().min(1),
+    expires: z.string().min(1),
+  })
+  .strict();
+
 export const WsSubscribeMessageSchema = z
   .object({
     sub: z.array(TopicIdSchema).min(1),
@@ -42,6 +49,7 @@ export const WsServerEventSchema = z.discriminatedUnion("type", [
   WsDirEventSchema,
 ]);
 
+export type WsTicketResponse = z.infer<typeof WsTicketResponseSchema>;
 export type WsSubscribeMessage = z.infer<typeof WsSubscribeMessageSchema>;
 export type WsMsgEvent = z.infer<typeof WsMsgEventSchema>;
 export type WsDirEvent = z.infer<typeof WsDirEventSchema>;

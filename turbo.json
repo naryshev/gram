@@ -8,7 +8,8 @@
     },
     "test": {
       "dependsOn": ["^build", "build"],
-      "cache": false
+      "cache": false,
+      "passThroughEnv": ["DATABASE_URL"]
     },
     "typecheck": {
       "dependsOn": ["^build", "build"],

@@ -2,7 +2,7 @@ import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import postgres from "postgres";
-import { loadConfig } from "../config.js";
+import { DEV_DATABASE_URL } from "../config.js";
 
 const migrationsDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -40,8 +40,13 @@ const isDirectRun =
   process.argv[1] !== undefined && fileURLToPath(import.meta.url) === path.resolve(process.argv[1]);
 
 if (isDirectRun) {
-  const config = loadConfig();
-  const applied = await migrate(config.databaseUrl);
+  const allowDevFallbacks =
+    process.env.NODE_ENV === "development" || process.env.NODE_ENV === "test";
+  const databaseUrl = process.env.DATABASE_URL ?? (allowDevFallbacks ? DEV_DATABASE_URL : undefined);
+  if (!databaseUrl) {
+    throw new Error("missing required env DATABASE_URL");
+  }
+  const applied = await migrate(databaseUrl);
   if (applied.length === 0) {
     console.log("migrations: already up to date");
   } else {

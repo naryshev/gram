@@ -1,6 +1,9 @@
 export const DEV_JWT_SECRET = "dev-only-change-me-to-a-long-random-secret";
 export const DEV_DATABASE_URL = "postgres://gram:gram@127.0.0.1:5432/gram";
+export const APP_ORIGIN = "https://app.usegram.app";
 const MIN_JWT_SECRET_BYTES = 32;
+const DEFAULT_BODY_LIMIT = 1_048_576;
+const DEFAULT_BLOB_QUOTA = 50 * 1024 * 1024;
 
 export interface ApiConfig {
   host: string;
@@ -8,13 +11,26 @@ export interface ApiConfig {
   databaseUrl: string;
   jwtSecret: string;
   logLevel: string;
+  bodyLimit: number;
+  corsOrigins: string[];
+  directoryTopic: string | null;
+  blobDailyQuotaBytes: number;
+  relayMsgsPerMin: number;
+  hcs: {
+    live: boolean;
+    operatorId: string | null;
+    operatorKey: string | null;
+    mirrorUrl: string;
+  };
   s3: {
     endpoint: string;
     region: string;
     bucket: string;
     accessKey: string;
     secretKey: string;
+    forcePathStyle: boolean;
   };
+  blobStore: "s3" | "memory";
 }
 
 function isDevLike(env: NodeJS.ProcessEnv): boolean {
@@ -27,6 +43,20 @@ function required(env: NodeJS.ProcessEnv, name: string, fallback?: string): stri
     throw new Error(`missing required env ${name}`);
   }
   return value;
+}
+
+function parseOrigins(env: NodeJS.ProcessEnv, allowDevFallbacks: boolean): string[] {
+  const extra = (env.CORS_ORIGINS ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  const origins = new Set<string>([APP_ORIGIN, ...extra]);
+  if (allowDevFallbacks) {
+    origins.add("http://localhost:5173");
+    origins.add("http://127.0.0.1:5173");
+    origins.add("http://localhost:3000");
+  }
+  return [...origins];
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
@@ -47,18 +77,61 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     }
   }
 
+  const operatorId = env.HEDERA_OPERATOR_ID?.trim() || null;
+  const operatorKey = env.HEDERA_OPERATOR_KEY?.trim() || null;
+
+  if (!allowDevFallbacks) {
+    if (!operatorId || !operatorKey) {
+      throw new Error("HEDERA_OPERATOR_ID and HEDERA_OPERATOR_KEY are required in production");
+    }
+    if (env.HCS_LIVE === "0" || env.BLOB_STORE === "memory") {
+      throw new Error("FakeHcsRelay and MemoryBlobStore are not allowed in production");
+    }
+  }
+
+  const live = allowDevFallbacks
+    ? Boolean(operatorId && operatorKey && env.HCS_LIVE !== "0")
+    : true;
+
+  const blobStore = allowDevFallbacks
+    ? env.BLOB_STORE === "s3"
+      ? "s3"
+      : "memory"
+    : "s3";
+
+  const s3 = {
+    endpoint: required(env, "S3_ENDPOINT", allowDevFallbacks ? "http://127.0.0.1:9000" : undefined),
+    region: env.S3_REGION ?? "us-east-1",
+    bucket: required(env, "S3_BUCKET", allowDevFallbacks ? "gram-blobs" : undefined),
+    accessKey: required(env, "S3_ACCESS_KEY", allowDevFallbacks ? "gram" : undefined),
+    secretKey: required(env, "S3_SECRET_KEY", allowDevFallbacks ? "gramgram" : undefined),
+    forcePathStyle: env.S3_FORCE_PATH_STYLE !== "0",
+  };
+
+  if (!allowDevFallbacks) {
+    if (s3.accessKey === "gram" || s3.secretKey === "gramgram") {
+      throw new Error("S3 credentials must not use development defaults in production");
+    }
+  }
+
   return {
     host: env.HOST ?? "0.0.0.0",
     port: Number(env.PORT ?? "3000"),
     databaseUrl,
     jwtSecret,
     logLevel: env.LOG_LEVEL ?? "info",
-    s3: {
-      endpoint: env.S3_ENDPOINT ?? "http://127.0.0.1:9000",
-      region: env.S3_REGION ?? "us-east-1",
-      bucket: env.S3_BUCKET ?? "gram-blobs",
-      accessKey: env.S3_ACCESS_KEY ?? "gram",
-      secretKey: env.S3_SECRET_KEY ?? "gramgram",
+    bodyLimit: Number(env.BODY_LIMIT ?? String(DEFAULT_BODY_LIMIT)),
+    corsOrigins: parseOrigins(env, allowDevFallbacks),
+    directoryTopic: env.GRAM_DIRECTORY_TOPIC?.trim() || null,
+    blobDailyQuotaBytes: Number(env.BLOB_DAILY_QUOTA_BYTES ?? String(DEFAULT_BLOB_QUOTA)),
+    relayMsgsPerMin: Number(env.RELAY_MSGS_PER_MIN ?? "30"),
+    hcs: {
+      live,
+      operatorId,
+      operatorKey,
+      mirrorUrl: env.HEDERA_MIRROR_URL ?? "https://mainnet.mirrornode.hedera.com/api/v1",
     },
+    s3,
+    blobStore,
   };
 }

@@ -34,8 +34,51 @@ describe("loadConfig", () => {
     expect(() => loadConfig(base)).toThrow(/JWT_SECRET/);
     expect(() => loadConfig({ ...base, JWT_SECRET: DEV_JWT_SECRET })).toThrow(/placeholder/);
     expect(() => loadConfig({ ...base, JWT_SECRET: "too-short" })).toThrow(/32 bytes/);
-    expect(loadConfig({ ...base, JWT_SECRET: "production-secret-value-32bytes!!" }).jwtSecret).toBe(
-      "production-secret-value-32bytes!!",
+    const production = {
+      ...base,
+      JWT_SECRET: "production-secret-value-32bytes!!",
+      HEDERA_OPERATOR_ID: "0.0.1001",
+      HEDERA_OPERATOR_KEY: "302e020100300506032b657004220420" + "11".repeat(32),
+      S3_ENDPOINT: "https://s3.example",
+      S3_BUCKET: "gram-prod",
+      S3_ACCESS_KEY: "prod-access",
+      S3_SECRET_KEY: "prod-secret-value",
+    };
+    expect(loadConfig(production).jwtSecret).toBe("production-secret-value-32bytes!!");
+    expect(loadConfig(production).hcs.live).toBe(true);
+    expect(loadConfig(production).blobStore).toBe("s3");
+  });
+
+  it("fails fast in production when live HCS is enabled without operator keys", () => {
+    expect(() =>
+      loadConfig({
+        NODE_ENV: "production",
+        DATABASE_URL: "postgres://gram:gram@127.0.0.1:5432/gram",
+        JWT_SECRET: "production-secret-value-32bytes!!",
+      }),
+    ).toThrow(/HEDERA_OPERATOR_ID/);
+  });
+
+  it("rejects FakeHcsRelay, MemoryBlobStore, and missing S3 env in production", () => {
+    const production = {
+      NODE_ENV: "production",
+      DATABASE_URL: "postgres://gram:gram@127.0.0.1:5432/gram",
+      JWT_SECRET: "production-secret-value-32bytes!!",
+      HEDERA_OPERATOR_ID: "0.0.1001",
+      HEDERA_OPERATOR_KEY: "prod-operator-key",
+      S3_ENDPOINT: "https://s3.example",
+      S3_BUCKET: "gram-prod",
+      S3_ACCESS_KEY: "prod-access",
+      S3_SECRET_KEY: "prod-secret-value",
+    };
+    expect(() => loadConfig({ ...production, HCS_LIVE: "0" })).toThrow(/FakeHcsRelay|MemoryBlobStore/);
+    expect(() => loadConfig({ ...production, BLOB_STORE: "memory" })).toThrow(
+      /FakeHcsRelay|MemoryBlobStore/,
     );
+    expect(() => loadConfig({ ...production, S3_ENDPOINT: "" })).toThrow(/S3_ENDPOINT/);
+    expect(() => loadConfig({ ...production, S3_BUCKET: "" })).toThrow(/S3_BUCKET/);
+    expect(() => loadConfig({ ...production, S3_ACCESS_KEY: "gram" })).toThrow(/development defaults/);
+    const { S3_SECRET_KEY: _, ...missingSecret } = production;
+    expect(() => loadConfig(missingSecret)).toThrow(/S3_SECRET_KEY/);
   });
 });
