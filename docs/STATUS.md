@@ -50,6 +50,7 @@ Done:
 - BE-7 blobs: presigned upload/download, purpose caps, 50 MB/day quota, no content logging.
 - BE-9 invites: create/get/join, expiry/max uses, pending member queue.
 - Hardening: random auth-test nonces, migrate without forced `NODE_ENV`, explicit `bodyLimit`, CORS for `https://app.usegram.app` + `CORS_ORIGINS`, 429s on challenge and relay.
+- PR #10 review: topic/WS authorization, Postgres chunk metadata, scoped atomic idempotency, WS tickets, production FakeLedger/memory-blob fail-fast, atomic blob quota and invite maxUses.
 
 Next:
 

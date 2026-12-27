@@ -8,6 +8,7 @@ import {
   ErrorBodySchema,
   GroupsCreateRequestSchema,
   GroupsCreateResponseSchema,
+  AccountIdSchema,
   TopicIdParamsSchema,
   TopicsMessagesGetQuerySchema,
   TopicsMessagesGetResponseSchema,
@@ -19,6 +20,7 @@ import type { ApiConfig } from "../config.js";
 import type { Database } from "../db/client.js";
 import type { ApiRuntime } from "../runtime.js";
 import { createAuthGuards } from "../auth/middleware.js";
+import { rateLimiter } from "../rate-limit.js";
 import {
   createDm,
   createGroup,
@@ -31,8 +33,8 @@ import {
 const TopicsCreateRequestSchema = z
   .object({
     kind: z.enum(["inbox", "conversation", "dm", "group", "channel"]).default("conversation"),
-    peer: z.string().optional(),
-    members: z.array(z.string()).optional(),
+    peer: AccountIdSchema.optional(),
+    members: z.array(AccountIdSchema).optional(),
   })
   .strict();
 
@@ -46,6 +48,7 @@ export const topicRoutes: FastifyPluginAsync<{
   const guards = createAuthGuards(opts.db, opts.jwtSecret);
 
   typed.post("/v1/topics", { preHandler: guards.requireAccess }, async (request) => {
+    rateLimiter.hit(`topic-create:${request.device!.account}`, 10, 60_000);
     const body = TopicsCreateRequestSchema.parse(request.body ?? {});
     return createSponsoredTopic(opts.db, opts.runtime, request.device!.account, body);
   });
@@ -59,7 +62,10 @@ export const topicRoutes: FastifyPluginAsync<{
         response: { 200: DmsCreateResponseSchema, 400: ErrorBodySchema },
       },
     },
-    async (request) => createDm(opts.db, opts.runtime, request.device!.account, request.body.peer),
+    async (request) => {
+      rateLimiter.hit(`topic-create:${request.device!.account}`, 10, 60_000);
+      return createDm(opts.db, opts.runtime, request.device!.account, request.body.peer);
+    },
   );
 
   typed.post(
@@ -71,15 +77,17 @@ export const topicRoutes: FastifyPluginAsync<{
         response: { 200: GroupsCreateResponseSchema, 400: ErrorBodySchema },
       },
     },
-    async (request) =>
-      createGroup(
+    async (request) => {
+      rateLimiter.hit(`topic-create:${request.device!.account}`, 10, 60_000);
+      return createGroup(
         opts.db,
         opts.runtime,
         request.device!.account,
         request.body.members,
         request.body.serverId,
         request.body.channelId,
-      ),
+      );
+    },
   );
 
   typed.put(
@@ -91,6 +99,7 @@ export const topicRoutes: FastifyPluginAsync<{
     async (request) => {
       await updateAcl(
         opts.db,
+        opts.runtime,
         request.params.id,
         request.device!.account,
         request.body.add,
@@ -140,6 +149,7 @@ export const topicRoutes: FastifyPluginAsync<{
         opts.db,
         opts.runtime,
         request.params.topicId,
+        request.device!.account,
         request.query.after ?? 0,
         request.query.limit ?? 100,
       ),

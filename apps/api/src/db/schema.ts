@@ -205,13 +205,34 @@ export const hcsCache = pgTable(
     sequence: bigint("sequence", { mode: "number" }).notNull(),
     consensusTs: text("consensus_ts").notNull(),
     payload: bytea("payload").notNull(),
+    initialTransactionId: text("initial_transaction_id").notNull().default(""),
+    chunkNumber: integer("chunk_number").notNull().default(1),
+    chunkTotal: integer("chunk_total").notNull().default(1),
+    payerAccountId: text("payer_account_id"),
   },
   (table) => [primaryKey({ columns: [table.topicId, table.sequence] })],
 );
 
-export const idempotency = pgTable("idempotency", {
-  key: text("key").primaryKey(),
-  response: jsonb("response").notNull(),
+export const idempotency = pgTable(
+  "idempotency",
+  {
+    key: text("key").notNull(),
+    account: text("account").notNull(),
+    topicId: text("topic_id").notNull(),
+    status: text("status").notNull().default("done"),
+    response: jsonb("response").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.account, table.topicId, table.key] })],
+);
+
+export const wsTickets = pgTable("ws_tickets", {
+  ticketHash: text("ticket_hash").primaryKey(),
+  account: text("account").notNull(),
+  deviceId: text("device_id").notNull(),
+  devicePk: text("device_pk").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  consumedAt: timestamp("consumed_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 

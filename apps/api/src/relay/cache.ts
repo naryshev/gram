@@ -15,6 +15,10 @@ export async function cacheChunks(db: Database, chunks: readonly RawChunk[]): Pr
         sequence: chunk.sequenceNumber,
         consensusTs: chunk.consensusTimestamp,
         payload: chunk.payload,
+        initialTransactionId: chunk.initialTransactionId,
+        chunkNumber: chunk.chunkNumber,
+        chunkTotal: chunk.chunkTotal,
+        payerAccountId: chunk.payerAccountId ?? null,
       })),
     )
     .onConflictDoNothing();
@@ -32,7 +36,6 @@ export async function backfillTopic(
     .orderBy(asc(hcsCache.sequence));
   const after = existing[existing.length - 1]?.sequence ?? 0;
   const fetched = await relay.getChunks(topicId, { afterSequence: after, limit: 100 });
-  rememberChunks(fetched);
   await cacheChunks(db, fetched);
   return fetched;
 }
@@ -52,38 +55,15 @@ export async function loadCachedChunks(
     sequenceNumber: row.sequence,
     consensusTimestamp: row.consensusTs,
     payload: row.payload,
-    initialTransactionId: `${row.topicId}:${row.sequence}`,
-    chunkNumber: 1,
-    chunkTotal: 1,
+    payerAccountId: row.payerAccountId ?? undefined,
+    initialTransactionId: row.initialTransactionId || `${row.topicId}:${row.sequence}`,
+    chunkNumber: row.chunkNumber,
+    chunkTotal: row.chunkTotal,
   }));
 }
 
-/**
- * Cache stores one row per raw chunk. FakeLedger and Hedera both write chunk
- * metadata into the in-memory/mirror path; for cache-only reads we reassemble
- * using stored payloads as independent messages when chunk_info is absent.
- * After a submit we persist the live chunks (with real chunk_info) by also
- * keeping an in-process chunk index.
- */
-const chunkIndex = new Map<string, RawChunk[]>();
-
-export function rememberChunks(chunks: readonly RawChunk[]): void {
-  for (const chunk of chunks) {
-    const list = chunkIndex.get(chunk.topicId) ?? [];
-    if (!list.some((item) => item.sequenceNumber === chunk.sequenceNumber)) {
-      list.push(chunk);
-      list.sort((a, b) => a.sequenceNumber - b.sequenceNumber);
-    }
-    chunkIndex.set(chunk.topicId, list);
-  }
-}
-
-export function indexedChunks(topicId: string, after: number): RawChunk[] {
-  return (chunkIndex.get(topicId) ?? []).filter((chunk) => chunk.sequenceNumber > after);
-}
-
 export function resetChunkIndex(): void {
-  chunkIndex.clear();
+  // Kept for test setup compatibility. Message reads now come from Postgres.
 }
 
 export async function persistSubmit(
@@ -101,7 +81,6 @@ export async function persistSubmit(
     (chunk) => chunk.sequenceNumber >= firstSeq && chunk.sequenceNumber <= lastSeq,
   );
   const stored = span.length > 0 ? span : chunks;
-  rememberChunks(stored);
   await cacheChunks(db, stored);
   return stored;
 }

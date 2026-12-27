@@ -79,19 +79,40 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
 
   const operatorId = env.HEDERA_OPERATOR_ID?.trim() || null;
   const operatorKey = env.HEDERA_OPERATOR_KEY?.trim() || null;
-  const liveRequested =
-    env.HCS_LIVE === "1" || env.HCS_LIVE === "true" || Boolean(operatorId && operatorKey);
-  const live = allowDevFallbacks ? Boolean(operatorId && operatorKey && env.HCS_LIVE !== "0") : liveRequested;
 
-  if (!allowDevFallbacks && live && (!operatorId || !operatorKey)) {
-    throw new Error("HEDERA_OPERATOR_ID and HEDERA_OPERATOR_KEY are required when live HCS is enabled");
-  }
-  if (!allowDevFallbacks && env.HCS_LIVE !== "0" && (!operatorId || !operatorKey)) {
-    throw new Error("HEDERA_OPERATOR_ID and HEDERA_OPERATOR_KEY are required in production");
+  if (!allowDevFallbacks) {
+    if (!operatorId || !operatorKey) {
+      throw new Error("HEDERA_OPERATOR_ID and HEDERA_OPERATOR_KEY are required in production");
+    }
+    if (env.HCS_LIVE === "0" || env.BLOB_STORE === "memory") {
+      throw new Error("FakeHcsRelay and MemoryBlobStore are not allowed in production");
+    }
   }
 
-  const blobStore =
-    env.BLOB_STORE === "memory" || (allowDevFallbacks && env.BLOB_STORE !== "s3") ? "memory" : "s3";
+  const live = allowDevFallbacks
+    ? Boolean(operatorId && operatorKey && env.HCS_LIVE !== "0")
+    : true;
+
+  const blobStore = allowDevFallbacks
+    ? env.BLOB_STORE === "s3"
+      ? "s3"
+      : "memory"
+    : "s3";
+
+  const s3 = {
+    endpoint: required(env, "S3_ENDPOINT", allowDevFallbacks ? "http://127.0.0.1:9000" : undefined),
+    region: env.S3_REGION ?? "us-east-1",
+    bucket: required(env, "S3_BUCKET", allowDevFallbacks ? "gram-blobs" : undefined),
+    accessKey: required(env, "S3_ACCESS_KEY", allowDevFallbacks ? "gram" : undefined),
+    secretKey: required(env, "S3_SECRET_KEY", allowDevFallbacks ? "gramgram" : undefined),
+    forcePathStyle: env.S3_FORCE_PATH_STYLE !== "0",
+  };
+
+  if (!allowDevFallbacks) {
+    if (s3.accessKey === "gram" || s3.secretKey === "gramgram") {
+      throw new Error("S3 credentials must not use development defaults in production");
+    }
+  }
 
   return {
     host: env.HOST ?? "0.0.0.0",
@@ -110,14 +131,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       operatorKey,
       mirrorUrl: env.HEDERA_MIRROR_URL ?? "https://mainnet.mirrornode.hedera.com/api/v1",
     },
-    s3: {
-      endpoint: env.S3_ENDPOINT ?? "http://127.0.0.1:9000",
-      region: env.S3_REGION ?? "us-east-1",
-      bucket: env.S3_BUCKET ?? "gram-blobs",
-      accessKey: env.S3_ACCESS_KEY ?? "gram",
-      secretKey: env.S3_SECRET_KEY ?? "gramgram",
-      forcePathStyle: env.S3_FORCE_PATH_STYLE !== "0",
-    },
+    s3,
     blobStore,
   };
 }

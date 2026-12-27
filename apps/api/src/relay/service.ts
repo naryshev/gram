@@ -1,5 +1,5 @@
 import { and, eq } from "drizzle-orm";
-import { ErrorCode } from "@gram/api-client";
+import { ErrorCode, isAccountId } from "@gram/api-client";
 import {
   EnvelopeKind,
   MAX_ENVELOPE_BYTES,
@@ -13,13 +13,19 @@ import { randomNonce } from "../auth/crypto.js";
 import {
   backfillTopic,
   encodeMessages,
-  indexedChunks,
+  loadCachedChunks,
   persistSubmit,
   reassembleAfter,
 } from "./cache.js";
 import type { ApiRuntime } from "../runtime.js";
 import { rateLimiter } from "../rate-limit.js";
 import type { ApiConfig } from "../config.js";
+
+export type TopicInfo =
+  | { kind: "directory" }
+  | { kind: "inbox"; account: string }
+  | { kind: "conversation"; conversation: typeof conversations.$inferSelect }
+  | { kind: "unknown" };
 
 function decodeEnvelopeBytes(envelopeB64: string): Uint8Array {
   const bytes = decodeBase64Url(envelopeB64);
@@ -32,13 +38,46 @@ function decodeEnvelopeBytes(envelopeB64: string): Uint8Array {
   return bytes;
 }
 
-async function topicKind(db: Database, runtime: ApiRuntime, topicId: string) {
-  if (topicId === runtime.directoryTopic) return { kind: "directory" as const };
+export async function topicKind(db: Database, runtime: ApiRuntime, topicId: string): Promise<TopicInfo> {
+  if (topicId === runtime.directoryTopic) return { kind: "directory" };
   const inbox = await db.select().from(devices).where(eq(devices.inboxTopic, topicId)).limit(1);
-  if (inbox[0]) return { kind: "inbox" as const, account: inbox[0].account };
+  if (inbox[0]) return { kind: "inbox", account: inbox[0].account };
   const conv = await db.select().from(conversations).where(eq(conversations.topicId, topicId)).limit(1);
-  if (conv[0]) return { kind: "conversation" as const, conversation: conv[0] };
-  return { kind: "unknown" as const };
+  if (conv[0]) return { kind: "conversation", conversation: conv[0] };
+  return { kind: "unknown" };
+}
+
+export async function authorizeTopicAccess(
+  db: Database,
+  runtime: ApiRuntime,
+  topicId: string,
+  account: string,
+): Promise<TopicInfo> {
+  const info = await topicKind(db, runtime, topicId);
+  if (info.kind === "unknown" || info.kind === "directory") {
+    throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown topic");
+  }
+  if (info.kind === "inbox") {
+    if (info.account !== account) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, "inbox topic is not owned by this account");
+    }
+    return info;
+  }
+  const allowed = await db
+    .select()
+    .from(acl)
+    .where(and(eq(acl.conversationId, info.conversation.id), eq(acl.account, account)))
+    .limit(1);
+  if (!allowed[0]) throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
+  return info;
+}
+
+function assertAccountIds(values: Array<string | undefined>): void {
+  for (const value of values) {
+    if (value !== undefined && !isAccountId(value)) {
+      throw new HttpError(400, ErrorCode.INVALID_ACCOUNT, "account must be 0.0.<num>");
+    }
+  }
 }
 
 export async function createSponsoredTopic(
@@ -47,6 +86,7 @@ export async function createSponsoredTopic(
   account: string,
   input: { kind: "inbox" | "conversation" | "dm" | "group" | "channel"; peer?: string; members?: string[] },
 ) {
+  assertAccountIds([input.peer, ...(input.members ?? [])]);
   const memo =
     input.kind === "inbox" ? "gram/1 inbox" : input.kind === "conversation" ? "gram/1 conv" : "gram/1 conv";
   const topicId = await runtime.relay.createTopic({
@@ -133,6 +173,34 @@ export async function createGroup(
   return { conversationId, topicId };
 }
 
+type SubmitResponse = {
+  firstSeq: number;
+  lastSeq: number;
+  consensusTimestamp: string;
+  topicId: string;
+};
+
+async function waitForIdempotentResponse(
+  db: Database,
+  account: string,
+  topicId: string,
+  key: string,
+): Promise<SubmitResponse> {
+  for (let attempt = 0; attempt < 50; attempt++) {
+    const rows = await db
+      .select()
+      .from(idempotency)
+      .where(
+        and(eq(idempotency.account, account), eq(idempotency.topicId, topicId), eq(idempotency.key, key)),
+      )
+      .limit(1);
+    const row = rows[0];
+    if (row?.status === "done") return row.response as SubmitResponse;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new HttpError(409, ErrorCode.CONFLICT, "idempotent submit is still in flight");
+}
+
 export async function submitTopicMessage(
   db: Database,
   runtime: ApiRuntime,
@@ -144,15 +212,6 @@ export async function submitTopicMessage(
 ) {
   rateLimiter.hit(`relay:${caller.account}`, config.relayMsgsPerMin, 60_000);
   rateLimiter.hit(`relay-device:${caller.deviceId}`, config.relayMsgsPerMin, 60_000);
-  if (idempotencyKey) {
-    const cached = await db.select().from(idempotency).where(eq(idempotency.key, idempotencyKey)).limit(1);
-    if (cached[0]) return cached[0].response as {
-      firstSeq: number;
-      lastSeq: number;
-      consensusTimestamp: string;
-      topicId: string;
-    };
-  }
   const bytes = decodeEnvelopeBytes(envelopeB64);
   const decoded = decodeEnvelope(bytes);
   if (!decoded) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "envelope header is invalid");
@@ -180,43 +239,91 @@ export async function submitTopicMessage(
   } else {
     throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown topic");
   }
-  const submitted = await runtime.relay.submit(topicId, bytes, { maxChunks: 6 });
-  await persistSubmit(db, runtime.relay, topicId, submitted.firstSeq, submitted.lastSeq);
-  const response = {
-    firstSeq: submitted.firstSeq,
-    lastSeq: submitted.lastSeq,
-    consensusTimestamp: submitted.consensusTimestamp,
-    topicId,
-  };
+
   if (idempotencyKey) {
-    await db.insert(idempotency).values({ key: idempotencyKey, response }).onConflictDoNothing();
+    const claimed = await db
+      .insert(idempotency)
+      .values({
+        key: idempotencyKey,
+        account: caller.account,
+        topicId,
+        status: "pending",
+        response: {},
+      })
+      .onConflictDoNothing()
+      .returning();
+    if (claimed.length === 0) {
+      return waitForIdempotentResponse(db, caller.account, topicId, idempotencyKey);
+    }
   }
-  runtime.hub.publishMsg({
-    type: "msg",
-    topicId,
-    firstSeq: submitted.firstSeq,
-    lastSeq: submitted.lastSeq,
-    consensusTimestamp: submitted.consensusTimestamp,
-    payload: envelopeB64,
-  });
-  return response;
+
+  try {
+    const submitted = await runtime.relay.submit(topicId, bytes, { maxChunks: 6 });
+    await persistSubmit(db, runtime.relay, topicId, submitted.firstSeq, submitted.lastSeq);
+    const response: SubmitResponse = {
+      firstSeq: submitted.firstSeq,
+      lastSeq: submitted.lastSeq,
+      consensusTimestamp: submitted.consensusTimestamp,
+      topicId,
+    };
+    if (idempotencyKey) {
+      await db
+        .update(idempotency)
+        .set({ status: "done", response })
+        .where(
+          and(
+            eq(idempotency.account, caller.account),
+            eq(idempotency.topicId, topicId),
+            eq(idempotency.key, idempotencyKey),
+          ),
+        );
+    }
+    runtime.hub.publishMsg({
+      type: "msg",
+      topicId,
+      firstSeq: submitted.firstSeq,
+      lastSeq: submitted.lastSeq,
+      consensusTimestamp: submitted.consensusTimestamp,
+      payload: envelopeB64,
+    });
+    return response;
+  } catch (error) {
+    if (idempotencyKey) {
+      await db
+        .delete(idempotency)
+        .where(
+          and(
+            eq(idempotency.account, caller.account),
+            eq(idempotency.topicId, topicId),
+            eq(idempotency.key, idempotencyKey),
+            eq(idempotency.status, "pending"),
+          ),
+        );
+    }
+    throw error;
+  }
 }
+
+
 
 export async function getTopicMessages(
   db: Database,
   runtime: ApiRuntime,
   topicId: string,
+  account: string,
   after: number,
   limit: number,
 ) {
+  await authorizeTopicAccess(db, runtime, topicId, account);
   await backfillTopic(db, runtime.relay, topicId);
-  const chunks = indexedChunks(topicId, after);
+  const chunks = await loadCachedChunks(db, topicId, after);
   const messages = reassembleAfter(chunks, after, limit);
   return { messages: encodeMessages(messages) };
 }
 
 export async function updateAcl(
   db: Database,
+  runtime: ApiRuntime,
   conversationId: string,
   caller: string,
   add: string[],
@@ -230,10 +337,19 @@ export async function updateAcl(
   if (!membership[0] || (membership[0].role !== "owner" && membership[0].role !== "admin")) {
     throw new HttpError(403, ErrorCode.FORBIDDEN, "only owners or admins may update the ACL");
   }
+  const conversation = await db
+    .select()
+    .from(conversations)
+    .where(eq(conversations.id, conversationId))
+    .limit(1);
   for (const account of add) {
+    if (!isAccountId(account)) {
+      throw new HttpError(400, ErrorCode.INVALID_ACCOUNT, "account must be 0.0.<num>");
+    }
     await db.insert(acl).values({ conversationId, account, role: "member" }).onConflictDoNothing();
   }
   for (const account of remove) {
     await db.delete(acl).where(and(eq(acl.conversationId, conversationId), eq(acl.account, account)));
+    if (conversation[0]) runtime.hub.unsubscribeAccount(account, conversation[0].topicId);
   }
 }

@@ -11,6 +11,7 @@ import type { Database } from "../db/client.js";
 import type { ApiRuntime } from "../runtime.js";
 import { createAuthGuards } from "../auth/middleware.js";
 import { presignDownload, presignUpload } from "../blobs/service.js";
+import { rateLimiter } from "../rate-limit.js";
 
 export const blobRoutes: FastifyPluginAsync<{
   db: Database;
@@ -21,8 +22,13 @@ export const blobRoutes: FastifyPluginAsync<{
   const typed = app.withTypeProvider<ZodTypeProvider>();
   const guards = createAuthGuards(opts.db, opts.jwtSecret);
 
-  const create = async (request: { device?: { account: string }; body: { size: number; sha256: string; purpose: "body" | "mls" | "attachment" } }) =>
-    presignUpload(opts.db, opts.runtime.blobs, opts.config, request.device!.account, request.body);
+  const create = async (request: {
+    device?: { account: string };
+    body: { size: number; sha256: string; purpose: "body" | "mls" | "attachment" };
+  }) => {
+    rateLimiter.hit(`blob:${request.device!.account}`, 30, 60_000);
+    return presignUpload(opts.db, opts.runtime.blobs, opts.config, request.device!.account, request.body);
+  };
 
   typed.post(
     "/v1/blobs",

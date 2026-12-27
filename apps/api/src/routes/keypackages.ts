@@ -55,7 +55,10 @@ export const keyPackageRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: str
         response: { 200: KeyPackagesClaimResponseSchema, 400: ErrorBodySchema },
       },
     },
-    async (request) => claimKeyPackage(opts.db, request.body.account, request.body.deviceId),
+    async (request) => {
+      rateLimiter.hit(`claim:${request.device!.deviceId}`, 120, 60_000);
+      return claimKeyPackage(opts.db, request.body.account, request.body.deviceId);
+    },
   );
 
   typed.post(

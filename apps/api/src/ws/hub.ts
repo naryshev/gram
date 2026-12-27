@@ -24,6 +24,22 @@ export class WsHub {
     for (const topic of topics) client.topics.add(topic);
   }
 
+  disconnectDevice(account: string, deviceId: string): void {
+    for (const client of this.clients) {
+      if (client.account === account && client.deviceId === deviceId) {
+        client.topics.clear();
+        client.socket.close(4401, "device revoked");
+        this.clients.delete(client);
+      }
+    }
+  }
+
+  unsubscribeAccount(account: string, topicId: string): void {
+    for (const client of this.clients) {
+      if (client.account === account) client.topics.delete(topicId);
+    }
+  }
+
   publishMsg(event: WsMsgEvent): void {
     const payload = JSON.stringify(event);
     for (const client of this.clients) {

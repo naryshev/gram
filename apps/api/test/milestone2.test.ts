@@ -446,7 +446,14 @@ describe("backend milestone 2", () => {
     await api().app.listen({ port: 0, host: "127.0.0.1" });
     const address = api().app.server.address();
     if (!address || typeof address === "string") throw new Error("no listen address");
-    const ws = new WebSocket(`ws://127.0.0.1:${address.port}/v1/ws?ticket=${tokens.access}`);
+    const ticketRes = await api().app.inject({
+      method: "POST",
+      url: "/v1/ws/ticket",
+      headers: { authorization: `Bearer ${tokens.access}` },
+    });
+    expect(ticketRes.statusCode).toBe(200);
+    const ticket = (ticketRes.json() as { ticket: string }).ticket;
+    const ws = new WebSocket(`ws://127.0.0.1:${address.port}/v1/ws?ticket=${ticket}`);
     const received: unknown[] = [];
     await new Promise<void>((resolve, reject) => {
       ws.addEventListener("open", () => resolve());

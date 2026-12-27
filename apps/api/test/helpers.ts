@@ -98,7 +98,8 @@ export async function setupApi() {
       auth_challenges,
       refresh_tokens,
       push_subs,
-      relay_state
+      relay_state,
+      ws_tickets
     RESTART IDENTITY CASCADE
   `;
   const runtime = await createRuntime(config, db);

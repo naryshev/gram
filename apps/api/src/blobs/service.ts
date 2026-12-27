@@ -1,8 +1,8 @@
-import { and, eq, sql } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { ErrorCode, BLOB_SIZE_CAPS } from "@gram/api-client";
 import { encodeBase64Url } from "@gram/protocol";
 import type { Database } from "../db/client.js";
-import { blobUsage, blobs } from "../db/schema.js";
+import { blobs } from "../db/schema.js";
 import { HttpError } from "../errors.js";
 import type { ApiConfig } from "../config.js";
 import type { BlobStore } from "./store.js";
@@ -29,14 +29,20 @@ export async function presignUpload(
   if (input.size > cap) {
     throw new HttpError(400, ErrorCode.PAYLOAD_TOO_LARGE, `size exceeds the ${input.purpose} cap`);
   }
+  if (input.size > config.blobDailyQuotaBytes) {
+    throw new HttpError(429, ErrorCode.QUOTA_EXCEEDED, "daily blob quota exceeded");
+  }
   const day = utcDay();
-  const usage = await db
-    .select()
-    .from(blobUsage)
-    .where(and(eq(blobUsage.account, account), eq(blobUsage.day, day)))
-    .limit(1);
-  const used = usage[0]?.bytes ?? 0;
-  if (used + input.size > config.blobDailyQuotaBytes) {
+  const claimed = await db.execute(sql`
+    INSERT INTO blob_usage (account, day, bytes)
+    VALUES (${account}, ${day}::date, ${input.size})
+    ON CONFLICT (account, day) DO UPDATE
+    SET bytes = blob_usage.bytes + EXCLUDED.bytes
+    WHERE blob_usage.bytes + EXCLUDED.bytes <= ${config.blobDailyQuotaBytes}
+    RETURNING bytes
+  `);
+  const rows = claimed as unknown as Array<{ bytes: number }>;
+  if (rows.length === 0) {
     throw new HttpError(429, ErrorCode.QUOTA_EXCEEDED, "daily blob quota exceeded");
   }
   const blobId = newBlobId();
@@ -47,13 +53,6 @@ export async function presignUpload(
     sha256: input.sha256,
     purpose: input.purpose,
   });
-  await db
-    .insert(blobUsage)
-    .values({ account, day, bytes: input.size })
-    .onConflictDoUpdate({
-      target: [blobUsage.account, blobUsage.day],
-      set: { bytes: sql`${blobUsage.bytes} + ${input.size}` },
-    });
   const uploadUrl = await store.presignUpload(blobId, input.size, input.sha256);
   return { blobId, uploadUrl };
 }

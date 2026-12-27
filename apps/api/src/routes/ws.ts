@@ -1,17 +1,29 @@
 import type { FastifyPluginAsync } from "fastify";
-import { WsSubscribeMessageSchema } from "@gram/api-client";
-import { ErrorCode } from "@gram/api-client";
+import type { ZodTypeProvider } from "@fastify/type-provider-zod";
+import { WsSubscribeMessageSchema, WsTicketResponseSchema } from "@gram/api-client";
 import type { Database } from "../db/client.js";
 import type { ApiRuntime } from "../runtime.js";
-import { verifyAccessToken } from "../auth/jwt.js";
-import { requireActiveDevice } from "../auth/service.js";
-import { HttpError } from "../errors.js";
+import { createAuthGuards } from "../auth/middleware.js";
+import { consumeWsTicket, issueWsTicket } from "../auth/tickets.js";
+import { authorizeTopicAccess } from "../relay/service.js";
 
 export const wsRoutes: FastifyPluginAsync<{
   db: Database;
   jwtSecret: string;
   runtime: ApiRuntime;
 }> = async (app, opts) => {
+  const typed = app.withTypeProvider<ZodTypeProvider>();
+  const guards = createAuthGuards(opts.db, opts.jwtSecret);
+
+  typed.post(
+    "/v1/ws/ticket",
+    {
+      preHandler: guards.requireAccess,
+      schema: { response: { 200: WsTicketResponseSchema } },
+    },
+    async (request) => issueWsTicket(opts.db, request.device!),
+  );
+
   app.get("/v1/ws", { websocket: true }, (socket, request) => {
     const pending: string[] = [];
     let client: ReturnType<ApiRuntime["hub"]["add"]> | null = null;
@@ -21,13 +33,18 @@ export const wsRoutes: FastifyPluginAsync<{
         pending.push(raw);
         return;
       }
-      try {
-        const parsed = WsSubscribeMessageSchema.parse(JSON.parse(raw));
-        opts.runtime.hub.subscribe(client, parsed.sub);
-        socket.send(JSON.stringify({ type: "sub", topics: parsed.sub }));
-      } catch {
-        socket.send(JSON.stringify({ error: { code: "INVALID_REQUEST", message: "invalid subscribe" } }));
-      }
+      void (async () => {
+        try {
+          const parsed = WsSubscribeMessageSchema.parse(JSON.parse(raw));
+          for (const topicId of parsed.sub) {
+            await authorizeTopicAccess(opts.db, opts.runtime, topicId, client!.account);
+          }
+          opts.runtime.hub.subscribe(client!, parsed.sub);
+          socket.send(JSON.stringify({ type: "sub", topics: parsed.sub }));
+        } catch {
+          socket.send(JSON.stringify({ error: { code: "FORBIDDEN", message: "unauthorized topic" } }));
+        }
+      })();
     };
 
     socket.on("message", (raw) => {
@@ -37,12 +54,8 @@ export const wsRoutes: FastifyPluginAsync<{
     void (async () => {
       try {
         const query = request.query as { ticket?: string };
-        const header = request.headers.authorization;
-        const bearer = header?.startsWith("Bearer ") ? header.slice("Bearer ".length) : undefined;
-        const ticket = query.ticket ?? bearer;
-        if (!ticket) throw new HttpError(401, ErrorCode.UNAUTHORIZED, "missing websocket ticket");
-        const claims = await verifyAccessToken(opts.jwtSecret, ticket);
-        await requireActiveDevice(opts.db, claims.account, claims.devicePk);
+        if (!query.ticket) throw new Error("missing ticket");
+        const claims = await consumeWsTicket(opts.db, query.ticket);
         client = opts.runtime.hub.add(socket, claims.account, claims.deviceId);
         for (const raw of pending) handle(raw);
         pending.length = 0;

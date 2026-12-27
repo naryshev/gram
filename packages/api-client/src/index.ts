@@ -194,8 +194,15 @@ export {
   WsServerEventSchema,
   WsSubscribeMessageSchema,
   WsTicketQuerySchema,
+  WsTicketResponseSchema,
 } from "./ws.js";
-export type { WsDirEvent, WsMsgEvent, WsServerEvent, WsSubscribeMessage } from "./ws.js";
+export type {
+  WsDirEvent,
+  WsMsgEvent,
+  WsServerEvent,
+  WsSubscribeMessage,
+  WsTicketResponse,
+} from "./ws.js";
 
 export { ApiError, createApiClient } from "./client.js";
 export type { ApiClient, ApiClientOptions } from "./client.js";

@@ -197,6 +197,26 @@ export async function registerDevice(
   if (!verifyWalletSignature({ text: input.text, signatureMapB64url: input.sig, key: accountKey })) {
     throw new HttpError(401, ErrorCode.UNAUTHORIZED, "wallet signature verification failed");
   }
+  const existing = await db
+    .select()
+    .from(devices)
+    .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, parsed.deviceId)))
+    .limit(1);
+  if (existing[0]?.status === "active" && existing[0].linkedSeq && existing[0].linkedConsensusTs) {
+    const existingIssued = existing[0].bindingText
+      ? Date.parse(parseBindingText(existing[0].bindingText)?.issuedAt ?? "")
+      : Number.NaN;
+    const incomingIssued = Date.parse(parsed.issuedAt);
+    if (
+      existing[0].bindingText === input.text ||
+      (Number.isFinite(existingIssued) && incomingIssued <= existingIssued)
+    ) {
+      return {
+        sequence: existing[0].linkedSeq,
+        consensusTimestamp: existing[0].linkedConsensusTs,
+      };
+    }
+  }
   const body = encodeKeyBindingBody({ v: 1, kt: input.keyType, text: input.text, sig: input.sig });
   const envelope = encodeEnvelope({
     ver: 1,
@@ -346,6 +366,7 @@ export async function revokeDevice(
   await db
     .delete(keyPackages)
     .where(and(eq(keyPackages.account, parsed.account), eq(keyPackages.deviceId, parsed.deviceId)));
+  runtime.hub.disconnectDevice(parsed.account, parsed.deviceId);
   runtime.hub.publishDir({ type: "dir", account: parsed.account });
   return { sequence: submitted.lastSeq };
 }

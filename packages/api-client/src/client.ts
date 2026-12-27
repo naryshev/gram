@@ -94,6 +94,7 @@ import {
   ServersInviteResponseSchema,
   ServersPendingResponseSchema,
 } from "./servers.js";
+import { WsTicketResponseSchema } from "./ws.js";
 import type { z } from "zod";
 
 export class ApiError extends Error {
@@ -165,6 +166,7 @@ export interface ApiClient {
   invitesRedeem(code: string): Promise<InvitesRedeemResponse>;
   serversSetRole(id: string, account: string, body: ServersRoleRequest): Promise<void>;
   serversPending(id: string): Promise<ServersPendingResponse>;
+  wsTicket(): Promise<{ ticket: string; expires: string }>;
   wsUrl(ticket: string): string;
 }
 
@@ -355,6 +357,10 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     serversPending: (id) =>
       request("GET", `/v1/servers/${encodeURIComponent(id)}/pending`, {
         schema: ServersPendingResponseSchema,
+      }),
+    wsTicket: () =>
+      request("POST", "/v1/ws/ticket", {
+        schema: WsTicketResponseSchema,
       }),
     wsUrl: (ticket) => {
       const url = new URL(joinUrl(options.baseUrl, "/v1/ws"));

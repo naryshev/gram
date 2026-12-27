@@ -75,6 +75,9 @@ export const deviceRoutes: FastifyPluginAsync<{
   typed.post(
     "/v1/devices/register",
     {
+      preHandler: async (request) => {
+        rateLimiter.hit(`register:${request.ip}`, 10, 60_000);
+      },
       schema: {
         body: DevicesRegisterRequestSchema,
         response: { 200: DevicesRegisterResponseSchema, 400: ErrorBodySchema },
@@ -85,7 +88,12 @@ export const deviceRoutes: FastifyPluginAsync<{
 
   typed.post(
     "/v1/directory/submit",
-    { preHandler: guards.requireAccess },
+    {
+      preHandler: async (request, reply) => {
+        rateLimiter.hit(`directory-submit:${request.ip}`, 10, 60_000);
+        await guards.requireAccess(request, reply);
+      },
+    },
     async (request) => {
       const body = DirectorySubmitRequestSchema.parse(request.body);
       if (body.envelope) return submitDirectoryEnvelope(opts.db, opts.runtime, body.envelope);
@@ -103,6 +111,9 @@ export const deviceRoutes: FastifyPluginAsync<{
   typed.post(
     "/v1/devices/revoke",
     {
+      preHandler: async (request) => {
+        rateLimiter.hit(`revoke:${request.ip}`, 10, 60_000);
+      },
       schema: {
         body: DevicesRevokeRequestSchema,
         response: { 200: DevicesRevokeResponseSchema, 400: ErrorBodySchema },
