@@ -174,6 +174,7 @@ export interface ChatService {
   approvePending(serverId: string, account: string): Promise<ServerRecord>;
   disconnect(): void;
   onRealtime(listener: () => void): () => void;
+  watchedTopics(): string[];
 }
 
 interface ThreadState {
@@ -289,6 +290,7 @@ export function createChatService(
   let topicSync: TopicSync | null = null;
   const watchedAccounts = new Set<string>();
   const realtimeListeners = new Set<() => void>();
+  let openingSelf: Promise<{ topicId: string | null; status: string }> | null = null;
 
   function directoryStorageKey(accountId: string): string {
     return `${DIR_TOPIC_KEY}:${accountId}:${apiUrl ?? "local"}`;
@@ -469,7 +471,14 @@ export function createChatService(
     return found;
   }
 
+  function isRemoteTopicId(topicId: string | null | undefined): topicId is string {
+    return Boolean(topicId && parseAccountId(topicId).ok);
+  }
+
   async function submitEnvelope(topicId: string, payload: Uint8Array): Promise<LedgerMessage> {
+    if (!isRemoteTopicId(topicId)) {
+      throw new Error("Remote topic submit requires a 0.0.x topic ID.");
+    }
     const api = requireApi();
     const posted = await api.client.topicsMessagesPost(
       topicId,
@@ -489,6 +498,7 @@ export function createChatService(
     topicId: string,
     afterSequence: number,
   ): Promise<LedgerMessage[]> {
+    if (!isRemoteTopicId(topicId)) return [];
     if (apiSession) {
       const result = await apiSession.client.topicsMessagesGet(topicId, {
         after: afterSequence,
@@ -529,9 +539,45 @@ export function createChatService(
 
   function watchedTopics(): string[] {
     const topics = new Set<string>();
-    if (inboxTopic) topics.add(inboxTopic);
-    for (const thread of threads.values()) topics.add(thread.topicId);
+    if (isRemoteTopicId(inboxTopic)) topics.add(inboxTopic);
+    for (const thread of threads.values()) {
+      if (isRemoteTopicId(thread.topicId)) topics.add(thread.topicId);
+    }
     return [...topics];
+  }
+
+  async function createSelfConversationTopic(accountId: string): Promise<string | null> {
+    if (!apiSession) return null;
+    try {
+      const created = await apiSession.client.topicsCreate({
+        kind: "conversation",
+        members: [accountId],
+      });
+      return isRemoteTopicId(created.topicId) ? created.topicId : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function persistSelfThread(accountId: string, thread: ThreadState): Promise<void> {
+    threads.set(accountId, thread);
+    await persistThread(accountId, thread);
+    const stored = readAccountJson<Record<string, string>>(THREAD_KEY, accountId, {});
+    stored[accountId] = thread.topicId;
+    writeAccountJson(THREAD_KEY, accountId, stored);
+    const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, accountId, {});
+    starts[thread.topicId] = thread.startedAt;
+    writeAccountJson(THREAD_START_KEY, accountId, starts);
+    topicSync?.update(watchedTopics());
+  }
+
+  async function upgradeSelfTopic(accountId: string, thread: ThreadState): Promise<ThreadState> {
+    if (isRemoteTopicId(thread.topicId)) return thread;
+    const created = await createSelfConversationTopic(accountId);
+    if (!created) return thread;
+    const upgraded = { ...thread, topicId: created };
+    await persistSelfThread(accountId, upgraded);
+    return upgraded;
   }
 
   function startRealtime(): void {
@@ -663,38 +709,41 @@ export function createChatService(
           startedAt: starts[group.topicId] ?? nowConsensusTimestamp(),
         });
       }
+      topicSync?.update(watchedTopics());
     },
 
     async openSelf() {
-      const current = requireSession();
-      const existing = threads.get(current.accountId);
-      if (existing) return { topicId: existing.topicId, status: "Saved Notes ready." };
-      const mls = requireEngine();
-      const opened = await mls.createGroup([]);
-      let topicId = `self:${current.accountId}`;
-      if (apiSession) {
-        const created = await apiSession.client.topicsCreate({
-          kind: "conversation",
-          members: [current.accountId],
-        });
-        topicId = created.topicId;
+      if (openingSelf) return openingSelf;
+      openingSelf = (async () => {
+        const current = requireSession();
+        const existing = threads.get(current.accountId);
+        if (existing?.mls) {
+          const ready = await upgradeSelfTopic(current.accountId, existing);
+          return { topicId: ready.topicId, status: "Saved Notes ready." };
+        }
+        const mls = requireEngine();
+        const opened = await mls.createGroup([]);
+        let topicId =
+          existing?.topicId && isRemoteTopicId(existing.topicId)
+            ? existing.topicId
+            : `self:${current.accountId}`;
+        if (!isRemoteTopicId(topicId)) {
+          topicId = (await createSelfConversationTopic(current.accountId)) ?? topicId;
+        }
+        const thread = {
+          topicId,
+          mls: opened.state,
+          cursor: existing?.cursor ?? 0,
+          startedAt: existing?.startedAt ?? nowConsensusTimestamp(),
+        };
+        await persistSelfThread(current.accountId, thread);
+        return { topicId, status: `Opened Saved Notes for ${current.accountId}.` };
+      })();
+      try {
+        return await openingSelf;
+      } finally {
+        openingSelf = null;
       }
-      const thread = {
-        topicId,
-        mls: opened.state,
-        cursor: 0,
-        startedAt: nowConsensusTimestamp(),
-      };
-      threads.set(current.accountId, thread);
-      await persistThread(current.accountId, thread);
-      const stored = readAccountJson<Record<string, string>>(THREAD_KEY, current.accountId, {});
-      stored[current.accountId] = topicId;
-      writeAccountJson(THREAD_KEY, current.accountId, stored);
-      const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, current.accountId, {});
-      starts[topicId] = thread.startedAt;
-      writeAccountJson(THREAD_START_KEY, current.accountId, starts);
-      topicSync?.update(watchedTopics());
-      return { topicId, status: `Opened Saved Notes for ${current.accountId}.` };
     },
 
     async lookupWallet(raw) {
@@ -901,6 +950,14 @@ export function createChatService(
     },
 
     async sendText(peer, text) {
+      const current = requireSession();
+      if (peer === current.accountId) {
+        const existing = threads.get(peer);
+        if (!existing?.mls || !isRemoteTopicId(existing.topicId)) {
+          if (!engine) await this.ensureReady(current);
+          await this.openSelf();
+        }
+      }
       const thread = threads.get(peer);
       if (!thread?.mls) throw new Error("Open the thread after both wallets are ready.");
       await syncDirectory();
@@ -910,7 +967,6 @@ export function createChatService(
       const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text));
       thread.mls = encrypted.state;
       try {
-        const current = requireSession();
         if (peer === current.accountId) {
           const notes = localSelfNotes(current.accountId);
           const lastSeq = (notes.at(-1)?.lastSeq ?? 0) + 1;
@@ -924,8 +980,12 @@ export function createChatService(
           const bubbles = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
           bubbles.push({ from: current.accountId, text, consensusTimestamp });
           writeAccountJson(SELF_BUBBLE_KEY, current.accountId, bubbles);
-          if (apiSession && !thread.topicId.startsWith("self:")) {
-            await submitEnvelope(thread.topicId, encrypted.envelope);
+          if (apiSession && isRemoteTopicId(thread.topicId)) {
+            try {
+              await submitEnvelope(thread.topicId, encrypted.envelope);
+            } catch {
+              // Keep the locally persisted encrypted note when the relay submit fails.
+            }
           }
         } else {
           await submitEnvelope(thread.topicId, encrypted.envelope);
@@ -1439,6 +1499,8 @@ export function createChatService(
         realtimeListeners.delete(listener);
       };
     },
+
+    watchedTopics,
 
     async approvePending(serverId, account) {
       const current = requireSession();

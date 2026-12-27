@@ -122,7 +122,7 @@ function resolveTarget(
     return {
       kind: self ? "self" : "dm",
       threadId: accountId,
-      title: self ? "Saved Notes" : accountId,
+      title: self ? "You" : accountId,
       accountId,
       members: [],
     };

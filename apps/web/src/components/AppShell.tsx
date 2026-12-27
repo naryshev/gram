@@ -69,6 +69,10 @@ function isChatCanvas(pathname: string): boolean {
   );
 }
 
+function isOpenMobileThread(pathname: string): boolean {
+  return /^\/chats\/[^/]+$/.test(pathname) || /^\/groups\/[^/]+$/.test(pathname);
+}
+
 function isListHome(pathname: string): boolean {
   return pathname === "/" || pathname === "/chats" || pathname === "/groups";
 }
@@ -109,6 +113,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       )
     : 0;
   const mobileDetail = mobile && !isListHome(location.pathname);
+  const threadOpen = isOpenMobileThread(location.pathname);
   const showListFilters =
     !location.pathname.startsWith("/servers") && !location.pathname.startsWith("/i/");
 
@@ -135,7 +140,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       <div
         className={`split-shell${canInspect && inspectorOpen ? " with-inspector" : ""}${
           mobileDetail ? " mobile-detail" : ""
-        }${isChatCanvas(location.pathname) ? " chat-open" : ""}`}
+        }${isChatCanvas(location.pathname) ? " chat-open" : ""}${
+          threadOpen ? " thread-open" : ""
+        }`}
       >
         <nav className="icon-rail" aria-label="App">
           <div className="icon-rail-top">
@@ -208,7 +215,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         {canInspect && inspectorOpen ? <ThreadInspector /> : null}
       </div>
       <ProfileCardHost />
-      {mobile ? (
+      {mobile && !threadOpen ? (
         <nav className="mobile-dock" aria-label="App dock">
           <Link
             to="/chats"

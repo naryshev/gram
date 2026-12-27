@@ -88,7 +88,7 @@ export function searchChats(
   if (matchesQuery(query, "Saved Notes", "You", selfId, savedText)) {
     hits.push({
       id: selfId,
-      label: "Saved Notes · You",
+      label: "You",
       href: `/chats/${selfId}`,
       preview: savedText || selfId,
       accountId: selfId,
@@ -128,7 +128,7 @@ export function searchMessages(
       const title = group
         ? group.name
         : threadId === selfId
-          ? "Saved Notes · You"
+          ? "You"
           : formatHandle(viewProfile(threadId, profiles[threadId] ?? null).displayName);
       hits.push({
         threadId,

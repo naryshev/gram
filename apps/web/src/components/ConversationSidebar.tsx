@@ -17,7 +17,15 @@ function matchesQuery(query: string, ...parts: Array<string | null | undefined>)
   return parts.some((part) => (part ?? "").toLowerCase().includes(needle));
 }
 
-function ThreadAvatar({ accountId, label }: { accountId?: string; label: string }) {
+export function ThreadAvatar({
+  accountId,
+  label,
+  fallback,
+}: {
+  accountId?: string;
+  label: string;
+  fallback?: string;
+}) {
   const profile = useWalletProfile(accountId);
   const view = accountId ? viewProfile(accountId, profile.data ?? null) : null;
   const [imageFailed, setImageFailed] = useState(false);
@@ -25,7 +33,9 @@ function ThreadAvatar({ accountId, label }: { accountId?: string; label: string 
     setImageFailed(false);
   }, [view?.avatarUrl]);
   const showImage = Boolean(view?.avatarUrl) && !imageFailed;
-  const initial = (view ? formatHandle(view.displayName) : label).slice(0, 1).toUpperCase();
+  const initial = (fallback ?? (view ? formatHandle(view.displayName) : label))
+    .slice(0, 1)
+    .toUpperCase();
   if (showImage) {
     return (
       <img
@@ -295,13 +305,13 @@ export function ConversationSidebar() {
           <NavLink
             className="thread-row"
             to={`/chats/${session.accountId}`}
-            aria-label="Saved Notes · You"
+            aria-label="You"
           >
             <ThreadAvatar accountId={session.accountId} label="You" />
             <span className="thread-row-copy">
               <span className="thread-row-top">
                 <span className="thread-row-title">
-                  <b>Saved Notes · You</b>
+                  <b>You</b>
                 </span>
                 {savedPreview.stamp ? (
                   <time className="thread-row-stamp">{formatThreadStamp(savedPreview.stamp)}</time>

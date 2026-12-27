@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
+import { ThreadAvatar } from "../components/ConversationSidebar.js";
 import { MessageComposer } from "../components/MessageComposer.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
@@ -177,16 +178,20 @@ export function ChatsPage() {
         <section
           className="pane"
           aria-label={
-            selfChat ? `Saved Notes for ${current.accountId}` : `Chat with ${peerView.accountId}`
+            selfChat ? `You · ${current.accountId}` : `Chat with ${peerView.accountId}`
           }
         >
           <ThreadHeader
             avatar={
-              <div className="avatar thread-avatar" aria-hidden="true">
-                {(selfChat ? "Y" : peerHandle.slice(0, 1)).toUpperCase()}
-              </div>
+              selfChat ? (
+                <ThreadAvatar accountId={current.accountId} label="You" fallback="Y" />
+              ) : (
+                <div className="avatar thread-avatar" aria-hidden="true">
+                  {peerHandle.slice(0, 1).toUpperCase()}
+                </div>
+              )
             }
-            title={selfChat ? "Saved Notes · You" : peerHandle}
+            title={selfChat ? "You" : peerHandle}
             subtitle={
               selfChat
                 ? current.accountId
@@ -229,7 +234,7 @@ export function ChatsPage() {
           <MessageComposer
             key={peerId}
             conversationId={peerId}
-            placeholder="Type a message"
+            placeholder={selfChat ? "Message yourself" : "Type a message"}
             inputAriaLabel="Message"
             disabled={!peerId}
             allowPayment={!selfChat}

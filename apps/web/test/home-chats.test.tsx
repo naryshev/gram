@@ -19,7 +19,7 @@ describe("Home chat inbox", () => {
     const runtime = composerRuntime({ kind: "group" });
     useSession.getState().openThread("0.0.5678");
     renderApp("/chats", runtime);
-    expect((await screen.findAllByText("Saved Notes · You")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("You")).length).toBeGreaterThan(0);
     expect(screen.getByRole("navigation", { name: "Conversations" })).toHaveTextContent("0.0.5678");
     expect(screen.getByRole("navigation", { name: "Conversations" })).toHaveTextContent("Crew");
     expect(screen.queryByRole("heading", { name: "Wallet Discovery" })).not.toBeInTheDocument();
@@ -29,7 +29,7 @@ describe("Home chat inbox", () => {
 
   it("does not render the New group chat creation card on Home", async () => {
     renderApp("/", composerRuntime());
-    expect((await screen.findAllByText("Saved Notes · You")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("You")).length).toBeGreaterThan(0);
     expect(screen.queryByRole("heading", { name: "New group chat" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Group name")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Group member account IDs")).not.toBeInTheDocument();

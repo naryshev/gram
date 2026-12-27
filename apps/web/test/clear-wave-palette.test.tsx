@@ -85,4 +85,16 @@ describe("Clear Wave palette", () => {
     expect(contrast("#14192E", "#BFD5FE")).toBeGreaterThanOrEqual(4.5);
     expect(contrast("#F5F9FE", "#1B2444")).toBeGreaterThanOrEqual(4.5);
   });
+
+  it("keeps the dark-mode active chat row title and 0.0.x subtitle at WCAG AA", () => {
+    expect(css).toMatch(
+      /:root\[data-theme="dark"\] \.thread-row\[aria-current="page"\] \{[^}]*background:\s*#1[Bb]2444/,
+    );
+    expect(css).toMatch(
+      /:root\[data-theme="dark"\] \.thread-row\[aria-current="page"\] \{[^}]*border-left:[^}]*#736[Bb][Ff]1/,
+    );
+    expect(contrast("#F5F9FE", "#1B2444")).toBeGreaterThanOrEqual(4.5);
+    expect(contrast("#A9B7D8", "#1B2444")).toBeGreaterThanOrEqual(4.5);
+  });
 });
+

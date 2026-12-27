@@ -9,6 +9,7 @@ export function chatMethodStubs(): Pick<
   | "lookupInviteRemote"
   | "disconnect"
   | "onRealtime"
+  | "watchedTopics"
 > {
   return {
     async openSelf() {
@@ -38,6 +39,9 @@ export function chatMethodStubs(): Pick<
     disconnect() {},
     onRealtime() {
       return () => {};
+    },
+    watchedTopics() {
+      return [];
     },
   };
 }
