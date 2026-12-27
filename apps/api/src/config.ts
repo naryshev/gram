@@ -31,6 +31,9 @@ export interface ApiConfig {
     forcePathStyle: boolean;
   };
   blobStore: "s3" | "memory";
+  exploreIndexerEnabled: boolean;
+  exploreIndexerIntervalMs: number;
+  exploreCacheTtlMs: number;
 }
 
 function isDevLike(env: NodeJS.ProcessEnv): boolean {
@@ -43,6 +46,24 @@ function required(env: NodeJS.ProcessEnv, name: string, fallback?: string): stri
     throw new Error(`missing required env ${name}`);
   }
   return value;
+}
+
+function parsePositiveInt(env: NodeJS.ProcessEnv, name: string, fallback: string): number {
+  const raw = env[name] ?? fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || !Number.isFinite(value) || value <= 0) {
+    throw new Error(`${name} must be a finite positive integer`);
+  }
+  return value;
+}
+
+function parseBooleanFlag(value: string | undefined): boolean | null {
+  if (value === undefined) return null;
+  const normalized = value.trim().toLowerCase();
+  if (normalized.length === 0) return null;
+  if (normalized === "1" || normalized === "true" || normalized === "yes") return true;
+  if (normalized === "0" || normalized === "false" || normalized === "no") return false;
+  return null;
 }
 
 function parseOrigins(env: NodeJS.ProcessEnv, allowDevFallbacks: boolean): string[] {
@@ -133,5 +154,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     },
     s3,
     blobStore,
+    exploreIndexerEnabled:
+      parseBooleanFlag(env.EXPLORE_INDEXER_ENABLED) ?? !allowDevFallbacks,
+    exploreIndexerIntervalMs: parsePositiveInt(env, "EXPLORE_INDEXER_INTERVAL_MS", "30000"),
+    exploreCacheTtlMs: parsePositiveInt(env, "EXPLORE_CACHE_TTL_MS", String(15 * 60 * 1000)),
   };
 }

@@ -204,5 +204,32 @@ export type {
   WsTicketResponse,
 } from "./ws.js";
 
+export {
+  EXPLORE_DEFAULT_LIMIT,
+  EXPLORE_MAX_LIMIT,
+  EXPLORE_QUERY_MAX,
+  ExploreCursorSchema,
+  ExploreLimitSchema,
+  ExploreServerSchema,
+  ExploreServersQuerySchema,
+  ExploreServersResponseSchema,
+  ExploreWalletFilterSchema,
+  ExploreWalletLookupParamsSchema,
+  ExploreWalletLookupResponseSchema,
+  ExploreWalletSchema,
+  ExploreWalletsQuerySchema,
+  ExploreWalletsResponseSchema,
+} from "./explore.js";
+export type {
+  ExploreServer,
+  ExploreServersQuery,
+  ExploreServersResponse,
+  ExploreWallet,
+  ExploreWalletFilter,
+  ExploreWalletLookupResponse,
+  ExploreWalletsQuery,
+  ExploreWalletsResponse,
+} from "./explore.js";
+
 export { ApiError, createApiClient } from "./client.js";
 export type { ApiClient, ApiClientOptions } from "./client.js";

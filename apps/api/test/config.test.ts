@@ -47,6 +47,55 @@ describe("loadConfig", () => {
     expect(loadConfig(production).jwtSecret).toBe("production-secret-value-32bytes!!");
     expect(loadConfig(production).hcs.live).toBe(true);
     expect(loadConfig(production).blobStore).toBe("s3");
+    expect(loadConfig(production).exploreIndexerEnabled).toBe(true);
+  });
+
+  it("reads explore indexer flags from the provided env object", () => {
+    expect(loadConfig({ NODE_ENV: "test" }).exploreIndexerEnabled).toBe(false);
+    expect(loadConfig({ NODE_ENV: "development" }).exploreIndexerEnabled).toBe(false);
+    expect(
+      loadConfig({ NODE_ENV: "test", EXPLORE_INDEXER_ENABLED: "true" }).exploreIndexerEnabled,
+    ).toBe(true);
+    expect(
+      loadConfig({
+        NODE_ENV: "production",
+        DATABASE_URL: "postgres://gram:gram@127.0.0.1:5432/gram",
+        JWT_SECRET: "production-secret-value-32bytes!!",
+        HEDERA_OPERATOR_ID: "0.0.1001",
+        HEDERA_OPERATOR_KEY: "prod-operator-key",
+        S3_ENDPOINT: "https://s3.example",
+        S3_BUCKET: "gram-prod",
+        S3_ACCESS_KEY: "prod-access",
+        S3_SECRET_KEY: "prod-secret-value",
+        EXPLORE_INDEXER_ENABLED: "false",
+      }).exploreIndexerEnabled,
+    ).toBe(false);
+  });
+
+  it("rejects non-positive or non-integer explore interval and cache TTL values", () => {
+    expect(loadConfig({ NODE_ENV: "test" }).exploreIndexerIntervalMs).toBe(30_000);
+    expect(loadConfig({ NODE_ENV: "test" }).exploreCacheTtlMs).toBe(15 * 60 * 1000);
+    expect(
+      loadConfig({ NODE_ENV: "test", EXPLORE_INDEXER_INTERVAL_MS: "1500" }).exploreIndexerIntervalMs,
+    ).toBe(1500);
+    expect(() => loadConfig({ NODE_ENV: "test", EXPLORE_INDEXER_INTERVAL_MS: "0" })).toThrow(
+      /EXPLORE_INDEXER_INTERVAL_MS/,
+    );
+    expect(() => loadConfig({ NODE_ENV: "test", EXPLORE_INDEXER_INTERVAL_MS: "-5" })).toThrow(
+      /EXPLORE_INDEXER_INTERVAL_MS/,
+    );
+    expect(() => loadConfig({ NODE_ENV: "test", EXPLORE_INDEXER_INTERVAL_MS: "1.5" })).toThrow(
+      /EXPLORE_INDEXER_INTERVAL_MS/,
+    );
+    expect(() => loadConfig({ NODE_ENV: "test", EXPLORE_INDEXER_INTERVAL_MS: "nope" })).toThrow(
+      /EXPLORE_INDEXER_INTERVAL_MS/,
+    );
+    expect(() => loadConfig({ NODE_ENV: "test", EXPLORE_CACHE_TTL_MS: "0" })).toThrow(
+      /EXPLORE_CACHE_TTL_MS/,
+    );
+    expect(() => loadConfig({ NODE_ENV: "test", EXPLORE_CACHE_TTL_MS: "Infinity" })).toThrow(
+      /EXPLORE_CACHE_TTL_MS/,
+    );
   });
 
   it("fails fast in production when live HCS is enabled without operator keys", () => {
