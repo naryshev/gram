@@ -303,6 +303,9 @@ select {
 
 .verified-mark.gold {
   color: var(--verified-gold);
+  flex-shrink: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--verified-gold-ring);
 }
 
 .verified-mark.gold path {
@@ -542,12 +545,21 @@ select {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
 }
 
 .wallet-row-handle b {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font:
     800 16px/1.15 Gabarito,
     sans-serif;
+}
+
+.wallet-row-handle .verified-mark {
+  flex-shrink: 0;
 }
 
 .wallet-row-id small {

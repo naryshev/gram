@@ -157,7 +157,13 @@ function WalletCard({
               Invite
             </button>
           )}
-          <button className="ghost compact" type="button" onClick={toggleFriend}>
+          <button
+            className="ghost compact"
+            type="button"
+            aria-pressed={friend}
+            aria-label={friend ? `Remove ${label} from friends` : `Add ${label} as friend`}
+            onClick={toggleFriend}
+          >
             {friend ? "Friends" : "Add Friend"}
           </button>
         </div>
@@ -202,7 +208,13 @@ function FriendRow({
         <button className="btn compact" type="button" onClick={onMessage}>
           Message
         </button>
-        <button className="ghost compact" type="button" onClick={onRemove}>
+        <button
+          className="ghost compact"
+          type="button"
+          aria-pressed={true}
+          aria-label={`Remove ${label} from friends`}
+          onClick={onRemove}
+        >
           Friends
         </button>
       </div>

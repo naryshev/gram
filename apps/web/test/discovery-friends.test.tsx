@@ -80,8 +80,10 @@ describe("wallet discovery and Friends", () => {
     expect(screen.queryByLabelText("Friend nickname for 0.0.5678")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Friend note for 0.0.5678")).not.toBeInTheDocument();
     const card = await screen.findByLabelText("Wallet 0.0.5678");
-    await user.click(within(card).getByRole("button", { name: "Add Friend" }));
-    expect(within(card).getByRole("button", { name: "Friends" })).toBeInTheDocument();
+    await user.click(within(card).getByRole("button", { name: "Add 0.0.5678 as friend" }));
+    expect(
+      within(card).getByRole("button", { name: "Remove 0.0.5678 from friends" }),
+    ).toHaveAttribute("aria-pressed", "true");
     await user.click(within(card).getByRole("button", { name: /^message$/i }));
     expect(openPeer).toHaveBeenCalledWith("0.0.5678");
   });

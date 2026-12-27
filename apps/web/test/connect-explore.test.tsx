@@ -197,10 +197,12 @@ describe("Connect networking hub", () => {
 
     const onGramCard = screen.getByLabelText("Wallet 0.0.5678");
     expect(onGramCard.querySelector(".verified-mark.gold")).not.toBeNull();
-    await user.click(screen.getAllByRole("button", { name: "Add Friend" })[0]!);
+    await user.click(screen.getByRole("button", { name: "Add kabila-user as friend" }));
     expect(await screen.findByRole("heading", { name: "Friends" })).toBeInTheDocument();
     expect(screen.getAllByText("0.0.5678").length).toBeGreaterThan(0);
-    expect(screen.getAllByRole("button", { name: "Friends" }).length).toBeGreaterThan(0);
+    expect(
+      screen.getAllByRole("button", { name: "Remove kabila-user from friends" }).length,
+    ).toBeGreaterThan(0);
 
     await user.click(screen.getByRole("button", { name: /^invite$/i }));
     expect(writeText).toHaveBeenCalled();

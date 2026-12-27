@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +9,35 @@ import { EVM_ACCOUNT_MESSAGE } from "../src/lib/account.js";
 import { useSession } from "../src/state/session.js";
 import { composerRuntime } from "./composer-runtime.js";
 import { renderApp } from "./render-app.js";
+
+const css = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), "../src/styles/app.css"),
+  "utf8",
+);
+const tokens = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), "../src/styles/tokens.css"),
+  "utf8",
+);
+
+function channel(hex: string, shift: number): number {
+  const value = Number.parseInt(hex.slice(1), 16);
+  const channelValue = (value >> shift) & 255;
+  const scaled = channelValue / 255;
+  return scaled <= 0.03928 ? scaled / 12.92 : ((scaled + 0.055) / 1.055) ** 2.4;
+}
+
+function contrast(foreground: string, background: string): number {
+  const left =
+    0.2126 * channel(foreground, 16) +
+    0.7152 * channel(foreground, 8) +
+    0.0722 * channel(foreground, 0);
+  const right =
+    0.2126 * channel(background, 16) +
+    0.7152 * channel(background, 8) +
+    0.0722 * channel(background, 0);
+  const [hi, lo] = left > right ? [left, right] : [right, left];
+  return (hi + 0.05) / (lo + 0.05);
+}
 
 describe("condensed Home, Connect, and wallet directory", () => {
   beforeEach(() => {
@@ -155,10 +187,17 @@ describe("condensed Home, Connect, and wallet directory", () => {
     expect(unverified.querySelector(".verified-mark.gold")).toBeNull();
     expect(within(unverified).getByRole("button", { name: "Invite" })).toBeInTheDocument();
 
-    await user.click(within(verified).getByRole("button", { name: "Add Friend" }));
-    expect(within(verified).getByRole("button", { name: "Friends" })).toBeInTheDocument();
-    await user.click(within(verified).getByRole("button", { name: "Friends" }));
-    expect(within(verified).getByRole("button", { name: "Add Friend" })).toBeInTheDocument();
+    const addFriend = within(verified).getByRole("button", { name: "Add kabila-user as friend" });
+    expect(addFriend).toHaveAttribute("aria-pressed", "false");
+    await user.click(addFriend);
+    const removeFriend = within(verified).getByRole("button", {
+      name: "Remove kabila-user from friends",
+    });
+    expect(removeFriend).toHaveAttribute("aria-pressed", "true");
+    await user.click(removeFriend);
+    expect(
+      within(verified).getByRole("button", { name: "Add kabila-user as friend" }),
+    ).toHaveAttribute("aria-pressed", "false");
 
     await user.type(
       screen.getByLabelText("Search wallets"),
@@ -166,5 +205,30 @@ describe("condensed Home, Connect, and wallet directory", () => {
     );
     await user.click(screen.getByRole("button", { name: /search/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(EVM_ACCOUNT_MESSAGE);
+  });
+
+  it("truncates long wallet handles and keeps the gold check from shrinking", () => {
+    expect(css).toMatch(/\.wallet-row-handle \{[^}]*min-width:\s*0/);
+    expect(css).toMatch(
+      /\.wallet-row-handle b \{[^}]*min-width:\s*0;[^}]*overflow:\s*hidden;[^}]*text-overflow:\s*ellipsis;[^}]*white-space:\s*nowrap;/,
+    );
+    expect(css).toMatch(/\.wallet-row-handle \.verified-mark \{[^}]*flex-shrink:\s*0/);
+    expect(css).toMatch(/\.verified-mark\.gold \{[^}]*flex-shrink:\s*0/);
+  });
+
+  it("keeps the light-mode gold verified badge at least 3:1 against white cards", () => {
+    const ring = tokens.match(
+      /--verified-gold-ring:\s*light-dark\((#[0-9a-fA-F]{6}),\s*(#[0-9a-fA-F]{6})\)/,
+    );
+    const fill = tokens.match(/--verified-gold:\s*(#[0-9a-fA-F]{6})/);
+    const tick = tokens.match(/--verified-gold-tick:\s*(#[0-9a-fA-F]{6})/);
+    expect(ring?.[1]).toBeTruthy();
+    expect(fill?.[1]).toBe("#ffd02e");
+    expect(tick?.[1]).toBe("#2b1238");
+    expect(contrast(ring![1]!, "#ffffff")).toBeGreaterThanOrEqual(3);
+    expect(contrast(tick![1]!, fill![1]!)).toBeGreaterThanOrEqual(3);
+    expect(css).toMatch(
+      /\.verified-mark\.gold \{[^}]*box-shadow:\s*0 0 0 1\.5px var\(--verified-gold-ring\)/,
+    );
   });
 });
