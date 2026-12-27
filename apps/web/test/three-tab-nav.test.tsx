@@ -26,7 +26,7 @@ describe("3-tab navigation", () => {
     expect(nav).not.toHaveTextContent("Devices");
   });
 
-  it("opens Settings from the top-right gear and keeps Devices reachable there", async () => {
+  it("opens Settings from the profile footer gear and keeps Devices reachable there", async () => {
     const user = userEvent.setup();
     renderApp("/chats");
     expect(screen.getByRole("link", { name: "Settings" })).toBeInTheDocument();
@@ -46,14 +46,20 @@ describe("3-tab navigation", () => {
 
   it("highlights Home on /chats and /groups, and Servers on /i/:code", () => {
     const chats = renderApp("/chats/0.0.1234");
-    expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute("aria-current", "page");
+    expect(
+      screen.getByRole("navigation", { name: "App" }).querySelector('[aria-current="page"]'),
+    ).toHaveTextContent("Home");
     chats.unmount();
 
     const groups = renderApp("/groups");
-    expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute("aria-current", "page");
+    expect(
+      screen.getByRole("navigation", { name: "App" }).querySelector('[aria-current="page"]'),
+    ).toHaveTextContent("Home");
     groups.unmount();
 
     renderApp("/i/abcdefghijklmnopqrstuv");
-    expect(screen.getByRole("link", { name: "Servers" })).toHaveAttribute("aria-current", "page");
+    expect(
+      screen.getByRole("navigation", { name: "App" }).querySelector('[aria-current="page"]'),
+    ).toHaveTextContent("Servers");
   });
 });

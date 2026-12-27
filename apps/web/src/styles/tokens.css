@@ -1,10 +1,10 @@
-/* Gram brand tokens from SPEC §14.3.1 and apps/landing/index.html. */
+/* Gram brand tokens from SPEC §14.3.1, retinted for the floating 3-pane shell. */
 :root {
   color-scheme: light dark;
-  --sky: light-dark(#ffd02e, #2b1238);
+  --sky: light-dark(#fff4cc, #190820);
   --sun: light-dark(#fff1b0, #ff8b7e);
   --ink: light-dark(#2b1238, #fff3e6);
-  --panel: light-dark(#fff, #3c1d4d);
+  --panel: light-dark(#ffffff, #2b1238);
   --coral: #ff6a5c;
   --coral-soft: #ff8f84;
   --violet: #7b4bd1;
@@ -16,8 +16,23 @@
   --btn: light-dark(#2b1238, #ffd02e);
   --btnt: light-dark(#fff, #2b1238);
   --line: light-dark(#2b123833, #fff3e633);
-  --incoming: #f0e9f3;
+  --incoming: light-dark(#ffffff, #361947);
+  --outgoing: light-dark(#ffffff, #3c1d4d);
   --h3-text: #fff3e6;
+  --backdrop: light-dark(#fff4cc, #190820);
+  --card: light-dark(#ffffff, #2b1238);
+  --card-shadow: light-dark(0 8px 28px rgba(43, 18, 56, 0.08), none);
+  --card-border: light-dark(transparent, rgba(255, 243, 230, 0.12));
+  --nav-pill: light-dark(#2b1238, #190820);
+  --nav-pill-text: #fff3e6;
+  --nav-active: light-dark(#fff4cc, #3c1d4d);
+  --nav-active-text: light-dark(#2b1238, #fff3e6);
+  --verified: light-dark(#2b1238, #ffd02e);
+  --verified-tick: light-dark(#fff4cc, #2b1238);
+  --pay-bg: light-dark(#f9b81f, #2b1238);
+  --pay-fg: light-dark(#2b1238, #ffd02e);
+  --pay-border: light-dark(#f9b81f, #ffd02e);
+  --gold: #ffd02e;
 }
 
 :root[data-theme="light"] {

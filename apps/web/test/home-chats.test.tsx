@@ -20,9 +20,10 @@ describe("Home chat inbox", () => {
     const runtime = composerRuntime({ kind: "group" });
     useSession.getState().openThread("0.0.5678");
     renderApp("/chats", runtime);
-    expect((await screen.findAllByText("You (0.0.1234)")).length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Saved Notes").length).toBeGreaterThan(0);
-    expect(screen.getByRole("navigation", { name: "Direct messages" })).toHaveTextContent("0.0.5678");
+    expect((await screen.findAllByText("Saved Notes · You")).length).toBeGreaterThan(0);
+    expect(screen.getByRole("navigation", { name: "Direct messages" })).toHaveTextContent(
+      "0.0.5678",
+    );
     expect(screen.getByRole("navigation", { name: "Groups" })).toHaveTextContent("Crew");
     expect(screen.queryByRole("heading", { name: "Wallet Discovery" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Friends" })).not.toBeInTheDocument();

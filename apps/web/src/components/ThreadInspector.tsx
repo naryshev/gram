@@ -1,0 +1,325 @@
+import { useEffect, useMemo, useState } from "react";
+import { useLocation } from "react-router";
+import { useWalletProfile } from "../hooks/useWalletProfile.js";
+import type { ChatBubble } from "../lib/chat-service.js";
+import { bookmarkFriend, isFriend, unbookmarkFriend } from "../lib/friends.js";
+import { formatHandle } from "../lib/handles.js";
+import { notificationsEnabled, setNotificationsEnabled } from "../lib/notifications.js";
+import { viewProfile } from "../lib/profile.js";
+import { inviteUrl, listInvites } from "../lib/servers.js";
+import { groupThreadKey, useSession } from "../state/session.js";
+import { useShell } from "../state/shell.js";
+import { useRuntime } from "./RuntimeProvider.js";
+import { VerifiedMark } from "./VerifiedMark.js";
+
+const URL_RE = /https?:\/\/[^\s]+/gi;
+
+type InspectorKind = "dm" | "self" | "group" | "channel";
+
+interface InspectorTarget {
+  kind: InspectorKind;
+  threadId: string;
+  title: string;
+  accountId?: string;
+  members: string[];
+  description?: string;
+  invite?: string | null;
+}
+
+function extractLinks(messages: ChatBubble[]): string[] {
+  const found = new Set<string>();
+  for (const message of messages) {
+    const text = message.text ?? "";
+    for (const match of text.match(URL_RE) ?? []) found.add(match);
+  }
+  return [...found];
+}
+
+function isMedia(mime: string | undefined): boolean {
+  return Boolean(mime && /^(image|video|audio)\//.test(mime));
+}
+
+function MemberLine({ accountId }: { accountId: string }) {
+  const profile = useWalletProfile(accountId);
+  const view = viewProfile(accountId, profile.data ?? null);
+  const handle = formatHandle(view.displayName);
+  return (
+    <div className="member-row inspector-member">
+      <div className="avatar thread-avatar" aria-hidden="true">
+        {handle.slice(0, 1).toUpperCase()}
+      </div>
+      <div>
+        <div className="profile-footer-handle">
+          <b>{handle}</b>
+          <VerifiedMark />
+        </div>
+        <small>{accountId}</small>
+      </div>
+    </div>
+  );
+}
+
+export function inspectorAvailable(pathname: string): boolean {
+  return (
+    /^\/chats\/[^/]+$/.test(pathname) ||
+    /^\/groups\/[^/]+$/.test(pathname) ||
+    /^\/servers\/[^/]+/.test(pathname)
+  );
+}
+
+function resolveTarget(
+  pathname: string,
+  selfId: string | undefined,
+  groups: ReturnType<ReturnType<typeof useRuntime>["chat"]["listGroups"]>,
+  servers: ReturnType<ReturnType<typeof useRuntime>["chat"]["listServers"]>,
+): InspectorTarget | null {
+  if (!selfId) return null;
+
+  const chatMatch = pathname.match(/^\/chats\/([^/]+)$/);
+  if (chatMatch) {
+    const accountId = decodeURIComponent(chatMatch[1] ?? "");
+    const self = accountId === selfId;
+    return {
+      kind: self ? "self" : "dm",
+      threadId: accountId,
+      title: self ? "Saved Notes" : accountId,
+      accountId,
+      members: [],
+    };
+  }
+
+  const groupMatch = pathname.match(/^\/groups\/([^/]+)$/);
+  if (groupMatch) {
+    const group = groups.find((item) => item.id === groupMatch[1]);
+    if (!group) return null;
+    return {
+      kind: "group",
+      threadId: groupThreadKey(group.id),
+      title: group.name,
+      members: group.members,
+      description: `${group.members.length} members`,
+    };
+  }
+
+  const channelMatch = pathname.match(/^\/servers\/([^/]+)\/([^/]+)$/);
+  const serverOnly = pathname.match(/^\/servers\/([^/]+)$/);
+  const serverId = channelMatch?.[1] ?? serverOnly?.[1];
+  if (!serverId) return null;
+  const server = servers.find((item) => item.id === serverId);
+  if (!server) return null;
+  const channel =
+    server.channels.find((item) => item.id === channelMatch?.[2]) ?? server.channels[0] ?? null;
+  const group = channel ? groups.find((item) => item.id === channel.groupId) : null;
+  const invite = listInvites().find((item) => item.serverId === server.id);
+  return {
+    kind: "channel",
+    threadId: group ? groupThreadKey(group.id) : server.id,
+    title: channel ? `${server.name} #${channel.name}` : server.name,
+    members: server.members,
+    description: `${server.members.length} members`,
+    invite: invite ? inviteUrl(invite.code) : null,
+  };
+}
+
+export function ThreadInspector() {
+  const runtime = useRuntime();
+  const session = useSession((state) => state.session);
+  const threads = useSession((state) => state.threads);
+  const setInspectorOpen = useShell((state) => state.setInspectorOpen);
+  const location = useLocation();
+  const target = resolveTarget(
+    location.pathname,
+    session?.accountId,
+    runtime.chat.listGroups(),
+    runtime.chat.listServers(),
+  );
+  const peerProfile = useWalletProfile(target?.accountId);
+  const [tab, setTab] = useState("media");
+  const [friend, setFriend] = useState(false);
+  const [notify, setNotify] = useState(true);
+  const [copied, setCopied] = useState(false);
+  const messages = target ? (threads[target.threadId] ?? []) : [];
+
+  useEffect(() => {
+    setTab(target?.kind === "group" || target?.kind === "channel" ? "members" : "media");
+    setCopied(false);
+    if (session && target) {
+      setNotify(notificationsEnabled(session.accountId, target.threadId));
+      setFriend(
+        target.kind === "dm" && target.accountId
+          ? isFriend(session.accountId, target.accountId)
+          : false,
+      );
+    }
+  }, [session, target?.accountId, target?.kind, target?.threadId]);
+
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setInspectorOpen(false);
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [setInspectorOpen]);
+
+  const media = useMemo(
+    () => messages.filter((message) => message.attachment && isMedia(message.attachment.mime)),
+    [messages],
+  );
+  const files = useMemo(
+    () => messages.filter((message) => message.attachment && !isMedia(message.attachment.mime)),
+    [messages],
+  );
+  const payments = useMemo(() => messages.filter((message) => message.amount), [messages]);
+  const links = useMemo(() => extractLinks(messages), [messages]);
+
+  if (!session || !target) return null;
+
+  const view = target.accountId ? viewProfile(target.accountId, peerProfile.data ?? null) : null;
+  const handle = view ? formatHandle(view.displayName) : target.title;
+  const groupLike = target.kind === "group" || target.kind === "channel";
+  const tabs = groupLike
+    ? (["members", "media", "files", "links"] as const)
+    : (["media", "files", "payments"] as const);
+
+  return (
+    <>
+      <button
+        className="inspector-backdrop"
+        type="button"
+        aria-label="Dismiss inspector"
+        onClick={() => setInspectorOpen(false)}
+      />
+      <aside className="float-card inspector-card" aria-label="Conversation inspector">
+        <button
+          className="icon-btn inspector-close"
+          type="button"
+          aria-label="Close inspector"
+          onClick={() => setInspectorOpen(false)}
+        >
+          ×
+        </button>
+        <div className="inspector-hero">
+          <div className="avatar inspector-avatar" aria-hidden="true">
+            {handle.slice(0, 1).toUpperCase()}
+          </div>
+          <div className="thread-header-title">
+            <strong>{handle}</strong>
+            {target.kind === "dm" || target.kind === "self" ? <VerifiedMark /> : null}
+          </div>
+          {target.accountId ? <small>{target.accountId}</small> : null}
+          {target.description ? <p className="note">{target.description}</p> : null}
+        </div>
+
+        {target.kind === "dm" && target.accountId ? (
+          <button
+            className="ghost"
+            type="button"
+            onClick={() => {
+              if (friend) unbookmarkFriend(session.accountId, target.accountId!);
+              else bookmarkFriend(session.accountId, target.accountId!);
+              setFriend(!friend);
+            }}
+          >
+            {friend ? "Unbookmark Friend" : "Bookmark Friend"}
+          </button>
+        ) : null}
+
+        {target.invite ? (
+          <div className="invite-copy">
+            <code>{target.invite.replace(/^https:\/\//, "")}</code>
+            <button
+              className="ghost"
+              type="button"
+              aria-label="Copy invite"
+              onClick={() => {
+                void navigator.clipboard.writeText(target.invite ?? "").then(() => setCopied(true));
+              }}
+            >
+              Copy
+            </button>
+            {copied ? (
+              <p className="hint" role="status">
+                Copied
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
+        <label className="notify-row">
+          <span>Notifications</span>
+          <button
+            className="switch"
+            type="button"
+            role="switch"
+            aria-label="Notifications"
+            aria-checked={notify}
+            onClick={() => {
+              const next = !notify;
+              setNotify(next);
+              setNotificationsEnabled(session.accountId, target.threadId, next);
+            }}
+          />
+        </label>
+
+        <div className="inspector-tabs" role="tablist" aria-label="Inspector">
+          {tabs.map((item) => (
+            <button
+              key={item}
+              className="inspector-tab"
+              type="button"
+              role="tab"
+              aria-selected={tab === item}
+              onClick={() => setTab(item)}
+            >
+              {item[0]!.toUpperCase() + item.slice(1)}
+            </button>
+          ))}
+        </div>
+
+        {tab === "members" ? (
+          <div className="member-roster" aria-label="Member list">
+            {target.members.map((accountId) => (
+              <MemberLine key={accountId} accountId={accountId} />
+            ))}
+          </div>
+        ) : null}
+        {tab === "media" ? (
+          <div className="stack">
+            {media.length === 0 ? <p className="note">No shared media yet.</p> : null}
+            {media.map((message, index) => (
+              <p key={`${message.from}-${index}`}>{message.attachment?.name}</p>
+            ))}
+          </div>
+        ) : null}
+        {tab === "files" ? (
+          <div className="stack">
+            {media.length + files.length === 0 ? (
+              <p className="note">No shared files yet.</p>
+            ) : null}
+            {[...media, ...files].map((message, index) => (
+              <p key={`${message.from}-${index}`}>{message.attachment?.name}</p>
+            ))}
+          </div>
+        ) : null}
+        {tab === "payments" ? (
+          <div className="stack">
+            {payments.length === 0 ? <p className="note">No HBAR payments yet.</p> : null}
+            {payments.map((message, index) => (
+              <p key={`${message.from}-${index}`}>{message.amount} ℏ sent · Confirmed</p>
+            ))}
+          </div>
+        ) : null}
+        {tab === "links" ? (
+          <div className="stack">
+            {links.length === 0 ? <p className="note">No links shared yet.</p> : null}
+            {links.map((link) => (
+              <a key={link} href={link}>
+                {link}
+              </a>
+            ))}
+          </div>
+        ) : null}
+      </aside>
+    </>
+  );
+}

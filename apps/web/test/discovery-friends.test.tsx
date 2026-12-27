@@ -32,14 +32,16 @@ describe("wallet discovery and Friends", () => {
 
   it("lands in Saved Notes for the connected wallet", async () => {
     renderApp("/chats");
-    expect((await screen.findAllByText("You (0.0.1234)")).length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Saved Notes").length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("Saved Notes · You")).length).toBeGreaterThan(0);
   });
 
   it("rejects a 0x lookup and shows an active Gram device badge for 0.0.x", async () => {
     const user = userEvent.setup();
     renderApp("/network");
-    await user.type(screen.getByLabelText("Search wallets"), "0x52908400098527886E0F7030069857D2E4169EE7");
+    await user.type(
+      screen.getByLabelText("Search wallets"),
+      "0x52908400098527886E0F7030069857D2E4169EE7",
+    );
     await user.click(screen.getByRole("button", { name: /search/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(EVM_ACCOUNT_MESSAGE);
 

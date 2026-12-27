@@ -389,7 +389,7 @@ export function NetworkPage() {
   const visible = searchHit ? [searchHit, ...items.filter((item) => item.account !== searchHit.account)] : items;
 
   return (
-    <div className="stack">
+    <div className="stage-stack">
       <section className="card stack">
         <h2>Wallet directory</h2>
         <p>
