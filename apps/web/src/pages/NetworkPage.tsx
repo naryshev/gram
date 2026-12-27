@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
-import { IdentityChip } from "../components/IdentityChip.js";
 import { NewGroupChatCard } from "../components/NewGroupChatCard.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
+import { VerifiedMark } from "../components/VerifiedMark.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { APP_ORIGIN } from "../lib/config.js";
 import {
@@ -10,10 +10,8 @@ import {
   HANDLE_SEARCH_NEEDS_API,
   fetchExploreWallet,
   fetchExploreWallets,
-  parseCollectionFilter,
   parseExploreQuery,
   walletViewFromLookup,
-  type ExploreFilter,
   type ExploreWalletView,
 } from "../lib/explore.js";
 import {
@@ -21,17 +19,43 @@ import {
   isFriend,
   listFriends,
   unbookmarkFriend,
-  updateFriend,
   type FriendBookmark,
 } from "../lib/friends.js";
+import { formatHandle } from "../lib/handles.js";
+import { viewProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
 
-const FILTERS: { id: ExploreFilter; label: string }[] = [
-  { id: "all", label: "All" },
-  { id: "on_gram", label: "On Gram" },
-  { id: "named", label: "Named" },
-  { id: "nft_holders", label: "NFT holders" },
-];
+function WalletAvatar({
+  accountId,
+  label,
+  avatarUrl,
+}: {
+  accountId: string;
+  label: string;
+  avatarUrl: string | null;
+}) {
+  const [imageFailed, setImageFailed] = useState(false);
+  useEffect(() => {
+    setImageFailed(false);
+  }, [avatarUrl]);
+  const showImage = Boolean(avatarUrl) && !imageFailed;
+  const initial = label.slice(0, 1).toUpperCase();
+  if (showImage) {
+    return (
+      <img
+        className="avatar wallet-avatar"
+        src={avatarUrl ?? undefined}
+        alt=""
+        onError={() => setImageFailed(true)}
+      />
+    );
+  }
+  return (
+    <div className="avatar wallet-avatar" aria-hidden="true">
+      {initial || accountId.slice(-1)}
+    </div>
+  );
+}
 
 function WalletCard({
   wallet,
@@ -49,12 +73,26 @@ function WalletCard({
   const runtime = useRuntime();
   const navigate = useNavigate();
   const profile = useWalletProfile(wallet.account);
-  const [nickname, setNickname] = useState("");
-  const [note, setNote] = useState("");
   const [status, setStatus] = useState("");
   const [copied, setCopied] = useState(false);
   const friend = isFriend(ownerAccountId, wallet.account);
   const own = wallet.account === ownerAccountId;
+  const view = viewProfile(
+    wallet.account,
+    profile.data ??
+      (wallet.handle || wallet.avatarUrl
+        ? {
+            accountId: wallet.account,
+            displayName: wallet.handle,
+            avatarUrl: wallet.avatarUrl,
+            bio: null,
+            sourceWallet: "Gram directory",
+          }
+        : null),
+  );
+  const handle = view.source === "wallet" ? formatHandle(view.displayName) : null;
+  const label = handle ?? wallet.account;
+  const avatarUrl = view.avatarUrl ?? wallet.avatarUrl;
 
   async function messageWallet() {
     onBusy(true);
@@ -86,89 +124,43 @@ function WalletCard({
     }
   }
 
+  function toggleFriend() {
+    if (friend) unbookmarkFriend(ownerAccountId, wallet.account);
+    else bookmarkFriend(ownerAccountId, wallet.account);
+    onFriendsChanged();
+  }
+
   return (
-    <article className="stack discovery-card" aria-label={`Wallet ${wallet.account}`}>
-      <IdentityChip
-        accountId={wallet.account}
-        profile={
-          profile.data ??
-          (wallet.handle || wallet.avatarUrl
-            ? {
-                accountId: wallet.account,
-                displayName: wallet.handle,
-                avatarUrl: wallet.avatarUrl,
-                bio: null,
-                sourceWallet: "Gram directory",
-              }
-            : null)
-        }
-      />
-      {wallet.handle ? <p className="note">Handle {wallet.handle}</p> : null}
-      <p className="note">{wallet.hbar === null ? "Balance unavailable" : `${wallet.hbar} ℏ`}</p>
-      <p className={wallet.onGram ? "badge" : "note"}>
-        {wallet.onGram ? "On Gram" : "Not on Gram yet"}
-      </p>
-      {wallet.nftTokenIds.length > 0 ? (
-        <p className="note">NFT collections {wallet.nftTokenIds.join(", ")}</p>
-      ) : null}
+    <article className="wallet-row" aria-label={`Wallet ${wallet.account}`}>
+      <WalletAvatar accountId={wallet.account} label={label} avatarUrl={avatarUrl} />
+      <div className="wallet-row-id">
+        <div className="wallet-row-handle">
+          <b>{label}</b>
+          {wallet.onGram ? <VerifiedMark tone="gold" /> : null}
+        </div>
+        {handle ? <small>{wallet.account}</small> : null}
+        <small>{wallet.hbar === null ? "Balance unavailable" : `${wallet.hbar} ℏ`}</small>
+      </div>
       {own ? null : (
-        <>
-          <label>
-            Friend nickname
-            <input
-              value={nickname}
-              onChange={(event) => setNickname(event.target.value)}
-              aria-label={`Friend nickname for ${wallet.account}`}
-            />
-          </label>
-          <label>
-            Friend note
-            <input
-              value={note}
-              onChange={(event) => setNote(event.target.value)}
-              aria-label={`Friend note for ${wallet.account}`}
-            />
-          </label>
-          <div className="row">
-            {friend ? (
-              <button
-                className="ghost"
-                type="button"
-                onClick={() => {
-                  unbookmarkFriend(ownerAccountId, wallet.account);
-                  onFriendsChanged();
-                }}
-              >
-                Unbookmark Friend
-              </button>
-            ) : (
-              <button
-                className="ghost"
-                type="button"
-                onClick={() => {
-                  bookmarkFriend(ownerAccountId, wallet.account, { nickname, note });
-                  onFriendsChanged();
-                }}
-              >
-                Bookmark Friend
-              </button>
-            )}
-            {wallet.onGram ? (
-              <button
-                className="btn"
-                type="button"
-                disabled={busy}
-                onClick={() => void messageWallet()}
-              >
-                Message
-              </button>
-            ) : (
-              <button className="btn" type="button" onClick={() => void copyInvite()}>
-                Copy invite link
-              </button>
-            )}
-          </div>
-        </>
+        <div className="wallet-row-actions">
+          {wallet.onGram ? (
+            <button
+              className="btn compact"
+              type="button"
+              disabled={busy}
+              onClick={() => void messageWallet()}
+            >
+              Message
+            </button>
+          ) : (
+            <button className="btn compact" type="button" onClick={() => void copyInvite()}>
+              Invite
+            </button>
+          )}
+          <button className="ghost compact" type="button" onClick={toggleFriend}>
+            {friend ? "Friends" : "Add Friend"}
+          </button>
+        </div>
       )}
       {copied ? (
         <p className="hint" role="status">
@@ -186,47 +178,32 @@ function WalletCard({
 
 function FriendRow({
   friend,
-  onChange,
   onRemove,
   onMessage,
 }: {
   friend: FriendBookmark;
-  onChange: (next: { nickname: string; note: string }) => void;
   onRemove: () => void;
   onMessage: () => void;
 }) {
-  const [nickname, setNickname] = useState(friend.nickname);
-  const [note, setNote] = useState(friend.note);
+  const profile = useWalletProfile(friend.accountId);
+  const view = viewProfile(friend.accountId, profile.data ?? null);
+  const handle = view.source === "wallet" ? formatHandle(view.displayName) : null;
+  const label = friend.nickname || handle || friend.accountId;
   return (
-    <div className="stack friend-row">
-      <strong>{friend.nickname || friend.accountId}</strong>
-      <small>Verified account {friend.accountId}</small>
-      {friend.note ? <p className="note">{friend.note}</p> : null}
-      <label>
-        Nickname
-        <input
-          value={nickname}
-          onChange={(event) => setNickname(event.target.value)}
-          aria-label={`Nickname for ${friend.accountId}`}
-        />
-      </label>
-      <label>
-        Note
-        <input
-          value={note}
-          onChange={(event) => setNote(event.target.value)}
-          aria-label={`Note for ${friend.accountId}`}
-        />
-      </label>
-      <div className="row">
-        <button className="ghost" type="button" onClick={() => onChange({ nickname, note })}>
-          Save Friend
-        </button>
-        <button className="ghost" type="button" onClick={onRemove}>
-          Remove Friend
-        </button>
-        <button className="btn" type="button" onClick={onMessage}>
+    <div className="wallet-row friend-row">
+      <WalletAvatar accountId={friend.accountId} label={label} avatarUrl={view.avatarUrl} />
+      <div className="wallet-row-id">
+        <div className="wallet-row-handle">
+          <b>{label}</b>
+        </div>
+        {label !== friend.accountId ? <small>{friend.accountId}</small> : null}
+      </div>
+      <div className="wallet-row-actions">
+        <button className="btn compact" type="button" onClick={onMessage}>
           Message
+        </button>
+        <button className="ghost compact" type="button" onClick={onRemove}>
+          Friends
         </button>
       </div>
     </div>
@@ -237,9 +214,6 @@ export function NetworkPage() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<ExploreFilter>("all");
-  const [collectionDraft, setCollectionDraft] = useState("");
-  const [collection, setCollection] = useState<string | null>(null);
   const [items, setItems] = useState<ExploreWalletView[]>([]);
   const [searchHit, setSearchHit] = useState<ExploreWalletView | null>(null);
   const [unavailable, setUnavailable] = useState(!runtime.apiUrl);
@@ -249,12 +223,6 @@ export function NetworkPage() {
   const [friends, setFriends] = useState<FriendBookmark[]>([]);
   const searchAbort = useRef<AbortController | null>(null);
   const navigate = useNavigate();
-
-  const collectionError = useMemo(() => {
-    if (filter !== "nft_holders") return null;
-    const parsed = parseCollectionFilter(collectionDraft);
-    return parsed.ok ? null : parsed.message;
-  }, [collectionDraft, filter]);
 
   useEffect(() => {
     if (!session) return;
@@ -268,12 +236,10 @@ export function NetworkPage() {
       setItems([]);
       return;
     }
-    if (collectionError) return;
     const controller = new AbortController();
     void fetchExploreWallets({
       apiUrl: runtime.apiUrl,
-      filter,
-      tokenId: filter === "nft_holders" ? collection : null,
+      filter: "all",
       signal: controller.signal,
     })
       .then((result) => {
@@ -296,13 +262,13 @@ export function NetworkPage() {
     return () => {
       controller.abort();
     };
-  }, [collection, collectionError, filter, runtime.apiUrl, session]);
+  }, [runtime.apiUrl, session]);
 
   if (!session) {
     return (
       <section className="card stack">
         <h2>Connect to explore wallets</h2>
-        <p>Sign in with a Hedera wallet to browse the Gram directory and bookmark Friends.</p>
+        <p>Sign in with a Hedera wallet to browse the Gram directory and add Friends.</p>
         <Link className="btn" to="/connect">
           Connect a wallet
         </Link>
@@ -403,11 +369,6 @@ export function NetworkPage() {
       <NewGroupChatCard />
       <section className="card stack">
         <h2>Wallet directory</h2>
-        <p>
-          Search native <strong>0.0.&lt;num&gt;</strong> IDs or <strong>.hbar</strong> handles. A{" "}
-          <strong>0x</strong> EVM address is rejected. Directory names and pictures stay
-          display-only beside the verified account ID.
-        </p>
         <form
           className="row"
           onSubmit={(event) => {
@@ -428,61 +389,17 @@ export function NetworkPage() {
             Search
           </button>
         </form>
-        <div className="row filter-chips" role="group" aria-label="Wallet filters">
-          {FILTERS.map((item) => (
-            <button
-              key={item.id}
-              className="ghost chip"
-              type="button"
-              aria-pressed={filter === item.id}
-              onClick={() => {
-                setFilter(item.id);
-                setSearchHit(null);
-              }}
-            >
-              {item.label}
-            </button>
-          ))}
-        </div>
-        {filter === "nft_holders" ? (
-          <label>
-            NFT collection ID
-            <input
-              value={collectionDraft}
-              onChange={(event) => {
-                const next = event.target.value;
-                setCollectionDraft(next);
-                const parsed = parseCollectionFilter(next);
-                if (!parsed.ok) {
-                  setError(true);
-                  setMessage(parsed.message);
-                  setCollection(null);
-                  return;
-                }
-                setError(false);
-                setCollection(parsed.accountId);
-              }}
-              aria-label="NFT collection ID"
-              placeholder="0.0.12345"
-            />
-          </label>
-        ) : null}
         {unavailable ? (
           <p className="hint" role="status">
             {DIRECTORY_NEEDS_API}
           </p>
         ) : null}
-        {collectionError || message ? (
-          <p
-            className={error || collectionError ? "hint err" : "hint"}
-            role={error || collectionError ? "alert" : "status"}
-          >
-            {collectionError ?? message}
+        {message ? (
+          <p className={error ? "hint err" : "hint"} role={error ? "alert" : "status"}>
+            {message}
           </p>
         ) : null}
-        {visible.length === 0 && !unavailable ? (
-          <p className="note">No wallets match this filter.</p>
-        ) : null}
+        {visible.length === 0 && !unavailable ? <p className="note">No wallets yet.</p> : null}
         {visible.map((wallet) => (
           <WalletCard
             key={wallet.account}
@@ -497,15 +414,11 @@ export function NetworkPage() {
 
       <section className="card stack" aria-label="Friends">
         <h2>Friends</h2>
-        {friends.length === 0 ? <p className="note">No Friend bookmarks yet.</p> : null}
+        {friends.length === 0 ? <p className="note">No Friends yet.</p> : null}
         {friends.map((friend) => (
           <FriendRow
             key={friend.accountId}
             friend={friend}
-            onChange={(next) => {
-              updateFriend(current.accountId, friend.accountId, next);
-              refreshFriends();
-            }}
             onRemove={() => {
               unbookmarkFriend(current.accountId, friend.accountId);
               refreshFriends();

@@ -132,7 +132,7 @@ select {
 
 .seg-nav {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(2, 1fr);
   gap: 4px;
   padding: 4px;
   border-radius: 999px;
@@ -176,7 +176,51 @@ select {
   overflow: auto;
   display: grid;
   align-content: start;
-  gap: 14px;
+  gap: 10px;
+}
+
+.sidebar-section {
+  display: grid;
+  gap: 4px;
+}
+
+.sidebar-section-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 2px 4px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+  font:
+    800 11px/1.2 Gabarito,
+    Figtree,
+    sans-serif;
+  letter-spacing: 0.08em;
+  text-align: left;
+  opacity: 0.72;
+}
+
+.sidebar-section-toggle:hover,
+.sidebar-section-toggle:focus-visible {
+  opacity: 1;
+}
+
+.sidebar-section-chevron {
+  flex: 0 0 auto;
+  transition: transform 120ms ease;
+}
+
+.sidebar-section-toggle[aria-expanded="false"] .sidebar-section-chevron {
+  transform: rotate(-90deg);
+}
+
+.sidebar-section-body {
+  display: grid;
+  gap: 2px;
 }
 
 .thread-row {
@@ -255,6 +299,14 @@ select {
 .verified-mark {
   display: inline-flex;
   color: var(--verified);
+}
+
+.verified-mark.gold {
+  color: var(--verified-gold);
+}
+
+.verified-mark.gold path {
+  stroke: var(--verified-gold-tick);
 }
 
 .footer-gear {
@@ -461,13 +513,67 @@ select {
   align-self: flex-end;
 }
 
-.filter-chips {
+.wallet-row {
+  display: flex;
   flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
 }
 
-.chip[aria-pressed="true"] {
-  background: var(--panel);
-  border-color: var(--coral);
+.wallet-row:last-of-type {
+  border-bottom: 0;
+}
+
+.wallet-avatar {
+  width: 40px;
+  height: 40px;
+  flex-basis: 40px;
+  font-size: 16px;
+}
+
+.wallet-row-id {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.wallet-row-handle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wallet-row-handle b {
+  font:
+    800 16px/1.15 Gabarito,
+    sans-serif;
+}
+
+.wallet-row-id small {
+  display: block;
+  font-size: 13px;
+  font-weight: 600;
+  opacity: 0.78;
+}
+
+.wallet-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.wallet-row .hint {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
+.btn.compact,
+.ghost.compact {
+  min-height: 36px;
+  padding: 0 12px;
+  font-size: 14px;
 }
 
 .badge {

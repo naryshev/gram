@@ -29,6 +29,8 @@
   --nav-active-text: light-dark(#2b1238, #2b1238);
   --verified: light-dark(#2b1238, #ffd02e);
   --verified-tick: light-dark(#fff4cc, #2b1238);
+  --verified-gold: light-dark(#f9b81f, #ffd02e);
+  --verified-gold-tick: #2b1238;
   --pay-bg: light-dark(#f9b81f, #2b1238);
   --pay-fg: light-dark(#2b1238, #ffd02e);
   --pay-border: light-dark(#f9b81f, #ffd02e);

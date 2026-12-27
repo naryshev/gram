@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -35,7 +35,7 @@ describe("wallet discovery and Friends", () => {
     expect((await screen.findAllByText("Saved Notes · You")).length).toBeGreaterThan(0);
   });
 
-  it("rejects a 0x lookup and shows an active Gram device badge for 0.0.x", async () => {
+  it("rejects a 0x lookup and shows a gold verified check for an on-Gram 0.0.x wallet", async () => {
     const user = userEvent.setup();
     renderApp("/network");
     await user.type(
@@ -49,10 +49,14 @@ describe("wallet discovery and Friends", () => {
     await user.type(screen.getByLabelText("Search wallets"), "0.0.5678");
     await user.click(screen.getByRole("button", { name: /search/i }));
     expect(await screen.findByText("0.0.5678 has an active Gram device.")).toBeInTheDocument();
-    expect(screen.getByText("Verified account 0.0.5678")).toBeInTheDocument();
+    expect(screen.getByLabelText("Wallet 0.0.5678")).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Wallet 0.0.5678").querySelector(".verified-mark.gold"),
+    ).not.toBeNull();
+    expect(screen.queryByText("Verified account 0.0.5678")).not.toBeInTheDocument();
   });
 
-  it("bookmarks a Friend, edits the nickname, and launches a DM in one click", async () => {
+  it("toggles a Friend in one click and launches a DM", async () => {
     const user = userEvent.setup();
     const openPeer = vi.fn(async (peer: string) => ({
       topicId: "0.0.8001",
@@ -73,10 +77,12 @@ describe("wallet discovery and Friends", () => {
     renderApp("/network", runtime);
     await user.type(screen.getByLabelText("Search wallets"), "0.0.5678");
     await user.click(screen.getByRole("button", { name: /search/i }));
-    await user.type(await screen.findByLabelText("Friend nickname for 0.0.5678"), "Kabila pal");
-    await user.click(screen.getByRole("button", { name: /bookmark friend/i }));
-    expect((await screen.findAllByText("Kabila pal")).length).toBeGreaterThan(0);
-    await user.click(screen.getAllByRole("button", { name: /^message$/i })[0]!);
+    expect(screen.queryByLabelText("Friend nickname for 0.0.5678")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Friend note for 0.0.5678")).not.toBeInTheDocument();
+    const card = await screen.findByLabelText("Wallet 0.0.5678");
+    await user.click(within(card).getByRole("button", { name: "Add Friend" }));
+    expect(within(card).getByRole("button", { name: "Friends" })).toBeInTheDocument();
+    await user.click(within(card).getByRole("button", { name: /^message$/i }));
     expect(openPeer).toHaveBeenCalledWith("0.0.5678");
   });
 });

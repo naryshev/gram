@@ -5,7 +5,7 @@ import { viewProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
 import { useShell } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 
 function matchesQuery(query: string, ...parts: Array<string | null | undefined>): boolean {
   const needle = query.trim().toLowerCase();
@@ -81,6 +81,52 @@ function DmRow({ accountId, selfId, query }: { accountId: string; selfId: string
   );
 }
 
+function CollapsibleSection({
+  title,
+  children,
+}: {
+  title: "CHANNELS" | "CHATS";
+  children: ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(true);
+  const panelId = useId();
+  return (
+    <nav className="sidebar-section" aria-label={title}>
+      <button
+        className="sidebar-section-toggle"
+        type="button"
+        aria-expanded={expanded}
+        aria-controls={panelId}
+        onClick={() => setExpanded((open) => !open)}
+      >
+        <svg
+          className="sidebar-section-chevron"
+          viewBox="0 0 16 16"
+          width="12"
+          height="12"
+          aria-hidden="true"
+          focusable="false"
+        >
+          <path
+            d="M4.2 6.2 8 10l3.8-3.8"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="1.8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+        <span>{title}</span>
+      </button>
+      {expanded ? (
+        <div id={panelId} className="sidebar-section-body">
+          {children}
+        </div>
+      ) : null}
+    </nav>
+  );
+}
+
 export function ConversationSidebar() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
@@ -152,32 +198,8 @@ export function ConversationSidebar() {
 
   return (
     <div className="sidebar-scroll">
-      <nav className="stack" aria-label="Saved Notes">
-        <strong>Pinned</strong>
-        {savedVisible ? (
-          <NavLink
-            className="thread-row"
-            to={`/chats/${session.accountId}`}
-            aria-label="Saved Notes · You"
-          >
-            <ThreadAvatar accountId={session.accountId} label="You" />
-            <span className="thread-row-copy">
-              <b>Saved Notes · You</b>
-              <small>{session.accountId}</small>
-            </span>
-          </NavLink>
-        ) : null}
-      </nav>
-      <nav className="stack" aria-label="Direct messages">
-        <strong>Active</strong>
-        {dmIds.length === 0 && groups.length === 0 ? (
-          <p className="note">No open threads yet.</p>
-        ) : null}
-        {dmIds.map((id) => (
-          <DmRow key={id} accountId={id} selfId={session.accountId} query={search} />
-        ))}
-      </nav>
-      <nav className="stack" aria-label="Groups">
+      <CollapsibleSection title="CHANNELS">
+        {groups.length === 0 ? <p className="note">No channels yet.</p> : null}
         {groups.map((group) => {
           const key = `group:${group.id}`;
           const { preview } = previewFor(key, session.accountId);
@@ -205,7 +227,26 @@ export function ConversationSidebar() {
             </NavLink>
           );
         })}
-      </nav>
+      </CollapsibleSection>
+      <CollapsibleSection title="CHATS">
+        {savedVisible ? (
+          <NavLink
+            className="thread-row"
+            to={`/chats/${session.accountId}`}
+            aria-label="Saved Notes · You"
+          >
+            <ThreadAvatar accountId={session.accountId} label="You" />
+            <span className="thread-row-copy">
+              <b>Saved Notes · You</b>
+              <small>{session.accountId}</small>
+            </span>
+          </NavLink>
+        ) : null}
+        {dmIds.length === 0 ? <p className="note">No direct chats yet.</p> : null}
+        {dmIds.map((id) => (
+          <DmRow key={id} accountId={id} selfId={session.accountId} query={search} />
+        ))}
+      </CollapsibleSection>
     </div>
   );
 }

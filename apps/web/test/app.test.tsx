@@ -313,8 +313,12 @@ describe("Gram web shell", () => {
     await user.type(screen.getByLabelText("Search wallets"), "0.0.5678");
     await user.click(screen.getByRole("button", { name: /search/i }));
     expect(await screen.findByText("kabila-user")).toBeInTheDocument();
-    expect(screen.getByText("Verified account 0.0.5678")).toBeInTheDocument();
-    expect(screen.getByText(/Kabila profile · display only/)).toBeInTheDocument();
+    expect(screen.getByLabelText("Wallet 0.0.5678")).toHaveTextContent("0.0.5678");
+    expect(
+      screen.getByLabelText("Wallet 0.0.5678").querySelector(".verified-mark.gold"),
+    ).not.toBeNull();
+    expect(screen.queryByText("Verified account 0.0.5678")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Kabila profile · display only/)).not.toBeInTheDocument();
   });
 
   it("clears prior session threads when a different account connects", async () => {
@@ -345,7 +349,8 @@ describe("Gram web shell", () => {
     renderApp("/network");
     await user.type(screen.getByLabelText("Search wallets"), "0.0.42");
     await user.click(screen.getByRole("button", { name: /search/i }));
-    expect(await screen.findByText("Verified account 0.0.42")).toBeInTheDocument();
-    expect(screen.getByText(/No wallet profile · showing account ID/)).toBeInTheDocument();
+    expect(await screen.findByLabelText("Wallet 0.0.42")).toHaveTextContent("0.0.42");
+    expect(screen.queryByText("Verified account 0.0.42")).not.toBeInTheDocument();
+    expect(screen.queryByText(/No wallet profile · showing account ID/)).not.toBeInTheDocument();
   });
 });

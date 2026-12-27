@@ -51,14 +51,20 @@ describe("Connect networking hub", () => {
     vi.stubGlobal("fetch", fetchImpl);
     renderApp("/network", exploreRuntime());
     expect(await screen.findByRole("heading", { name: /wallet directory/i })).toBeInTheDocument();
-    expect(screen.queryByRole("heading", { name: /connect a hedera wallet/i })).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("heading", { name: /connect a hedera wallet/i }),
+    ).not.toBeInTheDocument();
     expect(await screen.findByText("kabila-user")).toBeInTheDocument();
-    expect(screen.getByText("Verified account 0.0.5678")).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Wallet 0.0.5678").querySelector(".verified-mark.gold"),
+    ).not.toBeNull();
     expect(screen.getByText("2.5 ℏ")).toBeInTheDocument();
+    expect(screen.queryByText("Verified account 0.0.5678")).not.toBeInTheDocument();
+    expect(screen.queryByText(/No wallet profile/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: "Wallet filters" })).not.toBeInTheDocument();
   });
 
-  it("browses /v1/explore/wallets with All, On Gram, Named, and NFT holders filters", async () => {
-    const user = userEvent.setup();
+  it("loads /v1/explore/wallets without filter pills or a collection filter", async () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     const seen: string[] = [];
     vi.stubGlobal(
@@ -67,46 +73,47 @@ describe("Connect networking hub", () => {
         const url = new URL(String(input), "https://gram.test");
         if (url.pathname === "/v1/explore/wallets") {
           seen.push(url.searchParams.get("filter") ?? "all");
-          if (url.searchParams.get("tokenId")) {
-            expect(url.searchParams.get("tokenId")).toBe("0.0.42");
-          }
-          expect(url.searchParams.get("collection")).toBeNull();
+          expect(url.searchParams.get("tokenId")).toBeNull();
           return Response.json({ items: [walletRow], nextCursor: null });
         }
         return new Response("null", { status: 404 });
       }),
     );
     renderApp("/network", exploreRuntime());
-    expect(await screen.findByRole("button", { name: "All" })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "On Gram" }));
-    await user.click(screen.getByRole("button", { name: "Named" }));
-    await user.click(screen.getByRole("button", { name: "NFT holders" }));
-    await user.type(screen.getByLabelText("NFT collection ID"), "0.0.42");
+    expect(await screen.findByText("kabila-user")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "All" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "On Gram" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Named" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "NFT holders" })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("NFT collection ID")).not.toBeInTheDocument();
     await waitFor(() => {
-      expect(seen).toEqual(expect.arrayContaining(["all", "on_gram", "named", "nft_holders"]));
+      expect(seen).toEqual(["all"]);
     });
   });
 
-  it("rejects a 0x search and a 0x NFT collection filter", async () => {
+  it("rejects a 0x search with clear feedback", async () => {
     const user = userEvent.setup();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
-        if (String(input).includes("/v1/explore/wallets") && !String(input).includes("/v1/explore/wallets/")) {
+        if (
+          String(input).includes("/v1/explore/wallets") &&
+          !String(input).includes("/v1/explore/wallets/")
+        ) {
           return Response.json({ items: [], nextCursor: null });
         }
         return new Response("null", { status: 404 });
       }),
     );
     renderApp("/network", exploreRuntime());
-    await user.type(await screen.findByLabelText("Search wallets"), "0x52908400098527886E0F7030069857D2E4169EE7");
+    await user.type(
+      await screen.findByLabelText("Search wallets"),
+      "0x52908400098527886E0F7030069857D2E4169EE7",
+    );
     await user.click(screen.getByRole("button", { name: /search/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(EVM_ACCOUNT_MESSAGE);
-
-    await user.click(screen.getByRole("button", { name: "NFT holders" }));
-    await user.type(screen.getByLabelText("NFT collection ID"), "0x52908400098527886E0F7030069857D2E4169EE7");
-    expect(screen.getByRole("alert")).toHaveTextContent(EVM_ACCOUNT_MESSAGE);
+    expect(screen.queryByLabelText("NFT collection ID")).not.toBeInTheDocument();
   });
 
   it("falls back to Mirror Node 0.0.x lookup when VITE_GRAM_API_URL is unset", async () => {
@@ -129,10 +136,14 @@ describe("Connect networking hub", () => {
     await user.type(screen.getByLabelText("Search wallets"), "0.0.5678");
     await user.click(screen.getByRole("button", { name: /search/i }));
     expect(lookupWallet).toHaveBeenCalledWith("0.0.5678");
-    expect(await screen.findByText("Verified account 0.0.5678")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Wallet 0.0.5678")).toBeInTheDocument();
+    expect(
+      screen.getByLabelText("Wallet 0.0.5678").querySelector(".verified-mark.gold"),
+    ).not.toBeNull();
+    expect(screen.queryByText("Verified account 0.0.5678")).not.toBeInTheDocument();
   });
 
-  it("bookmarks a Friend, messages an On Gram wallet after Directory verification, and copies an invite otherwise", async () => {
+  it("adds a Friend in one click, messages an On Gram wallet after Directory verification, and invites otherwise", async () => {
     const user = userEvent.setup();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     const runtime = exploreRuntime();
@@ -144,7 +155,10 @@ describe("Connect networking hub", () => {
       keyType: "ED25519",
       gramDeviceActive: raw === "0.0.5678",
       inboxTopic: raw === "0.0.5678" ? "0.0.89" : null,
-      status: raw === "0.0.5678" ? `${raw} has an active Gram device.` : `${raw} has no active Gram device yet.`,
+      status:
+        raw === "0.0.5678"
+          ? `${raw} has an active Gram device.`
+          : `${raw} has no active Gram device yet.`,
     }));
     const openPeer = vi.fn(async (peer: string) => ({
       topicId: "0.0.8001",
@@ -155,7 +169,10 @@ describe("Connect networking hub", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
-        if (String(input).includes("/v1/explore/wallets") && !String(input).includes("/v1/explore/wallets/")) {
+        if (
+          String(input).includes("/v1/explore/wallets") &&
+          !String(input).includes("/v1/explore/wallets/")
+        ) {
           return Response.json({
             items: [
               walletRow,
@@ -174,13 +191,18 @@ describe("Connect networking hub", () => {
     });
 
     renderApp("/network", runtime);
-    expect(await screen.findByText("Verified account 0.0.5678")).toBeInTheDocument();
+    expect(await screen.findByLabelText("Wallet 0.0.5678")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Friend nickname for 0.0.5678")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Friend note for 0.0.5678")).not.toBeInTheDocument();
 
-    await user.click(screen.getAllByRole("button", { name: /bookmark friend/i })[0]!);
+    const onGramCard = screen.getByLabelText("Wallet 0.0.5678");
+    expect(onGramCard.querySelector(".verified-mark.gold")).not.toBeNull();
+    await user.click(screen.getAllByRole("button", { name: "Add Friend" })[0]!);
     expect(await screen.findByRole("heading", { name: "Friends" })).toBeInTheDocument();
     expect(screen.getAllByText("0.0.5678").length).toBeGreaterThan(0);
+    expect(screen.getAllByRole("button", { name: "Friends" }).length).toBeGreaterThan(0);
 
-    await user.click(screen.getByRole("button", { name: /copy invite link/i }));
+    await user.click(screen.getByRole("button", { name: /^invite$/i }));
     expect(writeText).toHaveBeenCalled();
     expect(await screen.findByText("Copied")).toBeInTheDocument();
 
@@ -189,11 +211,12 @@ describe("Connect networking hub", () => {
       expect(lookupWallet).toHaveBeenCalledWith("0.0.5678");
       expect(openPeer).toHaveBeenCalledWith("0.0.5678");
     });
-    expect(lookupWallet.mock.invocationCallOrder[0]).toBeLessThan(openPeer.mock.invocationCallOrder[0]!);
+    expect(lookupWallet.mock.invocationCallOrder[0]).toBeLessThan(
+      openPeer.mock.invocationCallOrder[0]!,
+    );
   });
 
-  it("aborts a stale wallet directory fetch when the filter changes", async () => {
-    const user = userEvent.setup();
+  it("aborts a stale wallet directory fetch when leaving Connect", async () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     const signals: AbortSignal[] = [];
     vi.stubGlobal(
@@ -208,8 +231,9 @@ describe("Connect networking hub", () => {
         return new Response("null", { status: 404 });
       }),
     );
-    renderApp("/network", exploreRuntime());
-    await user.click(await screen.findByRole("button", { name: "Named" }));
+    const view = renderApp("/network", exploreRuntime());
+    expect(await screen.findByRole("heading", { name: /wallet directory/i })).toBeInTheDocument();
+    view.unmount();
     expect(signals.some((signal) => signal.aborted)).toBe(true);
   });
 
@@ -236,7 +260,7 @@ describe("Connect networking hub", () => {
     expect(screen.queryByText(/Handle search needs the Gram API/i)).not.toBeInTheDocument();
   });
 
-  it("clears a pinned search hit when the filter changes", async () => {
+  it("pins a search hit above the directory list", async () => {
     const user = userEvent.setup();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     vi.stubGlobal(
@@ -257,11 +281,9 @@ describe("Connect networking hub", () => {
     renderApp("/network", exploreRuntime());
     await user.type(await screen.findByLabelText("Search wallets"), "alice.hbar");
     await user.click(screen.getByRole("button", { name: /search/i }));
-    expect(await screen.findByText("Verified account 0.0.7777")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Named" }));
-    await waitFor(() => {
-      expect(screen.queryByText("Verified account 0.0.7777")).not.toBeInTheDocument();
-    });
+    expect(await screen.findByLabelText("Wallet 0.0.7777")).toBeInTheDocument();
+    expect(screen.getByText("alice.ħ")).toBeInTheDocument();
+    expect(screen.getByLabelText("Wallet 0.0.5678")).toBeInTheDocument();
   });
 
   it("does not start a DM when Directory verification fails even if explore says onGram", async () => {

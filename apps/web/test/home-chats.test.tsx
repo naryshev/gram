@@ -20,10 +20,8 @@ describe("Home chat inbox", () => {
     useSession.getState().openThread("0.0.5678");
     renderApp("/chats", runtime);
     expect((await screen.findAllByText("Saved Notes · You")).length).toBeGreaterThan(0);
-    expect(screen.getByRole("navigation", { name: "Direct messages" })).toHaveTextContent(
-      "0.0.5678",
-    );
-    expect(screen.getByRole("navigation", { name: "Groups" })).toHaveTextContent("Crew");
+    expect(screen.getByRole("navigation", { name: "CHATS" })).toHaveTextContent("0.0.5678");
+    expect(screen.getByRole("navigation", { name: "CHANNELS" })).toHaveTextContent("Crew");
     expect(screen.queryByRole("heading", { name: "Wallet Discovery" })).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: "Friends" })).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Hedera account ID")).not.toBeInTheDocument();

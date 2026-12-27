@@ -1,6 +1,10 @@
-export function VerifiedMark() {
+export function VerifiedMark({ tone = "default" }: { tone?: "default" | "gold" }) {
   return (
-    <span className="verified-mark" aria-label="Verified" title="Verified">
+    <span
+      className={tone === "gold" ? "verified-mark gold" : "verified-mark"}
+      aria-label="Verified"
+      title="Verified"
+    >
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
         <circle cx="8" cy="8" r="8" fill="currentColor" />
         <path
