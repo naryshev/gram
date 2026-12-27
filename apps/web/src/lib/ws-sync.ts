@@ -39,11 +39,13 @@ export function createTopicSync(options: {
     if (stopped || !Socket) return;
     try {
       const ticket = await options.client.wsTicket();
+      if (stopped) return;
       const url = options.client.wsUrl(ticket.ticket);
       socket?.close();
       const next = new Socket(url);
       socket = next;
       next.addEventListener("open", () => {
+        if (stopped || socket !== next) return;
         attempt = 0;
         if (topics.length > 0) next.send(JSON.stringify({ sub: topics }));
       });
@@ -56,14 +58,15 @@ export function createTopicSync(options: {
         }
       });
       next.addEventListener("close", () => {
-        if (socket === next) socket = null;
-        scheduleReconnect();
+        if (socket !== next) return;
+        socket = null;
+        if (!stopped) scheduleReconnect();
       });
       next.addEventListener("error", () => {
         next.close();
       });
     } catch {
-      scheduleReconnect();
+      if (!stopped) scheduleReconnect();
     }
   }
 

@@ -197,32 +197,3 @@ export async function signDeviceAuth(device: StoredDevice, text: string): Promis
   return encodeBase64Url(signature);
 }
 
-export async function mintKeyPackages(device: StoredDevice, count: number): Promise<Uint8Array[]> {
-  const capabilities = defaultCapabilities();
-  const packages: Uint8Array[] = [];
-  for (let i = 0; i < count; i++) {
-    const generated = await generateKeyPackageWithKey({
-      credential: {
-        credentialType: defaultCredentialTypes.basic,
-        identity: new TextEncoder().encode(device.material.identity),
-      },
-      cipherSuite: device.suite,
-      capabilities: {
-        ...capabilities,
-        extensions: [...capabilities.extensions, POLICY_EXTENSION_TYPE],
-      },
-      signatureKeyPair: {
-        signKey: device.privatePackage.signaturePrivateKey,
-        publicKey: device.material.publicPackage.leafNode.signaturePublicKey,
-      },
-    });
-    packages.push(
-      encode(mlsMessageEncoder, {
-        wireformat: wireformats.mls_key_package,
-        version: protocolVersions.mls10,
-        keyPackage: generated.publicPackage,
-      }),
-    );
-  }
-  return packages;
-}

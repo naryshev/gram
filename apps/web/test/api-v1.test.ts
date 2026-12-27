@@ -89,7 +89,8 @@ describe("/v1 API client integration", () => {
     const download = await session.client.blobsPresignDownload(upload.blobId);
     expect(download.downloadUrl).toMatch(/^https:/);
 
-    const invite = await session.client.invitesCreate({ serverId: "server-1" });
+    const server = await session.client.serversCreate({ name: "Hangout" });
+    const invite = await session.client.invitesCreate({ serverId: server.id });
     const looked = await session.client.invitesGet(invite.code);
     expect(looked.code).toBe(invite.code);
     const joined = await session.client.invitesJoin(invite.code);

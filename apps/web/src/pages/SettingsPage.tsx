@@ -43,6 +43,7 @@ export function SettingsPage() {
         className="ghost"
         type="button"
         onClick={() => {
+          runtime.chat.disconnect();
           void (runtime.clearLocalData ? runtime.clearLocalData() : clearGramLocalData()).then(() => {
             reset();
             setCleared(true);

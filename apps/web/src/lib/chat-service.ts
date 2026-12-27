@@ -6,6 +6,7 @@ import {
   encodeEnvelope,
   encodeKeyRevokeBody,
   buildRevocationText,
+  parseBindingText,
   type AccountId,
   type LedgerMessage,
 } from "@gram/protocol";
@@ -171,6 +172,8 @@ export interface ChatService {
     server: ServerRecord | null;
   }>;
   approvePending(serverId: string, account: string): Promise<ServerRecord>;
+  disconnect(): void;
+  onRealtime(listener: () => void): () => void;
 }
 
 interface ThreadState {
@@ -194,6 +197,7 @@ const PAYMENT_KEY = "gram-payments";
 const GROUP_KEY = "gram-groups";
 const LOCAL_SELF_KEY = "gram-self-notes";
 const SELF_BUBBLE_KEY = "gram-self-bubbles";
+const DIR_TOPIC_KEY = "gram-dir-topic";
 
 function nowConsensusTimestamp(): string {
   return `${Math.floor(Date.now() / 1000)}.000000000`;
@@ -284,6 +288,29 @@ export function createChatService(
   let inboxTopic: string | null = null;
   let topicSync: TopicSync | null = null;
   const watchedAccounts = new Set<string>();
+  const realtimeListeners = new Set<() => void>();
+
+  function directoryStorageKey(accountId: string): string {
+    return `${DIR_TOPIC_KEY}:${accountId}:${apiUrl ?? "local"}`;
+  }
+
+  function rememberDirectoryTopic(topic: string | null | undefined): void {
+    if (!topic) return;
+    const parsed = parseAccountId(topic);
+    if (!parsed.ok) return;
+    activeDirectoryTopic = parsed.accountId;
+    if (session) localStorage.setItem(directoryStorageKey(session.accountId), parsed.accountId);
+  }
+
+  function restoreDirectoryTopic(accountId: string): void {
+    if (activeDirectoryTopic) return;
+    const stored = localStorage.getItem(directoryStorageKey(accountId));
+    if (stored) rememberDirectoryTopic(stored);
+  }
+
+  function notifyRealtime(): void {
+    for (const listener of realtimeListeners) listener();
+  }
 
   function requireSession(): HederaWalletSession {
     if (!session) throw new Error("Connect a Hedera wallet first.");
@@ -340,7 +367,14 @@ export function createChatService(
   }
 
   async function ingestDirectory(account: string, directory: DirectoryResponse): Promise<void> {
-    if (!engine || !activeDirectoryTopic) return;
+    if (!engine) return;
+    if (!activeDirectoryTopic) {
+      for (const device of directory.devices) {
+        rememberDirectoryTopic(parseBindingText(device.binding.text)?.dirTopic ?? device.hcs.topicId);
+        if (activeDirectoryTopic) break;
+      }
+    }
+    if (!activeDirectoryTopic) return;
     watchedAccounts.add(account);
     for (const device of directory.devices) {
       const verified = await verifyDirectoryBinding({
@@ -506,7 +540,7 @@ export function createChatService(
     topicSync = createTopicSync({
       client: apiSession.client,
       onEvent: () => {
-        // Polling on the chats page picks up the new cursor; WS is a wake-up hint.
+        notifyRealtime();
       },
     });
     topicSync.start(watchedTopics());
@@ -517,7 +551,10 @@ export function createChatService(
     const own = await api.client.directoryGet(next.accountId);
     const currentRow = own.devices.find((item) => item.deviceId === device.material.deviceId);
     if (currentRow?.status === "active") {
-      inboxTopic = own.inboxTopics[device.material.deviceId] ?? activeDirectoryTopic;
+      rememberDirectoryTopic(
+        parseBindingText(currentRow.binding.text)?.dirTopic ?? currentRow.hcs.topicId,
+      );
+      inboxTopic = own.inboxTopics[device.material.deviceId] ?? inboxTopic;
       return;
     }
     if (currentRow?.status === "revoked") {
@@ -531,7 +568,7 @@ export function createChatService(
       account: next.accountId,
       devicePk: devicePkB64(device),
     });
-    activeDirectoryTopic = prepared.dirTopic;
+    rememberDirectoryTopic(prepared.dirTopic);
     inboxTopic = prepared.inboxTopic;
     const account = await mirror.getAccount(next.accountId);
     if (!account || (account.keyType !== "ED25519" && account.keyType !== "ECDSA_SECP256K1")) {
@@ -562,6 +599,7 @@ export function createChatService(
         if (apiSession && !blobStore.configured) {
           liveBlobs = createApiBlobStore(apiSession.client, fetchImpl);
         }
+        activeDirectoryTopic = directoryTopic;
       }
       const deviceStore = keyStoreFor(`${next.accountId}:device`);
       storedDevice = await loadDevice(deviceStore, next.accountId);
@@ -571,6 +609,7 @@ export function createChatService(
       }
       engine = await createMlsEngine(storedDevice);
       watchedAccounts.add(next.accountId);
+      restoreDirectoryTopic(next.accountId);
 
       if (apiSession) {
         try {
@@ -689,10 +728,14 @@ export function createChatService(
       let inbox: string | null = null;
       if (apiSession) {
         try {
-          const directory = await apiSession.client.directoryGet(parsed.accountId);
-          const active = directory.devices.find((item) => item.status === "active");
-          gramDeviceActive = Boolean(active);
-          inbox = active ? (directory.inboxTopics[active.deviceId] ?? null) : null;
+          watchedAccounts.add(parsed.accountId);
+          await ingestDirectory(parsed.accountId, await apiSession.client.directoryGet(parsed.accountId));
+          const binding = latestBinding(
+            bindings.filter((item) => !revoked.has(`${item.account}/${item.deviceId}`)),
+            parsed.accountId,
+          );
+          gramDeviceActive = Boolean(binding);
+          inbox = binding?.inboxTopic ?? null;
         } catch {
           gramDeviceActive = false;
         }
@@ -1068,7 +1111,11 @@ export function createChatService(
           encodeEnvelope({ ver: 1, kind: EnvelopeKind.KEY_REVOKE, offchain: false, body }),
         ),
       });
-      apiSession.clear();
+      if (deviceId === engine?.device.deviceId) {
+        topicSync?.stop();
+        topicSync = null;
+        apiSession.clear();
+      }
       resetDirectoryState();
       await syncDirectory();
     },
@@ -1279,10 +1326,12 @@ export function createChatService(
 
     async createServer(name) {
       const current = requireSession();
+      let backendId: string | undefined;
       if (apiSession) {
-        await apiSession.client.serversCreate({ name });
+        const created = await apiSession.client.serversCreate({ name });
+        backendId = created.id;
       }
-      const server = createServerRecord(name, current.accountId);
+      const server = createServerRecord(name, current.accountId, backendId);
       const channel = server.channels[0];
       if (channel) {
         const group = await this.createGroup(`#${channel.name}`, []);
@@ -1370,6 +1419,25 @@ export function createChatService(
         }
       }
       return redeemInviteRecord(code, current.accountId);
+    },
+
+    disconnect() {
+      topicSync?.stop();
+      topicSync = null;
+      apiSession?.clear();
+      session = null;
+      engine = null;
+      storedDevice = null;
+      threads.clear();
+      groups.clear();
+      resetDirectoryState();
+    },
+
+    onRealtime(listener) {
+      realtimeListeners.add(listener);
+      return () => {
+        realtimeListeners.delete(listener);
+      };
     },
 
     async approvePending(serverId, account) {

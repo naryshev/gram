@@ -7,6 +7,8 @@ export function chatMethodStubs(): Pick<
   | "apiConfigured"
   | "relayNotice"
   | "lookupInviteRemote"
+  | "disconnect"
+  | "onRealtime"
 > {
   return {
     async openSelf() {
@@ -32,6 +34,10 @@ export function chatMethodStubs(): Pick<
     },
     async lookupInviteRemote() {
       return null;
+    },
+    disconnect() {},
+    onRealtime() {
+      return () => {};
     },
   };
 }

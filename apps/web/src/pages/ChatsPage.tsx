@@ -87,7 +87,12 @@ export function ChatsPage() {
     const tick = async () => {
       await runtime.chat.pollInbox();
       const loaded = await runtime.chat.loadThread(peerId);
-      if (!cancelled && loaded.length > 0) {
+      if (cancelled) return;
+      if (peerId === session.accountId) {
+        setThread(peerId, loaded);
+        return;
+      }
+      if (loaded.length > 0) {
         const local = useSession.getState().threads[peerId] ?? [];
         const merged = [...local];
         for (const bubble of loaded) {
@@ -104,9 +109,13 @@ export function ChatsPage() {
     };
     void tick();
     const timer = window.setInterval(() => void tick(), 4000);
+    const unsubscribe = runtime.chat.onRealtime(() => {
+      void tick();
+    });
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      unsubscribe();
     };
   }, [peerId, runtime.chat, session, setThread]);
 
@@ -181,6 +190,10 @@ export function ChatsPage() {
     const target = peerId;
     if (!target) return;
     await runtime.chat.sendText(target, text);
+    if (target === current.accountId) {
+      setThread(target, await runtime.chat.loadThread(target));
+      return;
+    }
     appendMessage(target, { from: current.accountId, text });
   }
 

@@ -52,8 +52,10 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
   const dms = new Map<string, { conversationId: string; topicId: string }>();
   const packages = new Map<string, string[]>();
   const lastResort = new Map<string, string>();
+  const servers = new Set<string>();
   let nextTopic = 8000;
   let nextSeq = 1;
+  let nextServer = 1;
 
   function topicMessages(topicId: string): TopicMessage[] {
     const existing = topics.get(topicId);
@@ -384,6 +386,9 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
 
     if (method === "POST" && path === "/v1/invites") {
       if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      if (typeof body.serverId === "string" && !servers.has(body.serverId)) {
+        return error(404, "NOT_FOUND", "server not found");
+      }
       return json({
         code: encodeBase64Url(crypto.getRandomValues(new Uint8Array(16))),
         expires: new Date(Date.now() + 86400000).toISOString(),
@@ -417,7 +422,9 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
 
     if (method === "POST" && path === "/v1/servers") {
       if (!device) return error(401, "UNAUTHORIZED", "missing access token");
-      return json({ id: "server-1", name: body.name, owner: device.account });
+      const id = `server-${nextServer++}`;
+      servers.add(id);
+      return json({ id, name: body.name, owner: device.account });
     }
 
     return error(404, "NOT_FOUND", `no fake route for ${method} ${path}`);

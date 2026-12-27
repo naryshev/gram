@@ -52,6 +52,7 @@ export function createGramApiSession(options: {
 }): GramApiSession {
   let account: string | null = null;
   let tokens: TokenPair | null = null;
+  let refreshInFlight: Promise<string> | null = null;
 
   const clientOptions: ApiClientOptions = {
     baseUrl: options.baseUrl,
@@ -139,16 +140,23 @@ export function createGramApiSession(options: {
       return tokens;
     },
     async refresh() {
-      if (!tokens?.refresh) throw new Error("No refresh token is available.");
-      const refreshed = await raw.authRefresh();
-      tokens = { access: refreshed.access, refresh: tokens.refresh };
-      if (account) writeStoredTokens(account, tokens);
-      return tokens.access;
+      if (refreshInFlight) return refreshInFlight;
+      refreshInFlight = (async () => {
+        if (!tokens?.refresh) throw new Error("No refresh token is available.");
+        const refreshed = await raw.authRefresh();
+        tokens = { access: refreshed.access, refresh: tokens.refresh };
+        if (account) writeStoredTokens(account, tokens);
+        return tokens.access;
+      })().finally(() => {
+        refreshInFlight = null;
+      });
+      return refreshInFlight;
     },
     clear() {
       if (account) writeStoredTokens(account, null);
       tokens = null;
       account = null;
+      refreshInFlight = null;
     },
   };
 

@@ -38,6 +38,7 @@ export function ConnectPage() {
   }
 
   async function disconnect() {
+    runtime.chat.disconnect();
     if (session) await session.disconnect();
     reset();
   }
