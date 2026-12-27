@@ -17,8 +17,6 @@ function SegmentedNav({ labelledBy }: { labelledBy: string }) {
     location.pathname.startsWith("/groups");
   const connectActive =
     location.pathname === "/connect" || location.pathname.startsWith("/network");
-  const serversActive =
-    location.pathname.startsWith("/servers") || location.pathname.startsWith("/i/");
 
   return (
     <nav className="seg-nav" aria-label={labelledBy}>
@@ -35,13 +33,6 @@ function SegmentedNav({ labelledBy }: { labelledBy: string }) {
         aria-current={connectActive ? "page" : undefined}
       >
         Connect
-      </Link>
-      <Link
-        to="/servers"
-        className={serversActive ? "active" : undefined}
-        aria-current={serversActive ? "page" : undefined}
-      >
-        Servers
       </Link>
     </nav>
   );

@@ -5,7 +5,7 @@ import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { useSession } from "../src/state/session.js";
 import { renderApp } from "./render-app.js";
 
-describe("3-tab navigation", () => {
+describe("primary navigation", () => {
   beforeEach(() => {
     useSession.getState().reset();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
@@ -15,11 +15,12 @@ describe("3-tab navigation", () => {
     );
   });
 
-  it("shows only Home, Connect, and Servers in the main nav", () => {
+  it("shows only Home and Connect in the main nav", () => {
     renderApp("/chats");
     const nav = screen.getByRole("navigation", { name: "App" });
     const labels = [...nav.querySelectorAll("a")].map((link) => link.textContent);
-    expect(labels).toEqual(["Home", "Connect", "Servers"]);
+    expect(labels).toEqual(["Home", "Connect"]);
+    expect(nav).not.toHaveTextContent("Servers");
     expect(nav).not.toHaveTextContent("Chats");
     expect(nav).not.toHaveTextContent("Groups");
     expect(nav).not.toHaveTextContent("Settings");
@@ -37,14 +38,24 @@ describe("3-tab navigation", () => {
     expect(await screen.findByRole("heading", { name: "Devices" })).toBeInTheDocument();
   });
 
-  it("keeps the /devices and /groups routes working when opened directly", async () => {
-    renderApp("/devices");
+  it("keeps the /devices, /groups, /servers, and /i/:code routes working when opened directly", async () => {
+    const devices = renderApp("/devices");
     expect(await screen.findByRole("heading", { name: "Devices" })).toBeInTheDocument();
-    renderApp("/groups");
+    devices.unmount();
+
+    const groups = renderApp("/groups");
     expect(await screen.findByRole("heading", { name: /create a group/i })).toBeInTheDocument();
+    groups.unmount();
+
+    const servers = renderApp("/servers");
+    expect(await screen.findByRole("heading", { name: /server browser/i })).toBeInTheDocument();
+    servers.unmount();
+
+    renderApp("/i/abcdefghijklmnopqrstuv");
+    expect(await screen.findByRole("heading", { name: /invite/i })).toBeInTheDocument();
   });
 
-  it("highlights Home on /chats and /groups, and Servers on /i/:code", () => {
+  it("highlights Home on /chats and /groups, and leaves Servers routes without a Servers tab", () => {
     const chats = renderApp("/chats/0.0.1234");
     expect(
       screen.getByRole("navigation", { name: "App" }).querySelector('[aria-current="page"]'),
@@ -58,8 +69,11 @@ describe("3-tab navigation", () => {
     groups.unmount();
 
     renderApp("/i/abcdefghijklmnopqrstuv");
-    expect(
-      screen.getByRole("navigation", { name: "App" }).querySelector('[aria-current="page"]'),
-    ).toHaveTextContent("Servers");
+    const nav = screen.getByRole("navigation", { name: "App" });
+    expect([...nav.querySelectorAll("a")].map((link) => link.textContent)).toEqual([
+      "Home",
+      "Connect",
+    ]);
+    expect(nav.querySelector('[aria-current="page"]')).toBeNull();
   });
 });

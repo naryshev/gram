@@ -75,14 +75,14 @@ describe("floating 3-pane shell", () => {
     );
   });
 
-  it("shows Home, Connect, and Servers as a segmented pill with sidebar search", async () => {
+  it("shows Home and Connect as a segmented pill with sidebar search", async () => {
     renderApp("/chats/0.0.1234", signedInRuntime());
     const nav = await screen.findByRole("navigation", { name: "App" });
     expect([...nav.querySelectorAll("a")].map((link) => link.textContent)).toEqual([
       "Home",
       "Connect",
-      "Servers",
     ]);
+    expect(nav).not.toHaveTextContent("Servers");
     expect(screen.getByLabelText("Search conversations")).toBeInTheDocument();
     expect(screen.getAllByText("Saved Notes · You").length).toBeGreaterThan(0);
   });
