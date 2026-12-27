@@ -95,6 +95,18 @@ import {
   ServersPendingResponseSchema,
 } from "./servers.js";
 import { WsTicketResponseSchema } from "./ws.js";
+import type {
+  ExploreServersQuery,
+  ExploreServersResponse,
+  ExploreWalletLookupResponse,
+  ExploreWalletsQuery,
+  ExploreWalletsResponse,
+} from "./explore.js";
+import {
+  ExploreServersResponseSchema,
+  ExploreWalletLookupResponseSchema,
+  ExploreWalletsResponseSchema,
+} from "./explore.js";
 import type { z } from "zod";
 
 export class ApiError extends Error {
@@ -168,6 +180,9 @@ export interface ApiClient {
   serversPending(id: string): Promise<ServersPendingResponse>;
   wsTicket(): Promise<{ ticket: string; expires: string }>;
   wsUrl(ticket: string): string;
+  exploreWallets(query?: Partial<ExploreWalletsQuery>): Promise<ExploreWalletsResponse>;
+  exploreWallet(accountOrHandle: string): Promise<ExploreWalletLookupResponse>;
+  exploreServers(query?: Partial<ExploreServersQuery>): Promise<ExploreServersResponse>;
 }
 
 function joinUrl(baseUrl: string, path: string): string {
@@ -367,6 +382,35 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
       url.searchParams.set("ticket", ticket);
       return url.toString();
+    },
+    exploreWallets: (query) => {
+      const params = new URLSearchParams();
+      if (query?.q !== undefined) params.set("q", query.q);
+      if (query?.filter !== undefined) params.set("filter", query.filter);
+      if (query?.tokenId !== undefined) params.set("tokenId", query.tokenId);
+      if (query?.cursor !== undefined) params.set("cursor", query.cursor);
+      if (query?.limit !== undefined) params.set("limit", String(query.limit));
+      const suffix = params.size > 0 ? `?${params.toString()}` : "";
+      return request("GET", `/v1/explore/wallets${suffix}`, {
+        auth: "none",
+        schema: ExploreWalletsResponseSchema,
+      });
+    },
+    exploreWallet: (accountOrHandle) =>
+      request("GET", `/v1/explore/wallets/${encodeURIComponent(accountOrHandle)}`, {
+        auth: "none",
+        schema: ExploreWalletLookupResponseSchema,
+      }),
+    exploreServers: (query) => {
+      const params = new URLSearchParams();
+      if (query?.q !== undefined) params.set("q", query.q);
+      if (query?.cursor !== undefined) params.set("cursor", query.cursor);
+      if (query?.limit !== undefined) params.set("limit", String(query.limit));
+      const suffix = params.size > 0 ? `?${params.toString()}` : "";
+      return request("GET", `/v1/explore/servers${suffix}`, {
+        auth: "none",
+        schema: ExploreServersResponseSchema,
+      });
     },
   };
 }

@@ -105,6 +105,8 @@ export const servers = pgTable("servers", {
   icon: text("icon"),
   owner: text("owner").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  isPublic: boolean("is_public").notNull().default(true),
+  description: text("description").notNull().default(""),
 });
 
 export const channels = pgTable("channels", {
@@ -254,4 +256,15 @@ export const refreshTokens = pgTable("refresh_tokens", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const walletDirectory = pgTable("wallet_directory", {
+  account: text("account").primaryKey(),
+  handle: text("handle"),
+  avatarUrl: text("avatar_url"),
+  hbarBalanceTinybar: text("hbar_balance_tinybar"),
+  nftTokenIds: text("nft_token_ids").array().notNull().default([]),
+  isContract: boolean("is_contract").notNull().default(false),
+  lastActiveAt: timestamp("last_active_at", { withTimezone: true }),
+  indexedAt: timestamp("indexed_at", { withTimezone: true }).notNull().defaultNow(),
 });

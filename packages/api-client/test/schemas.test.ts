@@ -6,6 +6,9 @@ import {
   DmsCreateRequestSchema,
   ErrorBodySchema,
   DirectoryResponseSchema,
+  ExploreWalletLookupResponseSchema,
+  ExploreWalletsQuerySchema,
+  ExploreWalletsResponseSchema,
   KeyPackagesClaimBatchRequestSchema,
   NetworkSchema,
   PushPayloadSchema,
@@ -78,6 +81,44 @@ describe("errors, push, websocket", () => {
       }).success,
     ).toBe(false);
     expect(DirectoryResponseSchema.parse({ devices: [], inboxTopics: {} }).devices).toEqual([]);
+  });
+
+  it("parses explore wallet queries and keeps directory identity separate", () => {
+    expect(ExploreWalletsQuerySchema.parse({}).limit).toBe(25);
+    expect(ExploreWalletsQuerySchema.parse({ filter: "on_gram", limit: "10" }).limit).toBe(10);
+    expect(ExploreWalletsQuerySchema.safeParse({ tokenId: "0x1" }).success).toBe(false);
+    expect(
+      ExploreWalletsResponseSchema.parse({
+        items: [
+          {
+            account: "0.0.1",
+            onGram: true,
+            handle: "alice.hbar",
+            avatarUrl: null,
+            hbarBalanceTinybar: "9007199254740993",
+            nftTokenIds: ["0.0.9"],
+            lastActiveAt: null,
+            indexedAt: "2026-12-27T00:00:00.000Z",
+          },
+        ],
+        nextCursor: null,
+      }).items[0]?.hbarBalanceTinybar,
+    ).toBe("9007199254740993");
+    expect(
+      ExploreWalletLookupResponseSchema.safeParse({
+        wallet: {
+          account: "0.0.1",
+          onGram: false,
+          handle: null,
+          avatarUrl: null,
+          hbarBalanceTinybar: "1",
+          nftTokenIds: [],
+          lastActiveAt: null,
+          indexedAt: "2026-12-27T00:00:00.000Z",
+        },
+        displayName: "nope",
+      }).success,
+    ).toBe(false);
   });
 
   it("accepts the constant push payload and WS events", () => {

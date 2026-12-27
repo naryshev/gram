@@ -16,6 +16,7 @@ import { HttpError, sendError, zodToHttpError } from "./errors.js";
 import { authRoutes } from "./routes/auth.js";
 import { blobRoutes } from "./routes/blobs.js";
 import { deviceRoutes } from "./routes/devices.js";
+import { exploreRoutes } from "./routes/explore.js";
 import { inviteRoutes } from "./routes/invites.js";
 import { keyPackageRoutes } from "./routes/keypackages.js";
 import { topicRoutes } from "./routes/topics.js";
@@ -136,8 +137,14 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   });
   await app.register(inviteRoutes, { db, jwtSecret: config.jwtSecret });
   await app.register(wsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
+  await app.register(exploreRoutes, { db, config, mirror: resolved.mirror });
+
+  if (config.exploreIndexerEnabled) {
+    resolved.indexer.start();
+  }
 
   app.addHook("onClose", async () => {
+    await resolved.indexer.stop();
     await resolved.relay.close();
   });
 

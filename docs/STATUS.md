@@ -51,6 +51,7 @@ Done:
 - BE-9 invites: create/get/join, expiry/max uses, pending member queue.
 - Hardening: random auth-test nonces, migrate without forced `NODE_ENV`, explicit `bodyLimit`, CORS for `https://app.usegram.app` + `CORS_ORIGINS`, 429s on challenge and relay.
 - PR #10 review: topic/WS authorization, Postgres chunk metadata, scoped atomic idempotency, WS tickets, production FakeLedger/memory-blob fail-fast, atomic blob quota and invite maxUses.
+- Explore wallet directory: Postgres `wallet_directory` plus public `GET /v1/explore/wallets`, `GET /v1/explore/wallets/:accountOrHandle`, and `GET /v1/explore/servers`. Display-only handle/avatar/balance/NFT metadata stays on `/v1/explore/*`; `/v1/directory/:account` remains cryptographic identity only. Background Hedera mainnet Mirror Node indexer is gated by `EXPLORE_INDEXER_ENABLED` (off in test/development, on in production unless disabled).
 
 Next:
 

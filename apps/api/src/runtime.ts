@@ -8,6 +8,8 @@ import { HederaHcsRelay } from "./relay/hedera.js";
 import type { HcsRelay } from "./relay/types.js";
 import { WsHub } from "./ws/hub.js";
 import { eq } from "drizzle-orm";
+import { ExploreIndexer } from "./explore/indexer.js";
+import { HttpMirrorFetcher, type MirrorFetcher } from "./explore/mirror.js";
 
 export interface ApiRuntime {
   relay: HcsRelay;
@@ -15,9 +17,15 @@ export interface ApiRuntime {
   hub: WsHub;
   directoryTopic: string;
   fakeRelay: FakeHcsRelay | null;
+  mirror: MirrorFetcher;
+  indexer: ExploreIndexer;
 }
 
-export async function createRuntime(config: ApiConfig, db: Database): Promise<ApiRuntime> {
+export async function createRuntime(
+  config: ApiConfig,
+  db: Database,
+  overrides?: { mirror?: MirrorFetcher },
+): Promise<ApiRuntime> {
   const fakeRelay = config.hcs.live ? null : new FakeHcsRelay();
   const relay: HcsRelay = fakeRelay
     ? fakeRelay
@@ -28,7 +36,13 @@ export async function createRuntime(config: ApiConfig, db: Database): Promise<Ap
       );
   const blobs: BlobStore = config.blobStore === "s3" ? new S3BlobStore(config.s3) : new MemoryBlobStore();
   const directoryTopic = await resolveDirectoryTopic(config, db, relay);
-  return { relay, blobs, hub: new WsHub(), directoryTopic, fakeRelay };
+  const mirror = overrides?.mirror ?? new HttpMirrorFetcher(config.hcs.mirrorUrl);
+  const indexer = new ExploreIndexer({
+    db,
+    mirror,
+    intervalMs: config.exploreIndexerIntervalMs,
+  });
+  return { relay, blobs, hub: new WsHub(), directoryTopic, fakeRelay, mirror, indexer };
 }
 
 async function resolveDirectoryTopic(

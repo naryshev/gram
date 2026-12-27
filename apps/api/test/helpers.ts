@@ -10,6 +10,8 @@ import { createRuntime } from "../src/runtime.js";
 import { rateLimiter } from "../src/rate-limit.js";
 import { resetChunkIndex } from "../src/relay/cache.js";
 import type { FakeHcsRelay } from "../src/relay/fake.js";
+import type { MirrorFetcher } from "../src/explore/mirror.js";
+import { MemoryMirrorFetcher } from "./fake-mirror.js";
 
 export const TEST_DATABASE_URL =
   process.env.DATABASE_URL ?? "postgres://gram:gram@127.0.0.1:5432/gram";
@@ -67,11 +69,12 @@ export async function issueAccess(
   return token.json() as { access: string; refresh: string };
 }
 
-export async function setupApi() {
+export async function setupApi(options?: { mirror?: MirrorFetcher }) {
   process.env.NODE_ENV = "test";
   process.env.DATABASE_URL = TEST_DATABASE_URL;
   process.env.JWT_SECRET = process.env.JWT_SECRET ?? "test-jwt-secret-value-32bytes-min";
   process.env.LOG_LEVEL = "silent";
+  process.env.EXPLORE_INDEXER_ENABLED = "false";
   await migrate(TEST_DATABASE_URL);
   rateLimiter.reset();
   resetChunkIndex();
@@ -99,10 +102,12 @@ export async function setupApi() {
       refresh_tokens,
       push_subs,
       relay_state,
-      ws_tickets
+      ws_tickets,
+      wallet_directory
     RESTART IDENTITY CASCADE
   `;
-  const runtime = await createRuntime(config, db);
+  const mirror = options?.mirror ?? new MemoryMirrorFetcher();
+  const runtime = await createRuntime(config, db, { mirror });
   const app = await buildServer(config, db, runtime);
   const guards = createAuthGuards(db, config.jwtSecret);
   app.get(
@@ -111,7 +116,15 @@ export async function setupApi() {
     async (request) => request.device,
   );
   await app.ready();
-  return { app, db, sql, config, runtime, fakeRelay: runtime.fakeRelay as FakeHcsRelay };
+  return {
+    app,
+    db,
+    sql,
+    config,
+    runtime,
+    fakeRelay: runtime.fakeRelay as FakeHcsRelay,
+    mirror: mirror as MemoryMirrorFetcher,
+  };
 }
 
 export async function insertActiveDevice(
