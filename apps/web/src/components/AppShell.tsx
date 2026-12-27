@@ -1,4 +1,4 @@
-import { NavLink, useLocation } from "react-router";
+import { Link, NavLink, useLocation } from "react-router";
 import type { ReactNode } from "react";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { useSession } from "../state/session.js";
@@ -44,18 +44,23 @@ export function AppShell({ children }: { children: ReactNode }) {
         </NavLink>
         <span className="badge">mainnet • beta</span>
         <nav className="nav-links" aria-label="App">
-          <NavLink to="/" end aria-current={homeActive ? "page" : undefined}>
+          <Link to="/" className={homeActive ? "active" : undefined} aria-current={homeActive ? "page" : undefined}>
             Home
-          </NavLink>
-          <NavLink
+          </Link>
+          <Link
             to={session ? "/network" : "/connect"}
+            className={connectActive ? "active" : undefined}
             aria-current={connectActive ? "page" : undefined}
           >
             Connect
-          </NavLink>
-          <NavLink to="/servers" aria-current={serversActive ? "page" : undefined}>
+          </Link>
+          <Link
+            to="/servers"
+            className={serversActive ? "active" : undefined}
+            aria-current={serversActive ? "page" : undefined}
+          >
             Servers
-          </NavLink>
+          </Link>
         </nav>
         <span className="spacer" />
         <HeaderProfileChip />

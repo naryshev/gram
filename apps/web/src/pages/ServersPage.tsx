@@ -53,7 +53,9 @@ export function ServersPage() {
       setDiscovered([]);
       return;
     }
+    searchAbort.current?.abort();
     const controller = new AbortController();
+    searchAbort.current = controller;
     void fetchExploreServers({
       apiUrl: runtime.apiUrl,
       q: "",

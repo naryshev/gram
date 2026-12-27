@@ -27,9 +27,9 @@ import { useSession } from "../state/session.js";
 
 const FILTERS: { id: ExploreFilter; label: string }[] = [
   { id: "all", label: "All" },
-  { id: "onGram", label: "On Gram" },
+  { id: "on_gram", label: "On Gram" },
   { id: "named", label: "Named" },
-  { id: "nft", label: "NFT holders" },
+  { id: "nft_holders", label: "NFT holders" },
 ];
 
 function WalletCard({
@@ -243,7 +243,7 @@ export function NetworkPage() {
   const navigate = useNavigate();
 
   const collectionError = useMemo(() => {
-    if (filter !== "nft") return null;
+    if (filter !== "nft_holders") return null;
     const parsed = parseCollectionFilter(collectionDraft);
     return parsed.ok ? null : parsed.message;
   }, [collectionDraft, filter]);
@@ -265,7 +265,7 @@ export function NetworkPage() {
     void fetchExploreWallets({
       apiUrl: runtime.apiUrl,
       filter,
-      collection: filter === "nft" ? collection : null,
+      tokenId: filter === "nft_holders" ? collection : null,
       signal: controller.signal,
     })
       .then((result) => {
@@ -309,17 +309,18 @@ export function NetworkPage() {
   }
 
   async function search(raw: string) {
+    searchAbort.current?.abort();
     const parsed = parseExploreQuery(raw);
     if (!parsed.ok) {
       setError(true);
       setMessage(parsed.message);
       setSearchHit(null);
+      setBusy(false);
       return;
     }
     setBusy(true);
     setError(false);
     setMessage("");
-    searchAbort.current?.abort();
     const controller = new AbortController();
     searchAbort.current = controller;
     try {
@@ -333,6 +334,12 @@ export function NetworkPage() {
         if (remote.ok) {
           setSearchHit(remote.data);
           setMessage(`Found ${remote.data.account}.`);
+          return;
+        }
+        if ("notFound" in remote && remote.notFound) {
+          setSearchHit(null);
+          setError(true);
+          setMessage(`No wallet found for ${parsed.value}.`);
           return;
         }
       }
@@ -417,13 +424,16 @@ export function NetworkPage() {
               className="ghost chip"
               type="button"
               aria-pressed={filter === item.id}
-              onClick={() => setFilter(item.id)}
+              onClick={() => {
+                setFilter(item.id);
+                setSearchHit(null);
+              }}
             >
               {item.label}
             </button>
           ))}
         </div>
-        {filter === "nft" ? (
+        {filter === "nft_holders" ? (
           <label>
             NFT collection ID
             <input

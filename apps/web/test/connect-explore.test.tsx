@@ -67,9 +67,10 @@ describe("Connect networking hub", () => {
         const url = new URL(String(input), "https://gram.test");
         if (url.pathname === "/v1/explore/wallets") {
           seen.push(url.searchParams.get("filter") ?? "all");
-          if (url.searchParams.get("collection")) {
-            expect(url.searchParams.get("collection")).toBe("0.0.42");
+          if (url.searchParams.get("tokenId")) {
+            expect(url.searchParams.get("tokenId")).toBe("0.0.42");
           }
+          expect(url.searchParams.get("collection")).toBeNull();
           return Response.json({ items: [walletRow], nextCursor: null });
         }
         return new Response("null", { status: 404 });
@@ -82,7 +83,7 @@ describe("Connect networking hub", () => {
     await user.click(screen.getByRole("button", { name: "NFT holders" }));
     await user.type(screen.getByLabelText("NFT collection ID"), "0.0.42");
     await waitFor(() => {
-      expect(seen).toEqual(expect.arrayContaining(["all", "onGram", "named", "nft"]));
+      expect(seen).toEqual(expect.arrayContaining(["all", "on_gram", "named", "nft_holders"]));
     });
   });
 
@@ -210,6 +211,57 @@ describe("Connect networking hub", () => {
     renderApp("/network", exploreRuntime());
     await user.click(await screen.findByRole("button", { name: "Named" }));
     expect(signals.some((signal) => signal.aborted)).toBe(true);
+  });
+
+  it("shows No wallet found when a handle lookup returns 404", async () => {
+    const user = userEvent.setup();
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/v1/explore/wallets/nobody.hbar")) {
+          return new Response("missing", { status: 404 });
+        }
+        if (url.includes("/v1/explore/wallets")) {
+          return Response.json({ items: [walletRow], nextCursor: null });
+        }
+        return new Response("null", { status: 404 });
+      }),
+    );
+    renderApp("/network", exploreRuntime());
+    await user.type(await screen.findByLabelText("Search wallets"), "nobody.hbar");
+    await user.click(screen.getByRole("button", { name: /search/i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/No wallet found/i);
+    expect(screen.queryByText(/Handle search needs the Gram API/i)).not.toBeInTheDocument();
+  });
+
+  it("clears a pinned search hit when the filter changes", async () => {
+    const user = userEvent.setup();
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/v1/explore/wallets/alice.hbar")) {
+          return Response.json({
+            wallet: { ...walletRow, account: "0.0.7777", handle: "alice.hbar" },
+          });
+        }
+        if (url.includes("/v1/explore/wallets")) {
+          return Response.json({ items: [walletRow], nextCursor: null });
+        }
+        return new Response("null", { status: 404 });
+      }),
+    );
+    renderApp("/network", exploreRuntime());
+    await user.type(await screen.findByLabelText("Search wallets"), "alice.hbar");
+    await user.click(screen.getByRole("button", { name: /search/i }));
+    expect(await screen.findByText("Verified account 0.0.7777")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Named" }));
+    await waitFor(() => {
+      expect(screen.queryByText("Verified account 0.0.7777")).not.toBeInTheDocument();
+    });
   });
 
   it("does not start a DM when Directory verification fails even if explore says onGram", async () => {

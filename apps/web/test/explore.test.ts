@@ -76,12 +76,13 @@ describe("explore wallet sanitization", () => {
 });
 
 describe("explore HTTP client", () => {
-  it("requests /v1/explore/wallets with filter, collection, and cursor", async () => {
+  it("requests /v1/explore/wallets with filter, tokenId, and cursor", async () => {
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
       expect(url.pathname).toBe("/v1/explore/wallets");
-      expect(url.searchParams.get("filter")).toBe("nft");
-      expect(url.searchParams.get("collection")).toBe("0.0.42");
+      expect(url.searchParams.get("filter")).toBe("nft_holders");
+      expect(url.searchParams.get("tokenId")).toBe("0.0.42");
+      expect(url.searchParams.get("collection")).toBeNull();
       expect(url.searchParams.get("cursor")).toBe("abc");
       return Response.json({
         items: [
@@ -101,8 +102,8 @@ describe("explore HTTP client", () => {
     });
     const result = await fetchExploreWallets({
       apiUrl: "https://gram.test",
-      filter: "nft",
-      collection: "0.0.42",
+      filter: "nft_holders",
+      tokenId: "0.0.42",
       cursor: "abc",
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
@@ -113,18 +114,20 @@ describe("explore HTTP client", () => {
     }
   });
 
-  it("looks up a single wallet by account or handle", async () => {
+  it("looks up a single wallet from the { wallet } response wrapper", async () => {
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
       expect(String(input)).toBe("https://gram.test/v1/explore/wallets/alice.hbar");
       return Response.json({
-        account: "0.0.7777",
-        onGram: false,
-        handle: "alice.hbar",
-        avatarUrl: null,
-        hbarBalanceTinybar: "0",
-        nftTokenIds: [],
-        lastActiveAt: null,
-        indexedAt: "2026-12-27T00:00:01Z",
+        wallet: {
+          account: "0.0.7777",
+          onGram: false,
+          handle: "alice.hbar",
+          avatarUrl: null,
+          hbarBalanceTinybar: "0",
+          nftTokenIds: [],
+          lastActiveAt: null,
+          indexedAt: "2026-12-27T00:00:01Z",
+        },
       });
     });
     const result = await fetchExploreWallet({
@@ -134,6 +137,16 @@ describe("explore HTTP client", () => {
     });
     expect(result.ok).toBe(true);
     if (result.ok) expect(result.data.account).toBe("0.0.7777");
+  });
+
+  it("treats a lookup 404 as not found rather than an unavailable API", async () => {
+    const fetchImpl = vi.fn(async () => new Response("missing", { status: 404 }));
+    const result = await fetchExploreWallet({
+      apiUrl: "https://gram.test",
+      accountOrHandle: "nobody.hbar",
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(result).toEqual({ ok: false, notFound: true });
   });
 
   it("requests /v1/explore/servers with q", async () => {
@@ -164,12 +177,26 @@ describe("explore HTTP client", () => {
     if (result.ok) expect(result.data.items[0]?.name).toBe("Hangout");
   });
 
-  it("treats 404 as unavailable so the UI can fall back", async () => {
+  it("treats a list 404 as unavailable so the UI can fall back", async () => {
     const fetchImpl = vi.fn(async () => new Response("missing", { status: 404 }));
     const result = await fetchExploreWallets({
       apiUrl: "https://gram.test",
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
     expect(result).toEqual({ ok: false, unavailable: true });
+  });
+
+  it("sends on_gram when listing wallets on Gram", async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      expect(url.searchParams.get("filter")).toBe("on_gram");
+      return Response.json({ items: [], nextCursor: null });
+    });
+    const result = await fetchExploreWallets({
+      apiUrl: "https://gram.test",
+      filter: "on_gram",
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+    });
+    expect(result.ok).toBe(true);
   });
 });

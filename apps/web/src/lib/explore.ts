@@ -2,7 +2,7 @@ import { EVM_ACCOUNT_MESSAGE, parseAccountId } from "./account.js";
 import { tinybarsToHbar } from "./mirror.js";
 import { normalizeAvatarUrl } from "./profile.js";
 
-export type ExploreFilter = "all" | "onGram" | "named" | "nft";
+export type ExploreFilter = "all" | "on_gram" | "named" | "nft_holders";
 
 export interface ExploreWalletItem {
   account: string;
@@ -42,7 +42,10 @@ export type ExploreQueryParse =
   | { ok: true; kind: "account" | "handle"; value: string }
   | { ok: false; code: "evm" | "invalid"; message: string };
 
-export type ExploreFetchResult<T> = { ok: true; data: T } | { ok: false; unavailable: true };
+export type ExploreFetchResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; unavailable: true }
+  | { ok: false; notFound: true };
 
 const HANDLE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?(?:\.hbar)?$/;
 const TINYBAR_STRING = /^(0|[1-9][0-9]*)$/;
@@ -174,12 +177,11 @@ async function readJson(response: Response): Promise<unknown> {
 
 function walletsUrl(
   apiUrl: string,
-  options: { filter?: ExploreFilter; collection?: string | null; cursor?: string | null },
+  options: { filter?: ExploreFilter; tokenId?: string | null; cursor?: string | null },
 ): string {
   const url = new URL("/v1/explore/wallets", `${apiUrl}/`);
-  if (options.filter && options.filter !== "all") url.searchParams.set("filter", options.filter);
-  else url.searchParams.set("filter", options.filter ?? "all");
-  if (options.collection) url.searchParams.set("collection", options.collection);
+  url.searchParams.set("filter", options.filter ?? "all");
+  if (options.tokenId) url.searchParams.set("tokenId", options.tokenId);
   if (options.cursor) url.searchParams.set("cursor", options.cursor);
   return url.toString();
 }
@@ -187,7 +189,7 @@ function walletsUrl(
 export async function fetchExploreWallets(options: {
   apiUrl: string;
   filter?: ExploreFilter;
-  collection?: string | null;
+  tokenId?: string | null;
   cursor?: string | null;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
@@ -196,7 +198,7 @@ export async function fetchExploreWallets(options: {
   const response = await fetchImpl(
     walletsUrl(options.apiUrl, {
       filter: options.filter,
-      collection: options.collection,
+      tokenId: options.tokenId,
       cursor: options.cursor,
     }),
     { signal: options.signal },
@@ -230,13 +232,14 @@ export async function fetchExploreWallet(options: {
     `${options.apiUrl}/v1/explore/wallets/${encodeURIComponent(options.accountOrHandle)}`,
     { signal: options.signal },
   );
+  if (response.status === 404) return { ok: false, notFound: true };
   if (unavailableStatus(response.status)) return { ok: false, unavailable: true };
   if (!response.ok) throw new Error(`Wallet lookup failed (${response.status})`);
   const body = await readJson(response);
   const record =
-    body && typeof body === "object" && Array.isArray((body as ExploreWalletsResponse).items)
-      ? (body as ExploreWalletsResponse).items[0]
-      : body;
+    body && typeof body === "object" && "wallet" in body
+      ? (body as { wallet: unknown }).wallet
+      : null;
   const sanitized = sanitizeExploreWallet(record);
   if (!sanitized) return { ok: false, unavailable: true };
   return { ok: true, data: sanitized };

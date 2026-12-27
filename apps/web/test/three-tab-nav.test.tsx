@@ -43,4 +43,17 @@ describe("3-tab navigation", () => {
     renderApp("/groups");
     expect(await screen.findByRole("heading", { name: /create a group/i })).toBeInTheDocument();
   });
+
+  it("highlights Home on /chats and /groups, and Servers on /i/:code", () => {
+    const chats = renderApp("/chats/0.0.1234");
+    expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute("aria-current", "page");
+    chats.unmount();
+
+    const groups = renderApp("/groups");
+    expect(screen.getByRole("link", { name: "Home" })).toHaveAttribute("aria-current", "page");
+    groups.unmount();
+
+    renderApp("/i/abcdefghijklmnopqrstuv");
+    expect(screen.getByRole("link", { name: "Servers" })).toHaveAttribute("aria-current", "page");
+  });
 });
