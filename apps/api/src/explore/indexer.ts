@@ -1,3 +1,5 @@
+import { eq } from "drizzle-orm";
+import { isAccountId } from "@gram/api-client";
 import type { Database } from "../db/client.js";
 import { devices } from "../db/schema.js";
 import { enrichAndUpsertAccount, isZeroBalance } from "./service.js";
@@ -82,7 +84,9 @@ export class ExploreIndexer {
       try {
         await this.tickPromise;
       } catch (error) {
-        if (!isAbort(error)) throw error;
+        if (!isAbort(error)) {
+          this.log?.warn({ err: error }, "explore indexer stopped after tick failure");
+        }
       }
     }
     this.abort = null;
@@ -105,6 +109,7 @@ export class ExploreIndexer {
         ? new Date(Number(tx.consensusTimestamp.split(".")[0]) * 1000)
         : null;
       for (const account of tx.accounts) {
+        if (!isAccountId(account)) continue;
         if (!recent.has(account)) recent.set(account, activeAt);
       }
     }
@@ -133,8 +138,11 @@ export class ExploreIndexer {
   }
 
   private async loadGramAccounts(): Promise<Set<string>> {
-    const rows = await this.db.select({ account: devices.account }).from(devices);
-    return new Set(rows.map((row) => row.account));
+    const rows = await this.db
+      .selectDistinct({ account: devices.account })
+      .from(devices)
+      .where(eq(devices.status, "active"));
+    return new Set(rows.map((row) => row.account).filter((account) => isAccountId(account)));
   }
 
   private async considerListedAccount(account: MirrorAccount, signal: AbortSignal): Promise<void> {
@@ -147,6 +155,7 @@ export class ExploreIndexer {
     accountId: string,
     options: { allowZeroBalance: boolean; lastActiveAt?: Date | null; signal: AbortSignal },
   ): Promise<void> {
+    if (!isAccountId(accountId)) return;
     const live = await this.mirror.getAccount(accountId, options.signal);
     if (!live || live.deleted || live.isContract) return;
     if (!options.allowZeroBalance && isZeroBalance(live.balanceTinybar)) return;

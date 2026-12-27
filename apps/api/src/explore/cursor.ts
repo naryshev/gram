@@ -1,4 +1,4 @@
-import { ErrorCode } from "@gram/api-client";
+import { ErrorCode, isAccountId } from "@gram/api-client";
 import { HttpError } from "../errors.js";
 
 export interface WalletCursor {
@@ -10,6 +10,9 @@ export interface ServerCursor {
   createdAt: string;
   id: string;
 }
+
+const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/;
+const SERVER_ID = /^[\x21-\x7E]{1,128}$/;
 
 function malformedCursor(): never {
   throw new HttpError(400, ErrorCode.INVALID_REQUEST, "malformed cursor");
@@ -28,24 +31,39 @@ function decodeJson(cursor: string): unknown {
   }
 }
 
+function asRecord(parsed: unknown): Record<string, unknown> {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) malformedCursor();
+  return parsed as Record<string, unknown>;
+}
+
+export function isIsoUtcTimestamp(value: string): boolean {
+  if (!ISO_UTC.test(value)) return false;
+  const parsed = Date.parse(value);
+  if (!Number.isFinite(parsed)) return false;
+  const date = new Date(parsed);
+  if (Number.isNaN(date.getTime())) return false;
+  const year = date.getUTCFullYear();
+  return year >= 1970 && year <= 9999;
+}
+
+export function isServerCursorId(value: string): boolean {
+  return SERVER_ID.test(value);
+}
+
 export function decodeWalletCursor(cursor: string): WalletCursor {
-  const parsed = decodeJson(cursor);
-  if (!parsed || typeof parsed !== "object") malformedCursor();
-  const record = parsed as Record<string, unknown>;
-  if (typeof record.account !== "string" || record.account.length === 0) malformedCursor();
+  const record = asRecord(decodeJson(cursor));
+  if (typeof record.account !== "string" || !isAccountId(record.account)) malformedCursor();
   if (record.lastActiveAt !== null && typeof record.lastActiveAt !== "string") malformedCursor();
-  if (typeof record.lastActiveAt === "string" && Number.isNaN(Date.parse(record.lastActiveAt))) {
+  if (typeof record.lastActiveAt === "string" && !isIsoUtcTimestamp(record.lastActiveAt)) {
     malformedCursor();
   }
   return { lastActiveAt: record.lastActiveAt as string | null, account: record.account };
 }
 
 export function decodeServerCursor(cursor: string): ServerCursor {
-  const parsed = decodeJson(cursor);
-  if (!parsed || typeof parsed !== "object") malformedCursor();
-  const record = parsed as Record<string, unknown>;
-  if (typeof record.id !== "string" || record.id.length === 0) malformedCursor();
-  if (typeof record.createdAt !== "string" || Number.isNaN(Date.parse(record.createdAt))) {
+  const record = asRecord(decodeJson(cursor));
+  if (typeof record.id !== "string" || !isServerCursorId(record.id)) malformedCursor();
+  if (typeof record.createdAt !== "string" || !isIsoUtcTimestamp(record.createdAt)) {
     malformedCursor();
   }
   return { createdAt: record.createdAt, id: record.id };

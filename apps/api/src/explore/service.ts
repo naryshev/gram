@@ -47,6 +47,12 @@ function asDate(value: Date | string | null | undefined): Date | null {
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
+function asUtcTimestamp(value: Date | string | null | undefined): string | null {
+  if (!value) return null;
+  if (typeof value === "string") return value;
+  return value.toISOString();
+}
+
 export function isFresh(indexedAt: Date, ttlMs: number, now = new Date()): boolean {
   return now.getTime() - indexedAt.getTime() < ttlMs;
 }
@@ -160,6 +166,7 @@ interface WalletListRow extends Record<string, unknown> {
   hbar_balance_tinybar: string | null;
   nft_token_ids: string[] | null;
   last_active_at: Date | string | null;
+  last_active_at_utc: string | null;
   indexed_at: Date | string;
   on_gram: boolean;
 }
@@ -173,7 +180,7 @@ function mapWalletListRow(row: WalletListRow): ExploreWallet {
     avatarUrl: row.avatar_url,
     hbarBalanceTinybar: row.hbar_balance_tinybar,
     nftTokenIds: row.nft_token_ids ?? [],
-    lastActiveAt: iso(asDate(row.last_active_at)),
+    lastActiveAt: asUtcTimestamp(row.last_active_at_utc ?? row.last_active_at),
     indexedAt: indexedAt.toISOString(),
   };
 }
@@ -196,6 +203,10 @@ export async function listExploreWallets(
       w.hbar_balance_tinybar,
       w.nft_token_ids,
       w.last_active_at,
+      CASE
+        WHEN w.last_active_at IS NULL THEN NULL
+        ELSE to_char(w.last_active_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')
+      END AS last_active_at_utc,
       w.indexed_at,
       EXISTS (
         SELECT 1 FROM devices d
@@ -210,13 +221,16 @@ export async function listExploreWallets(
       )` : sql``}
       ${filter === "named" ? sql`AND w.handle IS NOT NULL AND length(w.handle) > 0` : sql``}
       ${filter === "nft_holders" ? sql`AND cardinality(w.nft_token_ids) > 0` : sql``}
-      ${query.tokenId ? sql`AND ${query.tokenId} = ANY (w.nft_token_ids)` : sql``}
+      ${query.tokenId ? sql`AND w.nft_token_ids @> ARRAY[${query.tokenId}]::text[]` : sql``}
       ${
         cursor
           ? cursor.lastActiveAt
             ? sql`AND (
                 w.last_active_at < ${cursor.lastActiveAt}::timestamptz
-                OR (w.last_active_at = ${cursor.lastActiveAt}::timestamptz AND w.account > ${cursor.account})
+                OR (
+                  w.last_active_at = ${cursor.lastActiveAt}::timestamptz
+                  AND w.account > ${cursor.account}
+                )
                 OR w.last_active_at IS NULL
               )`
             : sql`AND w.last_active_at IS NULL AND w.account > ${cursor.account}`
@@ -226,14 +240,18 @@ export async function listExploreWallets(
     LIMIT ${limit + 1}
   `);
 
-  const items = [...rows].slice(0, limit).map(mapWalletListRow);
-  const extra = [...rows][limit];
-  const last = items[items.length - 1];
+  const page = [...rows];
+  const items = page.slice(0, limit).map(mapWalletListRow);
+  const extra = page[limit];
+  const last = page[limit - 1];
   return {
     items,
     nextCursor:
       extra && last
-        ? encodeCursor({ lastActiveAt: last.lastActiveAt, account: last.account })
+        ? encodeCursor({
+            lastActiveAt: asUtcTimestamp(last.last_active_at_utc ?? last.last_active_at),
+            account: last.account,
+          })
         : null,
   };
 }
@@ -310,16 +328,21 @@ async function refreshFromMirror(
     }
     throw error;
   }
-  if (!live || live.deleted || live.isContract) {
-    if (live) {
-      await upsertWalletDirectory(db, {
-        account: live.account,
-        hbarBalanceTinybar: live.balanceTinybar,
-        nftTokenIds: [],
-        isContract: live.isContract,
-        lastActiveAt: live.lastActiveAt,
-      });
-    }
+  if (!live) {
+    throw new HttpError(404, ErrorCode.NOT_FOUND, "wallet not found");
+  }
+  if (live.deleted) {
+    await db.delete(walletDirectory).where(eq(walletDirectory.account, live.account));
+    throw new HttpError(404, ErrorCode.NOT_FOUND, "wallet not found");
+  }
+  if (live.isContract) {
+    await upsertWalletDirectory(db, {
+      account: live.account,
+      hbarBalanceTinybar: live.balanceTinybar,
+      nftTokenIds: [],
+      isContract: true,
+      lastActiveAt: live.lastActiveAt,
+    });
     throw new HttpError(404, ErrorCode.NOT_FOUND, "wallet not found");
   }
   try {
@@ -353,6 +376,10 @@ export async function lookupExploreWallet(
     }
   }
 
+  if (cached && cached.isContract && isFresh(cached.indexedAt, cacheTtlMs)) {
+    throw new HttpError(404, ErrorCode.NOT_FOUND, "wallet not found");
+  }
+
   if (cached && !cached.isContract && isFresh(cached.indexedAt, cacheTtlMs)) {
     return { wallet: toExploreWallet(cached, await accountOnGram(db, cached.account)) };
   }
@@ -373,6 +400,7 @@ interface ServerListRow extends Record<string, unknown> {
   name: string;
   description: string;
   created_at: Date | string;
+  created_at_utc: string;
   member_count: number | string;
   channel_count: number | string;
 }
@@ -392,6 +420,7 @@ export async function listExploreServers(
       s.name,
       s.description,
       s.created_at,
+      to_char(s.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_utc,
       (
         SELECT count(*)::int FROM server_members m
         WHERE m.server_id = s.id AND m.status = 'member'
@@ -415,19 +444,25 @@ export async function listExploreServers(
     LIMIT ${limit + 1}
   `);
 
-  const mapped: ExploreServer[] = [...rows].slice(0, limit).map((row) => ({
+  const page = [...rows];
+  const mapped: ExploreServer[] = page.slice(0, limit).map((row) => ({
     id: row.id,
     name: row.name,
     description: row.description,
     memberCount: Number(row.member_count),
     channelCount: Number(row.channel_count),
-    createdAt: (asDate(row.created_at) ?? new Date(0)).toISOString(),
+    createdAt: asUtcTimestamp(row.created_at_utc ?? row.created_at) ?? new Date(0).toISOString(),
   }));
-  const extra = [...rows][limit];
-  const last = mapped[mapped.length - 1];
+  const extra = page[limit];
+  const last = page[limit - 1];
   return {
     items: mapped,
     nextCursor:
-      extra && last ? encodeCursor({ createdAt: last.createdAt, id: last.id }) : null,
+      extra && last
+        ? encodeCursor({
+            createdAt: asUtcTimestamp(last.created_at_utc ?? last.created_at) ?? "",
+            id: last.id,
+          })
+        : null,
   };
 }

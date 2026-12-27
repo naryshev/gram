@@ -81,12 +81,14 @@ describe("explore wallet directory API", () => {
     expect(defs).toMatch(/last_active_at desc nulls last/);
     expect(defs).toMatch(/using gin \(nft_token_ids\)/);
 
-    const serverColumns = await api().sql<{ column_name: string }[]>`
-      SELECT column_name FROM information_schema.columns WHERE table_name = 'servers'
+    const serverColumns = await api().sql<{ column_name: string; column_default: string | null }[]>`
+      SELECT column_name, column_default FROM information_schema.columns WHERE table_name = 'servers'
     `;
     expect(serverColumns.map((column) => column.column_name)).toEqual(
       expect.arrayContaining(["is_public", "description"]),
     );
+    const isPublic = serverColumns.find((column) => column.column_name === "is_public");
+    expect(isPublic?.column_default ?? "").toMatch(/false/i);
   });
 
   it("lists wallets with filters, search, tokenId, contract exclusion, and cursors", async () => {
@@ -200,6 +202,28 @@ describe("explore wallet directory API", () => {
     expect(badCursor.statusCode).toBe(400);
     expect(badCursor.json()).toMatchObject({ error: { code: "INVALID_REQUEST" } });
 
+    const tampered = [
+      Buffer.from(JSON.stringify([{ account: "0.0.1001", lastActiveAt: null }]), "utf8").toString(
+        "base64url",
+      ),
+      Buffer.from(
+        JSON.stringify({ account: "0.0.1001", lastActiveAt: "yesterday" }),
+        "utf8",
+      ).toString("base64url"),
+      Buffer.from(
+        JSON.stringify({ account: "not-an-account", lastActiveAt: "2026-12-22T00:00:00.000000Z" }),
+        "utf8",
+      ).toString("base64url"),
+    ];
+    for (const cursor of tampered) {
+      const response = await api().app.inject({
+        method: "GET",
+        url: `/v1/explore/wallets?cursor=${encodeURIComponent(cursor)}`,
+      });
+      expect(response.statusCode).toBe(400);
+      expect(response.json()).toMatchObject({ error: { code: "INVALID_REQUEST" } });
+    }
+
     const badToken = await api().app.inject({
       method: "GET",
       url: "/v1/explore/wallets?tokenId=0x55",
@@ -284,6 +308,38 @@ describe("explore wallet directory API", () => {
     expect(missing.statusCode).toBe(404);
   });
 
+  it("does not upsert deleted accounts and returns 404 for a fresh cached contract without hitting Mirror", async () => {
+    rateLimiter.reset();
+    await seedWallet({ account: "0.0.2101", handle: "gone.hbar" });
+    mirror.seed(fixtureAccount("0.0.2101", { deleted: true, balanceTinybar: "9" }));
+    await api().db
+      .update(walletDirectory)
+      .set({ indexedAt: new Date(Date.now() - 16 * 60 * 1000) })
+      .where(eq(walletDirectory.account, "0.0.2101"));
+
+    const deleted = await api().app.inject({
+      method: "GET",
+      url: "/v1/explore/wallets/0.0.2101",
+    });
+    expect(deleted.statusCode).toBe(404);
+    expect(deleted.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
+    const leftover = await api().db
+      .select()
+      .from(walletDirectory)
+      .where(eq(walletDirectory.account, "0.0.2101"));
+    expect(leftover).toHaveLength(0);
+
+    await seedWallet({ account: "0.0.2102", isContract: true });
+    const fetchesBefore = mirror.calls.getAccount;
+    const cachedContract = await api().app.inject({
+      method: "GET",
+      url: "/v1/explore/wallets/0.0.2102",
+    });
+    expect(cachedContract.statusCode).toBe(404);
+    expect(cachedContract.json()).toMatchObject({ error: { code: "NOT_FOUND" } });
+    expect(mirror.calls.getAccount).toBe(fetchesBefore);
+  });
+
   it("rate-limits explore wallet lookups", async () => {
     rateLimiter.reset();
     await seedWallet({ account: "0.0.3001" });
@@ -364,6 +420,84 @@ describe("explore wallet directory API", () => {
       url: `/v1/explore/servers?limit=1&cursor=${encodeURIComponent(page1Body.nextCursor!)}`,
     });
     expect(page2.json().items.map((item: { id: string }) => item.id)).toEqual(["srv-public-b"]);
+
+    const badServerCursor = Buffer.from(
+      JSON.stringify({ id: "", createdAt: "2026-12-22T00:00:00.000000Z" }),
+      "utf8",
+    ).toString("base64url");
+    const badServer = await api().app.inject({
+      method: "GET",
+      url: `/v1/explore/servers?cursor=${encodeURIComponent(badServerCursor)}`,
+    });
+    expect(badServer.statusCode).toBe(400);
+    expect(badServer.json()).toMatchObject({ error: { code: "INVALID_REQUEST" } });
+  });
+
+  it("hides servers that keep the private default from explore", async () => {
+    rateLimiter.reset();
+    await api().db.insert(servers).values({
+      id: "srv-default-private",
+      name: "Default Private",
+      owner: "0.0.1",
+    });
+    const listed = await api().app.inject({ method: "GET", url: "/v1/explore/servers" });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json().items.map((item: { id: string }) => item.id)).not.toContain(
+      "srv-default-private",
+    );
+  });
+
+  it("paginates wallets and servers that differ only by microseconds", async () => {
+    rateLimiter.reset();
+    await api().sql`
+      INSERT INTO wallet_directory (account, last_active_at, indexed_at, is_contract, nft_token_ids)
+      VALUES
+        ('0.0.8001', '2026-12-22 00:00:00.123900+00', now(), false, '{}'),
+        ('0.0.8002', '2026-12-22 00:00:00.123100+00', now(), false, '{}')
+    `;
+    const walletPage1 = await api().app.inject({
+      method: "GET",
+      url: "/v1/explore/wallets?limit=1&q=0.0.800",
+    });
+    expect(walletPage1.statusCode).toBe(200);
+    const walletPage1Body = walletPage1.json() as {
+      items: Array<{ account: string }>;
+      nextCursor: string | null;
+    };
+    expect(walletPage1Body.items.map((item) => item.account)).toEqual(["0.0.8001"]);
+    expect(walletPage1Body.nextCursor).toBeTruthy();
+    const walletPage2 = await api().app.inject({
+      method: "GET",
+      url: `/v1/explore/wallets?limit=1&q=0.0.800&cursor=${encodeURIComponent(walletPage1Body.nextCursor!)}`,
+    });
+    expect(walletPage2.statusCode).toBe(200);
+    expect(walletPage2.json().items.map((item: { account: string }) => item.account)).toEqual([
+      "0.0.8002",
+    ]);
+
+    await api().sql`
+      INSERT INTO servers (id, name, owner, is_public, description, created_at)
+      VALUES
+        ('srv-us-a', 'Micro A', '0.0.1', true, '', '2026-12-22 00:00:00.123900+00'),
+        ('srv-us-b', 'Micro B', '0.0.1', true, '', '2026-12-22 00:00:00.123100+00')
+    `;
+    const serverPage1 = await api().app.inject({
+      method: "GET",
+      url: "/v1/explore/servers?limit=1&q=Micro",
+    });
+    expect(serverPage1.statusCode).toBe(200);
+    const serverPage1Body = serverPage1.json() as {
+      items: Array<{ id: string }>;
+      nextCursor: string | null;
+    };
+    expect(serverPage1Body.items.map((item) => item.id)).toEqual(["srv-us-a"]);
+    expect(serverPage1Body.nextCursor).toBeTruthy();
+    const serverPage2 = await api().app.inject({
+      method: "GET",
+      url: `/v1/explore/servers?limit=1&q=Micro&cursor=${encodeURIComponent(serverPage1Body.nextCursor!)}`,
+    });
+    expect(serverPage2.statusCode).toBe(200);
+    expect(serverPage2.json().items.map((item: { id: string }) => item.id)).toEqual(["srv-us-b"]);
   });
 
   it("keeps cryptographic directory identity free of profile metadata", async () => {

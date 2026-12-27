@@ -19,7 +19,7 @@ CREATE INDEX IF NOT EXISTS wallet_directory_nft_token_ids_gin_idx
   ON wallet_directory USING GIN (nft_token_ids);
 
 ALTER TABLE servers
-  ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS is_public BOOLEAN NOT NULL DEFAULT false,
   ADD COLUMN IF NOT EXISTS description TEXT NOT NULL DEFAULT '';
 
 CREATE INDEX IF NOT EXISTS servers_public_created_id_idx

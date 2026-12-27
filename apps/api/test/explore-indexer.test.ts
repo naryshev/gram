@@ -113,4 +113,30 @@ describe("ExploreIndexer", () => {
   it("does not start the background indexer in the test API config", () => {
     expect(api().config.exploreIndexerEnabled).toBe(false);
   });
+
+  it("indexes only active Gram devices and swallows non-abort stop failures", async () => {
+    const mirror = new MemoryMirrorFetcher();
+    await insertActiveDevice(api().db, "0.0.5101", generateDevice(), "revoked");
+    mirror.seed(fixtureAccount("0.0.5101", { balanceTinybar: "50" }));
+    const indexer = new ExploreIndexer({
+      db: api().db,
+      mirror,
+      sleep: async () => undefined,
+    });
+    await indexer.tick();
+    const rows = await api().db.select().from(walletDirectory);
+    expect(rows.map((row) => row.account)).not.toContain("0.0.5101");
+
+    const failing = new MemoryMirrorFetcher();
+    failing.failStatus = 418;
+    const crashing = new ExploreIndexer({
+      db: api().db,
+      mirror: failing,
+      intervalMs: 10,
+      sleep: async () => undefined,
+    });
+    crashing.start();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    await expect(crashing.stop()).resolves.toBeUndefined();
+  });
 });

@@ -105,7 +105,7 @@ export const servers = pgTable("servers", {
   icon: text("icon"),
   owner: text("owner").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  isPublic: boolean("is_public").notNull().default(true),
+  isPublic: boolean("is_public").notNull().default(false),
   description: text("description").notNull().default(""),
 });
 

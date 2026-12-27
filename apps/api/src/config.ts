@@ -48,6 +48,15 @@ function required(env: NodeJS.ProcessEnv, name: string, fallback?: string): stri
   return value;
 }
 
+function parsePositiveInt(env: NodeJS.ProcessEnv, name: string, fallback: string): number {
+  const raw = env[name] ?? fallback;
+  const value = Number(raw);
+  if (!Number.isInteger(value) || !Number.isFinite(value) || value <= 0) {
+    throw new Error(`${name} must be a finite positive integer`);
+  }
+  return value;
+}
+
 function parseBooleanFlag(value: string | undefined): boolean | null {
   if (value === undefined) return null;
   const normalized = value.trim().toLowerCase();
@@ -147,7 +156,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     blobStore,
     exploreIndexerEnabled:
       parseBooleanFlag(env.EXPLORE_INDEXER_ENABLED) ?? !allowDevFallbacks,
-    exploreIndexerIntervalMs: Number(env.EXPLORE_INDEXER_INTERVAL_MS ?? "30000"),
-    exploreCacheTtlMs: Number(env.EXPLORE_CACHE_TTL_MS ?? String(15 * 60 * 1000)),
+    exploreIndexerIntervalMs: parsePositiveInt(env, "EXPLORE_INDEXER_INTERVAL_MS", "30000"),
+    exploreCacheTtlMs: parsePositiveInt(env, "EXPLORE_CACHE_TTL_MS", String(15 * 60 * 1000)),
   };
 }

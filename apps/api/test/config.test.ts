@@ -72,6 +72,32 @@ describe("loadConfig", () => {
     ).toBe(false);
   });
 
+  it("rejects non-positive or non-integer explore interval and cache TTL values", () => {
+    expect(loadConfig({ NODE_ENV: "test" }).exploreIndexerIntervalMs).toBe(30_000);
+    expect(loadConfig({ NODE_ENV: "test" }).exploreCacheTtlMs).toBe(15 * 60 * 1000);
+    expect(
+      loadConfig({ NODE_ENV: "test", EXPLORE_INDEXER_INTERVAL_MS: "1500" }).exploreIndexerIntervalMs,
+    ).toBe(1500);
+    expect(() => loadConfig({ NODE_ENV: "test", EXPLORE_INDEXER_INTERVAL_MS: "0" })).toThrow(
+      /EXPLORE_INDEXER_INTERVAL_MS/,
+    );
+    expect(() => loadConfig({ NODE_ENV: "test", EXPLORE_INDEXER_INTERVAL_MS: "-5" })).toThrow(
+      /EXPLORE_INDEXER_INTERVAL_MS/,
+    );
+    expect(() => loadConfig({ NODE_ENV: "test", EXPLORE_INDEXER_INTERVAL_MS: "1.5" })).toThrow(
+      /EXPLORE_INDEXER_INTERVAL_MS/,
+    );
+    expect(() => loadConfig({ NODE_ENV: "test", EXPLORE_INDEXER_INTERVAL_MS: "nope" })).toThrow(
+      /EXPLORE_INDEXER_INTERVAL_MS/,
+    );
+    expect(() => loadConfig({ NODE_ENV: "test", EXPLORE_CACHE_TTL_MS: "0" })).toThrow(
+      /EXPLORE_CACHE_TTL_MS/,
+    );
+    expect(() => loadConfig({ NODE_ENV: "test", EXPLORE_CACHE_TTL_MS: "Infinity" })).toThrow(
+      /EXPLORE_CACHE_TTL_MS/,
+    );
+  });
+
   it("fails fast in production when live HCS is enabled without operator keys", () => {
     expect(() =>
       loadConfig({

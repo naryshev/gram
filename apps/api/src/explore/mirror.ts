@@ -132,6 +132,7 @@ export class HttpMirrorFetcher implements MirrorFetcher {
   }
 
   async getAccount(account: string, signal?: AbortSignal): Promise<MirrorAccount | null> {
+    if (!isAccountId(account)) return null;
     const body = await this.getJson<MirrorAccountJson>(
       `/accounts/${encodeURIComponent(account)}`,
       signal,
@@ -145,6 +146,7 @@ export class HttpMirrorFetcher implements MirrorFetcher {
     limit: number,
     signal?: AbortSignal,
   ): Promise<MirrorNft[]> {
+    if (!isAccountId(account)) return [];
     const body = await this.getJson<MirrorNftsJson>(
       `/accounts/${encodeURIComponent(account)}/nfts?limit=${limit}`,
       signal,
@@ -212,6 +214,7 @@ export class HttpMirrorFetcher implements MirrorFetcher {
     const response = await this.fetchImpl(`${this.mirrorUrl}${path}`, {
       method: "GET",
       headers: { accept: "application/json" },
+      redirect: "error",
       signal: combineSignals(signal, this.timeoutMs),
     });
     if (response.status === 404) return null;
