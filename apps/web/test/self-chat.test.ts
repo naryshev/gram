@@ -135,4 +135,64 @@ describe("default self-chat", () => {
       (await remote.loadThread("0.0.100")).some((bubble) => bubble.text === "kept locally"),
     ).toBe(true);
   });
+
+  it("excludes self: placeholders from watchedTopics so only 0.0.x IDs are subscribed", async () => {
+    const { session, mirror } = await walletSession();
+    const fake = createFakeV1();
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input), "https://gram.test");
+      if ((init?.method ?? "GET") === "POST" && url.pathname === "/v1/topics") {
+        return jsonError(401, "UNAUTHORIZED", "missing access token");
+      }
+      return fake.fetch(input, init);
+    };
+    const chat = createChatService(mirror, "0.0.77", stores(), undefined, {
+      apiUrl: "https://gram.test",
+      fetch: fetchImpl,
+    });
+    await chat.ensureReady(session);
+    const opened = await chat.openSelf();
+    expect(opened.topicId).toBe("self:0.0.100");
+    const watched = chat.watchedTopics();
+    expect(watched.some((topicId) => topicId.startsWith("self:"))).toBe(false);
+    expect(watched.every((topicId) => /^0\.0\.(0|[1-9][0-9]*)$/.test(topicId))).toBe(true);
+    expect(watched.length).toBeGreaterThan(0);
+  });
+
+  it("upgrades a self: placeholder to a real topic when topicsCreate succeeds on retry", async () => {
+    const { session, mirror } = await walletSession();
+    const fake = createFakeV1();
+    let topicCreates = 0;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = new URL(String(input), "https://gram.test");
+      if ((init?.method ?? "GET") === "POST" && url.pathname === "/v1/topics") {
+        topicCreates += 1;
+        if (topicCreates === 1) {
+          return jsonError(503, "UNAVAILABLE", "relay unavailable");
+        }
+      }
+      return fake.fetch(input, init);
+    };
+    const chat = createChatService(mirror, "0.0.77", stores(), undefined, {
+      apiUrl: "https://gram.test",
+      fetch: fetchImpl,
+    });
+    await chat.ensureReady(session);
+    const first = await chat.openSelf();
+    expect(first.topicId).toBe("self:0.0.100");
+    expect(chat.watchedTopics().some((topicId) => topicId.startsWith("self:"))).toBe(false);
+
+    const upgraded = await chat.openSelf();
+    expect(upgraded.topicId).toMatch(/^0\.0\.(0|[1-9][0-9]*)$/);
+    expect(upgraded.topicId).not.toBe("self:0.0.100");
+    expect(chat.watchedTopics()).toContain(upgraded.topicId);
+    expect(JSON.parse(localStorage.getItem("gram-threads:0.0.100") ?? "{}")).toMatchObject({
+      "0.0.100": upgraded.topicId,
+    });
+
+    await chat.sendText("0.0.100", "after upgrade");
+    expect(
+      (await chat.loadThread("0.0.100")).some((bubble) => bubble.text === "after upgrade"),
+    ).toBe(true);
+  });
 });
