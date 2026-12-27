@@ -2,16 +2,18 @@ import { MAX_GROUP_ACCOUNTS } from "@gram/protocol";
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
-import { ConversationSidebar } from "../components/ConversationSidebar.js";
-import { IdentityChip } from "../components/IdentityChip.js";
 import { MessageComposer } from "../components/MessageComposer.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
+import { ThreadHeader } from "../components/ThreadHeader.js";
+import { paymentReceiptCopy } from "../components/ThreadInspector.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
 import { parseMemberAccounts } from "../lib/groups.js";
+import { formatHandle } from "../lib/handles.js";
 import { formatTinybars, parseHbarToTinybars } from "../lib/hbar.js";
 import { viewProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
+import { useShell } from "../state/shell.js";
 
 export function ChatsPage() {
   const { accountId: routeAccount } = useParams();
@@ -28,6 +30,7 @@ export function ChatsPage() {
   const [groupError, setGroupError] = useState(false);
   const [balanceTinybars, setBalanceTinybars] = useState<bigint | null>(null);
   const [busy, setBusy] = useState(false);
+  const threadQuery = useShell((state) => state.threadQuery);
 
   const routeParse = routeAccount ? parseAccountId(routeAccount) : null;
   const peerId = routeAccount
@@ -38,8 +41,16 @@ export function ChatsPage() {
   const peerProfile = useWalletProfile(session && peerId ? peerId : undefined);
   const peerView = peerId ? viewProfile(peerId, peerProfile.data ?? null) : null;
   const messages = peerId ? (threads[peerId] ?? []) : [];
+  const visibleMessages = useMemo(() => {
+    const needle = threadQuery.trim().toLowerCase();
+    if (!needle) return messages;
+    return messages.filter((message) =>
+      `${message.text ?? ""} ${message.amount ?? ""} ${message.attachment?.name ?? ""}`
+        .toLowerCase()
+        .includes(needle),
+    );
+  }, [messages, threadQuery]);
   const selfChat = Boolean(session && peerId === session.accountId);
-  const threadIds = useMemo(() => Object.keys(threads), [threads]);
 
   useEffect(() => {
     if (!session) return;
@@ -164,16 +175,17 @@ export function ChatsPage() {
     }
   }
 
-  return (
-    <div className="chat-layout">
-      <ConversationSidebar variant="home" />
-      <div className="stack">
-        {runtime.chat.relayNotice() ? (
-          <p className="hint" role="status">
-            {runtime.chat.relayNotice()}
-          </p>
-        ) : null}
+  const peerHandle = peerView ? formatHandle(peerView.displayName) : "";
 
+  return (
+    <div className="stage-stack">
+      {runtime.chat.relayNotice() ? (
+        <p className="hint" role="status">
+          {runtime.chat.relayNotice()}
+        </p>
+      ) : null}
+
+      {selfChat || !routeAccount ? (
         <section className="card stack">
           <h2>New group chat</h2>
           <p>
@@ -201,109 +213,101 @@ export function ChatsPage() {
             {groupMessage}
           </p>
         </section>
+      ) : null}
 
-        <div className="threads" aria-label="Open threads">
-          {threadIds.map((id) => (
-            <button
-              key={id}
-              className="thread"
-              type="button"
-              aria-pressed={id === peerId}
-              onClick={() => navigate(`/chats/${id}`)}
-            >
-              {id === current.accountId ? `You (${id})` : id}
-            </button>
-          ))}
-        </div>
+      {routeAccount && routeParse && !routeParse.ok ? (
+        <p className="hint err" role="alert">
+          {routeParse.message}
+        </p>
+      ) : null}
 
-        {routeAccount && routeParse && !routeParse.ok ? (
-          <p className="hint err" role="alert">
-            {routeParse.message}
-          </p>
-        ) : null}
-
-        {peerId && peerView ? (
-          <section
-            className="pane"
-            style={{ ["--accent" as string]: "#ff8f84" }}
-            aria-label={selfChat ? `Saved Notes for ${current.accountId}` : `Chat with ${peerView.accountId}`}
-          >
-            <header>
-              {selfChat ? (
-                <div>
-                  <strong>You ({current.accountId})</strong>
-                  <p className="note">Saved Notes</p>
-                </div>
-              ) : (
-                <IdentityChip accountId={peerView.accountId} profile={peerProfile.data ?? null} />
-              )}
-              <div className="balance">
-                {balanceTinybars === null ? "…" : `${formatTinybars(balanceTinybars)} ℏ`}
+      {peerId && peerView ? (
+        <section
+          className="pane"
+          aria-label={
+            selfChat ? `Saved Notes for ${current.accountId}` : `Chat with ${peerView.accountId}`
+          }
+        >
+          <ThreadHeader
+            avatar={
+              <div className="avatar thread-avatar" aria-hidden="true">
+                {(selfChat ? "Y" : peerHandle.slice(0, 1)).toUpperCase()}
               </div>
-            </header>
-            <div className="log" role="log" tabIndex={0} aria-label="Messages">
-              {messages.map((message, index) => {
-                const mine = message.from === current.accountId;
-                if (message.attachment) {
-                  return (
-                    <AttachmentBubble
-                      key={`${message.from}-${index}`}
-                      message={message}
-                      mine={mine}
-                    />
-                  );
-                }
+            }
+            title={selfChat ? "Saved Notes · You" : peerHandle}
+            subtitle={
+              selfChat
+                ? current.accountId
+                : `${peerView.accountId} · ${balanceTinybars === null ? "…" : `${formatTinybars(balanceTinybars)} ℏ`}`
+            }
+            verified={!selfChat}
+          />
+          <div className="log" role="log" tabIndex={0} aria-label="Messages">
+            {visibleMessages.map((message, index) => {
+              const mine = message.from === current.accountId;
+              if (message.attachment) {
+                return (
+                  <AttachmentBubble
+                    key={`${message.from}-${index}`}
+                    message={message}
+                    mine={mine}
+                  />
+                );
+              }
+              if (message.amount) {
                 return (
                   <div
                     key={`${message.from}-${index}`}
-                    className={`bubble${mine ? " me" : ""}${message.amount ? " pay" : ""}`}
+                    className={`pay-receipt${mine ? " me" : ""}`}
                   >
-                    {message.amount ? (
-                      <>
-                        {message.amount} ℏ
-                        <small>{mine ? "You sent this" : `From ${message.from}`}</small>
-                      </>
-                    ) : (
-                      message.text
-                    )}
+                    {paymentReceiptCopy(message.amount, mine)}
                   </div>
                 );
-              })}
-            </div>
-            <MessageComposer
-              key={peerId}
-              conversationId={peerId}
-              placeholder={selfChat ? "Write a saved note" : `Message ${peerView.accountId}`}
-              inputAriaLabel="Message"
-              disabled={busy || !peerId}
-              allowPayment={!selfChat}
-              balanceTinybars={balanceTinybars}
-              onSendText={sendText}
-              onSendAttachment={async (file, onProgress) => {
-                const target = peerId;
-                if (!target) return;
-                const sent = await runtime.chat.sendAttachment({ kind: "dm", peer: target }, file, onProgress);
-                appendMessage(target, sent);
-              }}
-              onSendPayment={
-                selfChat
-                  ? undefined
-                  : async (raw) => {
-                      const target = peerId;
-                      if (!target) return;
-                      await sendPay(raw, target);
-                    }
               }
-            />
-          </section>
-        ) : (
-          <p className="note">
-            Open Saved Notes or a conversation from Home. Find wallets and Friends on Connect.
-            Messages go through the zero-fee relay when it is configured. HBAR transfers are signed
-            in your wallet only when you use the payment stepper.
-          </p>
-        )}
-      </div>
+              return (
+                <div key={`${message.from}-${index}`} className={`bubble${mine ? " me" : ""}`}>
+                  {message.text}
+                </div>
+              );
+            })}
+          </div>
+          <MessageComposer
+            key={peerId}
+            conversationId={peerId}
+            placeholder={selfChat ? "Write a saved note" : `Message ${peerView.accountId}`}
+            inputAriaLabel="Message"
+            disabled={busy || !peerId}
+            allowPayment={!selfChat}
+            balanceTinybars={balanceTinybars}
+            onSendText={sendText}
+            onSendAttachment={async (file, onProgress) => {
+              const target = peerId;
+              if (!target) return;
+              const sent = await runtime.chat.sendAttachment(
+                { kind: "dm", peer: target },
+                file,
+                onProgress,
+              );
+              appendMessage(target, sent);
+            }}
+            onSendPayment={
+              selfChat
+                ? undefined
+                : async (raw) => {
+                    const target = peerId;
+                    if (!target) return;
+                    await sendPay(raw, target);
+                  }
+            }
+          />
+        </section>
+      ) : (
+        <p className="note">
+          Open Saved Notes or a conversation from Home. Find wallets and Friends on Connect.
+          Messages go through the zero-fee relay when it is configured. HBAR transfers are signed in
+          your wallet only when you use the payment stepper.
+        </p>
+      )}
     </div>
   );
 }

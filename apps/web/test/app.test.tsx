@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -247,7 +247,7 @@ describe("Gram web shell", () => {
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
   });
 
-  it("keeps Settings off the main nav and opens it from the top-right gear", async () => {
+  it("keeps Settings off the main nav and opens it from the profile footer gear", async () => {
     const user = userEvent.setup();
     renderApp("/");
     expect(screen.getByRole("navigation", { name: "App" })).not.toHaveTextContent("Settings");
@@ -257,13 +257,14 @@ describe("Gram web shell", () => {
     expect(screen.getByRole("button", { name: /switch to dark theme/i })).toBeInTheDocument();
   });
 
-  it("shows the connected wallet profile chip in the top-right header", async () => {
+  it("shows the connected wallet profile in the bottom-left footer", async () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/");
-    const chip = await screen.findByTestId("header-profile-chip");
-    expect(chip).toHaveTextContent("user.hbar");
-    expect(chip).toHaveTextContent("Verified account 0.0.1234");
-    expect(chip).toHaveTextContent(/display only/);
+    const footer = await screen.findByTestId("profile-footer");
+    expect(await within(footer).findByText("user.ħ")).toBeInTheDocument();
+    expect(footer).toHaveTextContent("0.0.1234");
+    expect(footer).not.toHaveTextContent("Verified account");
+    expect(footer).not.toHaveTextContent(/display only/);
   });
 
   it("shows an honest setup notice when the Reown project ID is missing", () => {
@@ -272,7 +273,7 @@ describe("Gram web shell", () => {
     expect(screen.queryByRole("button", { name: /demo/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/maya/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: /simulated wallet/i })).not.toBeInTheDocument();
-    expect(screen.getByText("mainnet • beta")).toBeInTheDocument();
+    expect(screen.getByText(BETA_BANNER_COPY)).toBeInTheDocument();
   });
 
   it("rejects a 0x chat route and does not render the composer", () => {
@@ -299,9 +300,10 @@ describe("Gram web shell", () => {
   it("shows wallet profile metadata beside the verified account ID", async () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/chats");
-    expect(await screen.findByText("user.hbar")).toBeInTheDocument();
-    expect(screen.getByText("Verified account 0.0.1234")).toBeInTheDocument();
-    expect(screen.getByText(/HashPack profile · display only/)).toBeInTheDocument();
+    const footer = await screen.findByTestId("profile-footer");
+    expect(await within(footer).findByText("user.ħ")).toBeInTheDocument();
+    expect(footer).toHaveTextContent("0.0.1234");
+    expect(footer.querySelector("[aria-label='Verified']")).not.toBeNull();
   });
 
   it("shows a Kabila display name beside the peer 0.0.x ID", async () => {

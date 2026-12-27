@@ -1,74 +1,211 @@
-import { NavLink } from "react-router";
-import { useRuntime } from "./RuntimeProvider.js";
+import { NavLink, useLocation } from "react-router";
+import { useWalletProfile } from "../hooks/useWalletProfile.js";
+import { formatHandle } from "../lib/handles.js";
+import { viewProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
+import { useShell } from "../state/shell.js";
+import { useRuntime } from "./RuntimeProvider.js";
+import { useEffect, useState } from "react";
 
-export function ConversationSidebar({ variant = "home" }: { variant?: "home" | "servers" }) {
+function matchesQuery(query: string, ...parts: Array<string | null | undefined>): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  return parts.some((part) => (part ?? "").toLowerCase().includes(needle));
+}
+
+function ThreadAvatar({ accountId, label }: { accountId?: string; label: string }) {
+  const profile = useWalletProfile(accountId);
+  const view = accountId ? viewProfile(accountId, profile.data ?? null) : null;
+  const [imageFailed, setImageFailed] = useState(false);
+  useEffect(() => {
+    setImageFailed(false);
+  }, [view?.avatarUrl]);
+  const showImage = Boolean(view?.avatarUrl) && !imageFailed;
+  const initial = (view ? formatHandle(view.displayName) : label).slice(0, 1).toUpperCase();
+  if (showImage) {
+    return (
+      <img
+        className="avatar thread-avatar"
+        src={view?.avatarUrl ?? undefined}
+        alt=""
+        onError={() => setImageFailed(true)}
+      />
+    );
+  }
+  return (
+    <div className="avatar thread-avatar" aria-hidden="true">
+      {initial}
+    </div>
+  );
+}
+
+function previewFor(threadId: string, selfId: string): { preview: string; stamp: string } {
+  const messages = useSession.getState().threads[threadId] ?? [];
+  const last = messages[messages.length - 1];
+  if (!last) return { preview: "No messages yet", stamp: "" };
+  if (last.amount)
+    return {
+      preview: `${last.amount} ℏ ${last.from === selfId ? "sent" : "received"} · Confirmed`,
+      stamp: last.consensusTimestamp ?? "",
+    };
+  if (last.attachment)
+    return { preview: last.attachment.name, stamp: last.consensusTimestamp ?? "" };
+  return { preview: last.text ?? "", stamp: last.consensusTimestamp ?? "" };
+}
+
+function unreadCount(threadId: string, selfId: string, active: boolean): number {
+  if (active) return 0;
+  return (useSession.getState().threads[threadId] ?? []).filter(
+    (message) => message.from !== selfId,
+  ).length;
+}
+
+function DmRow({ accountId, selfId, query }: { accountId: string; selfId: string; query: string }) {
+  const profile = useWalletProfile(accountId);
+  const view = viewProfile(accountId, profile.data ?? null);
+  const handle = formatHandle(view.displayName);
+  const location = useLocation();
+  const active = location.pathname === `/chats/${accountId}`;
+  const { preview } = previewFor(accountId, selfId);
+  const unread = unreadCount(accountId, selfId, active);
+  if (!matchesQuery(query, handle, accountId, preview)) return null;
+  return (
+    <NavLink className="thread-row" to={`/chats/${accountId}`} aria-label={handle}>
+      <ThreadAvatar accountId={accountId} label={handle} />
+      <span className="thread-row-copy">
+        <b>{handle}</b>
+        <small>{preview}</small>
+      </span>
+      {unread > 0 ? <span className="unread-badge">{unread}</span> : null}
+    </NavLink>
+  );
+}
+
+export function ConversationSidebar() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
-  if (!session) return null;
-  const groups = runtime.chat.listGroups().filter((group) => group.kind === "group");
-  const servers = runtime.chat.listServers();
-  const dmIds = Object.keys(threads).filter((id) => !id.startsWith("group:"));
-
-  if (variant === "servers") {
+  const search = useShell((state) => state.search);
+  const location = useLocation();
+  if (!session) {
     return (
-      <aside className="card stack sidebar" aria-label="Servers">
-        <h2>Your servers</h2>
-        <nav className="stack" aria-label="Joined servers">
-          {servers.length === 0 ? <p className="note">No servers yet.</p> : null}
-          {servers.map((server) => (
-            <div key={server.id} className="stack">
-              <NavLink className="thread" to={`/servers/${server.id}`}>
-                {server.name}
-              </NavLink>
-              {server.channels.map((channel) => (
-                <NavLink
-                  key={channel.id}
-                  className="thread channel"
-                  to={`/servers/${server.id}/${channel.id}`}
-                >
-                  #{channel.name}
-                </NavLink>
-              ))}
-            </div>
-          ))}
-        </nav>
-      </aside>
+      <div className="sidebar-scroll">
+        <p className="note">Connect a wallet to open Saved Notes, DMs, and groups.</p>
+      </div>
     );
   }
 
+  const serversActive =
+    location.pathname.startsWith("/servers") || location.pathname.startsWith("/i/");
+  const groups = runtime.chat.listGroups().filter((group) => group.kind === "group");
+  const servers = runtime.chat.listServers();
+  const dmIds = Object.keys(threads).filter(
+    (id) => !id.startsWith("group:") && id !== session.accountId,
+  );
+
+  if (serversActive) {
+    return (
+      <div className="sidebar-scroll">
+        <nav className="stack" aria-label="Joined servers">
+          <strong>Your servers</strong>
+          {servers.length === 0 ? <p className="note">No servers yet.</p> : null}
+          {servers.map((server) => {
+            if (
+              !matchesQuery(search, server.name, ...server.channels.map((channel) => channel.name))
+            ) {
+              return null;
+            }
+            return (
+              <div key={server.id} className="stack">
+                <NavLink
+                  className="thread-row"
+                  to={`/servers/${server.id}`}
+                  aria-label={server.name}
+                >
+                  <ThreadAvatar label={server.name} />
+                  <span className="thread-row-copy">
+                    <b>{server.name}</b>
+                    <small>{server.channels.length} channels</small>
+                  </span>
+                </NavLink>
+                {server.channels.map((channel) => (
+                  <NavLink
+                    key={channel.id}
+                    className="thread-row channel"
+                    to={`/servers/${server.id}/${channel.id}`}
+                    aria-label={`#${channel.name}`}
+                  >
+                    <span className="thread-row-copy">
+                      <b>#{channel.name}</b>
+                    </span>
+                  </NavLink>
+                ))}
+              </div>
+            );
+          })}
+        </nav>
+      </div>
+    );
+  }
+
+  const savedVisible = matchesQuery(search, "Saved Notes", "You", session.accountId);
+
   return (
-    <aside className="card stack sidebar" aria-label="Conversations">
-      <h2>Home</h2>
+    <div className="sidebar-scroll">
       <nav className="stack" aria-label="Saved Notes">
-        <strong>Saved Notes</strong>
-        <NavLink className="thread" to={`/chats/${session.accountId}`}>
-          You ({session.accountId})
-        </NavLink>
+        <strong>Pinned</strong>
+        {savedVisible ? (
+          <NavLink
+            className="thread-row"
+            to={`/chats/${session.accountId}`}
+            aria-label="Saved Notes · You"
+          >
+            <ThreadAvatar accountId={session.accountId} label="You" />
+            <span className="thread-row-copy">
+              <b>Saved Notes · You</b>
+              <small>{session.accountId}</small>
+            </span>
+          </NavLink>
+        ) : null}
       </nav>
       <nav className="stack" aria-label="Direct messages">
-        <strong>Direct messages</strong>
-        {dmIds.filter((id) => id !== session.accountId).length === 0 ? (
-          <p className="note">No open DMs yet.</p>
+        <strong>Active</strong>
+        {dmIds.length === 0 && groups.length === 0 ? (
+          <p className="note">No open threads yet.</p>
         ) : null}
-        {dmIds
-          .filter((id) => id !== session.accountId)
-          .map((id) => (
-            <NavLink key={id} className="thread" to={`/chats/${id}`}>
-              {id}
-            </NavLink>
-          ))}
-      </nav>
-      <nav className="stack" aria-label="Groups">
-        <strong>Groups</strong>
-        {groups.length === 0 ? <p className="note">No groups yet.</p> : null}
-        {groups.map((group) => (
-          <NavLink key={group.id} className="thread" to={`/groups/${group.id}`}>
-            {group.name} · {group.members.length}/500
-          </NavLink>
+        {dmIds.map((id) => (
+          <DmRow key={id} accountId={id} selfId={session.accountId} query={search} />
         ))}
       </nav>
-    </aside>
+      <nav className="stack" aria-label="Groups">
+        {groups.map((group) => {
+          const key = `group:${group.id}`;
+          const { preview } = previewFor(key, session.accountId);
+          if (!matchesQuery(search, group.name, preview)) return null;
+          const unread = unreadCount(
+            key,
+            session.accountId,
+            location.pathname === `/groups/${group.id}`,
+          );
+          return (
+            <NavLink
+              key={group.id}
+              className="thread-row"
+              to={`/groups/${group.id}`}
+              aria-label={group.name}
+            >
+              <ThreadAvatar label={group.name} />
+              <span className="thread-row-copy">
+                <b>{group.name}</b>
+                <small>
+                  {group.members.length} members · {preview}
+                </small>
+              </span>
+              {unread > 0 ? <span className="unread-badge">{unread}</span> : null}
+            </NavLink>
+          );
+        })}
+      </nav>
+    </div>
   );
 }
