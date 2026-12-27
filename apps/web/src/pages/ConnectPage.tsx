@@ -1,10 +1,8 @@
 import { useState } from "react";
 import { useNavigate } from "react-router";
 import { connectWallet } from "../adapters/chain-wallet.js";
-import { IdentityChip } from "../components/IdentityChip.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
-import { useWalletProfile } from "../hooks/useWalletProfile.js";
-import { MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
+import { MISSING_API_NOTICE, MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
 import { resolveWalletProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
 
@@ -17,7 +15,6 @@ export function ConnectPage() {
   const reset = useSession((state) => state.reset);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
-  const profileQuery = useWalletProfile(session?.accountId);
   const configured = Boolean(runtime.projectId);
 
   async function connect() {
@@ -31,7 +28,8 @@ export function ConnectPage() {
       const profile = await resolveWalletProfile(next.accountId, runtime.profileProviders);
       setProfile(next.accountId, profile);
       await runtime.chat.ensureReady(next);
-      navigate("/chats");
+      await runtime.chat.openSelf();
+      navigate(`/chats/${next.accountId}`);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Wallet connection failed.");
     } finally {
@@ -57,6 +55,11 @@ export function ConnectPage() {
           {MISSING_PROJECT_ID_NOTICE}
         </p>
       ) : null}
+      {!runtime.apiUrl ? (
+        <p className="hint" role="status">
+          {MISSING_API_NOTICE}
+        </p>
+      ) : null}
       <div className="hero-actions">
         <button className="btn" type="button" disabled={pending || !configured} onClick={() => void connect()}>
           Connect wallet
@@ -76,9 +79,6 @@ export function ConnectPage() {
           Your wallet will ask you to approve the connection. Gram never asks for a recovery phrase.
         </p>
       )}
-      {session ? (
-        <IdentityChip accountId={session.accountId} profile={profileQuery.data ?? null} />
-      ) : null}
     </section>
   );
 }

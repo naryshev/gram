@@ -122,6 +122,9 @@ importers:
 
   apps/web:
     dependencies:
+      '@gram/api-client':
+        specifier: workspace:*
+        version: link:../../packages/api-client
       '@gram/crypto':
         specifier: workspace:*
         version: link:../../packages/crypto

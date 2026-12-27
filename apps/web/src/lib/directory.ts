@@ -241,6 +241,75 @@ export async function publishKeyRevoke(input: {
   );
 }
 
+export async function verifyDirectoryBinding(input: {
+  directory: LiveDirectory;
+  mirror: MirrorClient;
+  directoryTopic: string;
+  account: AccountId;
+  deviceId: string;
+  text: string;
+  sig: string;
+  keyType: "ed25519" | "ecdsa";
+  topicId: string;
+  sequence: number;
+  consensusTimestamp: string;
+  status: "active" | "revoked";
+  activeDevices: Map<string, Set<string>>;
+  revoked: Set<string>;
+}): Promise<VerifiedBinding | null> {
+  const binding = parseBindingText(input.text);
+  if (!binding || binding.network !== "mainnet" || binding.dirTopic !== input.directoryTopic) return null;
+  if (binding.account !== input.account || binding.deviceId !== input.deviceId) return null;
+  if (!issuedAtOk(binding.issuedAt, input.consensusTimestamp)) return null;
+  if (!notExpired(binding.expiresAt) && input.status === "active") return null;
+  const key = await accountKey(input.mirror, binding.account);
+  if (!key) return null;
+  if ((key.type === "ED25519" ? "ed25519" : "ecdsa") !== input.keyType) return null;
+  const ok = await verifyWalletSignature({ text: input.text, signatureMapB64url: input.sig, key });
+  if (!ok) return null;
+  const raw = hexToBytes(binding.deviceSigningKeyHex);
+  if (!raw || deriveDeviceId(raw) !== binding.deviceId) return null;
+  const id = `${binding.account}/${binding.deviceId}`;
+  if (input.status === "revoked") {
+    try {
+      input.directory.revoke({
+        network: "mainnet",
+        account: binding.account,
+        deviceId: binding.deviceId,
+      });
+    } catch {
+      // Already revoked locally.
+    }
+    input.revoked.add(id);
+    input.activeDevices.get(binding.account)?.delete(binding.deviceId);
+    return null;
+  }
+  if (input.revoked.has(id)) return null;
+  const active = input.activeDevices.get(binding.account) ?? new Set<string>();
+  if (!active.has(binding.deviceId) && active.size >= 5) return null;
+  try {
+    const seq = input.directory.bind({
+      network: "mainnet",
+      account: binding.account,
+      deviceId: binding.deviceId,
+      signaturePublicKey: raw,
+    });
+    input.directory.note(seq, input.consensusTimestamp);
+  } catch {
+    return null;
+  }
+  active.add(binding.deviceId);
+  input.activeDevices.set(binding.account, active);
+  return {
+    account: binding.account,
+    deviceId: binding.deviceId,
+    deviceSigningKeyHex: binding.deviceSigningKeyHex,
+    inboxTopic: binding.inboxTopic,
+    sequence: input.sequence,
+    consensusTimestamp: input.consensusTimestamp,
+  };
+}
+
 export function latestBinding(bindings: VerifiedBinding[], account: AccountId): VerifiedBinding | null {
   let found: VerifiedBinding | null = null;
   for (const binding of bindings) {

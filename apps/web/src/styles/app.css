@@ -126,6 +126,40 @@ select {
   flex: 1 1 12px;
 }
 
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 22px;
+  border: 2px solid var(--ink);
+  color: var(--ink);
+  text-decoration: none;
+  background: transparent;
+}
+
+.identity-compact {
+  gap: 8px;
+  max-width: 240px;
+}
+
+.identity-compact .avatar {
+  width: 36px;
+  height: 36px;
+  flex-basis: 36px;
+  font-size: 15px;
+}
+
+.identity-compact b {
+  font-size: 15px;
+}
+
+.identity-compact small,
+.identity-compact .hp {
+  font-size: 11px;
+}
+
 .btn,
 .ghost,
 .theme {

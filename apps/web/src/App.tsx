@@ -28,6 +28,7 @@ export function App({ runtime }: { runtime: AppRuntime }) {
         const profile = await resolveWalletProfile(session.accountId, runtime.profileProviders);
         if (!cancelled) setProfile(session.accountId, profile);
         await runtime.chat.ensureReady(session);
+        await runtime.chat.openSelf();
       } catch {
         // A stale or non-mainnet session stays disconnected.
       }

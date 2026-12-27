@@ -1,6 +1,7 @@
 import type { AppRuntime } from "../src/adapters/runtime.js";
 import type { ChatBubble, ChatService } from "../src/lib/chat-service.js";
 import { MISSING_BLOB_STORE_NOTICE } from "../src/lib/config.js";
+import { chatMethodStubs } from "./chat-stubs.js";
 
 export function composerRuntime(options: {
   kind?: "dm" | "group" | "channel";
@@ -49,6 +50,7 @@ export function composerRuntime(options: {
   return {
     projectId: "test",
     directoryTopic: "0.0.77",
+    apiUrl: null,
     blobEndpoint: blobConfigured ? "https://blobs.example" : null,
     connector: {
       async connect() {
@@ -85,6 +87,7 @@ export function composerRuntime(options: {
       },
     },
     chat: {
+      ...chatMethodStubs(),
       async ensureReady() {},
       async openPeer(peer: string) {
         return { topicId: "0.0.8001", status: `Opened a mainnet thread with ${peer}.` };

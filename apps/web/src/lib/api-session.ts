@@ -1,0 +1,162 @@
+import {
+  ApiError,
+  createApiClient,
+  type ApiClient,
+  type ApiClientOptions,
+} from "@gram/api-client";
+import type { StoredDevice } from "./device-keys.js";
+import { devicePkB64, signDeviceAuth } from "./device-keys.js";
+
+export interface TokenPair {
+  access: string;
+  refresh: string;
+}
+
+export interface GramApiSession {
+  client: ApiClient;
+  tokens: TokenPair | null;
+  authenticate(account: string, device: StoredDevice): Promise<TokenPair>;
+  refresh(): Promise<string>;
+  clear(): void;
+}
+
+function tokenKey(account: string): string {
+  return `gram-api-tokens:${account}`;
+}
+
+function readStoredTokens(account: string): TokenPair | null {
+  try {
+    const raw = sessionStorage.getItem(tokenKey(account));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<TokenPair>;
+    if (typeof parsed.access === "string" && typeof parsed.refresh === "string") {
+      return { access: parsed.access, refresh: parsed.refresh };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function writeStoredTokens(account: string, tokens: TokenPair | null): void {
+  if (!tokens) {
+    sessionStorage.removeItem(tokenKey(account));
+    return;
+  }
+  sessionStorage.setItem(tokenKey(account), JSON.stringify(tokens));
+}
+
+export function createGramApiSession(options: {
+  baseUrl: string;
+  fetch?: typeof fetch;
+}): GramApiSession {
+  let account: string | null = null;
+  let tokens: TokenPair | null = null;
+
+  const clientOptions: ApiClientOptions = {
+    baseUrl: options.baseUrl,
+    fetch: options.fetch,
+    getAccessToken: () => tokens?.access,
+    getRefreshToken: () => tokens?.refresh,
+  };
+  const raw = createApiClient(clientOptions);
+
+  async function withRefresh<T>(run: () => Promise<T>): Promise<T> {
+    try {
+      return await run();
+    } catch (cause) {
+      if (!(cause instanceof ApiError) || cause.status !== 401 || !tokens?.refresh) throw cause;
+      await session.refresh();
+      return run();
+    }
+  }
+
+  const client: ApiClient = {
+    ...raw,
+    devicesRevoke: (body) => withRefresh(() => raw.devicesRevoke(body)),
+    devicesList: () => withRefresh(() => raw.devicesList()),
+    devicesLabel: (deviceId, body) => withRefresh(() => raw.devicesLabel(deviceId, body)),
+    directorySubmit: (body) => withRefresh(() => raw.directorySubmit(body)),
+    keypackagesPut: (body) => withRefresh(() => raw.keypackagesPut(body)),
+    keypackagesClaim: (body) => withRefresh(() => raw.keypackagesClaim(body)),
+    keypackagesClaimBatch: (body) => withRefresh(() => raw.keypackagesClaimBatch(body)),
+    keypackagesCount: () => withRefresh(() => raw.keypackagesCount()),
+    topicsCreate: (body) => withRefresh(() => raw.topicsCreate(body)),
+    dmsCreate: (body) => withRefresh(() => raw.dmsCreate(body)),
+    groupsCreate: (body) => withRefresh(() => raw.groupsCreate(body)),
+    conversationsAcl: (id, body) => withRefresh(() => raw.conversationsAcl(id, body)),
+    topicsMessagesPost: (topicId, body, idempotencyKey) =>
+      withRefresh(() => raw.topicsMessagesPost(topicId, body, idempotencyKey)),
+    topicsMessagesGet: (topicId, query) => withRefresh(() => raw.topicsMessagesGet(topicId, query)),
+    blobsCreate: (body) => withRefresh(() => raw.blobsCreate(body)),
+    blobsPresignUpload: (body) => withRefresh(() => raw.blobsPresignUpload(body)),
+    blobsPresignDownload: (blobId) => withRefresh(() => raw.blobsPresignDownload(blobId)),
+    pushSubscribe: (body) => withRefresh(() => raw.pushSubscribe(body)),
+    pushUnsubscribe: (id) => withRefresh(() => raw.pushUnsubscribe(id)),
+    serversCreate: (body) => withRefresh(() => raw.serversCreate(body)),
+    serversGet: (id) => withRefresh(() => raw.serversGet(id)),
+    serversChannelCreate: (id, body) => withRefresh(() => raw.serversChannelCreate(id, body)),
+    serversInvite: (id) => withRefresh(() => raw.serversInvite(id)),
+    invitesCreate: (body) => withRefresh(() => raw.invitesCreate(body)),
+    invitesJoin: (code) => withRefresh(() => raw.invitesJoin(code)),
+    invitesRedeem: (code) => withRefresh(() => raw.invitesRedeem(code)),
+    serversSetRole: (id, acct, body) => withRefresh(() => raw.serversSetRole(id, acct, body)),
+    serversPending: (id) => withRefresh(() => raw.serversPending(id)),
+    wsTicket: () => withRefresh(() => raw.wsTicket()),
+  };
+
+  const session: GramApiSession = {
+    client,
+    get tokens() {
+      return tokens;
+    },
+    async authenticate(nextAccount, device) {
+      account = nextAccount;
+      const stored = readStoredTokens(nextAccount);
+      if (stored) {
+        tokens = stored;
+        try {
+          const refreshed = await raw.authRefresh();
+          tokens = { access: refreshed.access, refresh: stored.refresh };
+          writeStoredTokens(nextAccount, tokens);
+          return tokens;
+        } catch {
+          tokens = null;
+          writeStoredTokens(nextAccount, null);
+        }
+      }
+      const devicePk = devicePkB64(device);
+      const challenge = await raw.authChallenge({ account: nextAccount, devicePk });
+      const sig = await signDeviceAuth(device, challenge.text);
+      const issued = await raw.authToken({
+        account: nextAccount,
+        devicePk,
+        nonce: challenge.nonce,
+        sig,
+      });
+      tokens = { access: issued.access, refresh: issued.refresh };
+      writeStoredTokens(nextAccount, tokens);
+      return tokens;
+    },
+    async refresh() {
+      if (!tokens?.refresh) throw new Error("No refresh token is available.");
+      const refreshed = await raw.authRefresh();
+      tokens = { access: refreshed.access, refresh: tokens.refresh };
+      if (account) writeStoredTokens(account, tokens);
+      return tokens.access;
+    },
+    clear() {
+      if (account) writeStoredTokens(account, null);
+      tokens = null;
+      account = null;
+    },
+  };
+
+  return session;
+}
+
+export function apiErrorMessage(cause: unknown, fallback: string): string {
+  if (cause instanceof ApiError) return cause.message || fallback;
+  if (cause instanceof Error) return cause.message;
+  return fallback;
+}

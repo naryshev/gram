@@ -14,6 +14,21 @@ export function InvitePage() {
   const code = rawCode ?? "";
   const evm = /^0x/i.test(code);
   const parsedCode = parseInviteCode(code);
+  const [known, setKnown] = useState(() => (parsedCode ? runtime.chat.lookupInvite(parsedCode) : null));
+  const [checked, setChecked] = useState(!runtime.apiUrl);
+
+  useEffect(() => {
+    if (!parsedCode) return;
+    let cancelled = false;
+    void runtime.chat.lookupInviteRemote(parsedCode).then((invite) => {
+      if (cancelled) return;
+      setKnown(invite);
+      setChecked(true);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [parsedCode, runtime.chat]);
 
   useEffect(() => {
     if (!session || !parsedCode) return;
@@ -65,7 +80,17 @@ export function InvitePage() {
     );
   }
 
-  const known = runtime.chat.lookupInvite(parsedCode);
+  if (!checked) {
+    return (
+      <section className="card stack">
+        <h2>Join with an invite</h2>
+        <p className="hint" role="status">
+          Checking this invite…
+        </p>
+      </section>
+    );
+  }
+
   if (!known) {
     return (
       <section className="card stack">

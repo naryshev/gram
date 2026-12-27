@@ -1,0 +1,90 @@
+import { WsServerEventSchema, type ApiClient } from "@gram/api-client";
+
+export interface TopicSync {
+  start(topics: string[]): void;
+  update(topics: string[]): void;
+  stop(): void;
+}
+
+export function createTopicSync(options: {
+  client: ApiClient;
+  onEvent: () => void;
+  WebSocketImpl?: typeof WebSocket;
+}): TopicSync {
+  const Socket = options.WebSocketImpl ?? (typeof WebSocket === "undefined" ? null : WebSocket);
+  let socket: WebSocket | null = null;
+  let topics: string[] = [];
+  let stopped = true;
+  let attempt = 0;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  function clearTimer(): void {
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  }
+
+  function scheduleReconnect(): void {
+    if (stopped) return;
+    const delay = Math.min(15_000, 500 * 2 ** attempt);
+    attempt += 1;
+    clearTimer();
+    timer = setTimeout(() => {
+      void connect();
+    }, delay);
+  }
+
+  async function connect(): Promise<void> {
+    if (stopped || !Socket) return;
+    try {
+      const ticket = await options.client.wsTicket();
+      const url = options.client.wsUrl(ticket.ticket);
+      socket?.close();
+      const next = new Socket(url);
+      socket = next;
+      next.addEventListener("open", () => {
+        attempt = 0;
+        if (topics.length > 0) next.send(JSON.stringify({ sub: topics }));
+      });
+      next.addEventListener("message", (event) => {
+        try {
+          const parsed = WsServerEventSchema.safeParse(JSON.parse(String(event.data)));
+          if (parsed.success) options.onEvent();
+        } catch {
+          // Ignore malformed fanout frames and keep the poll fallback.
+        }
+      });
+      next.addEventListener("close", () => {
+        if (socket === next) socket = null;
+        scheduleReconnect();
+      });
+      next.addEventListener("error", () => {
+        next.close();
+      });
+    } catch {
+      scheduleReconnect();
+    }
+  }
+
+  return {
+    start(nextTopics) {
+      topics = [...new Set(nextTopics)];
+      stopped = false;
+      attempt = 0;
+      void connect();
+    },
+    update(nextTopics) {
+      topics = [...new Set(nextTopics)];
+      if (socket && socket.readyState === Socket?.OPEN && topics.length > 0) {
+        socket.send(JSON.stringify({ sub: topics }));
+      }
+    },
+    stop() {
+      stopped = true;
+      clearTimer();
+      socket?.close();
+      socket = null;
+    },
+  };
+}

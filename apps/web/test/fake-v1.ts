@@ -1,0 +1,431 @@
+import {
+  buildBindingText,
+  decodeBase64Url,
+  encodeBase64Url,
+  parseBindingText,
+} from "@gram/protocol";
+
+interface DeviceRow {
+  account: string;
+  deviceId: string;
+  devicePk: string;
+  inboxTopic: string;
+  text: string;
+  sig: string;
+  keyType: "ed25519" | "ecdsa";
+  status: "active" | "revoked";
+  sequence: number;
+  consensusTimestamp: string;
+}
+
+interface TopicMessage {
+  firstSeq: number;
+  lastSeq: number;
+  consensusTimestamp: string;
+  payload: string;
+}
+
+export interface FakeV1 {
+  fetch: typeof fetch;
+  directoryTopic: string;
+}
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function error(status: number, code: string, message: string): Response {
+  return json({ error: { code, message } }, status);
+}
+
+export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 {
+  const directoryTopic = options.directoryTopic ?? "0.0.77";
+  const devices: DeviceRow[] = [];
+  const prepares = new Map<string, { inboxTopic: string; template: string; deviceId: string }>();
+  const challenges = new Map<string, { account: string; devicePk: string; text: string }>();
+  const tokens = new Map<string, { account: string; devicePk: string; kind: "access" | "refresh" }>();
+  const topics = new Map<string, TopicMessage[]>();
+  const conversations = new Map<string, { topicId: string; members: string[] }>();
+  const dms = new Map<string, { conversationId: string; topicId: string }>();
+  const packages = new Map<string, string[]>();
+  const lastResort = new Map<string, string>();
+  let nextTopic = 8000;
+  let nextSeq = 1;
+
+  function topicMessages(topicId: string): TopicMessage[] {
+    const existing = topics.get(topicId);
+    if (existing) return existing;
+    const created: TopicMessage[] = [];
+    topics.set(topicId, created);
+    return created;
+  }
+
+  function mintTopic(): string {
+    const topicId = `0.0.${nextTopic++}`;
+    topicMessages(topicId);
+    return topicId;
+  }
+
+  function stamp(): string {
+    return `${Math.floor(Date.now() / 1000)}.${String(nextSeq).padStart(9, "0")}`;
+  }
+
+  function authDevice(request: Request): DeviceRow | null {
+    const header = request.headers.get("authorization");
+    if (!header?.startsWith("Bearer ")) return null;
+    const token = tokens.get(header.slice(7));
+    if (!token) return null;
+    return (
+      devices.find(
+        (item) =>
+          item.account === token.account && item.devicePk === token.devicePk && item.status === "active",
+      ) ?? null
+    );
+  }
+
+  function directoryFor(account: string) {
+    const rows = devices.filter((item) => item.account === account);
+    const inboxTopics: Record<string, string> = {};
+    for (const row of rows) inboxTopics[row.deviceId] = row.inboxTopic;
+    return {
+      devices: rows.map((row) => ({
+        deviceId: row.deviceId,
+        binding: { text: row.text, sig: row.sig, keyType: row.keyType },
+        hcs: {
+          topicId: directoryTopic,
+          sequence: row.sequence,
+          consensusTimestamp: row.consensusTimestamp,
+        },
+        status: row.status,
+      })),
+      inboxTopics,
+    };
+  }
+
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const request = new Request(input, init);
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method.toUpperCase();
+    const body = method === "GET" || method === "DELETE" ? null : await request.json().catch(() => ({}));
+
+    if (method === "POST" && path === "/v1/devices/prepare") {
+      const account = String(body.account ?? "");
+      const devicePk = String(body.devicePk ?? "");
+      const raw = decodeBase64Url(devicePk);
+      if (!raw || raw.length !== 32) return error(400, "INVALID_REQUEST", "devicePk invalid");
+      const deviceId = [...raw.slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+      // device-id is SHA-256 prefix; tests use real keys so compute via protocol in register.
+      const inboxTopic = mintTopic();
+      const issued = new Date();
+      const expires = new Date(issued.getTime() + 179 * 24 * 60 * 60 * 1000);
+      const hex = [...raw].map((b) => b.toString(16).padStart(2, "0")).join("");
+      const { deriveDeviceId } = await import("@gram/protocol");
+      const realId = deriveDeviceId(raw);
+      const template = buildBindingText({
+        network: "mainnet",
+        account,
+        deviceId: realId,
+        deviceSigningKeyHex: hex,
+        inboxTopic,
+        dirTopic: directoryTopic,
+        issuedAt: issued.toISOString().replace(/\.\d{3}Z$/, "Z"),
+        expiresAt: expires.toISOString().replace(/\.\d{3}Z$/, "Z"),
+        nonce: "ab".repeat(16),
+      });
+      prepares.set(`${account}:${devicePk}`, { inboxTopic, template, deviceId: realId });
+      void deviceId;
+      return json({ inboxTopic, dirTopic: directoryTopic, network: "mainnet", template });
+    }
+
+    if (method === "POST" && path === "/v1/devices/register") {
+      const parsed = parseBindingText(String(body.text ?? ""));
+      if (!parsed) return error(400, "INVALID_REQUEST", "binding text is invalid");
+      const sequence = nextSeq++;
+      devices.push({
+        account: parsed.account,
+        deviceId: parsed.deviceId,
+        devicePk: encodeBase64Url(
+          Uint8Array.from(parsed.deviceSigningKeyHex.match(/.{2}/g)!.map((h) => Number.parseInt(h, 16))),
+        ),
+        inboxTopic: parsed.inboxTopic,
+        text: String(body.text),
+        sig: String(body.sig),
+        keyType: body.keyType === "ecdsa" ? "ecdsa" : "ed25519",
+        status: "active",
+        sequence,
+        consensusTimestamp: stamp(),
+      });
+      return json({ sequence, consensusTimestamp: stamp() });
+    }
+
+    if (method === "GET" && path.startsWith("/v1/directory/") && path !== "/v1/directory/") {
+      const account = decodeURIComponent(path.slice("/v1/directory/".length));
+      return json(directoryFor(account));
+    }
+
+    if (method === "GET" && path === "/v1/directory") {
+      const accounts = (url.searchParams.get("accounts") ?? "").split(",").filter(Boolean);
+      return json({
+        results: accounts.map((account) => ({ account, directory: directoryFor(account) })),
+      });
+    }
+
+    if (method === "POST" && path === "/v1/auth/challenge") {
+      const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+      const text = `gram auth v1\nnonce:${nonce}\nexp:2099-01-01T00:00:00Z`;
+      challenges.set(nonce, { account: String(body.account), devicePk: String(body.devicePk), text });
+      return json({ nonce, text });
+    }
+
+    if (method === "POST" && path === "/v1/auth/token") {
+      const challenge = challenges.get(String(body.nonce));
+      if (!challenge) return error(401, "CHALLENGE_INVALID", "challenge is invalid");
+      const device = devices.find(
+        (item) =>
+          item.account === body.account && item.devicePk === body.devicePk && item.status === "active",
+      );
+      if (!device) return error(401, "DEVICE_NOT_ACTIVE", "device is not an active device of this account");
+      const access = encodeBase64Url(crypto.getRandomValues(new Uint8Array(18)));
+      const refresh = encodeBase64Url(crypto.getRandomValues(new Uint8Array(18)));
+      tokens.set(access, { account: device.account, devicePk: device.devicePk, kind: "access" });
+      tokens.set(refresh, { account: device.account, devicePk: device.devicePk, kind: "refresh" });
+      return json({ access, refresh });
+    }
+
+    if (method === "POST" && path === "/v1/auth/refresh") {
+      const header = request.headers.get("authorization");
+      const token = header?.startsWith("Bearer ") ? tokens.get(header.slice(7)) : null;
+      if (!token || token.kind !== "refresh") return error(401, "UNAUTHORIZED", "refresh token is invalid");
+      const active = devices.find(
+        (item) =>
+          item.account === token.account && item.devicePk === token.devicePk && item.status === "active",
+      );
+      if (!active) return error(401, "DEVICE_NOT_ACTIVE", "device is not an active device of this account");
+      const access = encodeBase64Url(crypto.getRandomValues(new Uint8Array(18)));
+      tokens.set(access, { ...token, kind: "access" });
+      return json({ access });
+    }
+
+    const device = authDevice(request);
+
+    if (method === "GET" && path === "/v1/devices") {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      return json(
+        devices
+          .filter((item) => item.account === device.account)
+          .map((item) => ({
+            deviceId: item.deviceId,
+            inboxTopic: item.inboxTopic,
+            linkedAt: item.consensusTimestamp,
+            ...(item.status === "revoked" ? { revokedAt: item.consensusTimestamp } : {}),
+          })),
+      );
+    }
+
+    if (method === "POST" && path === "/v1/devices/revoke") {
+      const envelope = decodeBase64Url(String(body.envelope ?? ""));
+      if (!envelope) return error(400, "INVALID_REQUEST", "envelope invalid");
+      const { decodeEnvelope, decodeKeyRevokeBody, parseRevocationText } = await import("@gram/protocol");
+      const decoded = decodeEnvelope(envelope);
+      const revoke = decoded ? decodeKeyRevokeBody(decoded.body) : null;
+      const parsed = revoke ? parseRevocationText(revoke.text) : null;
+      if (!parsed) return error(400, "INVALID_REQUEST", "revoke text invalid");
+      const row = devices.find(
+        (item) => item.account === parsed.account && item.deviceId === parsed.deviceId,
+      );
+      if (row) row.status = "revoked";
+      return json({ sequence: nextSeq++ });
+    }
+
+    if (method === "PUT" && path === "/v1/keypackages") {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const key = `${device.account}:${device.deviceId}`;
+      const list = packages.get(key) ?? [];
+      for (const item of body.packages as string[]) {
+        if (body.lastResort) lastResort.set(key, item);
+        else list.push(item);
+      }
+      packages.set(key, list);
+      return json({ stored: (body.packages as string[]).length });
+    }
+
+    if (method === "GET" && path === "/v1/keypackages/count") {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const list = packages.get(`${device.account}:${device.deviceId}`) ?? [];
+      return json({ remaining: list.length });
+    }
+
+    if (method === "POST" && path === "/v1/keypackages/claim") {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const target = devices.find(
+        (item) =>
+          item.account === body.account &&
+          item.status === "active" &&
+          (!body.deviceId || item.deviceId === body.deviceId),
+      );
+      if (!target) return error(404, "NOT_FOUND", "no key package");
+      const key = `${target.account}:${target.deviceId}`;
+      const list = packages.get(key) ?? [];
+      const claimed = list.shift() ?? lastResort.get(key);
+      packages.set(key, list);
+      if (!claimed) return error(404, "NOT_FOUND", "no key package");
+      return json({
+        account: target.account,
+        deviceId: target.deviceId,
+        keyPackage: claimed,
+        lastResort: !list.includes(claimed) && lastResort.get(key) === claimed,
+      });
+    }
+
+    if (method === "POST" && path === "/v1/keypackages/claim-batch") {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const results = [];
+      for (const account of body.accounts as string[]) {
+        const active = devices.filter((item) => item.account === account && item.status === "active");
+        if (active.length === 0) {
+          results.push({ account, deviceId: "0000000000000000", status: "inactive" });
+          continue;
+        }
+        for (const item of active) {
+          const key = `${item.account}:${item.deviceId}`;
+          const list = packages.get(key) ?? [];
+          const claimed = list.shift() ?? lastResort.get(key);
+          packages.set(key, list);
+          results.push({
+            account: item.account,
+            deviceId: item.deviceId,
+            ...(claimed ? { keyPackage: claimed } : {}),
+            status: claimed ? (list.length === 0 && lastResort.get(key) === claimed ? "last-resort" : "ok") : "none",
+          });
+        }
+      }
+      return json({ results });
+    }
+
+    if (method === "POST" && path === "/v1/topics") {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const topicId = mintTopic();
+      const conversationId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
+      conversations.set(conversationId, {
+        topicId,
+        members: [device.account, ...((body.members as string[]) ?? [])],
+      });
+      return json({ topicId, conversationId, created: true });
+    }
+
+    if (method === "POST" && path === "/v1/dms") {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const peer = String(body.peer);
+      const key = [device.account, peer].sort().join(":");
+      const existing = dms.get(key);
+      if (existing) return json({ ...existing, created: false });
+      const topicId = mintTopic();
+      const conversationId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
+      dms.set(key, { conversationId, topicId });
+      conversations.set(conversationId, { topicId, members: [device.account, peer] });
+      return json({ conversationId, topicId, created: true });
+    }
+
+    if (method === "POST" && path === "/v1/groups") {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const topicId = mintTopic();
+      const conversationId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
+      conversations.set(conversationId, {
+        topicId,
+        members: [device.account, ...((body.members as string[]) ?? [])],
+      });
+      return json({ conversationId, topicId });
+    }
+
+    const messageMatch = path.match(/^\/v1\/topics\/([^/]+)\/messages$/);
+    if (messageMatch) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const topicId = decodeURIComponent(messageMatch[1]!);
+      if (method === "POST") {
+        const sequence = nextSeq++;
+        const row = {
+          firstSeq: sequence,
+          lastSeq: sequence,
+          consensusTimestamp: stamp(),
+          payload: String(body.envelope),
+        };
+        topicMessages(topicId).push(row);
+        return json({
+          firstSeq: row.firstSeq,
+          lastSeq: row.lastSeq,
+          consensusTimestamp: row.consensusTimestamp,
+          topicId,
+        });
+      }
+      const after = Number(url.searchParams.get("after") ?? "0");
+      return json({
+        messages: topicMessages(topicId).filter((item) => item.lastSeq > after),
+      });
+    }
+
+    if (method === "POST" && (path === "/v1/blobs" || path === "/v1/blobs/presign-upload")) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const blobId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+      return json({ blobId, uploadUrl: `https://blobs.test/upload/${blobId}` });
+    }
+
+    const downloadMatch = path.match(/^\/v1\/blobs\/([^/]+)\/presign-download$/);
+    if (method === "GET" && downloadMatch) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      return json({
+        blobId: downloadMatch[1],
+        downloadUrl: `https://blobs.test/download/${downloadMatch[1]}`,
+      });
+    }
+
+    if (method === "POST" && path === "/v1/invites") {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      return json({
+        code: encodeBase64Url(crypto.getRandomValues(new Uint8Array(16))),
+        expires: new Date(Date.now() + 86400000).toISOString(),
+      });
+    }
+
+    const inviteGet = path.match(/^\/v1\/invites\/([^/]+)$/);
+    if (method === "GET" && inviteGet) {
+      return json({
+        code: inviteGet[1],
+        serverId: null,
+        conversationId: null,
+        expires: new Date(Date.now() + 86400000).toISOString(),
+        revoked: false,
+        expired: false,
+        uses: 0,
+        maxUses: null,
+      });
+    }
+
+    const inviteJoin = path.match(/^\/v1\/invites\/([^/]+)\/(join|redeem)$/);
+    if (method === "POST" && inviteJoin) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      return json({ serverId: null, conversationId: null, status: "pending" });
+    }
+
+    if (method === "POST" && path === "/v1/ws/ticket") {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      return json({ ticket: "ticket-1", expires: new Date(Date.now() + 60000).toISOString() });
+    }
+
+    if (method === "POST" && path === "/v1/servers") {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      return json({ id: "server-1", name: body.name, owner: device.account });
+    }
+
+    return error(404, "NOT_FOUND", `no fake route for ${method} ${path}`);
+  };
+
+  return { fetch: fetchImpl, directoryTopic };
+}
+
+export function apiChatOptions(fake: FakeV1) {
+  return { apiUrl: "https://gram.test", fetch: fake.fetch };
+}
