@@ -10,10 +10,16 @@ export type HbarParse =
 /** Parse a decimal HBAR string into exact tinybars. Rejects more than 8 fractional digits. */
 export function parseHbarToTinybars(raw: string): HbarParse {
   const value = raw.trim();
-  if (!/^(0|[1-9][0-9]*)(\.[0-9]{1,8})?$/.test(value)) {
+  if (/^(0|[1-9][0-9]*)\.[0-9]{9,}$/.test(value)) {
     return {
       ok: false,
       message: "Enter an HBAR amount with at most 8 decimal places.",
+    };
+  }
+  if (!/^(0|[1-9][0-9]*)(\.[0-9]{1,8})?$/.test(value)) {
+    return {
+      ok: false,
+      message: "Enter a valid HBAR amount.",
     };
   }
   const [whole = "0", fraction = ""] = value.split(".");

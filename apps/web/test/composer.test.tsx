@@ -36,13 +36,13 @@ describe("unified message composer", () => {
     expect(screen.queryByRole("button", { name: /attach file/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /send 1 hbar/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /composer actions/i })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /record voice message/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /record voice message/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /send message/i })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: /composer actions/i }));
     expect(screen.getByRole("menuitem", { name: /attach files/i })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /send payment/i })).toBeInTheDocument();
-    expect(screen.getByRole("menuitem", { name: /record voice message/i })).toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /record voice message/i })).not.toBeInTheDocument();
   });
 
   it("hides Send payment in groups and channels", async () => {
@@ -52,12 +52,14 @@ describe("unified message composer", () => {
     await user.click(screen.getByRole("button", { name: /composer actions/i }));
     expect(screen.getByRole("menuitem", { name: /attach files/i })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: /send payment/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /record voice message/i })).not.toBeInTheDocument();
     unmount();
 
     renderApp("/servers/server-1/channel-1", composerRuntime({ kind: "channel" }));
     expect(await screen.findByPlaceholderText("Message #general")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /composer actions/i }));
     expect(screen.queryByRole("menuitem", { name: /send payment/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: /record voice message/i })).not.toBeInTheDocument();
   });
 
   it("closes the + menu on Escape and click-outside", async () => {

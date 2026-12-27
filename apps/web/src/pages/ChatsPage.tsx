@@ -119,20 +119,21 @@ export function ChatsPage() {
   }
 
   async function sendText(text: string) {
-    if (!peerId) return;
-    await runtime.chat.sendText(peerId, text);
-    appendMessage(peerId, { from: current.accountId, text });
+    const target = peerId;
+    if (!target) return;
+    await runtime.chat.sendText(target, text);
+    appendMessage(target, { from: current.accountId, text });
   }
 
-  async function sendPay(raw: string) {
-    if (!peerId) return;
+  async function sendPay(raw: string, target = peerId) {
+    if (!target) return;
     const parsed = parseHbarToTinybars(raw);
     if (!parsed.ok) throw new Error(parsed.message);
     if (balanceTinybars !== null && parsed.tinybars > balanceTinybars) {
       throw new Error("That amount is more than the wallet balance.");
     }
-    const sent = await runtime.chat.sendHbar(peerId, parsed.tinybars);
-    appendMessage(peerId, { from: current.accountId, amount: formatTinybars(sent.tinybars) });
+    const sent = await runtime.chat.sendHbar(target, parsed.tinybars);
+    appendMessage(target, { from: current.accountId, amount: formatTinybars(sent.tinybars) });
     const account = await runtime.mirror.getAccount(current.accountId);
     setBalanceTinybars(account?.tinybars ?? 0n);
   }
@@ -234,18 +235,25 @@ export function ChatsPage() {
             })}
           </div>
           <MessageComposer
+            key={peerId}
+            conversationId={peerId}
             placeholder={`Message ${peerView.accountId}`}
             inputAriaLabel="Message"
             disabled={busy || !peerId}
             allowPayment
             balanceTinybars={balanceTinybars}
             onSendText={sendText}
-            onSendAttachment={async (file) => {
-              if (!peerId) return;
-              const sent = await runtime.chat.sendAttachment({ kind: "dm", peer: peerId }, file);
-              appendMessage(peerId, sent);
+            onSendAttachment={async (file, onProgress) => {
+              const target = peerId;
+              if (!target) return;
+              const sent = await runtime.chat.sendAttachment({ kind: "dm", peer: target }, file, onProgress);
+              appendMessage(target, sent);
             }}
-            onSendPayment={sendPay}
+            onSendPayment={async (raw) => {
+              const target = peerId;
+              if (!target) return;
+              await sendPay(raw, target);
+            }}
           />
         </section>
       ) : (

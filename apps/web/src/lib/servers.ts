@@ -34,18 +34,12 @@ const INVITE_KEY = "gram-invites";
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const INVITE_CODE = /^[A-Za-z0-9_-]{8,64}$/;
 
-let storagePrefix = "";
-
-export function setServerStoragePrefix(prefix: string): void {
-  storagePrefix = prefix;
-}
-
 function serverKey(): string {
-  return `${storagePrefix}${SERVER_KEY}`;
+  return SERVER_KEY;
 }
 
 function inviteKey(): string {
-  return `${storagePrefix}${INVITE_KEY}`;
+  return INVITE_KEY;
 }
 
 function readJson<T>(key: string, fallback: T): T {

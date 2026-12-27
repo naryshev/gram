@@ -8,6 +8,8 @@ export function composerRuntime(options: {
   sendAttachment?: AppRuntime["chat"]["sendAttachment"];
   downloadAttachment?: AppRuntime["chat"]["downloadAttachment"];
   sendHbar?: AppRuntime["chat"]["sendHbar"];
+  sendText?: AppRuntime["chat"]["sendText"];
+  sendGroupText?: AppRuntime["chat"]["sendGroupText"];
   tinybars?: bigint;
 } = {}): AppRuntime {
   const kind = options.kind ?? "dm";
@@ -21,6 +23,16 @@ export function composerRuntime(options: {
     serverId: kind === "channel" ? "server-1" : undefined,
     channelId: kind === "channel" ? "channel-1" : undefined,
   };
+  const groupTwo = {
+    id: "group-2",
+    name: kind === "channel" ? "#random" : "Other crew",
+    topicId: "0.0.8003",
+    owner: "0.0.1234",
+    members: ["0.0.1234", "0.0.5678"],
+    kind: kind === "channel" ? ("channel" as const) : ("group" as const),
+    serverId: kind === "channel" ? "server-1" : undefined,
+    channelId: kind === "channel" ? "channel-2" : undefined,
+  };
   const server = {
     id: "server-1",
     name: "Hangout",
@@ -28,7 +40,10 @@ export function composerRuntime(options: {
     admins: ["0.0.1234"],
     members: ["0.0.1234"],
     pending: [],
-    channels: [{ id: "channel-1", name: "general", groupId: "group-1" }],
+    channels: [
+      { id: "channel-1", name: "general", groupId: "group-1" },
+      { id: "channel-2", name: "random", groupId: "group-2" },
+    ],
   };
   const blobConfigured = options.blobConfigured ?? true;
   return {
@@ -77,7 +92,9 @@ export function composerRuntime(options: {
       async loadThread() {
         return [];
       },
-      async sendText() {},
+      async sendText(peer: string, text: string) {
+        if (options.sendText) return options.sendText(peer, text);
+      },
       async sendHbar(_peer: string, tinybars: bigint) {
         if (options.sendHbar) return options.sendHbar(_peer, tinybars);
         return { transactionId: "0.0.1@1.0", tinybars };
@@ -94,7 +111,7 @@ export function composerRuntime(options: {
       },
       async revokeDevice() {},
       listGroups() {
-        return kind === "dm" ? [] : [group];
+        return kind === "dm" ? [] : [group, groupTwo];
       },
       async createGroup() {
         return group;
@@ -109,7 +126,9 @@ export function composerRuntime(options: {
       async loadGroupThread() {
         return [];
       },
-      async sendGroupText() {},
+      async sendGroupText(groupId: string, text: string) {
+        if (options.sendGroupText) return options.sendGroupText(groupId, text);
+      },
       async sendAttachment(
         target: Parameters<ChatService["sendAttachment"]>[0],
         file: File,

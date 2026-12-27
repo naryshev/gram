@@ -230,17 +230,21 @@ export function ServersPage() {
                   )}
                 </div>
                 <MessageComposer
+                  key={channel.id}
+                  conversationId={channel.id}
                   placeholder={`Message #${channel.name}`}
                   inputAriaLabel="Channel message"
                   allowPayment={false}
                   balanceTinybars={null}
                   onSendText={async (text) => {
-                    await runtime.chat.sendGroupText(group.id, text);
-                    appendMessage(groupThreadKey(group.id), { from: current.accountId, text });
+                    const target = group.id;
+                    await runtime.chat.sendGroupText(target, text);
+                    appendMessage(groupThreadKey(target), { from: current.accountId, text });
                   }}
-                  onSendAttachment={async (file) => {
-                    const sent = await runtime.chat.sendAttachment({ kind: "group", groupId: group.id }, file);
-                    appendMessage(groupThreadKey(group.id), sent);
+                  onSendAttachment={async (file, onProgress) => {
+                    const target = group.id;
+                    const sent = await runtime.chat.sendAttachment({ kind: "group", groupId: target }, file, onProgress);
+                    appendMessage(groupThreadKey(target), sent);
                   }}
                 />
               </section>

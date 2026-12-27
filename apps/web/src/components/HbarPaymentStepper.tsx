@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { formatTinybars, parseHbarToTinybars, stepHbarTinybars, TINYBAR } from "../lib/hbar.js";
 
 const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "back"] as const;
@@ -43,17 +43,24 @@ export function HbarPaymentStepper({
   const [keypad, setKeypad] = useState(false);
   const [replaceNext, setReplaceNext] = useState(true);
   const [error, setError] = useState("");
+  const sendLockRef = useRef(false);
   const parsed = useMemo(() => parseHbarToTinybars(raw), [raw]);
   const currentTinybars = parsed.ok ? parsed.tinybars : TINYBAR;
+  const steppersDisabled = busy || !parsed.ok;
 
   function step(direction: 1 | -1) {
-    const next = stepHbarTinybars(currentTinybars, direction);
+    if (!parsed.ok) return;
+    let next = stepHbarTinybars(currentTinybars, direction);
+    if (direction > 0 && balanceTinybars !== null && next > balanceTinybars) {
+      next = balanceTinybars > 0n ? balanceTinybars : currentTinybars;
+    }
     setRaw(formatTinybars(next));
     setReplaceNext(true);
     setError("");
   }
 
   async function send() {
+    if (sendLockRef.current || busy) return;
     const amount = parseHbarToTinybars(raw);
     if (!amount.ok) {
       setError(amount.message);
@@ -63,8 +70,13 @@ export function HbarPaymentStepper({
       setError("That amount is more than the wallet balance.");
       return;
     }
+    sendLockRef.current = true;
     setError("");
-    await onSend(raw);
+    try {
+      await onSend(raw);
+    } finally {
+      sendLockRef.current = false;
+    }
   }
 
   return (
@@ -74,7 +86,7 @@ export function HbarPaymentStepper({
           className="composer-icon"
           type="button"
           aria-label="Decrease amount"
-          disabled={busy}
+          disabled={steppersDisabled}
           onClick={() => step(-1)}
         >
           −
@@ -86,7 +98,7 @@ export function HbarPaymentStepper({
           className="composer-icon"
           type="button"
           aria-label="Increase amount"
-          disabled={busy}
+          disabled={steppersDisabled}
           onClick={() => step(1)}
         >
           +

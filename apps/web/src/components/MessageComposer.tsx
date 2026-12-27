@@ -1,21 +1,13 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { MAX_BLOB_ATTACHMENT } from "@gram/protocol";
 import { useRuntime } from "./RuntimeProvider.js";
 import { HbarPaymentStepper } from "./HbarPaymentStepper.js";
 import { assertAttachmentPlaintextSize } from "../lib/attachments.js";
 import { MISSING_BLOB_STORE_NOTICE } from "../lib/config.js";
-import {
-  formatRecordingClock,
-  microphoneErrorMessage,
-  pickAudioMimeType,
-  RECORDER_UNSUPPORTED_MESSAGE,
-  recorderSupported,
-  voiceFileName,
-} from "../lib/voice.js";
 
-type ComposerMode = "text" | "pay" | "record";
+type ComposerMode = "text" | "pay";
 
 export function MessageComposer({
+  conversationId,
   placeholder,
   inputAriaLabel,
   disabled,
@@ -25,13 +17,14 @@ export function MessageComposer({
   onSendAttachment,
   onSendPayment,
 }: {
+  conversationId: string;
   placeholder: string;
   inputAriaLabel: string;
   disabled?: boolean;
   allowPayment: boolean;
   balanceTinybars: bigint | null;
   onSendText: (text: string) => Promise<void>;
-  onSendAttachment: (file: File) => Promise<void>;
+  onSendAttachment: (file: File, onProgress?: (ratio: number) => void) => Promise<void>;
   onSendPayment?: (raw: string) => Promise<void>;
 }) {
   const runtime = useRuntime();
@@ -41,17 +34,18 @@ export function MessageComposer({
   const [status, setStatus] = useState("");
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [elapsedMs, setElapsedMs] = useState(0);
+  const [progress, setProgress] = useState<number | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const startedAtRef = useRef(0);
-  const timerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const conversationRef = useRef(conversationId);
+  const sendLockRef = useRef(false);
+  conversationRef.current = conversationId;
 
   useEffect(() => {
     if (!menuOpen) return;
+    const first = wrapRef.current?.querySelector<HTMLElement>('[role="menuitem"]');
+    first?.focus();
     function onPointer(event: PointerEvent) {
       if (!wrapRef.current?.contains(event.target as Node)) setMenuOpen(false);
     }
@@ -67,43 +61,41 @@ export function MessageComposer({
   }, [menuOpen]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
-      stopTracks();
-      if (timerRef.current !== null) window.clearInterval(timerRef.current);
+      mountedRef.current = false;
     };
   }, []);
 
-  function stopTracks() {
-    streamRef.current?.getTracks().forEach((track) => track.stop());
-    streamRef.current = null;
-  }
-
-  function stopTimer() {
-    if (timerRef.current !== null) {
-      window.clearInterval(timerRef.current);
-      timerRef.current = null;
-    }
+  function stillOnConversation(startedFor: string): boolean {
+    return mountedRef.current && conversationRef.current === startedFor;
   }
 
   async function sendText(event: FormEvent) {
     event.preventDefault();
     const text = draft.trim();
-    if (!text || disabled || busy) return;
+    if (!text || disabled || busy || sendLockRef.current) return;
+    const startedFor = conversationRef.current;
+    sendLockRef.current = true;
     setBusy(true);
     setError(false);
     try {
       await onSendText(text);
+      if (!stillOnConversation(startedFor)) return;
       setDraft("");
       setStatus("");
     } catch (cause) {
+      if (!stillOnConversation(startedFor)) return;
       setError(true);
       setStatus(cause instanceof Error ? cause.message : "Message was not submitted.");
     } finally {
-      setBusy(false);
+      sendLockRef.current = false;
+      if (mountedRef.current) setBusy(false);
     }
   }
 
   async function sendFile(file: File) {
+    const startedFor = conversationRef.current;
     setError(false);
     try {
       assertAttachmentPlaintextSize(file.size);
@@ -112,94 +104,24 @@ export function MessageComposer({
         setStatus(MISSING_BLOB_STORE_NOTICE);
         return;
       }
+      if (!stillOnConversation(startedFor)) return;
       setBusy(true);
+      setProgress(0);
       setStatus("Encrypting and uploading…");
-      await onSendAttachment(file);
+      await onSendAttachment(file, (ratio) => {
+        if (stillOnConversation(startedFor)) setProgress(ratio);
+      });
+      if (!stillOnConversation(startedFor)) return;
+      setProgress(1);
       setStatus("Attachment sent.");
     } catch (cause) {
+      if (!stillOnConversation(startedFor)) return;
       setError(true);
+      setProgress(null);
       setStatus(cause instanceof Error ? cause.message : "Attachment was not sent.");
     } finally {
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
-  }
-
-  async function startRecording() {
-    setMenuOpen(false);
-    setError(false);
-    setStatus("");
-    if (!recorderSupported()) {
-      setError(true);
-      setStatus(RECORDER_UNSUPPORTED_MESSAGE);
-      return;
-    }
-    if (!runtime.chat.blobStoreConfigured()) {
-      setError(true);
-      setStatus(MISSING_BLOB_STORE_NOTICE);
-      return;
-    }
-    if (!navigator.mediaDevices?.getUserMedia) {
-      setError(true);
-      setStatus("Microphone is unavailable.");
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      streamRef.current = stream;
-      const mimeType = pickAudioMimeType();
-      const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
-      chunksRef.current = [];
-      recorder.ondataavailable = (event) => {
-        if (event.data.size > 0) chunksRef.current.push(event.data);
-      };
-      recorderRef.current = recorder;
-      recorder.start();
-      startedAtRef.current = Date.now();
-      setElapsedMs(0);
-      setMode("record");
-      timerRef.current = window.setInterval(() => {
-        setElapsedMs(Date.now() - startedAtRef.current);
-      }, 250);
-    } catch (cause) {
-      stopTracks();
-      setError(true);
-      setStatus(microphoneErrorMessage(cause));
-    }
-  }
-
-  function cancelRecording() {
-    const recorder = recorderRef.current;
-    if (recorder && recorder.state !== "inactive") recorder.stop();
-    recorderRef.current = null;
-    chunksRef.current = [];
-    stopTimer();
-    stopTracks();
-    setMode("text");
-    setElapsedMs(0);
-  }
-
-  async function stopAndSend() {
-    const recorder = recorderRef.current;
-    if (!recorder) return;
-    const mimeType = recorder.mimeType || pickAudioMimeType() || "audio/webm";
-    const blob = await new Promise<Blob>((resolve) => {
-      recorder.onstop = () => {
-        resolve(new Blob(chunksRef.current, { type: mimeType }));
-      };
-      if (recorder.state !== "inactive") recorder.stop();
-      else resolve(new Blob(chunksRef.current, { type: mimeType }));
-    });
-    recorderRef.current = null;
-    stopTimer();
-    stopTracks();
-    setMode("text");
-    const file = new File([blob], voiceFileName(mimeType), { type: mimeType });
-    if (file.size > MAX_BLOB_ATTACHMENT) {
-      setError(true);
-      setStatus("Attachments must be 8 MB or smaller. This file is over the encrypted attachment cap.");
-      return;
-    }
-    await sendFile(file);
   }
 
   return (
@@ -210,31 +132,21 @@ export function MessageComposer({
           balanceTinybars={balanceTinybars}
           onCancel={() => setMode("text")}
           onSend={async (raw) => {
+            const startedFor = conversationRef.current;
             setBusy(true);
             try {
               await onSendPayment(raw);
+              if (!stillOnConversation(startedFor)) return;
               setMode("text");
             } catch (cause) {
+              if (!stillOnConversation(startedFor)) return;
               setError(true);
               setStatus(cause instanceof Error ? cause.message : "HBAR transfer was not completed.");
             } finally {
-              setBusy(false);
+              if (mountedRef.current) setBusy(false);
             }
           }}
         />
-      ) : null}
-
-      {mode === "record" ? (
-        <div className="composer-bar recording" role="status" aria-label="Recording voice message">
-          <span className="record-dot" aria-hidden="true" />
-          <span className="record-timer">{formatRecordingClock(elapsedMs)}</span>
-          <button className="ghost" type="button" onClick={cancelRecording}>
-            Cancel
-          </button>
-          <button className="btn" type="button" onClick={() => void stopAndSend()}>
-            Stop & Send
-          </button>
-        </div>
       ) : null}
 
       {mode === "text" ? (
@@ -277,10 +189,6 @@ export function MessageComposer({
                     Send payment
                   </button>
                 ) : null}
-                <button type="button" role="menuitem" onClick={() => void startRecording()}>
-                  <MicIcon />
-                  Record voice message
-                </button>
               </div>
             ) : null}
           </div>
@@ -307,15 +215,6 @@ export function MessageComposer({
             disabled={disabled || busy}
           />
           <button
-            className="composer-icon"
-            type="button"
-            aria-label="Record voice message"
-            disabled={disabled || busy}
-            onClick={() => void startRecording()}
-          >
-            <MicIcon />
-          </button>
-          <button
             className="composer-send"
             type="submit"
             aria-label="Send message"
@@ -326,6 +225,9 @@ export function MessageComposer({
         </form>
       ) : null}
 
+      {progress !== null ? (
+        <progress max={1} value={progress} aria-label="Attachment upload progress" />
+      ) : null}
       {status ? (
         <p className={error ? "hint err" : "hint"} role={error ? "alert" : "status"}>
           {status}
@@ -341,17 +243,6 @@ function PaperclipIcon() {
       <path
         fill="currentColor"
         d="M16.5 6.5v9.25a4.75 4.75 0 1 1-9.5 0V6a3.25 3.25 0 0 1 6.5 0v9.25a1.75 1.75 0 1 1-3.5 0V7.5h1.5v7.75a.25.25 0 0 0 .5 0V6a1.75 1.75 0 1 0-3.5 0v9.75a3.25 3.25 0 1 0 6.5 0V6.5h1.5Z"
-      />
-    </svg>
-  );
-}
-
-function MicIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-      <path
-        fill="currentColor"
-        d="M12 14a3 3 0 0 0 3-3V6a3 3 0 1 0-6 0v5a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2Z"
       />
     </svg>
   );

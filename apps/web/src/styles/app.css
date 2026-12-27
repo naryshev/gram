@@ -561,23 +561,6 @@ select {
   font: 800 18px Gabarito, sans-serif;
 }
 
-.composer-bar.recording {
-  justify-content: space-between;
-  padding: 6px 10px 6px 16px;
-}
-
-.record-dot {
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: var(--coral);
-}
-
-.record-timer {
-  flex: 1 1 auto;
-  font: 800 22px Gabarito, sans-serif;
-}
-
 .pay-sheet {
   display: grid;
   gap: 14px;
@@ -645,10 +628,10 @@ select {
   gap: 8px;
 }
 
-.bubble.attach audio {
+.composer progress {
   display: block;
   width: 100%;
-  margin: 8px 0;
+  margin-top: 8px;
 }
 
 .note {
