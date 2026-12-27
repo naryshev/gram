@@ -3,6 +3,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { MessageComposer } from "../components/MessageComposer.js";
+import { MessageRow } from "../components/MessageRow.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
 import { parseMemberAccounts } from "../lib/groups.js";
@@ -110,22 +111,22 @@ export function GroupsPage() {
           />
           <div className="log" role="log" tabIndex={0} aria-label="Group messages">
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>
-            {visibleBubbles.map((bubble, index) =>
-              bubble.attachment ? (
-                <AttachmentBubble
-                  key={`${bubble.from}-${index}`}
-                  message={bubble}
-                  mine={bubble.from === current.accountId}
-                />
-              ) : (
-                <div
-                  key={`${bubble.from}-${index}`}
-                  className={`bubble${bubble.from === current.accountId ? " me" : ""}`}
-                >
-                  {bubble.text}
-                </div>
-              ),
-            )}
+            {visibleBubbles.map((bubble, index) => (
+              <MessageRow
+                key={bubble.id ?? `${bubble.from}-${index}`}
+                threadKey={threadKey}
+                message={bubble}
+                mine={bubble.from === current.accountId}
+              >
+                {bubble.attachment ? (
+                  <AttachmentBubble message={bubble} mine={bubble.from === current.accountId} />
+                ) : (
+                  <div className={`bubble${bubble.from === current.accountId ? " me" : ""}`}>
+                    {bubble.text}
+                  </div>
+                )}
+              </MessageRow>
+            ))}
           </div>
           <MessageComposer
             key={group.id}

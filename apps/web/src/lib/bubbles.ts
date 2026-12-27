@@ -18,7 +18,16 @@ export function mergeChatBubbles(previous: ChatBubble[], loaded: ChatBubble[]): 
         Boolean(item.attachment) === Boolean(bubble.attachment),
     );
     if (optimistic >= 0) {
-      next[optimistic] = bubble;
+      const previous = next[optimistic];
+      next[optimistic] = {
+        ...bubble,
+        id: previous?.id ?? bubble.id,
+        sentAt: previous?.sentAt ?? bubble.sentAt,
+        deleted: previous?.deleted ?? bubble.deleted,
+        deletedAt: previous?.deletedAt ?? bubble.deletedAt,
+        deletedBy: previous?.deletedBy ?? bubble.deletedBy,
+        reactions: previous?.reactions ?? bubble.reactions,
+      };
       continue;
     }
     next.push(bubble);

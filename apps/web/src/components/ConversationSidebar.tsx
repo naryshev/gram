@@ -61,6 +61,11 @@ function previewFor(
   const messages = threads[threadId] ?? [];
   const last = messages[messages.length - 1];
   if (!last) return { preview: "No messages yet", stamp: "" };
+  if (last.deleted)
+    return {
+      preview: `${last.deletedBy ?? last.from} deleted a message`,
+      stamp: last.consensusTimestamp ?? "",
+    };
   if (last.amount)
     return {
       preview: `${last.amount} ℏ ${last.from === selfId ? "sent" : "received"} · Confirmed`,
