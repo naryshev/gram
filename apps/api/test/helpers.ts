@@ -102,6 +102,7 @@ export async function setupApi(options?: { mirror?: MirrorFetcher }) {
       refresh_tokens,
       push_subs,
       relay_state,
+      relay_topics,
       ws_tickets,
       wallet_directory
     RESTART IDENTITY CASCADE

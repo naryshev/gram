@@ -1,3 +1,4 @@
+import { sql } from "drizzle-orm";
 import {
   bigint,
   boolean,
@@ -173,6 +174,22 @@ export const relayState = pgTable("relay_state", {
   key: text("key").primaryKey(),
   value: text("value").notNull(),
 });
+
+export const relayTopics = pgTable(
+  "relay_topics",
+  {
+    topicId: text("topic_id").primaryKey(),
+    memo: text("memo").notNull().default(""),
+    nextSeq: bigint("next_seq", { mode: "number" }).notNull().default(0),
+    isDirectory: boolean("is_directory").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex("relay_topics_directory_uidx")
+      .on(table.isDirectory)
+      .where(sql`${table.isDirectory} = true`),
+  ],
+);
 
 export const blobUsage = pgTable(
   "blob_usage",
