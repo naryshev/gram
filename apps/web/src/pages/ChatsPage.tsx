@@ -193,6 +193,8 @@ export function ChatsPage() {
                 : `${peerView.accountId} · ${balanceTinybars === null ? "…" : `${formatTinybars(balanceTinybars)} ℏ`}`
             }
             verified={!selfChat}
+            profileAccountId={selfChat ? undefined : peerId}
+            profileLabel={selfChat ? undefined : peerHandle}
           />
           <div className="log" role="log" tabIndex={0} aria-label="Messages">
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>

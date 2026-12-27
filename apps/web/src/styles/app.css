@@ -64,7 +64,7 @@ select {
 }
 
 :focus-visible {
-  outline: 3px solid var(--coral);
+  outline: 3px solid var(--cta);
   outline-offset: 3px;
 }
 
@@ -148,7 +148,7 @@ select {
 
 .rail-btn.active,
 .rail-btn[aria-current="page"] {
-  background: color-mix(in srgb, var(--coral) 18%, transparent);
+  background: color-mix(in srgb, var(--periwinkle) 72%, transparent);
   color: var(--ink);
 }
 
@@ -231,7 +231,7 @@ select {
   padding: 0 14px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: color-mix(in srgb, var(--panel) 88%, var(--ink));
+  background: var(--canvas);
   color: var(--ink);
   font:
     400 15px Figtree,
@@ -258,15 +258,15 @@ select {
 }
 
 .filter-pill[aria-pressed="true"] {
-  background: var(--deep);
-  color: var(--h3-text);
-  border-color: var(--deep);
+  background: var(--cta);
+  color: #ffffff;
+  border-color: var(--cta);
 }
 
 :root[data-theme="dark"] .filter-pill[aria-pressed="true"] {
-  background: var(--gold);
-  color: var(--deep);
-  border-color: var(--gold);
+  background: var(--cta);
+  color: #ffffff;
+  border-color: var(--cta);
 }
 
 .sidebar-scroll {
@@ -299,7 +299,7 @@ select {
 }
 
 .thread-row[aria-current="page"] {
-  background: color-mix(in srgb, var(--coral) 16%, transparent);
+  background: color-mix(in srgb, var(--periwinkle) 70%, transparent);
 }
 
 .thread-row-copy {
@@ -366,8 +366,8 @@ select {
   height: 22px;
   padding: 0 6px;
   border-radius: 999px;
-  background: var(--coral);
-  color: var(--deep);
+  background: var(--cta);
+  color: #ffffff;
   font:
     800 12px Gabarito,
     sans-serif;
@@ -534,7 +534,7 @@ select {
 }
 
 .switch[aria-checked="true"] {
-  background: var(--coral);
+  background: var(--cta);
 }
 
 .switch[aria-checked="true"]::after {
@@ -760,7 +760,7 @@ select {
 
 .btn {
   border: 0;
-  background: var(--btn);
+  background: var(--cta);
   color: var(--btnt);
 }
 
@@ -818,10 +818,10 @@ select {
   height: 46px;
   min-height: 46px;
   padding: 0 16px;
-  border: 2px solid var(--deep);
+  border: 2px solid var(--line);
   border-radius: 23px;
-  background: #fff;
-  color: var(--deep);
+  background: var(--elevated);
+  color: var(--ink);
   font:
     400 16px Figtree,
     sans-serif;
@@ -864,10 +864,10 @@ select {
   height: 46px;
   min-height: 46px;
   padding: 0 16px;
-  border: 2px solid var(--deep);
+  border: 2px solid var(--line);
   border-radius: 23px;
-  background: #fff;
-  color: var(--deep);
+  background: var(--elevated);
+  color: var(--ink);
   font:
     400 16px Figtree,
     sans-serif;
@@ -902,7 +902,7 @@ select {
 
 .wallet-grid button {
   min-height: 48px;
-  border: 2px solid var(--deep);
+  border: 2px solid var(--line);
   border-radius: 24px;
   background: transparent;
   color: var(--ink);
@@ -926,8 +926,8 @@ select {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: var(--coral);
-  color: var(--deep);
+  background: var(--periwinkle);
+  color: var(--ink);
   font:
     800 18px Gabarito,
     sans-serif;
@@ -998,7 +998,9 @@ select {
 
 .bubble.me {
   align-self: flex-end;
-  background: var(--outgoing);
+  background: var(--cta);
+  color: #ffffff;
+  border-color: transparent;
 }
 
 .pane .composer {
@@ -1049,7 +1051,7 @@ select {
 }
 
 .composer-send {
-  background: var(--btn);
+  background: var(--cta);
   color: var(--btnt);
 }
 
@@ -1083,7 +1085,7 @@ select {
 }
 
 .composer-input:focus-visible {
-  outline: 3px solid var(--coral);
+  outline: 3px solid var(--cta);
   outline-offset: 3px;
   border-radius: 12px;
 }
@@ -1326,7 +1328,7 @@ select {
     inset: 0;
     z-index: 9;
     border: 0;
-    background: rgba(25, 8, 32, 0.42);
+    background: rgba(11, 15, 30, 0.42);
   }
 }
 
@@ -1410,9 +1412,24 @@ select {
     font-weight: 600;
   }
 
+  .mobile-dock a {
+    color: var(--muted);
+    margin: 8px 6px;
+    border-radius: 999px;
+  }
+
   .mobile-dock a[aria-current="page"],
   .mobile-dock a.active {
+    background: var(--periwinkle);
     color: var(--ink);
+    font-weight: 800;
+  }
+
+  :root[data-theme="dark"] .mobile-dock a[aria-current="page"],
+  :root[data-theme="dark"] .mobile-dock a.active {
+    background: var(--dock-active);
+    color: var(--ink);
+    font-weight: 800;
   }
 
   .inspector-card {
@@ -1431,7 +1448,7 @@ select {
     inset: 0;
     z-index: 9;
     border: 0;
-    background: rgba(25, 8, 32, 0.42);
+    background: rgba(11, 15, 30, 0.42);
   }
 
   .profile-popover {
@@ -1444,7 +1461,137 @@ select {
 :root[data-theme="dark"] .card input,
 :root[data-theme="dark"] .stack input,
 :root[data-theme="dark"] .row input {
-  background: #361947;
-  color: #fff3e6;
-  border-color: rgba(255, 243, 230, 0.12);
+  background: #1b2444;
+  color: #f5f9fe;
+  border-color: #1b2444;
+}
+
+.note,
+.thread-row-copy small,
+.profile-footer-id small,
+.inspector-hero small,
+.wallet-row-id small,
+.thread-header .note {
+  color: var(--muted);
+}
+
+.thread-header-profile,
+.profile-open,
+.wallet-profile-open {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.wallet-profile-open {
+  flex: 1 1 180px;
+}
+
+.profile-card-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+
+.profile-card-backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: rgba(11, 15, 30, 0.42);
+}
+
+.profile-card {
+  position: relative;
+  z-index: 1;
+  width: min(100%, 360px);
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.profile-card-close {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 2;
+  background: var(--panel);
+}
+
+.profile-card-banner {
+  height: 88px;
+  background: linear-gradient(135deg, #bfd5fe, #9eb6fe, #736bf1);
+}
+
+.profile-card-avatar {
+  width: 72px;
+  height: 72px;
+  flex-basis: 72px;
+  margin: -36px auto 0;
+  border: 3px solid var(--panel);
+  font-size: 28px;
+}
+
+.profile-card-body {
+  display: grid;
+  gap: 8px;
+  padding: 12px 18px 18px;
+  text-align: center;
+  justify-items: center;
+}
+
+.profile-card-account {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font:
+    600 14px Figtree,
+    sans-serif;
+}
+
+.profile-card-balance,
+.profile-card-bio {
+  margin: 0;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.profile-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.search-section {
+  display: grid;
+  gap: 2px;
+  margin-bottom: 10px;
+}
+
+.search-section-title {
+  margin: 8px 4px 4px;
+  color: var(--muted);
+  font:
+    800 12px Gabarito,
+    sans-serif;
+  letter-spacing: 0.06em;
+}
+
+.search-wallet-row,
+.search-wallet-id {
+  width: 100%;
 }

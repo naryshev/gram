@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
+import { parseAccountId } from "../lib/account.js";
 import { useShell } from "../state/shell.js";
 import { VerifiedMark } from "./VerifiedMark.js";
 
@@ -9,38 +10,64 @@ export function ThreadHeader({
   subtitle,
   verified = false,
   showInspector = true,
+  profileAccountId,
+  profileLabel,
 }: {
   avatar: ReactNode;
   title: ReactNode;
   subtitle?: ReactNode;
   verified?: boolean;
   showInspector?: boolean;
+  profileAccountId?: string;
+  profileLabel?: string;
 }) {
   const inspectorOpen = useShell((state) => state.inspectorOpen);
   const toggleInspector = useShell((state) => state.toggleInspector);
   const threadQuery = useShell((state) => state.threadQuery);
   const setThreadQuery = useShell((state) => state.setThreadQuery);
+  const openProfileCard = useShell((state) => state.openProfileCard);
   const [searchOpen, setSearchOpen] = useState(false);
+  const parsedProfile = profileAccountId ? parseAccountId(profileAccountId) : null;
+  const canOpenProfile = Boolean(parsedProfile?.ok);
 
   return (
     <header className="thread-header">
       <Link className="icon-btn thread-back" to="/chats" aria-label="Back to chats">
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-          <path
-            fill="currentColor"
-            d="M14.7 6.3 9 12l5.7 5.7-1.4 1.4L6.2 12l7.1-7.1 1.4 1.4Z"
-          />
+          <path fill="currentColor" d="M14.7 6.3 9 12l5.7 5.7-1.4 1.4L6.2 12l7.1-7.1 1.4 1.4Z" />
         </svg>
       </Link>
       <div className="thread-header-id">
-        {avatar}
-        <div className="thread-header-copy">
-          <div className="thread-header-title">
-            <strong>{title}</strong>
-            {verified ? <VerifiedMark tone="gold" /> : null}
-          </div>
-          {subtitle ? <p className="note">{subtitle}</p> : null}
-        </div>
+        {canOpenProfile ? (
+          <button
+            className="thread-header-profile"
+            type="button"
+            aria-label={`Open profile for ${profileLabel ?? String(title)}`}
+            onClick={() => {
+              if (parsedProfile?.ok) openProfileCard(parsedProfile.accountId);
+            }}
+          >
+            {avatar}
+            <div className="thread-header-copy">
+              <div className="thread-header-title">
+                <strong>{title}</strong>
+                {verified ? <VerifiedMark tone="gold" /> : null}
+              </div>
+              {subtitle ? <p className="note">{subtitle}</p> : null}
+            </div>
+          </button>
+        ) : (
+          <>
+            {avatar}
+            <div className="thread-header-copy">
+              <div className="thread-header-title">
+                <strong>{title}</strong>
+                {verified ? <VerifiedMark tone="gold" /> : null}
+              </div>
+              {subtitle ? <p className="note">{subtitle}</p> : null}
+            </div>
+          </>
+        )}
       </div>
       <div className="thread-header-actions">
         {searchOpen ? (

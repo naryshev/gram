@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { parseAccountId } from "../lib/account.js";
 
 export type ChatListFilter = "all" | "unread" | "friends" | "groups";
 
@@ -7,11 +8,17 @@ interface ShellState {
   inspectorOpen: boolean;
   threadQuery: string;
   listFilter: ChatListFilter;
+  profileAccountId: string | null;
+  paymentPeer: string | null;
   setSearch(search: string): void;
   setInspectorOpen(open: boolean): void;
   toggleInspector(): void;
   setThreadQuery(query: string): void;
   setListFilter(filter: ChatListFilter): void;
+  openProfileCard(accountId: string): void;
+  closeProfileCard(): void;
+  requestPayment(peer: string): void;
+  clearPayment(): void;
 }
 
 export const useShell = create<ShellState>((set) => ({
@@ -19,6 +26,8 @@ export const useShell = create<ShellState>((set) => ({
   inspectorOpen: false,
   threadQuery: "",
   listFilter: "all",
+  profileAccountId: null,
+  paymentPeer: null,
   setSearch(search) {
     set({ search });
   },
@@ -33,5 +42,21 @@ export const useShell = create<ShellState>((set) => ({
   },
   setListFilter(listFilter) {
     set({ listFilter });
+  },
+  openProfileCard(accountId) {
+    const parsed = parseAccountId(accountId);
+    if (!parsed.ok) return;
+    set({ profileAccountId: parsed.accountId });
+  },
+  closeProfileCard() {
+    set({ profileAccountId: null });
+  },
+  requestPayment(peer) {
+    const parsed = parseAccountId(peer);
+    if (!parsed.ok) return;
+    set({ paymentPeer: parsed.accountId });
+  },
+  clearPayment() {
+    set({ paymentPeer: null });
   },
 }));

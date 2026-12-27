@@ -263,10 +263,11 @@ describe("Gram web shell", () => {
     renderApp("/");
     const footer = await screen.findByTestId("profile-footer");
     await user.click(within(footer).getByRole("button", { name: "Your profile" }));
-    expect(await within(footer).findByText("user.ħ")).toBeInTheDocument();
-    expect(footer).toHaveTextContent("0.0.1234");
-    expect(footer).not.toHaveTextContent("Verified account");
-    expect(footer).not.toHaveTextContent(/display only/);
+    const dialog = await screen.findByRole("dialog", { name: /profile/i });
+    expect(await within(dialog).findByText("user.ħ")).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("0.0.1234");
+    expect(dialog).not.toHaveTextContent("Verified account");
+    expect(dialog).not.toHaveTextContent(/display only/);
   });
 
   it("shows an honest setup notice when the Reown project ID is missing", () => {
@@ -304,9 +305,10 @@ describe("Gram web shell", () => {
     renderApp("/chats");
     const footer = await screen.findByTestId("profile-footer");
     await userEvent.setup().click(within(footer).getByRole("button", { name: "Your profile" }));
-    expect(await within(footer).findByText("user.ħ")).toBeInTheDocument();
-    expect(footer).toHaveTextContent("0.0.1234");
-    expect(footer.querySelector("[aria-label='Verified']")).not.toBeNull();
+    const dialog = await screen.findByRole("dialog", { name: /profile/i });
+    expect(await within(dialog).findByText("user.ħ")).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("0.0.1234");
+    expect(dialog.querySelector("[aria-label='Verified']")).not.toBeNull();
   });
 
   it("shows a Kabila display name beside the peer 0.0.x ID", async () => {

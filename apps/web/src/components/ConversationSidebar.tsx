@@ -6,6 +6,7 @@ import { viewProfile } from "../lib/profile.js";
 import { groupThreadKey, useSession } from "../state/session.js";
 import { useShell, type ChatListFilter } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
+import { SidebarSearchResults } from "./SidebarSearchResults.js";
 import { VerifiedMark } from "./VerifiedMark.js";
 import { useEffect, useState } from "react";
 import type { ChatBubble } from "../lib/chat-service.js";
@@ -243,6 +244,10 @@ export function ConversationSidebar() {
     );
   }
 
+  if (search.trim()) {
+    return <SidebarSearchResults query={search} />;
+  }
+
   const savedPreview = previewFor(session.accountId, session.accountId, threads);
   const savedUnread = unreadCount(
     session.accountId,
@@ -263,11 +268,18 @@ export function ConversationSidebar() {
       location.pathname === `/groups/${group.id}`,
       threads,
     );
-    return filterAllows(filter, "group", unread, false) && matchesQuery(search, group.name, preview);
+    return (
+      filterAllows(filter, "group", unread, false) && matchesQuery(search, group.name, preview)
+    );
   });
 
   const visibleDms = dmIds.filter((id) => {
-    const unread = unreadCount(id, session.accountId, location.pathname === `/chats/${id}`, threads);
+    const unread = unreadCount(
+      id,
+      session.accountId,
+      location.pathname === `/chats/${id}`,
+      threads,
+    );
     const { preview } = previewFor(id, session.accountId, threads);
     const handle = formatHandle(viewProfile(id, profiles[id] ?? null).displayName);
     return (
@@ -326,7 +338,9 @@ export function ConversationSidebar() {
                   <span className="thread-row-title">
                     <b>{group.name}</b>
                   </span>
-                  {stamp ? <time className="thread-row-stamp">{formatThreadStamp(stamp)}</time> : null}
+                  {stamp ? (
+                    <time className="thread-row-stamp">{formatThreadStamp(stamp)}</time>
+                  ) : null}
                 </span>
                 <small>
                   {group.members.length} members · {preview}
@@ -347,9 +361,7 @@ export function ConversationSidebar() {
           />
         ))}
         {!savedVisible && visibleGroups.length === 0 && visibleDms.length === 0 ? (
-          <p className="note">
-            {search.trim() ? "No matching chats" : "No conversations match this filter."}
-          </p>
+          <p className="note">No conversations match this filter.</p>
         ) : null}
       </nav>
     </div>

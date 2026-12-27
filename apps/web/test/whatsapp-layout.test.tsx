@@ -57,7 +57,10 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     expect(rail).toHaveClass("icon-rail");
     expect(within(rail).getByRole("link", { name: "Chats" })).toHaveAttribute("href", "/chats");
     expect(within(rail).getByRole("link", { name: "Connect" })).toHaveAttribute("href", "/network");
-    expect(within(rail).getByRole("link", { name: "Settings" })).toHaveAttribute("href", "/settings");
+    expect(within(rail).getByRole("link", { name: "Settings" })).toHaveAttribute(
+      "href",
+      "/settings",
+    );
     expect(within(rail).getByRole("button", { name: "Your profile" })).toBeInTheDocument();
     expect(rail).not.toHaveTextContent("Servers");
     expect(screen.queryByRole("link", { name: /^gram$/i })).not.toBeInTheDocument();
@@ -68,14 +71,14 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     expect(screen.getByText(BETA_BANNER_COPY)).toBeInTheDocument();
   });
 
-  it("shows a coral unread badge on the Chats rail icon", async () => {
+  it("shows a Clear Wave unread badge on the Chats rail icon", async () => {
     useSession.getState().openThread("0.0.5678");
     useSession.getState().appendMessage("0.0.5678", { from: "0.0.5678", text: "ping" });
     renderApp("/chats/0.0.1234", composerRuntime());
     const rail = await screen.findByRole("navigation", { name: "App" });
     expect(within(rail).getByText("1")).toHaveClass("unread-badge");
-    expect(css).toMatch(/\.unread-badge \{[^}]*background:\s*var\(--coral\)/);
-    expect(css).toMatch(/\.unread-badge \{[^}]*color:\s*var\(--deep\)/);
+    expect(css).toMatch(/\.unread-badge \{[^}]*background:\s*var\(--cta\)/);
+    expect(css).toMatch(/\.unread-badge \{[^}]*color:\s*#ffffff/);
   });
 
   it("updates the Chats rail unread badge live when a message arrives", async () => {
@@ -123,7 +126,9 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
   it("keeps the chat canvas spacious with a closed inspector, encryption pill, and no mic", async () => {
     const user = userEvent.setup();
     renderApp("/chats/0.0.5678", composerRuntime());
-    expect(await screen.findByText("Messages are end-to-end encrypted")).toHaveClass("encrypt-pill");
+    expect(await screen.findByText("Messages are end-to-end encrypted")).toHaveClass(
+      "encrypt-pill",
+    );
     expect(
       screen.queryByRole("complementary", { name: "Conversation inspector" }),
     ).not.toBeInTheDocument();
@@ -179,10 +184,10 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
       /@media \(max-width: 767px\) \{[\s\S]*\.icon-btn\.thread-back \{[^}]*display:\s*inline-flex/,
     );
     expect(css).toMatch(
-      /\.mobile-dock a\[aria-current="page"\],\s*\.mobile-dock a\.active \{\s*color:\s*var\(--ink\)/,
+      /\.mobile-dock a\[aria-current="page"\],\s*\.mobile-dock a\.active \{[^}]*color:\s*var\(--ink\)/,
     );
-    expect(contrast("#2b1238", "#ffffff")).toBeGreaterThanOrEqual(4.5);
-    expect(contrast("#fff3e6", "#2b1238")).toBeGreaterThanOrEqual(4.5);
+    expect(contrast("#14192E", "#BFD5FE")).toBeGreaterThanOrEqual(4.5);
+    expect(contrast("#F5F9FE", "#131A33")).toBeGreaterThanOrEqual(4.5);
   });
 
   it("shows a gold verified check only for Gram-verified DM rows", async () => {
@@ -216,13 +221,13 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     expect(unverified.querySelector(".verified-mark")).toBeNull();
   });
 
-  it("shows No matching chats when an All search has zero hits", async () => {
+  it("shows No matching chats, channels, or wallets when an All search has zero hits", async () => {
     const user = userEvent.setup();
     useSession.getState().openThread("0.0.5678");
     renderApp("/chats/0.0.1234", composerRuntime({ kind: "group" }));
     expect(await screen.findByRole("link", { name: "Saved Notes · You" })).toBeInTheDocument();
     await user.type(screen.getByLabelText("Search chats or 0.0.x"), "zzzz");
-    expect(screen.getByText("No matching chats")).toBeInTheDocument();
+    expect(await screen.findByText("No matching chats, channels, or wallets.")).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Saved Notes · You" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "0.0.5678" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Crew" })).not.toBeInTheDocument();
@@ -238,14 +243,14 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
   });
 
   it("locks the desktop split to Gram brand tokens and 100dvh overflow", () => {
-    expect(tokens).toMatch(/--backdrop:\s*light-dark\(#fff4cc,\s*#190820\)/);
-    expect(tokens).toMatch(/--panel:\s*light-dark\(#ffffff,\s*#2b1238\)/);
-    expect(tokens).toMatch(/--elevated:\s*light-dark\(#ffffff,\s*#3c1d4d\)/);
-    expect(tokens).toMatch(/--coral:\s*#ff6a5c/);
+    expect(tokens).toMatch(/--backdrop:\s*light-dark\(#f5f9fe,\s*#0b0f1e\)/i);
+    expect(tokens).toMatch(/--panel:\s*light-dark\(#ffffff,\s*#131a33\)/i);
+    expect(tokens).toMatch(/--elevated:\s*light-dark\(#ffffff,\s*#1b2444\)/i);
+    expect(tokens).toMatch(/--cta:\s*#5b52e0/i);
     expect(tokens).toMatch(/--gold:\s*#ffd02e/);
     expect(css).toMatch(/Gabarito/);
     expect(css).toMatch(/Figtree/);
-    expect(css).toMatch(/outline:\s*3px solid var\(--coral\)/);
+    expect(css).toMatch(/outline:\s*3px solid var\(--cta\)/);
     expect(css).toMatch(/prefers-reduced-motion:\s*reduce/);
     expect(css).toMatch(/--rail-width:\s*58px|--rail-width/);
     expect(css).toMatch(/grid-template-columns:\s*var\(--rail-width\) var\(--list-width\)/);

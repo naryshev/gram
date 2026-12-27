@@ -3,6 +3,7 @@ import { useRuntime } from "./RuntimeProvider.js";
 import { HbarPaymentStepper } from "./HbarPaymentStepper.js";
 import { assertAttachmentPlaintextSize } from "../lib/attachments.js";
 import { MISSING_BLOB_STORE_NOTICE } from "../lib/config.js";
+import { useShell } from "../state/shell.js";
 
 type ComposerMode = "text" | "pay";
 
@@ -28,6 +29,8 @@ export function MessageComposer({
   onSendPayment?: (raw: string) => Promise<void>;
 }) {
   const runtime = useRuntime();
+  const paymentPeer = useShell((state) => state.paymentPeer);
+  const clearPayment = useShell((state) => state.clearPayment);
   const [draft, setDraft] = useState("");
   const [menuOpen, setMenuOpen] = useState(false);
   const [mode, setMode] = useState<ComposerMode>("text");
@@ -66,6 +69,13 @@ export function MessageComposer({
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (paymentPeer && paymentPeer === conversationId && allowPayment) {
+      setMode("pay");
+      clearPayment();
+    }
+  }, [allowPayment, clearPayment, conversationId, paymentPeer]);
 
   function stillOnConversation(startedFor: string): boolean {
     return mountedRef.current && conversationRef.current === startedFor;
@@ -141,7 +151,9 @@ export function MessageComposer({
             } catch (cause) {
               if (!stillOnConversation(startedFor)) return;
               setError(true);
-              setStatus(cause instanceof Error ? cause.message : "HBAR transfer was not completed.");
+              setStatus(
+                cause instanceof Error ? cause.message : "HBAR transfer was not completed.",
+              );
             } finally {
               if (mountedRef.current) setBusy(false);
             }
@@ -259,7 +271,10 @@ function HbarIcon() {
 function SendIcon() {
   return (
     <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-      <path fill="currentColor" d="M12 4.5 6.5 10l1.4 1.4L11 8.3V19h2V8.3l3.1 3.1L17.5 10 12 4.5Z" />
+      <path
+        fill="currentColor"
+        d="M12 4.5 6.5 10l1.4 1.4L11 8.3V19h2V8.3l3.1 3.1L17.5 10 12 4.5Z"
+      />
     </svg>
   );
 }
