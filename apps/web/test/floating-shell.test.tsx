@@ -66,11 +66,12 @@ describe("floating 3-pane shell", () => {
     renderApp("/chats/0.0.1234", signedInRuntime());
     const footer = await screen.findByTestId("profile-footer");
     await user.click(within(footer).getByRole("button", { name: "Your profile" }));
-    expect(await within(footer).findByText("wunno.ħ")).toBeInTheDocument();
-    expect(within(footer).getByLabelText("Verified")).toBeInTheDocument();
-    expect(footer).toHaveTextContent("0.0.1234");
-    expect(footer).not.toHaveTextContent("Verified account");
-    expect(footer).not.toHaveTextContent("HashPack profile · display only");
+    const dialog = await screen.findByRole("dialog", { name: /profile/i });
+    expect(await within(dialog).findByText("wunno.ħ")).toBeInTheDocument();
+    expect(within(dialog).getByLabelText("Verified")).toBeInTheDocument();
+    expect(dialog).toHaveTextContent("0.0.1234");
+    expect(dialog).not.toHaveTextContent("Verified account");
+    expect(dialog).not.toHaveTextContent("HashPack profile · display only");
     expect(
       screen.getByRole("navigation", { name: "App" }).querySelector('[aria-label="Settings"]'),
     ).toHaveAttribute("href", "/settings");

@@ -24,6 +24,7 @@ import {
 import { formatHandle } from "../lib/handles.js";
 import { viewProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
+import { useShell } from "../state/shell.js";
 
 function WalletAvatar({
   accountId,
@@ -72,6 +73,7 @@ function WalletCard({
 }) {
   const runtime = useRuntime();
   const navigate = useNavigate();
+  const openProfileCard = useShell((state) => state.openProfileCard);
   const profile = useWalletProfile(wallet.account);
   const [status, setStatus] = useState("");
   const [copied, setCopied] = useState(false);
@@ -132,15 +134,22 @@ function WalletCard({
 
   return (
     <article className="wallet-row" aria-label={`Wallet ${wallet.account}`}>
-      <WalletAvatar accountId={wallet.account} label={label} avatarUrl={avatarUrl} />
-      <div className="wallet-row-id">
-        <div className="wallet-row-handle">
-          <b>{label}</b>
-          {wallet.onGram ? <VerifiedMark tone="gold" /> : null}
+      <button
+        className="profile-open wallet-profile-open"
+        type="button"
+        aria-label={`Open profile for ${label}`}
+        onClick={() => openProfileCard(wallet.account)}
+      >
+        <WalletAvatar accountId={wallet.account} label={label} avatarUrl={avatarUrl} />
+        <div className="wallet-row-id">
+          <div className="wallet-row-handle">
+            <b>{label}</b>
+            {wallet.onGram ? <VerifiedMark tone="gold" /> : null}
+          </div>
+          {handle ? <small>{wallet.account}</small> : null}
+          <small>{wallet.hbar === null ? "Balance unavailable" : `${wallet.hbar} ℏ`}</small>
         </div>
-        {handle ? <small>{wallet.account}</small> : null}
-        <small>{wallet.hbar === null ? "Balance unavailable" : `${wallet.hbar} ℏ`}</small>
-      </div>
+      </button>
       {own ? null : (
         <div className="wallet-row-actions">
           {wallet.onGram ? (
@@ -191,19 +200,27 @@ function FriendRow({
   onRemove: () => void;
   onMessage: () => void;
 }) {
+  const openProfileCard = useShell((state) => state.openProfileCard);
   const profile = useWalletProfile(friend.accountId);
   const view = viewProfile(friend.accountId, profile.data ?? null);
   const handle = view.source === "wallet" ? formatHandle(view.displayName) : null;
   const label = friend.nickname || handle || friend.accountId;
   return (
     <div className="wallet-row friend-row">
-      <WalletAvatar accountId={friend.accountId} label={label} avatarUrl={view.avatarUrl} />
-      <div className="wallet-row-id">
-        <div className="wallet-row-handle">
-          <b>{label}</b>
+      <button
+        className="profile-open wallet-profile-open"
+        type="button"
+        aria-label={`Open profile for ${label}`}
+        onClick={() => openProfileCard(friend.accountId)}
+      >
+        <WalletAvatar accountId={friend.accountId} label={label} avatarUrl={view.avatarUrl} />
+        <div className="wallet-row-id">
+          <div className="wallet-row-handle">
+            <b>{label}</b>
+          </div>
+          {label !== friend.accountId ? <small>{friend.accountId}</small> : null}
         </div>
-        {label !== friend.accountId ? <small>{friend.accountId}</small> : null}
-      </div>
+      </button>
       <div className="wallet-row-actions">
         <button className="btn compact" type="button" onClick={onMessage}>
           Message

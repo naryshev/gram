@@ -43,9 +43,7 @@ export type ExploreQueryParse =
   | { ok: false; code: "evm" | "invalid"; message: string };
 
 export type ExploreFetchResult<T> =
-  | { ok: true; data: T }
-  | { ok: false; unavailable: true }
-  | { ok: false; notFound: true };
+  { ok: true; data: T } | { ok: false; unavailable: true } | { ok: false; notFound: true };
 
 const HANDLE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?(?:\.hbar)?$/;
 const TINYBAR_STRING = /^(0|[1-9][0-9]*)$/;
@@ -73,7 +71,11 @@ function looksLikeEvm(value: string): boolean {
 export function parseExploreQuery(raw: string): ExploreQueryParse {
   const value = raw.trim();
   if (value.length === 0) {
-    return { ok: false, code: "invalid", message: "Enter a native 0.0.x account ID or a .hbar handle." };
+    return {
+      ok: false,
+      code: "invalid",
+      message: "Enter a native 0.0.x account ID or a .hbar handle.",
+    };
   }
   if (looksLikeEvm(value)) {
     return { ok: false, code: "evm", message: EVM_ACCOUNT_MESSAGE };
@@ -92,7 +94,8 @@ export function parseExploreQuery(raw: string): ExploreQueryParse {
 
 export function parseCollectionFilter(
   raw: string,
-): { ok: true; accountId: string | null } | { ok: false; code: "evm" | "invalid"; message: string } {
+):
+  { ok: true; accountId: string | null } | { ok: false; code: "evm" | "invalid"; message: string } {
   const value = raw.trim();
   if (value.length === 0) return { ok: true, accountId: null };
   return parseAccountId(value);
@@ -150,9 +153,14 @@ export function sanitizeExploreServer(row: unknown): ExploreServerItem | null {
   const item = row as Record<string, unknown>;
   if (typeof item.id !== "string" || item.id.trim().length === 0) return null;
   if (typeof item.name !== "string" || item.name.trim().length === 0) return null;
-  const memberCount = typeof item.memberCount === "number" && Number.isSafeInteger(item.memberCount) ? item.memberCount : 0;
+  const memberCount =
+    typeof item.memberCount === "number" && Number.isSafeInteger(item.memberCount)
+      ? item.memberCount
+      : 0;
   const channelCount =
-    typeof item.channelCount === "number" && Number.isSafeInteger(item.channelCount) ? item.channelCount : 0;
+    typeof item.channelCount === "number" && Number.isSafeInteger(item.channelCount)
+      ? item.channelCount
+      : 0;
   return {
     id: item.id.trim(),
     name: item.name.trim(),
@@ -177,10 +185,16 @@ async function readJson(response: Response): Promise<unknown> {
 
 function walletsUrl(
   apiUrl: string,
-  options: { filter?: ExploreFilter; tokenId?: string | null; cursor?: string | null },
+  options: {
+    filter?: ExploreFilter;
+    tokenId?: string | null;
+    cursor?: string | null;
+    q?: string | null;
+  },
 ): string {
   const url = new URL("/v1/explore/wallets", `${apiUrl}/`);
   url.searchParams.set("filter", options.filter ?? "all");
+  if (options.q) url.searchParams.set("q", options.q);
   if (options.tokenId) url.searchParams.set("tokenId", options.tokenId);
   if (options.cursor) url.searchParams.set("cursor", options.cursor);
   return url.toString();
@@ -191,6 +205,7 @@ export async function fetchExploreWallets(options: {
   filter?: ExploreFilter;
   tokenId?: string | null;
   cursor?: string | null;
+  q?: string | null;
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
 }): Promise<ExploreFetchResult<{ items: ExploreWalletView[]; nextCursor: string | null }>> {
@@ -200,6 +215,7 @@ export async function fetchExploreWallets(options: {
       filter: options.filter,
       tokenId: options.tokenId,
       cursor: options.cursor,
+      q: options.q,
     }),
     { signal: options.signal },
   );

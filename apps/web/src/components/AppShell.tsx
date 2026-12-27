@@ -5,6 +5,7 @@ import { useSession } from "../state/session.js";
 import { useShell, type ChatListFilter } from "../state/shell.js";
 import { BetaBanner } from "./BetaBanner.js";
 import { ConversationSidebar, totalUnreadCount } from "./ConversationSidebar.js";
+import { ProfileCardHost } from "./ProfileCard.js";
 import { ProfileFooter } from "./ProfileFooter.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { inspectorAvailable, ThreadInspector } from "./ThreadInspector.js";
@@ -100,12 +101,16 @@ export function AppShell({ children }: { children: ReactNode }) {
     ? totalUnreadCount(
         session.accountId,
         location.pathname,
-        runtime.chat.listGroups().filter((group) => group.kind === "group").map((group) => group.id),
+        runtime.chat
+          .listGroups()
+          .filter((group) => group.kind === "group")
+          .map((group) => group.id),
         threads,
       )
     : 0;
   const mobileDetail = mobile && !isListHome(location.pathname);
-  const showListFilters = !location.pathname.startsWith("/servers") && !location.pathname.startsWith("/i/");
+  const showListFilters =
+    !location.pathname.startsWith("/servers") && !location.pathname.startsWith("/i/");
 
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
@@ -169,11 +174,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <aside className="chat-list-pane">
           <div className="chat-list-header">
             <h1 className="chat-list-title">Chats</h1>
-            <Link
-              className="icon-btn"
-              to={connectTo}
-              aria-label="New chat"
-            >
+            <Link className="icon-btn" to={connectTo} aria-label="New chat">
               <ComposeIcon />
             </Link>
           </div>
@@ -186,7 +187,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               placeholder="Search chats or 0.0.x"
             />
           </label>
-          {showListFilters ? (
+          {showListFilters && !search.trim() ? (
             <div className="filter-pills" role="group" aria-label="Chat filters">
               {FILTERS.map((item) => (
                 <button
@@ -206,6 +207,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="center-stage">{children}</div>
         {canInspect && inspectorOpen ? <ThreadInspector /> : null}
       </div>
+      <ProfileCardHost />
       {mobile ? (
         <nav className="mobile-dock" aria-label="App dock">
           <Link

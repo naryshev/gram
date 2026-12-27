@@ -8,5 +8,12 @@ afterEach(() => {
   localStorage.clear();
   sessionStorage.clear();
   document.documentElement.removeAttribute("data-theme");
-  useShell.setState({ search: "", inspectorOpen: false, threadQuery: "", listFilter: "all" });
+  useShell.setState({
+    search: "",
+    inspectorOpen: false,
+    threadQuery: "",
+    listFilter: "all",
+    profileAccountId: null,
+    paymentPeer: null,
+  });
 });

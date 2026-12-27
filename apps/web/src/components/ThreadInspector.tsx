@@ -61,10 +61,12 @@ function isMedia(mime: string | undefined): boolean {
 
 function MemberLine({ accountId }: { accountId: string }) {
   const profile = useWalletProfile(accountId);
+  const openProfileCard = useShell((state) => state.openProfileCard);
   const view = viewProfile(accountId, profile.data ?? null);
   const handle = formatHandle(view.displayName);
-  return (
-    <div className="member-row inspector-member">
+  const parsed = parseAccountId(accountId);
+  const body = (
+    <>
       <div className="avatar thread-avatar" aria-hidden="true">
         {handle.slice(0, 1).toUpperCase()}
       </div>
@@ -75,7 +77,20 @@ function MemberLine({ accountId }: { accountId: string }) {
         </div>
         <small>{accountId}</small>
       </div>
-    </div>
+    </>
+  );
+  if (!parsed.ok) {
+    return <div className="member-row inspector-member">{body}</div>;
+  }
+  return (
+    <button
+      className="member-row inspector-member profile-open"
+      type="button"
+      aria-label={`Open profile for ${handle}`}
+      onClick={() => openProfileCard(parsed.accountId)}
+    >
+      {body}
+    </button>
   );
 }
 
@@ -262,7 +277,9 @@ export function ThreadInspector() {
                       .find((item) => groupThreadKey(item.id) === target.threadId);
                     if (!parsed.ok || !group) {
                       setGroupError(true);
-                      setGroupStatus(parsed.ok ? "That group is not on this device." : parsed.message);
+                      setGroupStatus(
+                        parsed.ok ? "That group is not on this device." : parsed.message,
+                      );
                       return;
                     }
                     void runtime.chat
@@ -313,7 +330,10 @@ export function ThreadInspector() {
                 Leave group
               </button>
               {groupStatus ? (
-                <p className={groupError ? "hint err" : "hint"} role={groupError ? "alert" : "status"}>
+                <p
+                  className={groupError ? "hint err" : "hint"}
+                  role={groupError ? "alert" : "status"}
+                >
                   {groupStatus}
                 </p>
               ) : null}
