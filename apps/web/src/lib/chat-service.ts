@@ -480,10 +480,7 @@ export function createChatService(
       writeAccountJson(storagePrefix, THREAD_START_KEY, current.accountId, starts);
       return {
         topicId,
-        status:
-          storagePrefix.length > 0
-            ? `Opened a simulated local thread with ${parsed.accountId}.`
-            : `Opened a mainnet thread with ${parsed.accountId}.`,
+        status: `Opened a mainnet thread with ${parsed.accountId}.`,
       };
     },
 

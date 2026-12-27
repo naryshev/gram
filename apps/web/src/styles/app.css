@@ -202,32 +202,14 @@ select {
   gap: 8px;
 }
 
-.attach-row,
-.file-picker {
-  grid-column: 1 / -1;
-}
-
-.file-picker {
-  position: relative;
-  overflow: hidden;
-}
-
-.file-picker input {
-  position: absolute;
-  inset: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-
 .card input,
-.stack input,
-.pane .attach-row {
+.stack input {
   width: 100%;
 }
 
 .card input,
 .stack > input,
-.stack form input {
+.stack form input:not(.composer-input):not(.composer-file):not(.pay-amount-input) {
   height: 46px;
   min-height: 46px;
   padding: 0 16px;
@@ -451,54 +433,222 @@ select {
   font: 400 14px Figtree, sans-serif;
 }
 
-.pane form {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  gap: 8px;
+.pane .composer {
   padding: 12px 16px 16px;
-  border-top: 1px solid #2b123822;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
 }
 
-.pane input {
-  height: 46px;
-  padding: 0 16px;
-  border: 2px solid #2b1238;
-  border-radius: 23px;
-  background: #fff;
-  color: #2b1238;
-  font: 400 16px Figtree, sans-serif;
+.composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 56px;
+  padding: 6px;
+  border: 2px solid var(--ink);
+  border-radius: 28px;
+  background: var(--panel);
+  color: var(--ink);
 }
 
-.pane form > button {
-  min-height: 46px;
-  padding: 0 18px;
+.composer-plus {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.composer-icon,
+.composer-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
   border: 0;
-  border-radius: 23px;
-  background: #2b1238;
-  color: #fff;
+  border-radius: 50%;
   cursor: pointer;
 }
 
-.pay-row {
-  grid-column: 1 / -1;
+.composer-icon {
+  background: transparent;
+  color: var(--ink);
+  border: 2px solid var(--ink);
+  font: 800 26px/1 Gabarito, sans-serif;
+}
+
+.composer-send {
+  background: var(--btn);
+  color: var(--btnt);
+}
+
+.composer-send:disabled,
+.composer-icon:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.composer-input {
+  flex: 1 1 auto;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink);
+  font: 400 16px Figtree, sans-serif;
+  box-shadow: none;
+}
+
+.composer-input::placeholder {
+  color: color-mix(in srgb, var(--ink) 68%, transparent);
+}
+
+.composer-input:focus {
+  outline: none;
+}
+
+.composer-input:focus-visible {
+  outline: 3px solid var(--coral);
+  outline-offset: 3px;
+  border-radius: 12px;
+}
+
+.composer-file {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.composer-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 10px);
+  z-index: 5;
+  display: grid;
+  min-width: 240px;
+  padding: 8px;
+  border: 2px solid var(--ink);
+  border-radius: 18px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 10px 24px #2b123833;
+}
+
+.composer-menu button {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+
+.hbar-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 20px;
+  font: 800 18px Gabarito, sans-serif;
+}
+
+.composer-bar.recording {
+  justify-content: space-between;
+  padding: 6px 10px 6px 16px;
+}
+
+.record-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--coral);
+}
+
+.record-timer {
+  flex: 1 1 auto;
+  font: 800 22px Gabarito, sans-serif;
+}
+
+.pay-sheet {
+  display: grid;
+  gap: 14px;
+  padding: 16px 12px 8px;
+  border: 2px solid var(--ink);
+  border-radius: 24px;
+  background: var(--panel);
+  color: var(--ink);
+}
+
+.pay-stepper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 28px;
+}
+
+.pay-amt {
+  min-width: 120px;
+  text-align: center;
+  font-size: 42px;
+}
+
+.pay-keypad-toggle {
+  justify-self: center;
+}
+
+.pay-keypad-wrap {
+  display: grid;
+  gap: 10px;
+}
+
+.pay-amount-input {
+  height: 46px;
+  min-height: 46px;
+  padding: 0 16px;
+  border: 2px solid var(--ink);
+  border-radius: 23px;
+  background: var(--panel);
+  color: var(--ink);
+  text-align: center;
+  font: 600 18px Gabarito, Figtree, sans-serif;
+}
+
+.pay-keypad {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+
+.pay-keypad button {
+  min-height: 48px;
+  border: 2px solid var(--ink);
+  border-radius: 16px;
+  background: transparent;
+  color: var(--ink);
+  font: 700 20px Gabarito, Figtree, sans-serif;
+  cursor: pointer;
+}
+
+.pay-actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: center;
   gap: 8px;
 }
 
-.pay-row button {
-  min-height: 44px;
-  padding: 0 14px;
-  border: 2px solid #2b1238;
-  border-radius: 22px;
-  background: none;
-  color: #2b1238;
-  cursor: pointer;
-}
-
-.pay-row button:disabled {
-  opacity: 0.4;
-  cursor: default;
+.bubble.attach audio {
+  display: block;
+  width: 100%;
+  margin: 8px 0;
 }
 
 .note {

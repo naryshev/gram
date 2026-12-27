@@ -38,32 +38,6 @@ export function createUnconfiguredBlobStore(): BlobStore {
   };
 }
 
-export function createPrefixedLocalBlobStore(prefix: string): BlobStore {
-  function blobKey(blobId: string): string {
-    return `${prefix}blob:${blobId}`;
-  }
-  return {
-    configured: true,
-    async uploadAttachment(ciphertext, _sha256, onProgress) {
-      if (ciphertext.byteLength <= 0 || ciphertext.byteLength > MAX_BLOB_ATTACHMENT) {
-        throw new Error("Attachment ciphertext is outside the 8 MB blob cap.");
-      }
-      const blobId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
-      localStorage.setItem(blobKey(blobId), encodeBase64Url(ciphertext));
-      onProgress?.(1);
-      return { blobId };
-    },
-    async downloadAttachment(blobId, onProgress) {
-      if (!isBlobId(blobId)) throw new Error("Attachment blob id is invalid.");
-      const stored = localStorage.getItem(blobKey(blobId));
-      const found = stored ? decodeBase64Url(stored) : null;
-      if (!found) throw new Error("Attachment blob was not found.");
-      onProgress?.(1);
-      return new Uint8Array(found);
-    },
-  };
-}
-
 export function createMemoryBlobStore(): BlobStore {
   const blobs = new Map<string, Uint8Array>();
   return {

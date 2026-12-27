@@ -248,6 +248,8 @@ describe("Gram web shell", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(MISSING_PROJECT_ID_NOTICE);
     expect(screen.queryByRole("button", { name: /demo/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/maya/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /simulated wallet/i })).not.toBeInTheDocument();
+    expect(screen.getByText("mainnet • beta")).toBeInTheDocument();
   });
 
   it("rejects a 0x chat route and does not render the composer", () => {

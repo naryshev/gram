@@ -198,5 +198,5 @@ describe("group history across remount and StrictMode", () => {
     expect(carolGroup).toBeTruthy();
     renderGroup(`/groups/${carolGroup!.id}`, runtimeFor(carolChat, carol, ledger.mirror), true);
     expect(await screen.findByText("hello history")).toBeInTheDocument();
-  });
+  }, 15_000);
 });

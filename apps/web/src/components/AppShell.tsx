@@ -1,6 +1,5 @@
 import { NavLink } from "react-router";
 import type { ReactNode } from "react";
-import { isSimulatedSession } from "../adapters/simulated-wallet.js";
 import { useSession } from "../state/session.js";
 import { BetaBanner } from "./BetaBanner.js";
 import { ThemeToggle } from "./ThemeToggle.js";
@@ -15,7 +14,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <NavLink className="logo" to="/">
           Gram
         </NavLink>
-        <span className="badge">{isSimulatedSession(session) ? "simulated • local" : "mainnet • beta"}</span>
+        <span className="badge">mainnet • beta</span>
         <nav className="nav-links" aria-label="App">
           <NavLink to="/" end>
             Home
