@@ -48,7 +48,11 @@ export function SettingsPage() {
           Local Gram data was cleared on this browser.
         </p>
       ) : null}
-      {!runtime.directoryTopic ? (
+      {runtime.mode === "simulated" ? (
+        <p className="note">
+          Simulated local Directory topic {runtime.directoryTopic}. This is not a mainnet HCS topic.
+        </p>
+      ) : !runtime.directoryTopic ? (
         <p className="hint err" role="alert">
           {MISSING_DIRECTORY_NOTICE}
         </p>

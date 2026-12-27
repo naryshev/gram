@@ -5,6 +5,7 @@ import { ConversationSidebar } from "../components/ConversationSidebar.js";
 import { IdentityChip } from "../components/IdentityChip.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
+import { isSimulatedSession } from "../adapters/simulated-wallet.js";
 import { parseAccountId } from "../lib/account.js";
 import { formatTinybars, parseHbarToTinybars } from "../lib/hbar.js";
 import { viewProfile } from "../lib/profile.js";
@@ -88,6 +89,7 @@ export function ChatsPage() {
   }
 
   const current = session;
+  const simulated = isSimulatedSession(current);
 
   async function openAccount(raw: string) {
     const parsed = parseAccountId(raw);
@@ -173,6 +175,13 @@ export function ChatsPage() {
           The start field accepts only <strong>0.0.&lt;num&gt;</strong>. Gram checks the account on
           the mainnet mirror node. A wallet username is display only and is not an address.
         </p>
+        {simulated ? (
+          <p className="note">
+            This session uses a simulated local ledger. Directory bindings and MLS messages stay
+            real, and nothing is submitted to Hedera mainnet. Simulated HBAR payments stay on this
+            browser and never produce a live mainnet transaction hash.
+          </p>
+        ) : null}
         <form
           className="row"
           onSubmit={(event) => {
@@ -305,15 +314,16 @@ export function ChatsPage() {
                 disabled={busy}
                 onClick={() => void sendPay(payAmount)}
               >
-                Send HBAR
+                {simulated ? "Send simulated HBAR" : "Send HBAR"}
               </button>
             </div>
           </form>
         </section>
       ) : (
         <p className="note">
-          Open a mainnet 0.0.x account to start a thread. Messages go to HCS and HBAR transfers are
-          signed in your wallet.
+          {simulated
+            ? "Open a simulated 0.0.x account to start a thread on the local ledger."
+            : "Open a mainnet 0.0.x account to start a thread. Messages go to HCS and HBAR transfers are signed in your wallet."}
         </p>
       )}
       </div>

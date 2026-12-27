@@ -20,7 +20,10 @@ export function App({ runtime }: { runtime: AppRuntime }) {
 
   useEffect(() => {
     let cancelled = false;
-    void runtime.connector.restore().then(async (restored) => {
+    const restore = runtime.restoreSession
+      ? runtime.restoreSession()
+      : runtime.connector.restore();
+    void restore.then(async (restored) => {
       if (!restored || cancelled) return;
       try {
         const session = assertMainnetSession(restored);

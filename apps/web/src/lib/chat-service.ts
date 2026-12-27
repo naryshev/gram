@@ -175,6 +175,20 @@ function writeJson(key: string, value: unknown): void {
   localStorage.setItem(key, JSON.stringify(value));
 }
 
+function accountStorageKey(key: string, accountId: string): string {
+  return `${key}:${accountId}`;
+}
+
+function readAccountJson<T>(key: string, accountId: string, fallback: T): T {
+  const namespaced = accountStorageKey(key, accountId);
+  if (localStorage.getItem(namespaced) !== null) return readJson(namespaced, fallback);
+  return readJson(key, fallback);
+}
+
+function writeAccountJson(key: string, accountId: string, value: unknown): void {
+  writeJson(accountStorageKey(key, accountId), value);
+}
+
 function defaultBlobStore(): BlobStore {
   const endpoint = blobStoreEndpoint();
   return endpoint ? createHttpBlobStore(endpoint) : createUnconfiguredBlobStore();
@@ -217,9 +231,9 @@ export function createChatService(
     if (!thread.mls || !session) return;
     const store = keyStoreFor(`${session.accountId}:${thread.topicId}`);
     await exportWrappedState(store, thread.mls);
-    const cursors = readJson<Record<string, number>>(CURSOR_KEY, {});
+    const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, session.accountId, {});
     cursors[thread.topicId] = thread.cursor;
-    writeJson(CURSOR_KEY, cursors);
+    writeAccountJson(CURSOR_KEY, session.accountId, cursors);
     void peer;
   }
 
@@ -289,11 +303,15 @@ export function createChatService(
       }
       engine = await createMlsEngine(storedDevice);
       const storedInbox = readJson<Record<string, string>>(INBOX_KEY, {});
-      let inbox = storedInbox[next.accountId];
+      let inbox =
+        localStorage.getItem(accountStorageKey(INBOX_KEY, next.accountId)) ?? storedInbox[next.accountId];
       if (!inbox) {
         inbox = await createTopic(next, mirror, "gram/1 inbox");
         storedInbox[next.accountId] = inbox;
         writeJson(INBOX_KEY, storedInbox);
+        localStorage.setItem(accountStorageKey(INBOX_KEY, next.accountId), inbox);
+      } else {
+        localStorage.setItem(accountStorageKey(INBOX_KEY, next.accountId), inbox);
       }
       if (directoryTopic) {
         await syncDirectory();
@@ -332,9 +350,9 @@ export function createChatService(
           await syncDirectory();
         }
       }
-      const storedThreads = readJson<Record<string, string>>(THREAD_KEY, {});
-      const cursors = readJson<Record<string, number>>(CURSOR_KEY, {});
-      const starts = readJson<Record<string, string>>(THREAD_START_KEY, {});
+      const storedThreads = readAccountJson<Record<string, string>>(THREAD_KEY, next.accountId, {});
+      const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, next.accountId, {});
+      const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, next.accountId, {});
       for (const [peer, topicId] of Object.entries(storedThreads)) {
         const mls = await restoreThread(topicId);
         threads.set(peer, {
@@ -344,7 +362,7 @@ export function createChatService(
           startedAt: starts[topicId] ?? nowConsensusTimestamp(),
         });
       }
-      for (const group of readJson<GroupRecord[]>(GROUP_KEY, [])) {
+      for (const group of readAccountJson<GroupRecord[]>(GROUP_KEY, next.accountId, [])) {
         groups.set(group.id, group);
         const mls = await restoreThread(group.topicId);
         threads.set(`group:${group.id}`, {
@@ -400,12 +418,12 @@ export function createChatService(
       const thread = { topicId, mls: opened.state, cursor: 0, startedAt: nowConsensusTimestamp() };
       threads.set(parsed.accountId, thread);
       await persistThread(parsed.accountId, thread);
-      const stored = readJson<Record<string, string>>(THREAD_KEY, {});
+      const stored = readAccountJson<Record<string, string>>(THREAD_KEY, current.accountId, {});
       stored[parsed.accountId] = topicId;
-      writeJson(THREAD_KEY, stored);
-      const starts = readJson<Record<string, string>>(THREAD_START_KEY, {});
+      writeAccountJson(THREAD_KEY, current.accountId, stored);
+      const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, current.accountId, {});
       starts[topicId] = thread.startedAt;
-      writeJson(THREAD_START_KEY, starts);
+      writeAccountJson(THREAD_START_KEY, current.accountId, starts);
       return { topicId, status: `Opened a mainnet thread with ${parsed.accountId}.` };
     },
 
@@ -548,9 +566,11 @@ export function createChatService(
       const mls = engine;
       if (!current || !mls) return [];
       await syncDirectory();
-      const inbox = readJson<Record<string, string>>(INBOX_KEY, {})[current.accountId];
+      const inbox =
+        localStorage.getItem(accountStorageKey(INBOX_KEY, current.accountId)) ??
+        readJson<Record<string, string>>(INBOX_KEY, {})[current.accountId];
       if (!inbox) return [];
-      const cursors = readJson<Record<string, number>>(CURSOR_KEY, {});
+      const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, current.accountId, {});
       const after = cursors[inbox] ?? 0;
       const messages = await mirror.getMessages(inbox, { afterSequence: after, limit: 100 });
       const opened: AccountId[] = [];
@@ -566,17 +586,17 @@ export function createChatService(
           const members = accountsFromState(state);
           const others = members.filter((account) => account !== current.accountId);
           const thread = { topicId, mls: state, cursor: 0, startedAt: message.consensusTimestamp };
-          const starts = readJson<Record<string, string>>(THREAD_START_KEY, {});
+          const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, current.accountId, {});
           starts[topicId] = thread.startedAt;
-          writeJson(THREAD_START_KEY, starts);
+          writeAccountJson(THREAD_START_KEY, current.accountId, starts);
           if (members.length <= 2) {
             const peer = others[0] ?? peerAccountFromState(state, current.accountId);
             if (!peer) continue;
             threads.set(peer, thread);
             await persistThread(peer, thread);
-            const stored = readJson<Record<string, string>>(THREAD_KEY, {});
+            const stored = readAccountJson<Record<string, string>>(THREAD_KEY, current.accountId, {});
             stored[peer] = topicId;
-            writeJson(THREAD_KEY, stored);
+            writeAccountJson(THREAD_KEY, current.accountId, stored);
             opened.push(peer);
             continue;
           }
@@ -589,7 +609,7 @@ export function createChatService(
             kind: "group",
           };
           groups.set(group.id, group);
-          writeJson(GROUP_KEY, [...groups.values()]);
+          writeAccountJson(GROUP_KEY, current.accountId, [...groups.values()]);
           threads.set(`group:${group.id}`, thread);
           await persistThread(`group:${group.id}`, thread);
           opened.push(group.id);
@@ -598,7 +618,7 @@ export function createChatService(
         }
       }
       cursors[inbox] = cursor;
-      writeJson(CURSOR_KEY, cursors);
+      writeAccountJson(CURSOR_KEY, current.accountId, cursors);
       return opened;
     },
 
@@ -666,13 +686,13 @@ export function createChatService(
         kind: "group",
       };
       groups.set(group.id, group);
-      writeJson(GROUP_KEY, [...groups.values()]);
+      writeAccountJson(GROUP_KEY, current.accountId, [...groups.values()]);
       const thread = { topicId, mls: opened.state, cursor: 0, startedAt: nowConsensusTimestamp() };
       threads.set(`group:${group.id}`, thread);
       await persistThread(`group:${group.id}`, thread);
-      const starts = readJson<Record<string, string>>(THREAD_START_KEY, {});
+      const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, current.accountId, {});
       starts[topicId] = thread.startedAt;
-      writeJson(THREAD_START_KEY, starts);
+      writeAccountJson(THREAD_START_KEY, current.accountId, starts);
       return group;
     },
 
@@ -700,7 +720,7 @@ export function createChatService(
       thread.mls = added.state;
       group.members = [...new Set([...group.members, ...adding])];
       groups.set(group.id, group);
-      writeJson(GROUP_KEY, [...groups.values()]);
+      writeAccountJson(GROUP_KEY, current.accountId, [...groups.values()]);
       await persistThread(`group:${group.id}`, thread);
       return group;
     },
@@ -721,7 +741,7 @@ export function createChatService(
       thread.mls = removed.state;
       group.members = group.members.filter((item) => item !== parsed.accountId);
       groups.set(group.id, group);
-      writeJson(GROUP_KEY, [...groups.values()]);
+      writeAccountJson(GROUP_KEY, current.accountId, [...groups.values()]);
       await persistThread(`group:${group.id}`, thread);
       return group;
     },
@@ -741,7 +761,7 @@ export function createChatService(
       }
       groups.delete(groupId);
       threads.delete(`group:${groupId}`);
-      writeJson(GROUP_KEY, [...groups.values()]);
+      writeAccountJson(GROUP_KEY, current.accountId, [...groups.values()]);
     },
 
     async loadGroupThread(groupId) {
@@ -832,7 +852,7 @@ export function createChatService(
         group.channelId = channel.id;
         group.name = `#${channel.name}`;
         groups.set(group.id, group);
-        writeJson(GROUP_KEY, [...groups.values()]);
+        writeAccountJson(GROUP_KEY, current.accountId, [...groups.values()]);
         channel.groupId = group.id;
         upsertServer(server);
       }
@@ -851,7 +871,7 @@ export function createChatService(
       group.channelId = channel.id;
       group.name = `#${channel.name}`;
       groups.set(group.id, group);
-      writeJson(GROUP_KEY, [...groups.values()]);
+      writeAccountJson(GROUP_KEY, current.accountId, [...groups.values()]);
       channel.groupId = group.id;
       return upsertServer(server);
     },
