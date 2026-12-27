@@ -175,7 +175,7 @@ describe("live categorized sidebar search", () => {
     expect(await screen.findByText("No matching chats, channels, or wallets.")).toBeInTheDocument();
     await user.clear(input);
     const list = await screen.findByRole("navigation", { name: "Conversations" });
-    expect(within(list).getByRole("link", { name: "Saved Notes · You" })).toBeInTheDocument();
+    expect(within(list).getByRole("link", { name: "You" })).toBeInTheDocument();
     expect(within(list).getByRole("link", { name: "Crew" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "All" })).toBeInTheDocument();
     expect(screen.queryByText("No matching chats, channels, or wallets.")).not.toBeInTheDocument();

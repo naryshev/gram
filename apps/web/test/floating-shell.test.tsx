@@ -84,7 +84,7 @@ describe("floating 3-pane shell", () => {
     expect(within(nav).getByRole("link", { name: "Connect" })).toBeInTheDocument();
     expect(nav).not.toHaveTextContent("Servers");
     expect(screen.getByLabelText("Search chats or 0.0.x")).toBeInTheDocument();
-    expect(screen.getAllByText("Saved Notes · You").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("You").length).toBeGreaterThan(0);
   });
 
   it("filters Home threads from the sidebar search", async () => {

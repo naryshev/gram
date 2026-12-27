@@ -32,7 +32,7 @@ describe("wallet discovery and Friends", () => {
 
   it("lands in Saved Notes for the connected wallet", async () => {
     renderApp("/chats");
-    expect((await screen.findAllByText("Saved Notes · You")).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("You")).length).toBeGreaterThan(0);
   });
 
   it("rejects a 0x lookup and shows a gold verified check for an on-Gram 0.0.x wallet", async () => {

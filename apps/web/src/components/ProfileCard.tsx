@@ -229,7 +229,7 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
           {own ? (
             <div className="profile-card-actions">
               <Link className="btn compact" to={`/chats/${session.accountId}`} onClick={onClose}>
-                Saved Notes
+                You
               </Link>
               <Link className="ghost compact" to="/settings" onClick={onClose}>
                 Settings

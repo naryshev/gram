@@ -289,6 +289,7 @@ export function createChatService(
   let topicSync: TopicSync | null = null;
   const watchedAccounts = new Set<string>();
   const realtimeListeners = new Set<() => void>();
+  let openingSelf: Promise<{ topicId: string | null; status: string }> | null = null;
 
   function directoryStorageKey(accountId: string): string {
     return `${DIR_TOPIC_KEY}:${accountId}:${apiUrl ?? "local"}`;
@@ -666,35 +667,51 @@ export function createChatService(
     },
 
     async openSelf() {
-      const current = requireSession();
-      const existing = threads.get(current.accountId);
-      if (existing) return { topicId: existing.topicId, status: "Saved Notes ready." };
-      const mls = requireEngine();
-      const opened = await mls.createGroup([]);
-      let topicId = `self:${current.accountId}`;
-      if (apiSession) {
-        const created = await apiSession.client.topicsCreate({
-          kind: "conversation",
-          members: [current.accountId],
-        });
-        topicId = created.topicId;
+      if (openingSelf) return openingSelf;
+      openingSelf = (async () => {
+        const current = requireSession();
+        const existing = threads.get(current.accountId);
+        if (existing?.mls) return { topicId: existing.topicId, status: "Saved Notes ready." };
+        const mls = requireEngine();
+        const opened = await mls.createGroup([]);
+        let topicId = existing?.topicId ?? `self:${current.accountId}`;
+        if (!existing && apiSession) {
+          try {
+            const created = await apiSession.client.topicsCreate({
+              kind: "conversation",
+              members: [current.accountId],
+            });
+            topicId = created.topicId;
+          } catch {
+            topicId = `self:${current.accountId}`;
+          }
+        }
+        const thread = {
+          topicId,
+          mls: opened.state,
+          cursor: existing?.cursor ?? 0,
+          startedAt: existing?.startedAt ?? nowConsensusTimestamp(),
+        };
+        threads.set(current.accountId, thread);
+        await persistThread(current.accountId, thread);
+        const stored = readAccountJson<Record<string, string>>(THREAD_KEY, current.accountId, {});
+        stored[current.accountId] = topicId;
+        writeAccountJson(THREAD_KEY, current.accountId, stored);
+        const starts = readAccountJson<Record<string, string>>(
+          THREAD_START_KEY,
+          current.accountId,
+          {},
+        );
+        starts[topicId] = thread.startedAt;
+        writeAccountJson(THREAD_START_KEY, current.accountId, starts);
+        topicSync?.update(watchedTopics());
+        return { topicId, status: `Opened Saved Notes for ${current.accountId}.` };
+      })();
+      try {
+        return await openingSelf;
+      } finally {
+        openingSelf = null;
       }
-      const thread = {
-        topicId,
-        mls: opened.state,
-        cursor: 0,
-        startedAt: nowConsensusTimestamp(),
-      };
-      threads.set(current.accountId, thread);
-      await persistThread(current.accountId, thread);
-      const stored = readAccountJson<Record<string, string>>(THREAD_KEY, current.accountId, {});
-      stored[current.accountId] = topicId;
-      writeAccountJson(THREAD_KEY, current.accountId, stored);
-      const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, current.accountId, {});
-      starts[topicId] = thread.startedAt;
-      writeAccountJson(THREAD_START_KEY, current.accountId, starts);
-      topicSync?.update(watchedTopics());
-      return { topicId, status: `Opened Saved Notes for ${current.accountId}.` };
     },
 
     async lookupWallet(raw) {
@@ -901,6 +918,11 @@ export function createChatService(
     },
 
     async sendText(peer, text) {
+      const current = requireSession();
+      if (peer === current.accountId && !threads.get(peer)?.mls) {
+        if (!engine) await this.ensureReady(current);
+        await this.openSelf();
+      }
       const thread = threads.get(peer);
       if (!thread?.mls) throw new Error("Open the thread after both wallets are ready.");
       await syncDirectory();
@@ -910,7 +932,6 @@ export function createChatService(
       const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text));
       thread.mls = encrypted.state;
       try {
-        const current = requireSession();
         if (peer === current.accountId) {
           const notes = localSelfNotes(current.accountId);
           const lastSeq = (notes.at(-1)?.lastSeq ?? 0) + 1;
@@ -925,7 +946,11 @@ export function createChatService(
           bubbles.push({ from: current.accountId, text, consensusTimestamp });
           writeAccountJson(SELF_BUBBLE_KEY, current.accountId, bubbles);
           if (apiSession && !thread.topicId.startsWith("self:")) {
-            await submitEnvelope(thread.topicId, encrypted.envelope);
+            try {
+              await submitEnvelope(thread.topicId, encrypted.envelope);
+            } catch {
+              // Keep the locally persisted encrypted note when the relay submit fails.
+            }
           }
         } else {
           await submitEnvelope(thread.topicId, encrypted.envelope);

@@ -117,7 +117,7 @@ describe("Profile Cards", () => {
     expect(within(dialog).getByRole("button", { name: "Send HBAR" })).toBeInTheDocument();
   });
 
-  it("opens your own Profile Card from the rail avatar with Saved Notes, Settings, and Copy", async () => {
+  it("opens your own Profile Card from the rail avatar with You, Settings, and Copy", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -129,7 +129,7 @@ describe("Profile Cards", () => {
     await user.click(within(footer).getByRole("button", { name: "Your profile" }));
     const dialog = await openDialog();
     expect(within(dialog).getByText("wunno.ħ")).toBeInTheDocument();
-    expect(within(dialog).getByRole("link", { name: "Saved Notes" })).toHaveAttribute(
+    expect(within(dialog).getByRole("link", { name: "You" })).toHaveAttribute(
       "href",
       "/chats/0.0.1234",
     );

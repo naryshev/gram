@@ -73,13 +73,13 @@ describe("condensed Home, Connect, and wallet directory", () => {
     renderApp("/chats/0.0.1234", composerRuntime({ kind: "group" }));
 
     const list = await screen.findByRole("navigation", { name: "Conversations" });
-    expect(within(list).getByRole("link", { name: "Saved Notes · You" })).toBeInTheDocument();
+    expect(within(list).getByRole("link", { name: "You" })).toBeInTheDocument();
     expect(within(list).getByRole("link", { name: "Crew" })).toBeInTheDocument();
     expect(within(list).getByRole("link", { name: "0.0.5678" })).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Groups" }));
     expect(within(list).getByRole("link", { name: "Crew" })).toBeInTheDocument();
-    expect(within(list).queryByRole("link", { name: "Saved Notes · You" })).not.toBeInTheDocument();
+    expect(within(list).queryByRole("link", { name: "You" })).not.toBeInTheDocument();
     expect(within(list).queryByRole("link", { name: "0.0.5678" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Unread" }));
@@ -90,7 +90,7 @@ describe("condensed Home, Connect, and wallet directory", () => {
     expect(within(list).queryByRole("link", { name: "0.0.5678" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "All" }));
-    expect(within(list).getByRole("link", { name: "Saved Notes · You" })).toBeInTheDocument();
+    expect(within(list).getByRole("link", { name: "You" })).toBeInTheDocument();
     expect(within(list).getByRole("link", { name: "Crew" })).toBeInTheDocument();
   });
 

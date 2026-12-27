@@ -102,7 +102,7 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
 
     const list = await screen.findByRole("navigation", { name: "Conversations" });
     expect(screen.getByRole("button", { name: "All" })).toHaveAttribute("aria-pressed", "true");
-    expect(within(list).getByRole("link", { name: "Saved Notes · You" })).toBeInTheDocument();
+    expect(within(list).getByRole("link", { name: "You" })).toBeInTheDocument();
     expect(within(list).getByRole("link", { name: "0.0.5678" })).toBeInTheDocument();
     expect(within(list).getByRole("link", { name: "0.0.9999" })).toBeInTheDocument();
     expect(within(list).getByRole("link", { name: "Crew" })).toBeInTheDocument();
@@ -119,7 +119,7 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
 
     await user.click(screen.getByRole("button", { name: "Groups" }));
     expect(within(list).getByRole("link", { name: "Crew" })).toBeInTheDocument();
-    expect(within(list).queryByRole("link", { name: "Saved Notes · You" })).not.toBeInTheDocument();
+    expect(within(list).queryByRole("link", { name: "You" })).not.toBeInTheDocument();
     expect(within(list).queryByRole("link", { name: "0.0.5678" })).not.toBeInTheDocument();
   });
 
@@ -210,7 +210,7 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     renderApp("/chats/0.0.1234", runtime);
 
     const list = await screen.findByRole("navigation", { name: "Conversations" });
-    const saved = within(list).getByRole("link", { name: "Saved Notes · You" });
+    const saved = within(list).getByRole("link", { name: "You" });
     expect(saved.querySelector(".verified-mark")).toBeNull();
 
     const verified = within(list).getByRole("link", { name: "0.0.5678" });
@@ -225,10 +225,10 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     const user = userEvent.setup();
     useSession.getState().openThread("0.0.5678");
     renderApp("/chats/0.0.1234", composerRuntime({ kind: "group" }));
-    expect(await screen.findByRole("link", { name: "Saved Notes · You" })).toBeInTheDocument();
+    expect(await screen.findByRole("link", { name: "You" })).toBeInTheDocument();
     await user.type(screen.getByLabelText("Search chats or 0.0.x"), "zzzz");
     expect(await screen.findByText("No matching chats, channels, or wallets.")).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Saved Notes · You" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "You" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "0.0.5678" })).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "Crew" })).not.toBeInTheDocument();
   });

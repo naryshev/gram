@@ -302,6 +302,38 @@ select {
   background: color-mix(in srgb, var(--periwinkle) 70%, transparent);
 }
 
+:root[data-theme="dark"] .thread-row[aria-current="page"] {
+  background: #1b2444;
+  border-left: 3px solid #736bf1;
+  color: #f5f9fe;
+}
+
+:root[data-theme="dark"] .thread-row[aria-current="page"] b {
+  color: #f5f9fe;
+}
+
+:root[data-theme="dark"] .thread-row[aria-current="page"] small {
+  color: #a9b7d8;
+  opacity: 1;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .thread-row[aria-current="page"] {
+    background: #1b2444;
+    border-left: 3px solid #736bf1;
+    color: #f5f9fe;
+  }
+
+  :root:not([data-theme="light"]) .thread-row[aria-current="page"] b {
+    color: #f5f9fe;
+  }
+
+  :root:not([data-theme="light"]) .thread-row[aria-current="page"] small {
+    color: #a9b7d8;
+    opacity: 1;
+  }
+}
+
 .thread-row-copy {
   flex: 1;
   display: grid;
@@ -1005,6 +1037,7 @@ select {
 
 .pane .composer {
   padding: 8px 12px 16px;
+  padding-bottom: max(16px, env(safe-area-inset-bottom));
   background: var(--canvas);
 }
 
@@ -1389,6 +1422,26 @@ select {
 
   .log {
     min-height: 240px;
+  }
+
+  .split-shell.thread-open {
+    padding-bottom: 0;
+  }
+
+  .split-shell.thread-open .center-stage,
+  .split-shell.thread-open .chat-stage,
+  .split-shell.thread-open .pane,
+  .split-shell.thread-open .log {
+    height: 100%;
+    min-height: 0;
+  }
+
+  .split-shell.thread-open .chat-stage {
+    overflow: hidden;
+  }
+
+  .split-shell.thread-open .inspector-card {
+    bottom: 0;
   }
 
   .mobile-dock {
