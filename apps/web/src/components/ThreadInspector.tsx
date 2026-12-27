@@ -227,133 +227,137 @@ export function ThreadInspector() {
         >
           ×
         </button>
-        <div className="inspector-hero">
-          <div className="avatar inspector-avatar" aria-hidden="true">
-            {handle.slice(0, 1).toUpperCase()}
+        <div className="inspector-scroll">
+          <div className="inspector-hero">
+            <div className="avatar inspector-avatar" aria-hidden="true">
+              {handle.slice(0, 1).toUpperCase()}
+            </div>
+            <div className="thread-header-title">
+              <strong>{handle}</strong>
+              {(target.kind === "dm" || target.kind === "self") &&
+              target.accountId &&
+              parseAccountId(target.accountId).ok ? (
+                <VerifiedMark />
+              ) : null}
+            </div>
+            {target.accountId ? <small>{target.accountId}</small> : null}
+            {target.description ? <p className="note">{target.description}</p> : null}
           </div>
-          <div className="thread-header-title">
-            <strong>{handle}</strong>
-            {(target.kind === "dm" || target.kind === "self") &&
-            target.accountId &&
-            parseAccountId(target.accountId).ok ? (
-              <VerifiedMark />
-            ) : null}
-          </div>
-          {target.accountId ? <small>{target.accountId}</small> : null}
-          {target.description ? <p className="note">{target.description}</p> : null}
-        </div>
 
-        {target.kind === "dm" && target.accountId && parseAccountId(target.accountId).ok ? (
-          <button
-            className="ghost"
-            type="button"
-            onClick={() => {
-              if (friend) unbookmarkFriend(session.accountId, target.accountId!);
-              else bookmarkFriend(session.accountId, target.accountId!);
-              setFriend(!friend);
-            }}
-          >
-            {friend ? "Unbookmark Friend" : "Bookmark Friend"}
-          </button>
-        ) : null}
-
-        {target.invite ? (
-          <div className="invite-copy">
-            <code>{target.invite.replace(/^https:\/\//, "")}</code>
+          {target.kind === "dm" && target.accountId && parseAccountId(target.accountId).ok ? (
             <button
               className="ghost"
               type="button"
-              aria-label="Copy invite"
               onClick={() => {
-                void navigator.clipboard.writeText(target.invite ?? "").then(() => setCopied(true));
+                if (friend) unbookmarkFriend(session.accountId, target.accountId!);
+                else bookmarkFriend(session.accountId, target.accountId!);
+                setFriend(!friend);
               }}
             >
-              Copy
+              {friend ? "Unbookmark Friend" : "Bookmark Friend"}
             </button>
-            {copied ? (
-              <p className="hint" role="status">
-                Copied
-              </p>
-            ) : null}
-          </div>
-        ) : null}
+          ) : null}
 
-        <label className="notify-row">
-          <span>Notifications</span>
-          <button
-            className="switch"
-            type="button"
-            role="switch"
-            aria-label="Notifications"
-            aria-checked={notify}
-            onClick={() => {
-              const next = !notify;
-              setNotify(next);
-              setNotificationsEnabled(session.accountId, target.threadId, next);
-            }}
-          />
-        </label>
+          {target.invite ? (
+            <div className="invite-copy">
+              <code>{target.invite.replace(/^https:\/\//, "")}</code>
+              <button
+                className="ghost"
+                type="button"
+                aria-label="Copy invite"
+                onClick={() => {
+                  void navigator.clipboard
+                    .writeText(target.invite ?? "")
+                    .then(() => setCopied(true));
+                }}
+              >
+                Copy
+              </button>
+              {copied ? (
+                <p className="hint" role="status">
+                  Copied
+                </p>
+              ) : null}
+            </div>
+          ) : null}
 
-        <div className="inspector-tabs" role="tablist" aria-label="Inspector">
-          {tabs.map((item) => (
+          <label className="notify-row">
+            <span>Notifications</span>
             <button
-              key={item}
-              className="inspector-tab"
+              className="switch"
               type="button"
-              role="tab"
-              aria-selected={tab === item}
-              onClick={() => setTab(item)}
-            >
-              {item[0]!.toUpperCase() + item.slice(1)}
-            </button>
-          ))}
-        </div>
+              role="switch"
+              aria-label="Notifications"
+              aria-checked={notify}
+              onClick={() => {
+                const next = !notify;
+                setNotify(next);
+                setNotificationsEnabled(session.accountId, target.threadId, next);
+              }}
+            />
+          </label>
 
-        {tab === "members" ? (
-          <div className="member-roster" aria-label="Member list">
-            {target.members.map((accountId) => (
-              <MemberLine key={accountId} accountId={accountId} />
+          <div className="inspector-tabs" role="tablist" aria-label="Inspector">
+            {tabs.map((item) => (
+              <button
+                key={item}
+                className="inspector-tab"
+                type="button"
+                role="tab"
+                aria-selected={tab === item}
+                onClick={() => setTab(item)}
+              >
+                {item[0]!.toUpperCase() + item.slice(1)}
+              </button>
             ))}
           </div>
-        ) : null}
-        {tab === "media" ? (
-          <div className="stack">
-            {media.length === 0 ? <p className="note">No shared media yet.</p> : null}
-            {media.map((message, index) => (
-              <p key={`${message.from}-${index}`}>{message.attachment?.name}</p>
-            ))}
-          </div>
-        ) : null}
-        {tab === "files" ? (
-          <div className="stack">
-            {media.length + files.length === 0 ? (
-              <p className="note">No shared files yet.</p>
-            ) : null}
-            {[...media, ...files].map((message, index) => (
-              <p key={`${message.from}-${index}`}>{message.attachment?.name}</p>
-            ))}
-          </div>
-        ) : null}
-        {tab === "payments" ? (
-          <div className="stack">
-            {payments.length === 0 ? <p className="note">No HBAR payments yet.</p> : null}
-            {payments.map((message, index) => (
-              <p key={`${message.from}-${index}`}>
-                {paymentReceiptCopy(message.amount ?? "", message.from === session.accountId)}
-              </p>
-            ))}
-          </div>
-        ) : null}
-        {tab === "links" ? (
-          <div className="stack">
-            {links.length === 0 ? <p className="note">No links shared yet.</p> : null}
-            {links.map((link) => (
-              <a key={link} href={link} target="_blank" rel="noopener noreferrer">
-                {link}
-              </a>
-            ))}
-          </div>
-        ) : null}
+
+          {tab === "members" ? (
+            <div className="member-roster" aria-label="Member list">
+              {target.members.map((accountId) => (
+                <MemberLine key={accountId} accountId={accountId} />
+              ))}
+            </div>
+          ) : null}
+          {tab === "media" ? (
+            <div className="stack">
+              {media.length === 0 ? <p className="note">No shared media yet.</p> : null}
+              {media.map((message, index) => (
+                <p key={`${message.from}-${index}`}>{message.attachment?.name}</p>
+              ))}
+            </div>
+          ) : null}
+          {tab === "files" ? (
+            <div className="stack">
+              {media.length + files.length === 0 ? (
+                <p className="note">No shared files yet.</p>
+              ) : null}
+              {[...media, ...files].map((message, index) => (
+                <p key={`${message.from}-${index}`}>{message.attachment?.name}</p>
+              ))}
+            </div>
+          ) : null}
+          {tab === "payments" ? (
+            <div className="stack">
+              {payments.length === 0 ? <p className="note">No HBAR payments yet.</p> : null}
+              {payments.map((message, index) => (
+                <p key={`${message.from}-${index}`}>
+                  {paymentReceiptCopy(message.amount ?? "", message.from === session.accountId)}
+                </p>
+              ))}
+            </div>
+          ) : null}
+          {tab === "links" ? (
+            <div className="stack">
+              {links.length === 0 ? <p className="note">No links shared yet.</p> : null}
+              {links.map((link) => (
+                <a key={link} href={link} target="_blank" rel="noopener noreferrer">
+                  {link}
+                </a>
+              ))}
+            </div>
+          ) : null}
+        </div>
       </aside>
     </>
   );

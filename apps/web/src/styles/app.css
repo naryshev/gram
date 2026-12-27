@@ -10,6 +10,7 @@ body,
 #root {
   margin: 0;
   min-height: 100%;
+  box-sizing: border-box;
 }
 
 body {
@@ -124,7 +125,7 @@ select {
 .sidebar-card {
   display: flex;
   flex-direction: column;
-  min-height: calc(100vh - 64px);
+  min-height: 0;
   padding: 16px 14px 12px;
   gap: 12px;
 }
@@ -171,6 +172,7 @@ select {
 
 .sidebar-scroll {
   flex: 1;
+  min-height: 0;
   overflow: auto;
   display: grid;
   align-content: start;
@@ -261,8 +263,10 @@ select {
 
 .center-stage {
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
+  overflow: auto;
 }
 
 .stage-stack,
@@ -273,13 +277,30 @@ select {
   gap: 16px;
 }
 
+.chat-stage {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  gap: 12px;
+}
+
 .inspector-card {
   position: relative;
   padding: 18px 16px 20px;
   display: flex;
   flex-direction: column;
   gap: 14px;
-  min-height: calc(100vh - 64px);
+  min-height: 0;
+}
+
+.inspector-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .inspector-close {
@@ -372,9 +393,12 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  margin: 12px;
-  padding: 8px 10px 8px 12px;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  align-self: center;
+  margin: 8px auto 4px;
+  padding: 4px 6px 4px 8px;
   border-radius: 999px;
   background: var(--card);
   border: 1px solid var(--card-border);
@@ -384,13 +408,41 @@ select {
 .thread-header-id {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
+  min-width: 0;
+}
+
+.thread-header-id .thread-avatar {
+  width: 32px;
+  height: 32px;
+  flex-basis: 32px;
+  font-size: 14px;
+}
+
+.thread-header-title strong {
+  font-size: 16px;
+}
+
+.thread-header .note {
+  font-size: 12px;
+  line-height: 1.2;
 }
 
 .thread-header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.thread-header .icon-btn {
+  width: 36px;
+  height: 36px;
+}
+
+.thread-header .thread-search {
+  width: min(180px, 36vw);
+  height: 36px;
 }
 
 .pay-receipt {
@@ -671,7 +723,7 @@ select {
   background: transparent;
   color: var(--ink);
   overflow: hidden;
-  min-height: 480px;
+  min-height: 420px;
   flex: 1;
 }
 
@@ -926,6 +978,73 @@ select {
   margin-top: 16px;
 }
 
+@media (min-width: 768px) {
+  html,
+  body,
+  #root {
+    height: 100dvh;
+    overflow: hidden;
+  }
+
+  .app-frame {
+    height: 100dvh;
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .float-shell {
+    min-height: 0;
+    overflow: hidden;
+  }
+
+  .sidebar-card,
+  .inspector-card,
+  .center-stage,
+  .chat-stage,
+  .pane {
+    min-height: 0;
+  }
+
+  .stage-stack:not(.chat-stage) {
+    flex: 0 0 auto;
+    min-height: min-content;
+  }
+
+  .sidebar-card,
+  .inspector-card,
+  .center-stage {
+    height: 100%;
+    max-height: 100%;
+  }
+
+  .sidebar-card,
+  .inspector-card {
+    overflow: hidden;
+  }
+
+  .center-stage:has(.chat-stage) {
+    overflow: hidden;
+  }
+
+  .chat-stage {
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .chat-stage .pane,
+  .chat-stage .log {
+    min-height: 0;
+  }
+
+  .chat-stage .pane {
+    flex: 1;
+  }
+
+  .stage-stack:not(.chat-stage) .pane {
+    min-height: 420px;
+  }
+}
+
 @media (max-width: 767px) {
   .float-shell,
   .float-shell.with-inspector {
@@ -944,6 +1063,14 @@ select {
 
   .center-stage {
     min-height: calc(100vh - 140px);
+  }
+
+  .pane {
+    min-height: 420px;
+  }
+
+  .log {
+    min-height: 240px;
   }
 
   .mobile-dock {
