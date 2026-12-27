@@ -8,6 +8,7 @@ import { useShell, type ChatListFilter } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { VerifiedMark } from "./VerifiedMark.js";
 import { useEffect, useState } from "react";
+import type { ChatBubble } from "../lib/chat-service.js";
 
 function matchesQuery(query: string, ...parts: Array<string | null | undefined>): boolean {
   const needle = query.trim().toLowerCase();
@@ -41,8 +42,12 @@ function ThreadAvatar({ accountId, label }: { accountId?: string; label: string 
   );
 }
 
-function previewFor(threadId: string, selfId: string): { preview: string; stamp: string } {
-  const messages = useSession.getState().threads[threadId] ?? [];
+function previewFor(
+  threadId: string,
+  selfId: string,
+  threads: Record<string, ChatBubble[]> = useSession.getState().threads,
+): { preview: string; stamp: string } {
+  const messages = threads[threadId] ?? [];
   const last = messages[messages.length - 1];
   if (!last) return { preview: "No messages yet", stamp: "" };
   if (last.amount)
@@ -55,11 +60,14 @@ function previewFor(threadId: string, selfId: string): { preview: string; stamp:
   return { preview: last.text ?? "", stamp: last.consensusTimestamp ?? "" };
 }
 
-export function unreadCount(threadId: string, selfId: string, active: boolean): number {
+export function unreadCount(
+  threadId: string,
+  selfId: string,
+  active: boolean,
+  threads: Record<string, ChatBubble[]> = useSession.getState().threads,
+): number {
   if (active) return 0;
-  return (useSession.getState().threads[threadId] ?? []).filter(
-    (message) => message.from !== selfId,
-  ).length;
+  return (threads[threadId] ?? []).filter((message) => message.from !== selfId).length;
 }
 
 export function formatThreadStamp(stamp: string): string {
@@ -69,20 +77,24 @@ export function formatThreadStamp(stamp: string): string {
   return new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function totalUnreadCount(selfId: string, pathname: string, groupIds: string[]): number {
-  const threads = useSession.getState().threads;
+export function totalUnreadCount(
+  selfId: string,
+  pathname: string,
+  groupIds: string[],
+  threads: Record<string, ChatBubble[]> = useSession.getState().threads,
+): number {
   let total = 0;
   for (const threadId of Object.keys(threads)) {
     if (threadId === selfId) continue;
     const active = threadId.startsWith("group:")
       ? pathname === `/groups/${threadId.slice("group:".length)}`
       : pathname === `/chats/${threadId}`;
-    total += unreadCount(threadId, selfId, active);
+    total += unreadCount(threadId, selfId, active, threads);
   }
   for (const groupId of groupIds) {
     const key = groupThreadKey(groupId);
     if (threads[key]) continue;
-    total += unreadCount(key, selfId, pathname === `/groups/${groupId}`);
+    total += unreadCount(key, selfId, pathname === `/groups/${groupId}`, threads);
   }
   return total;
 }
@@ -99,25 +111,49 @@ function filterAllows(
   return kind === "group";
 }
 
+function useGramVerified(accountId: string): boolean {
+  const runtime = useRuntime();
+  const [verified, setVerified] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    setVerified(false);
+    void runtime.chat
+      .lookupWallet(accountId)
+      .then((lookup) => {
+        if (!cancelled) setVerified(Boolean(lookup.gramDeviceActive));
+      })
+      .catch(() => {
+        if (!cancelled) setVerified(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [accountId, runtime.chat]);
+  return verified;
+}
+
 function DmRow({
   accountId,
   selfId,
   query,
   filter,
+  threads,
 }: {
   accountId: string;
   selfId: string;
   query: string;
   filter: ChatListFilter;
+  threads: Record<string, ChatBubble[]>;
 }) {
   const profile = useWalletProfile(accountId);
   const view = viewProfile(accountId, profile.data ?? null);
   const handle = formatHandle(view.displayName);
   const location = useLocation();
   const active = location.pathname === `/chats/${accountId}`;
-  const { preview, stamp } = previewFor(accountId, selfId);
-  const unread = unreadCount(accountId, selfId, active);
+  const { preview, stamp } = previewFor(accountId, selfId, threads);
+  const unread = unreadCount(accountId, selfId, active, threads);
   const friend = isFriend(selfId, accountId);
+  const verified = useGramVerified(accountId);
   if (!filterAllows(filter, "dm", unread, friend)) return null;
   if (!matchesQuery(query, handle, accountId, preview)) return null;
   return (
@@ -127,7 +163,7 @@ function DmRow({
         <span className="thread-row-top">
           <span className="thread-row-title">
             <b>{handle}</b>
-            <VerifiedMark tone="gold" />
+            {verified ? <VerifiedMark tone="gold" /> : null}
           </span>
           {stamp ? <time className="thread-row-stamp">{formatThreadStamp(stamp)}</time> : null}
         </span>
@@ -142,6 +178,7 @@ export function ConversationSidebar() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
+  const profiles = useSession((state) => state.profiles);
   const search = useShell((state) => state.search);
   const filter = useShell((state) => state.listFilter);
   const location = useLocation();
@@ -206,11 +243,12 @@ export function ConversationSidebar() {
     );
   }
 
-  const savedPreview = previewFor(session.accountId, session.accountId);
+  const savedPreview = previewFor(session.accountId, session.accountId, threads);
   const savedUnread = unreadCount(
     session.accountId,
     session.accountId,
     location.pathname === `/chats/${session.accountId}`,
+    threads,
   );
   const savedVisible =
     filterAllows(filter, "saved", savedUnread, false) &&
@@ -218,14 +256,24 @@ export function ConversationSidebar() {
 
   const visibleGroups = groups.filter((group) => {
     const key = groupThreadKey(group.id);
-    const { preview } = previewFor(key, session.accountId);
-    const unread = unreadCount(key, session.accountId, location.pathname === `/groups/${group.id}`);
+    const { preview } = previewFor(key, session.accountId, threads);
+    const unread = unreadCount(
+      key,
+      session.accountId,
+      location.pathname === `/groups/${group.id}`,
+      threads,
+    );
     return filterAllows(filter, "group", unread, false) && matchesQuery(search, group.name, preview);
   });
 
   const visibleDms = dmIds.filter((id) => {
-    const unread = unreadCount(id, session.accountId, location.pathname === `/chats/${id}`);
-    return filterAllows(filter, "dm", unread, isFriend(session.accountId, id));
+    const unread = unreadCount(id, session.accountId, location.pathname === `/chats/${id}`, threads);
+    const { preview } = previewFor(id, session.accountId, threads);
+    const handle = formatHandle(viewProfile(id, profiles[id] ?? null).displayName);
+    return (
+      filterAllows(filter, "dm", unread, isFriend(session.accountId, id)) &&
+      matchesQuery(search, handle, id, preview)
+    );
   });
 
   return (
@@ -242,7 +290,6 @@ export function ConversationSidebar() {
               <span className="thread-row-top">
                 <span className="thread-row-title">
                   <b>Saved Notes · You</b>
-                  <VerifiedMark tone="gold" />
                 </span>
                 {savedPreview.stamp ? (
                   <time className="thread-row-stamp">{formatThreadStamp(savedPreview.stamp)}</time>
@@ -259,11 +306,12 @@ export function ConversationSidebar() {
         ) : null}
         {visibleGroups.map((group) => {
           const key = groupThreadKey(group.id);
-          const { preview, stamp } = previewFor(key, session.accountId);
+          const { preview, stamp } = previewFor(key, session.accountId, threads);
           const unread = unreadCount(
             key,
             session.accountId,
             location.pathname === `/groups/${group.id}`,
+            threads,
           );
           return (
             <NavLink
@@ -295,10 +343,13 @@ export function ConversationSidebar() {
             selfId={session.accountId}
             query={search}
             filter={filter}
+            threads={threads}
           />
         ))}
         {!savedVisible && visibleGroups.length === 0 && visibleDms.length === 0 ? (
-          <p className="note">No conversations match this filter.</p>
+          <p className="note">
+            {search.trim() ? "No matching chats" : "No conversations match this filter."}
+          </p>
         ) : null}
       </nav>
     </div>
