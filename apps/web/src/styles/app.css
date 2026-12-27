@@ -110,6 +110,15 @@ select {
   background: var(--panel);
 }
 
+.filter-chips {
+  flex-wrap: wrap;
+}
+
+.chip[aria-pressed="true"] {
+  background: var(--panel);
+  border-color: var(--coral);
+}
+
 .badge {
   display: inline-flex;
   align-items: center;

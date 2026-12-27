@@ -287,12 +287,12 @@ describe("Gram web shell", () => {
   it("rejects a 0x address in the new-chat field", async () => {
     const user = userEvent.setup();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
-    renderApp("/chats");
+    renderApp("/network");
     await user.type(
-      screen.getByLabelText("Hedera account ID"),
+      screen.getByLabelText("Search wallets"),
       "0x52908400098527886E0F7030069857D2E4169EE7",
     );
-    await user.click(screen.getByRole("button", { name: /look up/i }));
+    await user.click(screen.getByRole("button", { name: /search/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(EVM_ACCOUNT_MESSAGE);
   });
 
@@ -307,9 +307,9 @@ describe("Gram web shell", () => {
   it("shows a Kabila display name beside the peer 0.0.x ID", async () => {
     const user = userEvent.setup();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
-    renderApp("/chats");
-    await user.type(screen.getByLabelText("Hedera account ID"), "0.0.5678");
-    await user.click(screen.getByRole("button", { name: /look up/i }));
+    renderApp("/network");
+    await user.type(screen.getByLabelText("Search wallets"), "0.0.5678");
+    await user.click(screen.getByRole("button", { name: /search/i }));
     expect(await screen.findByText("kabila-user")).toBeInTheDocument();
     expect(screen.getByText("Verified account 0.0.5678")).toBeInTheDocument();
     expect(screen.getByText(/Kabila profile · display only/)).toBeInTheDocument();
@@ -340,9 +340,9 @@ describe("Gram web shell", () => {
   it("falls back to the account ID when a peer has no wallet profile", async () => {
     const user = userEvent.setup();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
-    renderApp("/chats");
-    await user.type(screen.getByLabelText("Hedera account ID"), "0.0.42");
-    await user.click(screen.getByRole("button", { name: /look up/i }));
+    renderApp("/network");
+    await user.type(screen.getByLabelText("Search wallets"), "0.0.42");
+    await user.click(screen.getByRole("button", { name: /search/i }));
     expect(await screen.findByText("Verified account 0.0.42")).toBeInTheDocument();
     expect(screen.getByText(/No wallet profile · showing account ID/)).toBeInTheDocument();
   });

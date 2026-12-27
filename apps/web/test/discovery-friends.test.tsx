@@ -38,15 +38,16 @@ describe("wallet discovery and Friends", () => {
 
   it("rejects a 0x lookup and shows an active Gram device badge for 0.0.x", async () => {
     const user = userEvent.setup();
-    renderApp("/chats/0.0.1234");
-    await user.type(screen.getByLabelText("Hedera account ID"), "0x52908400098527886E0F7030069857D2E4169EE7");
-    await user.click(screen.getByRole("button", { name: /look up/i }));
+    renderApp("/network");
+    await user.type(screen.getByLabelText("Search wallets"), "0x52908400098527886E0F7030069857D2E4169EE7");
+    await user.click(screen.getByRole("button", { name: /search/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(EVM_ACCOUNT_MESSAGE);
 
-    await user.clear(screen.getByLabelText("Hedera account ID"));
-    await user.type(screen.getByLabelText("Hedera account ID"), "0.0.5678");
-    await user.click(screen.getByRole("button", { name: /look up/i }));
-    expect(await screen.findByText("Active Gram device")).toBeInTheDocument();
+    await user.clear(screen.getByLabelText("Search wallets"));
+    await user.type(screen.getByLabelText("Search wallets"), "0.0.5678");
+    await user.click(screen.getByRole("button", { name: /search/i }));
+    expect(await screen.findByText("0.0.5678 has an active Gram device.")).toBeInTheDocument();
+    expect(screen.getByText("Verified account 0.0.5678")).toBeInTheDocument();
   });
 
   it("bookmarks a Friend, edits the nickname, and launches a DM in one click", async () => {
@@ -67,13 +68,13 @@ describe("wallet discovery and Friends", () => {
       inboxTopic: "0.0.89",
       status: `${raw} has an active Gram device.`,
     });
-    renderApp("/chats/0.0.1234", runtime);
-    await user.type(screen.getByLabelText("Hedera account ID"), "0.0.5678");
-    await user.click(screen.getByRole("button", { name: /look up/i }));
-    await user.type(await screen.findByLabelText("Friend nickname"), "Kabila pal");
+    renderApp("/network", runtime);
+    await user.type(screen.getByLabelText("Search wallets"), "0.0.5678");
+    await user.click(screen.getByRole("button", { name: /search/i }));
+    await user.type(await screen.findByLabelText("Friend nickname for 0.0.5678"), "Kabila pal");
     await user.click(screen.getByRole("button", { name: /bookmark friend/i }));
     expect((await screen.findAllByText("Kabila pal")).length).toBeGreaterThan(0);
-    await user.click(screen.getByRole("button", { name: /^message$/i }));
+    await user.click(screen.getAllByRole("button", { name: /^message$/i })[0]!);
     expect(openPeer).toHaveBeenCalledWith("0.0.5678");
   });
 });
