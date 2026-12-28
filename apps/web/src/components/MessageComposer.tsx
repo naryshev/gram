@@ -9,7 +9,6 @@ type ComposerMode = "text" | "pay";
 
 export function MessageComposer({
   conversationId,
-  placeholder,
   inputAriaLabel,
   disabled,
   allowPayment,
@@ -268,7 +267,7 @@ export function MessageComposer({
             maxLength={280}
             autoComplete="off"
             aria-label={inputAriaLabel}
-            placeholder={placeholder}
+            placeholder="Beta — unaudited. Don't use for sensitive information."
             disabled={disabled || busy}
           />
           <button

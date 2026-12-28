@@ -5,7 +5,6 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
-import { BETA_BANNER_COPY } from "../src/components/BetaBanner.js";
 import { MISSING_DIRECTORY_NOTICE } from "../src/lib/config.js";
 import { bookmarkFriend } from "../src/lib/friends.js";
 import { useSession } from "../src/state/session.js";
@@ -68,7 +67,7 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     expect(document.querySelector(".chat-list-title")).toHaveTextContent("Chats");
     expect(screen.queryByText(/Ask Meta AI/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Get WhatsApp for Mac/i)).not.toBeInTheDocument();
-    expect(screen.getByText(BETA_BANNER_COPY)).toBeInTheDocument();
+    expect(document.querySelector(".beta")).not.toBeInTheDocument();
   });
 
   it("shows a Clear Wave unread badge on the Chats rail icon", async () => {
@@ -141,13 +140,13 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     expect(details).toHaveAttribute("aria-expanded", "true");
     expect(screen.queryByRole("button", { name: /record voice message/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /microphone|voice/i })).not.toBeInTheDocument();
-    expect(screen.getByPlaceholderText("Type a message")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Beta — unaudited. Don't use for sensitive information.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Send message" })).toBeInTheDocument();
   });
 
   it("keeps malformed and 0x chat URL guards with the inspector closed", async () => {
     const malformed = renderApp("/chats/%E0%A4%A", composerRuntime());
-    expect(await screen.findByText(BETA_BANNER_COPY)).toBeInTheDocument();
+    expect(document.querySelector(".beta")).not.toBeInTheDocument();
     expect(
       screen.queryByRole("complementary", { name: "Conversation inspector" }),
     ).not.toBeInTheDocument();

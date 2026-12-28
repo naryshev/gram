@@ -2715,3 +2715,160 @@ dialog.profile-card-dialog .profile-card {
   object-fit: contain;
   background: var(--canvas);
 }
+
+/* ==========================================================================
+   Network — Friends first, condensed Wallet discovery type-ahead
+   ========================================================================== */
+
+.network-stack {
+  min-width: 0;
+}
+
+.wallet-discovery {
+  min-width: 0;
+}
+
+.wallet-search {
+  display: flex;
+  min-width: 0;
+}
+
+.wallet-search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--ink);
+  transition:
+    border-color var(--dur-fast) var(--ease-out-expo),
+    box-shadow var(--dur-fast) var(--ease-out-expo);
+}
+
+.wallet-search-field:focus-within {
+  border-color: var(--cta);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cta) 28%, transparent);
+}
+
+.wallet-search-icon {
+  flex: 0 0 auto;
+  margin-left: 14px;
+  color: var(--muted);
+}
+
+.card .wallet-search-field .wallet-search-input {
+  flex: 1 1 auto;
+  width: auto;
+  height: 44px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 8px 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  box-shadow: none;
+  outline: none;
+  font:
+    500 15px Figtree,
+    sans-serif;
+}
+
+.card .wallet-search-field .wallet-search-input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.wallet-search-clear {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-right: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out-expo),
+    color var(--dur-fast) var(--ease-out-expo),
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.wallet-search-clear:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.wallet-search-clear:active {
+  transform: scale(0.92);
+}
+
+.wallet-search-clear:focus-visible {
+  outline: 2px solid var(--cta);
+  outline-offset: 2px;
+}
+
+.wallet-search-helper {
+  margin: 0 4px;
+  color: var(--muted);
+}
+
+.wallet-suggestions {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-height: min(60dvh, 440px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 8px;
+  border: 1px solid var(--card-border);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+  animation: gram-pop-in var(--dur-med) var(--ease-out-expo) both;
+  transform-origin: top center;
+}
+
+.wallet-suggestion {
+  min-width: 0;
+}
+
+.wallet-suggestion .wallet-row {
+  padding: 8px 2px;
+}
+
+.wallet-suggestion .wallet-avatar {
+  width: 36px;
+  height: 36px;
+  flex-basis: 36px;
+}
+
+@media (max-width: 480px) {
+  .wallet-suggestion .wallet-row-actions {
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wallet-suggestions {
+    animation: none;
+  }
+
+  .wallet-search-field,
+  .wallet-search-clear {
+    transition: none;
+  }
+
+  .wallet-search-clear:active {
+    transform: none;
+  }
+}

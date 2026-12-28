@@ -31,7 +31,7 @@ describe("streamlined composer + Send payment in + menu", () => {
     const user = userEvent.setup();
     renderApp("/chats/0.0.5678", composerRuntime());
 
-    await screen.findByPlaceholderText("Type a message");
+    await screen.findByPlaceholderText("Beta — unaudited. Don't use for sensitive information.");
     await user.click(screen.getByRole("button", { name: "Composer actions" }));
     const menu = screen.getByRole("menu", { name: "Composer actions" });
     expect(within(menu).getByRole("menuitem", { name: "Attach files" })).toBeInTheDocument();
@@ -45,7 +45,7 @@ describe("streamlined composer + Send payment in + menu", () => {
     const user = userEvent.setup();
     renderApp("/chats/0.0.1234", composerRuntime());
 
-    await screen.findByPlaceholderText("Message yourself");
+    await screen.findByPlaceholderText("Beta — unaudited. Don't use for sensitive information.");
     await user.click(screen.getByRole("button", { name: "Composer actions" }));
     const menu = screen.getByRole("menu", { name: "Composer actions" });
     expect(within(menu).getByRole("menuitem", { name: "Attach files" })).toBeInTheDocument();

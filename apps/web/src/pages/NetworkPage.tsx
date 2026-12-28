@@ -6,12 +6,12 @@ import { VerifiedMark } from "../components/VerifiedMark.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { APP_ORIGIN } from "../lib/config.js";
 import {
-  DIRECTORY_NEEDS_API,
   HANDLE_SEARCH_NEEDS_API,
   fetchExploreWallet,
   fetchExploreWallets,
   parseExploreQuery,
   walletViewFromLookup,
+  type ExploreFetchResult,
   type ExploreWalletView,
 } from "../lib/explore.js";
 import {
@@ -239,59 +239,198 @@ function FriendRow({
   );
 }
 
+const SEARCH_DEBOUNCE_MS = 200;
+const MAX_SUGGESTIONS = 8;
+const SUGGESTIONS_ID = "wallet-suggestions";
+
+/** Prefixes of a native 0.0.x ID ("0", "0.", "0.0", "0.0.") while the user is still typing. */
+function isPartialAccount(value: string): boolean {
+  return /^0$|^0\.$|^0\.0\.?$/.test(value);
+}
+
+function matchesQuery(wallet: ExploreWalletView, raw: string): boolean {
+  const needle = raw.trim().toLowerCase().replace(/\.hbar$/, "");
+  if (!needle) return false;
+  if (wallet.account.toLowerCase().includes(needle)) return true;
+  const handle = (wallet.handle ?? "").toLowerCase().replace(/\.hbar$/, "");
+  return handle.length > 0 && handle.includes(needle);
+}
+
 export function NetworkPage() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const [query, setQuery] = useState("");
-  const [items, setItems] = useState<ExploreWalletView[]>([]);
-  const [searchHit, setSearchHit] = useState<ExploreWalletView | null>(null);
-  const [unavailable, setUnavailable] = useState(!runtime.apiUrl);
+  const [suggestions, setSuggestions] = useState<ExploreWalletView[]>([]);
+  const [searched, setSearched] = useState(false);
+  const [searching, setSearching] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
   const [friends, setFriends] = useState<FriendBookmark[]>([]);
+  const [friendTick, setFriendTick] = useState(0);
   const searchAbort = useRef<AbortController | null>(null);
+  const searchSeq = useRef(0);
+  const inputRef = useRef<HTMLInputElement | null>(null);
   const navigate = useNavigate();
 
   useEffect(() => {
     if (!session) return;
     setFriends(listFriends(session.accountId));
-  }, [session]);
+  }, [session, friendTick]);
 
-  useEffect(() => {
-    if (!session) return;
-    if (!runtime.apiUrl) {
-      setUnavailable(true);
-      setItems([]);
+  const apiUrl = runtime.apiUrl;
+
+  async function runSearch(raw: string) {
+    const trimmed = raw.trim();
+    searchAbort.current?.abort();
+    const seq = ++searchSeq.current;
+    if (!trimmed) {
+      setSuggestions([]);
+      setSearched(false);
+      setSearching(false);
+      setMessage("");
+      setError(false);
       return;
     }
+    const parsed = parseExploreQuery(trimmed);
+    if (!parsed.ok && parsed.code === "evm") {
+      // 0x EVM addresses are rejected inline without any network request.
+      setSuggestions([]);
+      setSearched(false);
+      setSearching(false);
+      setError(true);
+      setMessage(parsed.message);
+      return;
+    }
+    if (!parsed.ok && !(isPartialAccount(trimmed) && apiUrl)) {
+      setSuggestions([]);
+      setSearched(false);
+      setSearching(false);
+      if (isPartialAccount(trimmed)) {
+        setError(false);
+        setMessage("");
+      } else {
+        setError(true);
+        setMessage(parsed.message);
+      }
+      return;
+    }
+
     const controller = new AbortController();
-    void fetchExploreWallets({
-      apiUrl: runtime.apiUrl,
-      filter: "all",
-      signal: controller.signal,
-    })
-      .then((result) => {
-        if (controller.signal.aborted) return;
-        if (!result.ok) {
-          setUnavailable(true);
-          setItems([]);
+    searchAbort.current = controller;
+    const stale = () => controller.signal.aborted || seq !== searchSeq.current;
+    setSearching(true);
+    setError(false);
+    setMessage("");
+
+    const found: ExploreWalletView[] = [];
+    const add = (wallet: ExploreWalletView | null) => {
+      if (wallet && !found.some((item) => item.account === wallet.account)) found.push(wallet);
+    };
+    let exactNotFound = false;
+    let directoryUnavailable = false;
+    let lookupStatus = "";
+
+    try {
+      if (apiUrl) {
+        const [exact, list] = await Promise.allSettled([
+          parsed.ok
+            ? fetchExploreWallet({ apiUrl, accountOrHandle: parsed.value, signal: controller.signal })
+            : Promise.resolve<ExploreFetchResult<ExploreWalletView>>({ ok: false, unavailable: true }),
+          fetchExploreWallets({ apiUrl, filter: "all", q: trimmed, signal: controller.signal }),
+        ]);
+        if (stale()) return;
+        if (exact.status === "fulfilled") {
+          if (exact.value.ok) add(exact.value.data);
+          else if ("notFound" in exact.value && exact.value.notFound) exactNotFound = true;
+          else directoryUnavailable = true;
+        } else if (!(exact.reason instanceof DOMException && exact.reason.name === "AbortError")) {
+          directoryUnavailable = true;
+        }
+        if (list.status === "fulfilled") {
+          if (list.value.ok) {
+            for (const item of list.value.data.items) {
+              if (matchesQuery(item, trimmed)) add(item);
+            }
+          } else {
+            directoryUnavailable = true;
+          }
+        }
+        if (found.length === 0 && directoryUnavailable && parsed.ok && parsed.kind === "account") {
+          const lookup = await runtime.chat.lookupWallet(parsed.value);
+          if (stale()) return;
+          add(walletViewFromLookup(lookup));
+          lookupStatus = lookup.status;
+        }
+        if (found.length === 0 && directoryUnavailable && parsed.ok && parsed.kind === "handle") {
+          setSuggestions([]);
+          setSearched(true);
+          setError(true);
+          setMessage(HANDLE_SEARCH_NEEDS_API);
           return;
         }
-        setUnavailable(false);
-        setItems(result.data.items);
-      })
-      .catch((cause: unknown) => {
-        if (controller.signal.aborted) return;
-        setUnavailable(true);
-        setItems([]);
+      } else if (parsed.ok && parsed.kind === "account") {
+        const lookup = await runtime.chat.lookupWallet(parsed.value);
+        if (stale()) return;
+        add(walletViewFromLookup(lookup));
+        lookupStatus = lookup.status;
+      } else {
+        setSuggestions([]);
+        setSearched(true);
         setError(true);
-        setMessage(cause instanceof Error ? cause.message : "Could not load the wallet directory.");
-      });
+        setMessage(HANDLE_SEARCH_NEEDS_API);
+        return;
+      }
+      if (stale()) return;
+      const next = found.slice(0, MAX_SUGGESTIONS);
+      setSuggestions(next);
+      setSearched(true);
+      if (next.length === 0 && !parsed.ok) {
+        setError(false);
+        setMessage("");
+      } else if (next.length === 0) {
+        setError(true);
+        setMessage(
+          lookupStatus && !exactNotFound ? lookupStatus : `No wallet found for ${trimmed}.`,
+        );
+      } else if (lookupStatus) {
+        setMessage(lookupStatus);
+      }
+    } catch (cause) {
+      if (stale()) return;
+      setSuggestions([]);
+      setSearched(true);
+      setError(true);
+      setMessage(cause instanceof Error ? cause.message : "Could not look up that wallet.");
+    } finally {
+      if (!stale()) setSearching(false);
+    }
+  }
+
+  // Live type-ahead: debounce ~200ms, cancel stale timers and in-flight requests.
+  useEffect(() => {
+    if (!session) return;
+    const trimmed = query.trim();
+    if (!trimmed || /^0x/i.test(trimmed)) {
+      void runSearch(trimmed);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void runSearch(trimmed);
+    }, SEARCH_DEBOUNCE_MS);
     return () => {
-      controller.abort();
+      window.clearTimeout(timer);
+      searchAbort.current?.abort();
+      searchSeq.current += 1;
     };
-  }, [runtime.apiUrl, session]);
+    // runSearch closes over the latest runtime; re-run only when the query changes.
+  }, [query, apiUrl, session]);
+
+  useEffect(() => {
+    return () => {
+      searchAbort.current?.abort();
+    };
+  }, []);
 
   if (!session) {
     return (
@@ -308,64 +447,13 @@ export function NetworkPage() {
   const current = session;
 
   function refreshFriends() {
-    setFriends(listFriends(current.accountId));
+    setFriendTick((tick) => tick + 1);
   }
 
-  async function search(raw: string) {
+  function clearSearch() {
     searchAbort.current?.abort();
-    const parsed = parseExploreQuery(raw);
-    if (!parsed.ok) {
-      setError(true);
-      setMessage(parsed.message);
-      setSearchHit(null);
-      setBusy(false);
-      return;
-    }
-    setBusy(true);
-    setError(false);
-    setMessage("");
-    const controller = new AbortController();
-    searchAbort.current = controller;
-    try {
-      if (runtime.apiUrl) {
-        const remote = await fetchExploreWallet({
-          apiUrl: runtime.apiUrl,
-          accountOrHandle: parsed.value,
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-        if (remote.ok) {
-          setSearchHit(remote.data);
-          setMessage(`Found ${remote.data.account}.`);
-          return;
-        }
-        if ("notFound" in remote && remote.notFound) {
-          setSearchHit(null);
-          setError(true);
-          setMessage(`No wallet found for ${parsed.value}.`);
-          return;
-        }
-      }
-      if (parsed.kind === "handle") {
-        setSearchHit(null);
-        setError(true);
-        setMessage(HANDLE_SEARCH_NEEDS_API);
-        return;
-      }
-      const lookup = await runtime.chat.lookupWallet(parsed.value);
-      if (controller.signal.aborted) return;
-      const view = walletViewFromLookup(lookup);
-      setSearchHit(view);
-      setError(!lookup.found);
-      setMessage(lookup.status);
-    } catch (cause) {
-      if (controller.signal.aborted) return;
-      setSearchHit(null);
-      setError(true);
-      setMessage(cause instanceof Error ? cause.message : "Could not look up that wallet.");
-    } finally {
-      if (!controller.signal.aborted) setBusy(false);
-    }
+    setQuery("");
+    inputRef.current?.focus();
   }
 
   async function messageFriend(accountId: string) {
@@ -389,59 +477,12 @@ export function NetworkPage() {
     }
   }
 
-  const visible = searchHit
-    ? [searchHit, ...items.filter((item) => item.account !== searchHit.account)]
-    : items;
+  const trimmed = query.trim();
+  const showSuggestions = trimmed.length > 0 && suggestions.length > 0;
 
   return (
-    <div className="stage-stack">
-      <NewGroupChatCard />
-      <section className="card stack">
-        <h2>Wallet directory</h2>
-        <form
-          className="row"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void search(query);
-          }}
-        >
-          <input
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            inputMode="text"
-            autoComplete="off"
-            spellCheck={false}
-            aria-label="Search wallets"
-            placeholder="0.0.12345 or name.hbar"
-          />
-          <button className="btn" type="submit" disabled={busy}>
-            Search
-          </button>
-        </form>
-        {unavailable ? (
-          <p className="hint" role="status">
-            {DIRECTORY_NEEDS_API}
-          </p>
-        ) : null}
-        {message ? (
-          <p className={error ? "hint err" : "hint"} role={error ? "alert" : "status"}>
-            {message}
-          </p>
-        ) : null}
-        {visible.length === 0 && !unavailable ? <p className="note">No wallets yet.</p> : null}
-        {visible.map((wallet) => (
-          <WalletCard
-            key={wallet.account}
-            wallet={wallet}
-            ownerAccountId={current.accountId}
-            busy={busy}
-            onBusy={setBusy}
-            onFriendsChanged={refreshFriends}
-          />
-        ))}
-      </section>
-
-      <section className="card stack" aria-label="Friends">
+    <div className="stage-stack network-stack">
+      <section className="card stack" role="region" aria-label="Friends">
         <h2>Friends</h2>
         {friends.length === 0 ? <p className="note">No Friends yet.</p> : null}
         {friends.map((friend) => (
@@ -456,6 +497,109 @@ export function NetworkPage() {
           />
         ))}
       </section>
+
+      <section className="card stack wallet-discovery" role="region" aria-label="Wallet discovery">
+        <h2>Wallet discovery</h2>
+        <form
+          className="wallet-search"
+          role="search"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void runSearch(query);
+          }}
+        >
+          <div className="wallet-search-field">
+            <svg
+              className="wallet-search-icon"
+              viewBox="0 0 24 24"
+              width="18"
+              height="18"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" strokeWidth="2" />
+              <path d="m20 20-3.5-3.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+            </svg>
+            <input
+              ref={inputRef}
+              className="wallet-search-input"
+              type="text"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && query) {
+                  event.preventDefault();
+                  clearSearch();
+                }
+              }}
+              inputMode="text"
+              autoComplete="off"
+              spellCheck={false}
+              aria-label="Search wallets"
+              aria-controls={showSuggestions ? SUGGESTIONS_ID : undefined}
+              aria-busy={searching || undefined}
+              placeholder="Search wallets by 0.0.x or name.hbar…"
+            />
+            {query ? (
+              <button
+                className="wallet-search-clear"
+                type="button"
+                aria-label="Clear query"
+                onClick={clearSearch}
+              >
+                <span aria-hidden="true">×</span>
+              </button>
+            ) : null}
+          </div>
+        </form>
+        {!trimmed ? (
+          <p className="hint wallet-search-helper">
+            {apiUrl
+              ? "Suggestions appear as you type a wallet name or 0.0.x account."
+              : "Look up a native 0.0.x account as you type. Handle search needs the Gram API."}
+          </p>
+        ) : null}
+        {trimmed && searching ? (
+          <p className="hint" role="status">
+            Searching…
+          </p>
+        ) : null}
+        {trimmed && message && !searching ? (
+          <p className={error ? "hint err" : "hint"} role={error ? "alert" : "status"}>
+            {message}
+          </p>
+        ) : null}
+        {!trimmed && message ? (
+          <p className={error ? "hint err" : "hint"} role={error ? "alert" : "status"}>
+            {message}
+          </p>
+        ) : null}
+        {showSuggestions ? (
+          <div
+            className="wallet-suggestions"
+            id={SUGGESTIONS_ID}
+            role="list"
+            aria-label="Wallet suggestions"
+          >
+            {suggestions.map((wallet) => (
+              <div className="wallet-suggestion" role="listitem" key={wallet.account}>
+                <WalletCard
+                  wallet={wallet}
+                  ownerAccountId={current.accountId}
+                  busy={busy}
+                  onBusy={setBusy}
+                  onFriendsChanged={refreshFriends}
+                />
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {trimmed && searched && !searching && suggestions.length === 0 && !message ? (
+          <p className="note">No matching wallets.</p>
+        ) : null}
+      </section>
+
+      <NewGroupChatCard />
     </div>
   );
 }

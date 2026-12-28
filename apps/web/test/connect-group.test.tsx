@@ -23,7 +23,7 @@ describe("Connect new group chat", () => {
     expect(screen.getByLabelText("Group name")).toBeInTheDocument();
     expect(screen.getByLabelText("Group member account IDs")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /create group/i })).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Wallet directory" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Wallet discovery" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Friends" })).toBeInTheDocument();
   });
 

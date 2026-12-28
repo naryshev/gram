@@ -52,17 +52,17 @@ describe("mobile bottom dock", () => {
 
   it("hides the dock on an open DM or group thread so the composer stays visible", async () => {
     const dm = renderApp("/chats/0.0.5678", composerRuntime());
-    expect(await screen.findByPlaceholderText("Type a message")).toBeInTheDocument();
+    expect(await screen.findByPlaceholderText("Beta — unaudited. Don't use for sensitive information.")).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "App dock" })).not.toBeInTheDocument();
     dm.unmount();
 
     const self = renderApp("/chats/0.0.1234", composerRuntime());
-    expect(await screen.findByPlaceholderText("Message yourself")).toBeInTheDocument();
+    expect(await screen.findByPlaceholderText("Beta — unaudited. Don't use for sensitive information.")).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "App dock" })).not.toBeInTheDocument();
     self.unmount();
 
     renderApp("/groups/group-1", composerRuntime({ kind: "group" }));
-    expect(await screen.findByPlaceholderText("Type a message")).toBeInTheDocument();
+    expect(await screen.findByPlaceholderText("Beta — unaudited. Don't use for sensitive information.")).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "App dock" })).not.toBeInTheDocument();
   });
 

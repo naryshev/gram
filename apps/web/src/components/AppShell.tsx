@@ -3,7 +3,6 @@ import type { ReactNode } from "react";
 import { useEffect, useState } from "react";
 import { useSession } from "../state/session.js";
 import { useShell, type ChatListFilter } from "../state/shell.js";
-import { BetaBanner } from "./BetaBanner.js";
 import { ConversationSidebar, totalUnreadCount } from "./ConversationSidebar.js";
 import { ProfileCardHost } from "./ProfileCard.js";
 import { ProfileFooter } from "./ProfileFooter.js";
@@ -141,7 +140,6 @@ export function AppShell({ children }: { children: ReactNode }) {
       <a className="skip-link visually-hidden" href="#main-stage">
         Skip to main content
       </a>
-      <BetaBanner />
       <div
         className={`split-shell${canInspect && inspectorOpen ? " with-inspector" : ""}${
           mobileDetail ? " mobile-detail" : ""

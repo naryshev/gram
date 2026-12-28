@@ -32,7 +32,7 @@ describe("unified message composer", () => {
   it("renders a single pill composer in DMs with payment in the + menu", async () => {
     const user = userEvent.setup();
     renderApp("/chats/0.0.5678");
-    expect(await screen.findByPlaceholderText("Type a message")).toBeInTheDocument();
+    expect(await screen.findByPlaceholderText("Beta — unaudited. Don't use for sensitive information.")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /attach file/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /send 1 hbar/i })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /composer actions/i })).toBeInTheDocument();
@@ -48,7 +48,7 @@ describe("unified message composer", () => {
   it("hides Send payment in groups and channels", async () => {
     const user = userEvent.setup();
     const { unmount } = renderApp("/groups/group-1", composerRuntime({ kind: "group" }));
-    expect(await screen.findByPlaceholderText("Type a message")).toBeInTheDocument();
+    expect(await screen.findByPlaceholderText("Beta — unaudited. Don't use for sensitive information.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /composer actions/i }));
     expect(screen.getByRole("menuitem", { name: /attach files/i })).toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: /send payment/i })).not.toBeInTheDocument();
@@ -56,7 +56,7 @@ describe("unified message composer", () => {
     unmount();
 
     renderApp("/servers/server-1/channel-1", composerRuntime({ kind: "channel" }));
-    expect(await screen.findByPlaceholderText("Type a message")).toBeInTheDocument();
+    expect(await screen.findByPlaceholderText("Beta — unaudited. Don't use for sensitive information.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /composer actions/i }));
     expect(screen.queryByRole("menuitem", { name: /send payment/i })).not.toBeInTheDocument();
     expect(screen.queryByRole("menuitem", { name: /record voice message/i })).not.toBeInTheDocument();
@@ -65,7 +65,7 @@ describe("unified message composer", () => {
   it("closes the + menu on Escape and click-outside", async () => {
     const user = userEvent.setup();
     renderApp("/chats/0.0.5678");
-    await screen.findByPlaceholderText("Type a message");
+    await screen.findByPlaceholderText("Beta — unaudited. Don't use for sensitive information.");
     await user.click(screen.getByRole("button", { name: /composer actions/i }));
     expect(screen.getByRole("menu")).toBeInTheDocument();
     await user.keyboard("{Escape}");

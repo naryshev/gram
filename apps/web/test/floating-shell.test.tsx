@@ -2,7 +2,6 @@ import { screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
-import { BETA_BANNER_COPY } from "../src/components/BetaBanner.js";
 import { createInviteRecord, upsertServer } from "../src/lib/servers.js";
 import { useSession } from "../src/state/session.js";
 import { composerRuntime } from "./composer-runtime.js";
@@ -52,7 +51,7 @@ describe("floating 3-pane shell", () => {
 
   it("does not render a Gram logo or wordmark in the app shell", async () => {
     renderApp("/chats/0.0.1234", signedInRuntime());
-    expect(await screen.findByText(BETA_BANNER_COPY)).toBeInTheDocument();
+    expect(document.querySelector(".beta")).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /^gram$/i })).not.toBeInTheDocument();
     expect(document.querySelector(".logo")).toBeNull();
     expect(document.querySelector(".topbar")).toBeNull();
@@ -222,7 +221,7 @@ describe("floating 3-pane shell", () => {
 
   it("does not crash the shell on a malformed percent-encoded chat URL", async () => {
     renderApp("/chats/%E0%A4%A", signedInRuntime());
-    expect(await screen.findByText(BETA_BANNER_COPY)).toBeInTheDocument();
+    expect(document.querySelector(".beta")).not.toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "App" })).toBeInTheDocument();
     expect(
       screen.queryByRole("complementary", { name: "Conversation inspector" }),
