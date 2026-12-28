@@ -69,15 +69,15 @@ describe("Gram landing palette", () => {
     expect(css).toMatch(/\.bubble\.me \{[^}]*background:\s*var\(--cta\)/);
   });
 
-  it("gives the active mobile dock tab a Gram pill with AA text", () => {
+  it("gives the active mobile header tab a Gram pill with AA text", () => {
     expect(css).toMatch(
-      /\.mobile-dock a\[aria-current="page"\],\s*\.mobile-dock a\.active \{[^}]*background:[^}]*var\(--dock-active\)/,
+      /\.mobile-header-tab\[aria-current="page"\],\s*\.mobile-header-tab\.active \{[^}]*background:[^}]*var\(--dock-active\)/,
     );
     expect(css).toMatch(
-      /\.mobile-dock a\[aria-current="page"\],\s*\.mobile-dock a\.active \{[^}]*font-weight:\s*800/,
+      /\.mobile-header-tab\[aria-current="page"\],\s*\.mobile-header-tab\.active \{[^}]*font-weight:\s*800/,
     );
     expect(css).toMatch(
-      /:root\[data-theme="dark"\] \.mobile-dock a\[aria-current="page"\],\s*:root\[data-theme="dark"\] \.mobile-dock a\.active \{[^}]*color:\s*var\(--ink\)/,
+      /:root\[data-theme="dark"\] \.mobile-header-tab\[aria-current="page"\],\s*:root\[data-theme="dark"\] \.mobile-header-tab\.active \{[^}]*color:\s*var\(--ink\)/,
     );
     expect(contrast("#2b1238", "#fff1b0")).toBeGreaterThanOrEqual(4.5);
     expect(contrast("#fff3e6", "#3c1d4d")).toBeGreaterThanOrEqual(4.5);

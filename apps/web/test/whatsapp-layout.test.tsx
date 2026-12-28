@@ -177,13 +177,13 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(MISSING_DIRECTORY_NOTICE);
   });
 
-  it("hides the desktop Back arrow and keeps the mobile dock label at WCAG AA", () => {
+  it("hides the desktop Back arrow and keeps the mobile header tab label at WCAG AA", () => {
     expect(css).toMatch(/\.icon-btn\.thread-back \{[^}]*display:\s*none/);
     expect(css).toMatch(
       /@media \(max-width: 767px\) \{[\s\S]*\.icon-btn\.thread-back \{[^}]*display:\s*inline-flex/,
     );
     expect(css).toMatch(
-      /\.mobile-dock a\[aria-current="page"\],\s*\.mobile-dock a\.active \{[^}]*color:\s*var\(--ink\)/,
+      /\.mobile-header-tab\[aria-current="page"\],\s*\.mobile-header-tab\.active \{[^}]*color:\s*var\(--ink\)/,
     );
     expect(contrast("#2b1238", "#fff1b0")).toBeGreaterThanOrEqual(4.5);
     expect(contrast("#fff3e6", "#2b1238")).toBeGreaterThanOrEqual(4.5);
