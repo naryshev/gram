@@ -81,10 +81,17 @@ function parseHcsLiveFlag(value: string | undefined): boolean {
   throw new Error('HCS_LIVE must be unset, "", "0", "false", "1", or "true"');
 }
 
+/**
+ * Default trusts only loopback, link-local, and unique-local proxy peers, then
+ * uses the rightmost untrusted X-Forwarded-For hop. Numeric hop counts are
+ * passed through unchanged; Fastify 5 treats them as fail-closed.
+ */
+export const DEFAULT_TRUST_PROXY = "loopback,uniquelocal,linklocal";
+
 function parseTrustProxy(value: string | undefined): TrustProxySetting {
-  if (value === undefined) return 1;
+  if (value === undefined) return DEFAULT_TRUST_PROXY;
   const trimmed = value.trim();
-  if (trimmed.length === 0) return 1;
+  if (trimmed.length === 0) return DEFAULT_TRUST_PROXY;
   const lower = trimmed.toLowerCase();
   if (lower === "false" || lower === "0" || lower === "no") return false;
   if (lower === "true") return true;

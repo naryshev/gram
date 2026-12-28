@@ -23,7 +23,6 @@ import {
   wsTickets,
 } from "../src/db/schema.js";
 import { S3BlobStore } from "../src/blobs/s3.js";
-import { DEFERRED_INBOX_TOPIC } from "../src/directory/service.js";
 import { RateLimiter, rateLimiter } from "../src/rate-limit.js";
 import { dmPairKey } from "../src/relay/service.js";
 import { buildServer, sanitizeLogUrl } from "../src/server.js";
@@ -165,13 +164,56 @@ describe("security hardening regressions (PR 1)", () => {
     });
     expect(allowedOtherIp.statusCode).toBe(200);
 
-    expect(loadConfig({ NODE_ENV: "test" }).trustProxy).toBe(1);
+    expect(loadConfig({ NODE_ENV: "test" }).trustProxy).toBe("loopback,uniquelocal,linklocal");
     expect(loadConfig({ NODE_ENV: "test", TRUST_PROXY: "false" }).trustProxy).toBe(false);
     expect(loadConfig({ NODE_ENV: "test", TRUST_PROXY: "2" }).trustProxy).toBe(2);
     expect(loadConfig({ NODE_ENV: "test", TRUST_PROXY: "10.0.0.0/8,127.0.0.1" }).trustProxy).toEqual([
       "10.0.0.0/8",
       "127.0.0.1",
     ]);
+  });
+
+
+  it("B4: spoofed leftmost X-Forwarded-For cannot bypass prepare rate limits", async () => {
+    rateLimiter.reset();
+    const account = nextAccount();
+    const wallet = generateAccountKey();
+    api().fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
+
+    const spoofed = ["1.2.3.4", "5.6.7.8", "9.9.9.9", "8.8.8.8", "4.4.4.4"];
+    for (const left of spoofed) {
+      const res = await api().app.inject({
+        method: "POST",
+        url: "/v1/devices/prepare",
+        headers: { "x-forwarded-for": `${left}, 198.51.100.10` },
+        payload: { account, devicePk: generateDevice().devicePk },
+      });
+      expect(res.statusCode).toBe(200);
+    }
+
+    const blocked = await api().app.inject({
+      method: "POST",
+      url: "/v1/devices/prepare",
+      headers: { "x-forwarded-for": "1.2.3.4, 198.51.100.10" },
+      payload: { account, devicePk: generateDevice().devicePk },
+    });
+    expect(blocked.statusCode).toBe(429);
+
+    const blockedOtherSpoof = await api().app.inject({
+      method: "POST",
+      url: "/v1/devices/prepare",
+      headers: { "x-forwarded-for": "5.6.7.8, 198.51.100.10" },
+      payload: { account, devicePk: generateDevice().devicePk },
+    });
+    expect(blockedOtherSpoof.statusCode).toBe(429);
+
+    const otherClient = await api().app.inject({
+      method: "POST",
+      url: "/v1/devices/prepare",
+      headers: { "x-forwarded-for": "1.2.3.4, 198.51.100.11" },
+      payload: { account, devicePk: generateDevice().devicePk },
+    });
+    expect(otherClient.statusCode).toBe(200);
   });
 
   it("H-2: blocks BOLA on POST /v1/groups (serverId) and GET /v1/servers/:id", async () => {
@@ -250,14 +292,13 @@ describe("security hardening regressions (PR 1)", () => {
     expect(String(dirRes.headers["vary"])).toContain("Authorization");
   });
 
-  it("H-5: defers createTopic() out of unauthenticated /v1/devices/prepare and rate-limits auth/invites/WS/blobs", async () => {
+  it("H-5: prepare signs the real inbox topic and rate-limits auth/invites/WS/blobs", async () => {
     rateLimiter.reset();
     const account = nextAccount();
     const wallet = generateAccountKey();
     api().fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
     const device = generateDevice();
 
-    const createTopicSpy = vi.spyOn(api().runtime.relay, "createTopic");
     const prepRes = await api().app.inject({
       method: "POST",
       url: "/v1/devices/prepare",
@@ -265,10 +306,18 @@ describe("security hardening regressions (PR 1)", () => {
     });
     expect(prepRes.statusCode).toBe(200);
     const prep = prepRes.json() as { inboxTopic: string; template: string };
-    expect(prep.inboxTopic).toBe(DEFERRED_INBOX_TOPIC);
-    expect(createTopicSpy).not.toHaveBeenCalled();
+    expect(prep.inboxTopic).toMatch(/^0\.0\.[1-9][0-9]*$/);
+    expect(prep.inboxTopic).not.toBe("0.0.0");
+    expect(parseBindingText(prep.template)?.inboxTopic).toBe(prep.inboxTopic);
 
-    // Bad wallet signature must NOT allocate a topic
+    const replay = await api().app.inject({
+      method: "POST",
+      url: "/v1/devices/prepare",
+      payload: { account, devicePk: device.devicePk },
+    });
+    expect(replay.statusCode).toBe(200);
+    expect((replay.json() as { inboxTopic: string }).inboxTopic).toBe(prep.inboxTopic);
+
     const badReg = await api().app.inject({
       method: "POST",
       url: "/v1/devices/register",
@@ -279,9 +328,7 @@ describe("security hardening regressions (PR 1)", () => {
       },
     });
     expect(badReg.statusCode).toBe(401);
-    expect(createTopicSpy).not.toHaveBeenCalled();
 
-    // Valid wallet signature allocates the real inbox topic
     const goodReg = await api().app.inject({
       method: "POST",
       url: "/v1/devices/register",
@@ -292,11 +339,20 @@ describe("security hardening regressions (PR 1)", () => {
       },
     });
     expect(goodReg.statusCode).toBe(200);
-    expect(createTopicSpy).toHaveBeenCalledTimes(1);
     const regBody = goodReg.json() as { inboxTopic: string };
-    expect(regBody.inboxTopic).not.toBe(DEFERRED_INBOX_TOPIC);
-    expect(parseBindingText(prep.template)?.inboxTopic).toBe(DEFERRED_INBOX_TOPIC);
-    createTopicSpy.mockRestore();
+    expect(regBody.inboxTopic).toBe(prep.inboxTopic);
+
+    const directory = await api().app.inject({
+      method: "GET",
+      url: `/v1/directory/${account}`,
+    });
+    expect(directory.statusCode).toBe(200);
+    const dirBody = directory.json() as {
+      devices: Array<{ deviceId: string; binding: { text: string } }>;
+      inboxTopics: Record<string, string>;
+    };
+    expect(dirBody.inboxTopics[device.deviceId]).toBe(prep.inboxTopic);
+    expect(parseBindingText(dirBody.devices[0]!.binding.text)?.inboxTopic).toBe(prep.inboxTopic);
 
     // Rate limit on POST /v1/ws/ticket
     rateLimiter.reset();

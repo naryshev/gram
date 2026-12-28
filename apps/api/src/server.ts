@@ -88,12 +88,10 @@ const redactPaths = [
 ];
 
 export async function buildServer(config: ApiConfig, db: Database, runtime?: ApiRuntime) {
-  const resolvedTrustProxy: FastifyServerOptions["trustProxy"] =
-    typeof config.trustProxy === "number"
-      ? (_address: string, hop: number) => hop <= (config.trustProxy as number)
-      : config.trustProxy;
   const fastifyOptions: FastifyServerOptions = {
-    trustProxy: resolvedTrustProxy,
+    // Pass the configured value through unchanged. Fastify 5 treats a numeric
+    // hop count as fail-closed; do not wrap it in a custom hop callback.
+    trustProxy: config.trustProxy as FastifyServerOptions["trustProxy"],
     logger: {
       level: config.logLevel,
       redact: { paths: redactPaths, censor: "[redacted]" },

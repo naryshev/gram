@@ -33,7 +33,6 @@ import {
 } from "./device-label.js";
 
 const PREPARE_TTL_MS = 30 * 60 * 1000;
-export const DEFERRED_INBOX_TOPIC = "0.0.0";
 const BINDING_SKEW_MS = 5 * 60 * 1000;
 
 function hexFromPk(devicePk: string): string {
@@ -83,7 +82,14 @@ export async function prepareDevice(
     .from(devicePrepares)
     .where(and(eq(devicePrepares.account, account), eq(devicePrepares.devicePk, devicePk)))
     .limit(1);
-  const inboxTopic = prior[0]?.inboxTopic ?? DEFERRED_INBOX_TOPIC;
+  let inboxTopic = prior[0]?.inboxTopic;
+  if (!inboxTopic || inboxTopic === "0.0.0") {
+    inboxTopic = await runtime.relay.createTopic({
+      memo: "gram/1 inbox",
+      submitKey: true,
+      adminKey: true,
+    });
+  }
   const expiresAt = new Date(Date.now() + PREPARE_TTL_MS);
   const deviceLabel = resolveDeviceLabel({
     clientLabel: labelInput?.deviceLabel,
@@ -241,17 +247,7 @@ export async function registerDevice(
       };
     }
   }
-  let resolvedInboxTopic =
-    existing[0]?.inboxTopic && existing[0].inboxTopic !== DEFERRED_INBOX_TOPIC
-      ? existing[0].inboxTopic
-      : parsed.inboxTopic;
-  if (resolvedInboxTopic === DEFERRED_INBOX_TOPIC) {
-    resolvedInboxTopic = await runtime.relay.createTopic({
-      memo: "gram/1 inbox",
-      submitKey: true,
-      adminKey: true,
-    });
-  }
+  const resolvedInboxTopic = parsed.inboxTopic;
   const body = encodeKeyBindingBody({ v: 1, kt: input.keyType, text: input.text, sig: input.sig });
   const envelope = encodeEnvelope({
     ver: 1,
