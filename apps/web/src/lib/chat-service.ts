@@ -125,6 +125,7 @@ import {
   peerAccountFromState,
   type MlsEngine,
 } from "./mls-chat.js";
+import type { ConversationSummary } from "@gram/api-client";
 import { apiErrorMessage, createGramApiSession, type GramApiSession } from "./api-session.js";
 import { createTopicSync, type TopicSync } from "./ws-sync.js";
 
@@ -588,6 +589,68 @@ export function createChatService(
         // Listener errors must not break chat service state updates.
       }
     }
+  }
+
+  /**
+   * Merge groups the server knows about (GET /v1/conversations) into this account's
+   * groups, so groups created on another device / browser show up here even when
+   * localStorage is empty. Local records (matched by conversation id or topic id)
+   * keep their local name and metadata. Never throws: a transient list failure must
+   * not break login or refresh. Every step after the await is generation-guarded so
+   * a late response for a previous account can never touch the current account.
+   */
+  async function syncServerGroups(
+    epoch: number,
+    accountId: string,
+    api: GramApiSession | null,
+  ): Promise<void> {
+    if (!api) return;
+    let listed: { conversations: ConversationSummary[] };
+    try {
+      listed = await withApiAuth(() => api.client.conversationsList());
+    } catch {
+      return;
+    }
+    if (isStale(epoch, accountId) || apiSession !== api) return;
+    if (!listed || !Array.isArray(listed.conversations)) return;
+
+    // Include anything saved for this account that is not in memory yet.
+    for (const group of readAccountJson<GroupRecord[]>(GROUP_KEY, accountId, [])) {
+      if (!groups.has(group.id)) groups.set(group.id, group);
+    }
+
+    let changed = false;
+    for (const conv of listed.conversations) {
+      if (conv.kind !== "group") continue;
+      const existing = [...groups.values()].find(
+        (group) => group.id === conv.id || group.topicId === conv.topicId,
+      );
+      if (existing) {
+        // Preserve the local name and metadata; only fill in members if missing.
+        if (existing.members.length === 0 && conv.members.length > 0) {
+          groups.set(existing.id, { ...existing, members: [...conv.members] });
+          changed = true;
+        }
+        continue;
+      }
+      const serverName = typeof conv.name === "string" ? conv.name.trim() : "";
+      const owner =
+        conv.role === "owner"
+          ? accountId
+          : (conv.members.find((member) => member !== accountId) ?? accountId);
+      const record: GroupRecord = {
+        id: conv.id,
+        name: serverName || `Group ${conv.topicId}`,
+        topicId: conv.topicId,
+        owner,
+        members: conv.members.length > 0 ? [...conv.members] : [accountId],
+        kind: "group",
+      };
+      groups.set(record.id, record);
+      changed = true;
+    }
+    if (isStale(epoch, accountId) || apiSession !== api) return;
+    if (changed) persistGroups(accountId);
   }
 
   async function refreshFriendRequestsForEpoch(
@@ -1055,6 +1118,10 @@ export function createChatService(
           } catch {
             // Do not block wallet login if friend-requests endpoint is unavailable.
           }
+          if (isStale(epoch, next.accountId) || apiSession !== api) return;
+          // Pull groups created on other devices before restoring saved groups below.
+          await syncServerGroups(epoch, next.accountId, api);
+          if (isStale(epoch, next.accountId) || apiSession !== api) return;
         } catch (cause) {
           if (isStale(epoch, next.accountId)) return;
           throw new Error(apiErrorMessage(cause, "Could not reach the Gram relay API."));
@@ -2066,6 +2133,10 @@ export function createChatService(
       const epoch = lifecycle;
       const accountId = current.accountId;
       hydrateLocalGroups(accountId);
+      if (apiSession) {
+        await syncServerGroups(epoch, accountId, apiSession);
+        if (isStale(epoch, accountId)) return;
+      }
       const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, accountId, {});
       const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, accountId, {});
       for (const group of groups.values()) {

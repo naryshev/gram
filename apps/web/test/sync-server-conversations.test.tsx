@@ -1,0 +1,360 @@
+import { describe, expect, it, vi } from "vitest";
+import { memoryKeyStore, type KeyStore } from "@gram/crypto";
+import { encodeBase64Url } from "@gram/protocol";
+import userEvent from "@testing-library/user-event";
+import { screen, waitFor } from "@testing-library/react";
+import { createMemorySession } from "../src/adapters/hedera-session.js";
+import { createChatService } from "../src/lib/chat-service.js";
+import type { GroupRecord } from "../src/lib/groups.js";
+import type { MirrorClient } from "../src/lib/mirror.js";
+import { useSession } from "../src/state/session.js";
+import { apiChatOptions, createFakeV1 } from "./fake-v1.js";
+import { composerRuntime } from "./composer-runtime.js";
+import { renderApp } from "./render-app.js";
+
+function sharedStores(): (name: string) => KeyStore {
+  const stores = new Map<string, KeyStore>();
+  return (name) => {
+    const existing = stores.get(name);
+    if (existing) return existing;
+    const created = memoryKeyStore();
+    stores.set(name, created);
+    return created;
+  };
+}
+
+const accountKeys = new Map<string, string>();
+
+function mirror(): MirrorClient {
+  return {
+    async getAccount(accountId) {
+      const keyHex = accountKeys.get(accountId);
+      if (!keyHex) return null;
+      return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex };
+    },
+    async getMessages() {
+      return [];
+    },
+    async getTransaction() {
+      return null;
+    },
+  };
+}
+
+async function walletSession(accountId: string) {
+  await import("../src/polyfills.js");
+  const { PrivateKey } = await import("@hiero-ledger/sdk");
+  const wallet = PrivateKey.generateED25519();
+  accountKeys.set(accountId, wallet.publicKey.toStringRaw());
+  return createMemorySession({
+    accountId,
+    signMessage: async (text: string) => {
+      const prefix = new TextEncoder().encode(`\x19Hedera Signed Message:\n${text.length}${text}`);
+      return { signatureMapB64url: encodeBase64Url(wallet.sign(prefix)) };
+    },
+  });
+}
+
+interface ServerConversation {
+  id: string;
+  kind: "dm" | "group" | "channel";
+  topicId: string;
+  name: string | null;
+  role: "owner" | "admin" | "member";
+  members: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+function serverGroup(
+  id: string,
+  topicId: string,
+  members: string[],
+  extra: Partial<ServerConversation> = {},
+): ServerConversation {
+  return {
+    id,
+    kind: "group",
+    topicId,
+    name: null,
+    role: "owner",
+    members,
+    createdAt: "2026-12-01T00:00:00.000Z",
+    updatedAt: "2026-12-02T00:00:00.000Z",
+    ...extra,
+  };
+}
+
+function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+function storedGroups(accountId: string): GroupRecord[] {
+  const raw = localStorage.getItem(`gram-groups:${accountId}`);
+  return raw ? (JSON.parse(raw) as GroupRecord[]) : [];
+}
+
+describe("Sync server groups from GET /v1/conversations", () => {
+  it("restores a server group into groups, GROUP_KEY, and onGroups when localStorage is empty", async () => {
+    const fake = createFakeV1();
+    const stores = sharedStores();
+    const accountId = "0.0.7101";
+    const session = await walletSession(accountId);
+    const calls: string[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (request.method === "GET" && path === "/v1/conversations") {
+        calls.push(path);
+        expect(request.headers.get("authorization")).toMatch(/^Bearer /);
+        return jsonResponse({
+          conversations: [
+            serverGroup("conv-remote-1", "0.0.9101", [accountId, "0.0.7102"]),
+            serverGroup("conv-named", "0.0.9102", [accountId], { name: "Named on server" }),
+            { ...serverGroup("conv-dm", "0.0.9103", [accountId, "0.0.7103"]), kind: "dm" },
+          ],
+        });
+      }
+      return fake.fetch(request);
+    };
+    localStorage.clear();
+    const chat = createChatService(mirror(), null, stores, undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    const emitted: string[][] = [];
+    chat.onGroups((next) => emitted.push(next.map((g) => g.name)));
+
+    await chat.ensureReady(session);
+
+    expect(calls.length).toBeGreaterThan(0);
+    const groups = chat.listGroups();
+    expect(groups.map((g) => g.id).sort()).toEqual(["conv-named", "conv-remote-1"]);
+    expect(groups.find((g) => g.id === "conv-remote-1")).toMatchObject({
+      name: "Group 0.0.9101",
+      topicId: "0.0.9101",
+      kind: "group",
+      members: [accountId, "0.0.7102"],
+    });
+    expect(groups.find((g) => g.id === "conv-named")?.name).toBe("Named on server");
+    expect(storedGroups(accountId).map((g) => g.id).sort()).toEqual([
+      "conv-named",
+      "conv-remote-1",
+    ]);
+    expect(emitted.at(-1)?.sort()).toEqual(["Group 0.0.9101", "Named on server"]);
+    // Newly discovered group topics are watched for realtime updates.
+    expect(chat.watchedTopics()).toEqual(expect.arrayContaining(["0.0.9101", "0.0.9102"]));
+  });
+
+  it("preserves the local group name and id when the server lists the same group", async () => {
+    const fake = createFakeV1();
+    const stores = sharedStores();
+    const accountId = "0.0.7201";
+    const session = await walletSession(accountId);
+    let serverList: ServerConversation[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (request.method === "GET" && path === "/v1/conversations") {
+        return jsonResponse({ conversations: serverList });
+      }
+      return fake.fetch(request);
+    };
+    const options = { ...apiChatOptions(fake), fetch: fetchImpl };
+    const chat1 = createChatService(mirror(), null, stores, undefined, options);
+    await chat1.ensureReady(session);
+    const created = await chat1.createGroup("Local Crew Name", []);
+    chat1.disconnect();
+
+    // Server knows the group (same conversation id + topic) but has no name for it.
+    serverList = [serverGroup(created.id, created.topicId, created.members)];
+    const chat2 = createChatService(mirror(), null, stores, undefined, options);
+    await chat2.ensureReady(session);
+    expect(chat2.listGroups()).toHaveLength(1);
+    expect(chat2.listGroups()[0]).toMatchObject({ id: created.id, name: "Local Crew Name" });
+    expect(storedGroups(accountId).map((g) => g.name)).toEqual(["Local Crew Name"]);
+
+    await chat2.refreshAll();
+    expect(chat2.listGroups().map((g) => g.name)).toEqual(["Local Crew Name"]);
+  });
+
+  it("refreshAll pulls a server group that is missing locally", async () => {
+    const fake = createFakeV1();
+    const stores = sharedStores();
+    const accountId = "0.0.7301";
+    const session = await walletSession(accountId);
+    let serverList: ServerConversation[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (request.method === "GET" && path === "/v1/conversations") {
+        return jsonResponse({ conversations: serverList });
+      }
+      return fake.fetch(request);
+    };
+    const chat = createChatService(mirror(), null, stores, undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    await chat.ensureReady(session);
+    expect(chat.listGroups()).toEqual([]);
+
+    serverList = [serverGroup("conv-later", "0.0.9301", [accountId])];
+    const emitted: string[][] = [];
+    chat.onGroups((next) => emitted.push(next.map((g) => g.name)));
+    await chat.refreshAll();
+    expect(chat.listGroups().map((g) => g.name)).toEqual(["Group 0.0.9301"]);
+    expect(storedGroups(accountId).map((g) => g.id)).toEqual(["conv-later"]);
+    expect(emitted.at(-1)).toEqual(["Group 0.0.9301"]);
+    expect(chat.watchedTopics()).toContain("0.0.9301");
+  });
+
+  it("a failing GET /v1/conversations never breaks ensureReady or refreshAll", async () => {
+    const fake = createFakeV1();
+    const stores = sharedStores();
+    const accountId = "0.0.7401";
+    const session = await walletSession(accountId);
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (request.method === "GET" && path === "/v1/conversations") {
+        return jsonResponse({ error: { code: "INTERNAL", message: "boom" } }, 500);
+      }
+      return fake.fetch(request);
+    };
+    const chat = createChatService(mirror(), null, stores, undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    await chat.ensureReady(session);
+    await chat.createGroup("Still Here", []);
+    await expect(chat.refreshAll()).resolves.toBeUndefined();
+    expect(chat.listGroups().map((g) => g.name)).toEqual(["Still Here"]);
+  });
+});
+
+describe("Sync server groups: wallet-switch staleness", () => {
+  function heldConversationsFetch(fake: ReturnType<typeof createFakeV1>, holder: string) {
+    const state: { hold: boolean; release: (() => void) | null; heldAccount: string | null } = {
+      hold: false,
+      release: null,
+      heldAccount: null,
+    };
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (request.method === "GET" && path === "/v1/conversations") {
+        if (state.hold) {
+          state.hold = false;
+          state.heldAccount = holder;
+          await new Promise<void>((resolve) => {
+            state.release = resolve;
+          });
+          return jsonResponse({
+            conversations: [serverGroup("conv-a-secret", "0.0.9501", [holder])],
+          });
+        }
+        return jsonResponse({ conversations: [] });
+      }
+      return fake.fetch(request);
+    };
+    return { state, fetchImpl };
+  }
+
+  it("a slow Account A conversationsList resolving after switch to Account B never writes A's groups into B", async () => {
+    const fake = createFakeV1();
+    const stores = sharedStores();
+    const a = await walletSession("0.0.7501");
+    const b = await walletSession("0.0.7502");
+    const { state, fetchImpl } = heldConversationsFetch(fake, "0.0.7501");
+    const chat = createChatService(mirror(), null, stores, undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    const emitted: string[][] = [];
+    chat.onGroups((next) => emitted.push(next.map((g) => g.id)));
+
+    state.hold = true;
+    const lateA = chat.ensureReady(a);
+    await vi.waitFor(() => expect(state.release).not.toBeNull());
+
+    await chat.ensureReady(b);
+    await chat.createGroup("B Group", []);
+    expect(chat.listGroups().map((g) => g.name)).toEqual(["B Group"]);
+    const bIndex = emitted.findIndex((s) => s.length === 1 && s[0] !== "conv-a-secret");
+
+    state.release!();
+    await lateA.catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(chat.listGroups().map((g) => g.name)).toEqual(["B Group"]);
+    expect(storedGroups("0.0.7502").map((g) => g.id)).not.toContain("conv-a-secret");
+    expect(storedGroups("0.0.7502").map((g) => g.name)).toEqual(["B Group"]);
+    for (const snapshot of emitted.slice(Math.max(bIndex, 0))) {
+      expect(snapshot).not.toContain("conv-a-secret");
+    }
+  });
+
+  it("a slow Account A refreshAll conversationsList resolving after logout never repopulates groups", async () => {
+    const fake = createFakeV1();
+    const stores = sharedStores();
+    const a = await walletSession("0.0.7601");
+    const { state, fetchImpl } = heldConversationsFetch(fake, "0.0.7601");
+    const chat = createChatService(mirror(), null, stores, undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    await chat.ensureReady(a);
+    expect(chat.listGroups()).toEqual([]);
+
+    state.hold = true;
+    const late = chat.refreshAll();
+    await vi.waitFor(() => expect(state.release).not.toBeNull());
+    chat.disconnect();
+    expect(chat.listGroups()).toEqual([]);
+
+    const emitted: string[][] = [];
+    chat.onGroups((next) => emitted.push(next.map((g) => g.id)));
+    state.release!();
+    await late.catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(chat.listGroups()).toEqual([]);
+    expect(storedGroups("0.0.7601").map((g) => g.id)).not.toContain("conv-a-secret");
+    for (const snapshot of emitted) expect(snapshot).not.toContain("conv-a-secret");
+  });
+});
+
+describe("AppShell Refresh button", () => {
+  it("calls runtime.chat.refreshAll() so server-synced groups are pulled", async () => {
+    useSession.getState().reset();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("null", { status: 404 })),
+    );
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+    const runtime = composerRuntime();
+    const refreshAll = vi.spyOn(runtime.chat, "refreshAll");
+    renderApp("/chats", runtime);
+    const user = userEvent.setup();
+    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    await user.click(refresh);
+    await waitFor(() => expect(refreshAll).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(document.querySelector(".refresh-live")).toHaveTextContent("Chats refreshed"),
+    );
+  });
+});
