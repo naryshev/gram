@@ -3125,11 +3125,17 @@ dialog.profile-card-dialog .profile-card {
 }
 
 .settings-header {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 2px 0;
+}
+
+.settings-title-row {
   display: flex;
   align-items: center;
   gap: 10px;
   min-width: 0;
-  padding: 4px 2px 0;
 }
 
 .settings-header-copy {
@@ -3242,15 +3248,39 @@ dialog.profile-card-dialog .profile-card {
 @media (max-width: 767px) {
   .settings-page {
     gap: 16px;
+    box-sizing: border-box;
+    padding-inline-start: max(16px, env(safe-area-inset-left));
+    padding-inline-end: max(16px, env(safe-area-inset-right));
+    padding-block: 16px max(28px, env(safe-area-inset-bottom));
   }
+
+  /* Mobile gutters: cards never hug the phone edges; safe-area aware. */
+  .center-stage:has(> .settings-page),
+  .mobile-swipe-pane-inner.center-stage:has(> .settings-page) {
+    padding-inline: 0;
+  }
+
+  .center-stage:not(:has(.chat-stage)):not(:has(> .settings-page)),
+  .mobile-connect-pane .mobile-swipe-pane-inner.center-stage {
+    box-sizing: border-box;
+    padding-inline-start: max(16px, env(safe-area-inset-left));
+    padding-inline-end: max(16px, env(safe-area-inset-right));
+    padding-block: 16px max(28px, env(safe-area-inset-bottom));
+  }
+
 
   .settings-back {
     display: inline-flex;
   }
 
+  /* Subtitle lines up under the Settings title, not under the Back button. */
+  .settings-header .settings-lede {
+    margin-inline-start: calc(44px + 10px);
+  }
+
   .settings-page .settings-card,
   .settings-page > .card {
-    padding: 16px;
+    padding: 18px;
   }
 
   .settings-account .settings-logout {

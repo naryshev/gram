@@ -180,4 +180,57 @@ describe("live categorized sidebar search", () => {
     expect(screen.getByRole("button", { name: "All" })).toBeInTheDocument();
     expect(screen.queryByText("No matching chats, channels, or wallets.")).not.toBeInTheDocument();
   });
+  it("shows the resolved wallet profile picture in a WALLETS search row when the explore row has no avatar", async () => {
+    const user = userEvent.setup();
+    const runtime = searchRuntime();
+    runtime.profileProviders = [
+      {
+        id: "hashpack",
+        walletName: "HashPack",
+        async getProfile(accountId: string) {
+          if (accountId === "0.0.9690555") {
+            return {
+              accountId,
+              displayName: "wunno.hbar",
+              avatarUrl: "https://cdn.example/wunno-ape.png",
+              bio: null,
+              sourceWallet: "HashPack",
+            };
+          }
+          return null;
+        },
+      },
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "https://gram.test");
+        const wallet = {
+          account: "0.0.9690555",
+          onGram: true,
+          handle: "wunno.hbar",
+          avatarUrl: null,
+          hbarBalanceTinybar: "250000000",
+          nftTokenIds: [],
+          lastActiveAt: null,
+          indexedAt: "2026-12-27T00:00:01Z",
+        };
+        if (url.pathname.includes("/v1/explore/wallets/")) return Response.json({ wallet });
+        if (url.pathname === "/v1/explore/wallets") {
+          return Response.json({ items: [wallet], nextCursor: null });
+        }
+        return new Response("null", { status: 404 });
+      }),
+    );
+    renderApp("/chats/0.0.1234", runtime);
+    await user.type(await screen.findByLabelText("Search chats or 0.0.x"), "0.0.9690555");
+    const wallets = await screen.findByRole("region", { name: "WALLETS" });
+    await waitFor(() => {
+      const img = wallets.querySelector<HTMLImageElement>("img.avatar");
+      expect(img).not.toBeNull();
+      expect(img).toHaveAttribute("src", "https://cdn.example/wunno-ape.png");
+    });
+    expect(within(wallets).getByText("wunno.ħ")).toBeInTheDocument();
+    expect(wallets.querySelector(".verified-mark.gold")).not.toBeNull();
+  });
 });

@@ -17,18 +17,62 @@ import {
   searchChannels,
   searchChats,
   searchMessages,
+  type ChatHit,
 } from "../lib/sidebar-search.js";
 import { useSession } from "../state/session.js";
 import { useShell } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { VerifiedMark } from "./VerifiedMark.js";
 
-function WalletHit({ wallet }: { wallet: ExploreWalletView }) {
+function SearchWalletAvatar({
+  accountId,
+  label,
+  avatarUrl,
+}: {
+  accountId: string;
+  label: string;
+  avatarUrl: string | null;
+}) {
+  const [imageFailed, setImageFailed] = useState(false);
+  useEffect(() => {
+    setImageFailed(false);
+  }, [avatarUrl]);
+  if (avatarUrl && !imageFailed) {
+    return (
+      <img
+        className="avatar thread-avatar"
+        src={avatarUrl}
+        alt=""
+        onError={() => setImageFailed(true)}
+      />
+    );
+  }
+  return (
+    <span className="avatar thread-avatar" aria-hidden="true">
+      {label.slice(0, 1).toUpperCase() || accountId.slice(-1)}
+    </span>
+  );
+}
+
+export function SearchWalletRow({ wallet }: { wallet: ExploreWalletView }) {
   const profile = useWalletProfile(wallet.account);
   const openProfileCard = useShell((state) => state.openProfileCard);
-  const view = viewProfile(wallet.account, profile.data ?? null);
+  const view = viewProfile(
+    wallet.account,
+    profile.data ??
+      (wallet.handle || wallet.avatarUrl
+        ? {
+            accountId: wallet.account,
+            displayName: wallet.handle,
+            avatarUrl: wallet.avatarUrl,
+            bio: null,
+            sourceWallet: "Gram directory",
+          }
+        : null),
+  );
   const handle = view.source === "wallet" ? formatHandle(view.displayName) : wallet.handle;
   const label = handle ? formatHandle(handle) : wallet.account;
+  const avatarUrl = view.avatarUrl ?? wallet.avatarUrl;
   return (
     <div className="search-wallet-row">
       <button
@@ -37,9 +81,7 @@ function WalletHit({ wallet }: { wallet: ExploreWalletView }) {
         aria-label={`Open profile for ${label}`}
         onClick={() => openProfileCard(wallet.account)}
       >
-        <span className="avatar thread-avatar" aria-hidden="true">
-          {label.slice(0, 1).toUpperCase()}
-        </span>
+        <SearchWalletAvatar accountId={wallet.account} label={label} avatarUrl={avatarUrl} />
         <span className="thread-row-copy">
           <span className="thread-row-title">
             <b>{label}</b>
@@ -49,6 +91,28 @@ function WalletHit({ wallet }: { wallet: ExploreWalletView }) {
         </span>
       </button>
     </div>
+  );
+}
+
+function SearchChatRow({ chat }: { chat: ChatHit }) {
+  const profile = useWalletProfile(chat.accountId);
+  const view = chat.accountId ? viewProfile(chat.accountId, profile.data ?? null) : null;
+  const label =
+    chat.label === "You" || !view || view.source !== "wallet"
+      ? chat.label
+      : formatHandle(view.displayName);
+  return (
+    <NavLink className="thread-row" to={chat.href} aria-label={chat.label}>
+      <SearchWalletAvatar
+        accountId={chat.accountId ?? chat.id}
+        label={chat.label}
+        avatarUrl={view?.avatarUrl ?? null}
+      />
+      <span className="thread-row-copy">
+        <b>{label}</b>
+        <small>{chat.preview}</small>
+      </span>
+    </NavLink>
   );
 }
 
@@ -181,15 +245,7 @@ export function SidebarSearchResults({ query }: { query: string }) {
         <section className="search-section" aria-label="CHATS">
           <h2 className="search-section-title">CHATS</h2>
           {chats.map((chat) => (
-            <NavLink key={chat.id} className="thread-row" to={chat.href} aria-label={chat.label}>
-              <span className="avatar thread-avatar" aria-hidden="true">
-                {chat.label.slice(0, 1).toUpperCase()}
-              </span>
-              <span className="thread-row-copy">
-                <b>{chat.label}</b>
-                <small>{chat.preview}</small>
-              </span>
-            </NavLink>
+            <SearchChatRow key={chat.id} chat={chat} />
           ))}
         </section>
       ) : null}
@@ -197,7 +253,7 @@ export function SidebarSearchResults({ query }: { query: string }) {
         <section className="search-section" aria-label="WALLETS">
           <h2 className="search-section-title">WALLETS</h2>
           {wallets.map((wallet) => (
-            <WalletHit key={wallet.account} wallet={wallet} />
+            <SearchWalletRow key={wallet.account} wallet={wallet} />
           ))}
         </section>
       ) : null}
