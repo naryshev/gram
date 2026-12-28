@@ -167,17 +167,20 @@ export const deviceRoutes: FastifyPluginAsync<{
   typed.get(
     "/v1/directory/:account",
     {
+      preHandler: guards.optionalAccess,
       schema: {
         params: DirectoryAccountParamsSchema,
         response: { 200: DirectoryResponseSchema, 400: ErrorBodySchema },
       },
     },
-    async (request) => directoryForAccount(opts.db, opts.runtime, request.params.account),
+    async (request) =>
+      directoryForAccount(opts.db, opts.runtime, request.params.account, request.device?.account),
   );
 
   typed.get(
     "/v1/directory",
     {
+      preHandler: guards.optionalAccess,
       schema: {
         querystring: DirectoryBatchQuerySchema,
         response: { 200: DirectoryBatchResponseSchema },
@@ -197,27 +200,41 @@ export const deviceRoutes: FastifyPluginAsync<{
       for (const account of accounts) {
         results.push({
           account,
-          directory: await directoryForAccount(opts.db, opts.runtime, account),
+          directory: await directoryForAccount(
+            opts.db,
+            opts.runtime,
+            account,
+            request.device?.account,
+          ),
         });
       }
       return { results };
     },
   );
 
-  typed.post("/v1/directory/batch", async (request) => {
-    const body = DirectoryBatchBodySchema.parse(request.body);
-    for (const account of body.accounts) {
-      if (!isAccountId(account)) {
-        throw new HttpError(400, ErrorCode.INVALID_ACCOUNT, "account must be 0.0.<num>");
+  typed.post(
+    "/v1/directory/batch",
+    { preHandler: guards.optionalAccess },
+    async (request) => {
+      const body = DirectoryBatchBodySchema.parse(request.body);
+      for (const account of body.accounts) {
+        if (!isAccountId(account)) {
+          throw new HttpError(400, ErrorCode.INVALID_ACCOUNT, "account must be 0.0.<num>");
+        }
       }
-    }
-    const results = [];
-    for (const account of body.accounts) {
-      results.push({
-        account,
-        directory: await directoryForAccount(opts.db, opts.runtime, account),
-      });
-    }
-    return { results };
-  });
+      const results = [];
+      for (const account of body.accounts) {
+        results.push({
+          account,
+          directory: await directoryForAccount(
+            opts.db,
+            opts.runtime,
+            account,
+            request.device?.account,
+          ),
+        });
+      }
+      return { results };
+    },
+  );
 };

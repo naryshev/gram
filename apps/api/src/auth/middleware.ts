@@ -33,6 +33,18 @@ export function createAuthGuards(db: Database, jwtSecret: string) {
     request.device = claims;
   }
 
+  async function optionalAccess(request: FastifyRequest, _reply?: FastifyReply) {
+    const token = bearerToken(request.headers.authorization);
+    if (!token) return;
+    try {
+      const claims = await verifyAccessToken(jwtSecret, token);
+      await requireActiveDevice(db, claims.account, claims.devicePk);
+      request.device = claims;
+    } catch {
+      request.device = undefined;
+    }
+  }
+
   function readRefreshToken(request: FastifyRequest): string {
     const token = bearerToken(request.headers.authorization);
     if (!token) {
@@ -41,5 +53,5 @@ export function createAuthGuards(db: Database, jwtSecret: string) {
     return token;
   }
 
-  return { requireAccess, readRefreshToken };
+  return { requireAccess, optionalAccess, readRefreshToken };
 }

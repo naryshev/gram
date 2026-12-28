@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { ErrorCode } from "@gram/api-client";
 import {
   EnvelopeKind,
@@ -107,7 +107,12 @@ export async function prepareDevice(
     })
     .onConflictDoUpdate({
       target: [devicePrepares.account, devicePrepares.devicePk],
-      set: { inboxTopic, expiresAt, deviceId, deviceLabel },
+      set: {
+        inboxTopic,
+        expiresAt,
+        deviceId,
+        deviceLabel: sql`coalesce(${devicePrepares.deviceLabel}, excluded.device_label)`,
+      },
     });
   const issuedAt = isoNow();
   const bindingExpires = isoNow(new Date(Date.now() + 180 * 24 * 60 * 60 * 1000));
@@ -232,12 +237,6 @@ export async function registerDevice(
       existing[0].bindingText === input.text ||
       (Number.isFinite(existingIssued) && incomingIssued <= existingIssued)
     ) {
-      if (deviceLabel && deviceLabel !== existing[0].deviceLabel) {
-        await db
-          .update(devices)
-          .set({ deviceLabel })
-          .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, parsed.deviceId)));
-      }
       return {
         sequence: existing[0].linkedSeq,
         consensusTimestamp: existing[0].linkedConsensusTs,
@@ -407,7 +406,13 @@ export async function revokeDevice(
   return { sequence: submitted.lastSeq };
 }
 
-export async function directoryForAccount(db: Database, runtime: ApiRuntime, account: string) {
+export async function directoryForAccount(
+  db: Database,
+  runtime: ApiRuntime,
+  account: string,
+  viewerAccount?: string | null,
+) {
+  const includeDeviceLabel = viewerAccount === account;
   const rows = await db.select().from(devices).where(eq(devices.account, account));
   const inboxTopics: Record<string, string> = {};
   const list = [];
@@ -427,7 +432,7 @@ export async function directoryForAccount(db: Database, runtime: ApiRuntime, acc
         consensusTimestamp: row.linkedConsensusTs ?? "0.000000000",
       },
       status: row.status as "active" | "revoked",
-      deviceLabel: row.deviceLabel ?? null,
+      deviceLabel: includeDeviceLabel ? (row.deviceLabel ?? null) : null,
     });
   }
   return { devices: list, inboxTopics };

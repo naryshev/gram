@@ -2,11 +2,13 @@ import { parseBindingText } from "@gram/protocol";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { acl, devicePrepares, devices, invites } from "../src/db/schema.js";
+import { rateLimiter } from "../src/rate-limit.js";
 import {
   generateAccountKey,
   generateDevice,
   issueAccess,
   setupApi,
+  signAuthText,
   signWalletText,
 } from "./helpers.js";
 
@@ -46,6 +48,7 @@ describe("backend solo groups, invite expiry, and device labels", () => {
     const wallet = generateAccountKey();
     api().fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
     const device = generateDevice();
+    rateLimiter.reset();
     const prepared = await api().app.inject({
       method: "POST",
       url: "/v1/devices/prepare",
@@ -71,7 +74,36 @@ describe("backend solo groups, invite expiry, and device labels", () => {
       },
     });
     expect(registered.statusCode).toBe(200);
-    return { account, device };
+    const tokens = await issueAccessAfterLink(account, device);
+    return {
+      account,
+      device,
+      wallet,
+      tokens,
+      template: prep.template,
+      sig: signWalletText(wallet.secretKey, prep.template),
+    };
+  }
+
+  async function issueAccessAfterLink(account: string, device: ReturnType<typeof generateDevice>) {
+    const challenge = await api().app.inject({
+      method: "POST",
+      url: "/v1/auth/challenge",
+      payload: { account, devicePk: device.devicePk },
+    });
+    const issued = challenge.json() as { nonce: string; text: string };
+    const token = await api().app.inject({
+      method: "POST",
+      url: "/v1/auth/token",
+      payload: {
+        account,
+        devicePk: device.devicePk,
+        nonce: issued.nonce,
+        sig: signAuthText(device.secretKey, issued.text),
+      },
+    });
+    expect(token.statusCode).toBe(200);
+    return token.json() as { access: string; refresh: string };
   }
 
   it("creates solo groups when members is omitted, empty, or only the creator", async () => {
@@ -264,6 +296,7 @@ describe("backend solo groups, invite expiry, and device labels", () => {
     const directory = await api().app.inject({
       method: "GET",
       url: `/v1/directory/${linked.account}`,
+      headers: { authorization: `Bearer ${linked.tokens.access}` },
     });
     expect(directory.statusCode).toBe(200);
     const body = directory.json() as { devices: Array<{ deviceLabel: string | null }> };
@@ -272,6 +305,7 @@ describe("backend solo groups, invite expiry, and device labels", () => {
     const batch = await api().app.inject({
       method: "POST",
       url: "/v1/directory/batch",
+      headers: { authorization: `Bearer ${linked.tokens.access}` },
       payload: { accounts: [linked.account] },
     });
     expect(batch.statusCode).toBe(200);
@@ -292,6 +326,7 @@ describe("backend solo groups, invite expiry, and device labels", () => {
     const directory = await api().app.inject({
       method: "GET",
       url: `/v1/directory/${linked.account}`,
+      headers: { authorization: `Bearer ${linked.tokens.access}` },
     });
     const body = directory.json() as { devices: Array<{ deviceLabel: string | null }> };
     expect(body.devices[0]?.deviceLabel).toBe("Chrome on Windows · Los Angeles, US");
@@ -327,5 +362,151 @@ describe("backend solo groups, invite expiry, and device labels", () => {
       .from(devices)
       .where(and(eq(devices.account, linked.account), eq(devices.deviceId, linked.device.deviceId)));
     expect(stored[0]?.deviceLabel).toBeNull();
+  });
+
+  it("does not overwrite a stored deviceLabel on unauthenticated prepare or KEY_BINDING replay", async () => {
+    const accountNum = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    const account = `0.0.${accountNum}`;
+    const wallet = generateAccountKey();
+    api().fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
+    const device = generateDevice();
+    rateLimiter.reset();
+
+    const firstPrepare = await api().app.inject({
+      method: "POST",
+      url: "/v1/devices/prepare",
+      payload: { account, devicePk: device.devicePk, deviceLabel: "Owner laptop" },
+    });
+    expect(firstPrepare.statusCode).toBe(200);
+    const replayPrepare = await api().app.inject({
+      method: "POST",
+      url: "/v1/devices/prepare",
+      payload: { account, devicePk: device.devicePk, deviceLabel: "Attacker phone" },
+    });
+    expect(replayPrepare.statusCode).toBe(200);
+    const prepares = await api()
+      .db.select()
+      .from(devicePrepares)
+      .where(eq(devicePrepares.account, account));
+    expect(prepares[0]?.deviceLabel).toBe("Owner laptop");
+
+    const template = (firstPrepare.json() as { template: string }).template;
+    const registered = await api().app.inject({
+      method: "POST",
+      url: "/v1/devices/register",
+      payload: {
+        text: template,
+        sig: signWalletText(wallet.secretKey, template),
+        keyType: "ed25519",
+      },
+    });
+    expect(registered.statusCode).toBe(200);
+
+    const replayRegister = await api().app.inject({
+      method: "POST",
+      url: "/v1/devices/register",
+      payload: {
+        text: template,
+        sig: signWalletText(wallet.secretKey, template),
+        keyType: "ed25519",
+        deviceLabel: "Hijacked label",
+      },
+    });
+    expect(replayRegister.statusCode).toBe(200);
+    const stored = await api()
+      .db.select()
+      .from(devices)
+      .where(and(eq(devices.account, account), eq(devices.deviceId, device.deviceId)));
+    expect(stored[0]?.deviceLabel).toBe("Owner laptop");
+  });
+
+  it("returns deviceLabel only to the authenticated owner of the directory account", async () => {
+    const owner = await linkedDevice({ deviceLabel: "Travel laptop" });
+    const stranger = await linkedDevice({ deviceLabel: "Other device" });
+
+    const ownerGet = await api().app.inject({
+      method: "GET",
+      url: `/v1/directory/${owner.account}`,
+      headers: { authorization: `Bearer ${owner.tokens.access}` },
+    });
+    expect(ownerGet.statusCode).toBe(200);
+    expect(
+      (ownerGet.json() as { devices: Array<{ deviceLabel: string | null }> }).devices[0]?.deviceLabel,
+    ).toBe("Travel laptop");
+
+    const ownerBatch = await api().app.inject({
+      method: "POST",
+      url: "/v1/directory/batch",
+      headers: { authorization: `Bearer ${owner.tokens.access}` },
+      payload: { accounts: [owner.account, stranger.account] },
+    });
+    expect(ownerBatch.statusCode).toBe(200);
+    const ownerBatchBody = ownerBatch.json() as {
+      results: Array<{ account: string; directory: { devices: Array<{ deviceLabel: string | null }> } }>;
+    };
+    expect(ownerBatchBody.results.find((row) => row.account === owner.account)?.directory.devices[0]?.deviceLabel).toBe(
+      "Travel laptop",
+    );
+    expect(
+      ownerBatchBody.results.find((row) => row.account === stranger.account)?.directory.devices[0]?.deviceLabel,
+    ).toBeNull();
+
+    const publicGet = await api().app.inject({
+      method: "GET",
+      url: `/v1/directory/${owner.account}`,
+    });
+    expect(publicGet.statusCode).toBe(200);
+    expect(
+      (publicGet.json() as { devices: Array<{ deviceLabel: string | null }> }).devices[0]?.deviceLabel,
+    ).toBeNull();
+
+    const publicBatch = await api().app.inject({
+      method: "POST",
+      url: "/v1/directory/batch",
+      payload: { accounts: [owner.account] },
+    });
+    expect(publicBatch.statusCode).toBe(200);
+    expect(
+      (
+        publicBatch.json() as {
+          results: Array<{ directory: { devices: Array<{ deviceLabel: string | null }> } }>;
+        }
+      ).results[0]?.directory.devices[0]?.deviceLabel,
+    ).toBeNull();
+
+    const strangerGet = await api().app.inject({
+      method: "GET",
+      url: `/v1/directory/${owner.account}`,
+      headers: { authorization: `Bearer ${stranger.tokens.access}` },
+    });
+    expect(strangerGet.statusCode).toBe(200);
+    expect(
+      (strangerGet.json() as { devices: Array<{ deviceLabel: string | null }> }).devices[0]?.deviceLabel,
+    ).toBeNull();
+
+    const strangerBatch = await api().app.inject({
+      method: "POST",
+      url: "/v1/directory/batch",
+      headers: { authorization: `Bearer ${stranger.tokens.access}` },
+      payload: { accounts: [owner.account] },
+    });
+    expect(strangerBatch.statusCode).toBe(200);
+    expect(
+      (
+        strangerBatch.json() as {
+          results: Array<{ directory: { devices: Array<{ deviceLabel: string | null }> } }>;
+        }
+      ).results[0]?.directory.devices[0]?.deviceLabel,
+    ).toBeNull();
+
+    const invalidGet = await api().app.inject({
+      method: "GET",
+      url: `/v1/directory/${owner.account}`,
+      headers: { authorization: "Bearer not-a-valid-token" },
+    });
+    expect(invalidGet.statusCode).toBe(200);
+    expect(
+      (invalidGet.json() as { devices: Array<{ deviceLabel: string | null }> }).devices[0]?.deviceLabel,
+    ).toBeNull();
   });
 });
