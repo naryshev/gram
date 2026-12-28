@@ -284,6 +284,39 @@ describe("mobile iOS-style chat thread transitions and swipe-back", () => {
     expect(document.querySelector(".mobile-thread-overlay")).toBeNull();
   });
 
+  it("releases compositor hints after a mobile thread settles", async () => {
+    renderApp("/chats/0.0.5678", composerRuntime());
+    await screen.findByRole("link", { name: "Back to chats" });
+
+    const overlay = document.querySelector(".center-stage.mobile-thread-overlay") as HTMLElement;
+    const underlay = document.querySelector(".chat-list-pane.mobile-thread-underlay") as HTMLElement;
+    const scrim = document.querySelector(".mobile-thread-scrim") as HTMLElement;
+    expect(overlay.style.willChange).toBe("auto");
+    expect(underlay.style.willChange).toBe("auto");
+    expect(scrim.style.willChange).toBe("auto");
+
+    vi.useFakeTimers();
+    let now = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    fireEvent.pointerDown(overlay, makePointerInit({ clientX: 20, clientY: 200 }));
+    now = 1500;
+    fireEvent.pointerMove(overlay, makePointerInit({ clientX: 60, clientY: 202 }));
+    expect(overlay.style.willChange).toBe("transform");
+    expect(underlay.style.willChange).toBe("transform");
+    expect(scrim.style.willChange).toBe("opacity");
+
+    fireEvent.pointerUp(overlay, makePointerInit({ clientX: 60, clientY: 202 }));
+    expect(document.querySelector(".split-shell")).toHaveClass("thread-phase-open");
+    expect(overlay.style.willChange).toBe("transform");
+
+    const endEvent = new Event("transitionend", { bubbles: true });
+    Object.defineProperty(endEvent, "propertyName", { value: "transform" });
+    fireEvent(overlay, endEvent);
+    expect(overlay.style.willChange).toBe("auto");
+    expect(underlay.style.willChange).toBe("auto");
+    expect(scrim.style.willChange).toBe("auto");
+  });
+
   it("uses GPU-composited transforms, crisp easing, pan-y touch-action, and reduced-motion CSS guards", () => {
     expect(css).toMatch(
       /\.split-shell\.mobile-detail\.thread-open \.chat-list-pane\.mobile-thread-underlay\s*\{[^}]*transform:\s*translate3d\(-24%,\s*0,\s*0\)/,
@@ -294,6 +327,13 @@ describe("mobile iOS-style chat thread transitions and swipe-back", () => {
     expect(css).toMatch(
       /\.split-shell\.thread-open \.center-stage\.mobile-thread-overlay\s*\{[^}]*transition:\s*transform 280ms cubic-bezier\(0\.22,\s*1,\s*0\.36,\s*1\)/,
     );
+    const overlayRule = css.match(
+      /\.split-shell\.thread-open \.center-stage\.mobile-thread-overlay\s*\{([^}]*)\}/,
+    )?.[1];
+    expect(overlayRule).toMatch(/background:\s*var\(--canvas\);/);
+    expect(overlayRule).not.toContain("var(--bg)");
+    expect(overlayRule).toMatch(/will-change:\s*auto;/);
+    expect(css).not.toContain("var(--bg)");
     expect(css).toMatch(
       /@media \(max-width: 767px\) and \(prefers-reduced-motion: reduce\)/,
     );

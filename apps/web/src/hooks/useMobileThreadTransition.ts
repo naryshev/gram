@@ -90,6 +90,7 @@ export function useMobileThreadTransition({
   const enterRaf1Ref = useRef<number | null>(null);
   const enterRaf2Ref = useRef<number | null>(null);
   const exitCleanupRef = useRef<(() => void) | null>(null);
+  const motionPendingRef = useRef(false);
   const onNavigateBackRef = useRef(onNavigateBack);
   onNavigateBackRef.current = onNavigateBack;
 
@@ -158,6 +159,52 @@ export function useMobileThreadTransition({
       cancelExit();
     };
   }, [cancelEnterFrames, cancelExit]);
+
+  // Promote layers only during motion and release them after the thread settles.
+  useLayoutEffect(() => {
+    if (!active) {
+      motionPendingRef.current = false;
+      return;
+    }
+    const overlay = overlayRef.current;
+    const underlay = underlayRef.current;
+    const scrim = scrimRef.current;
+    const setPromoted = (promoted: boolean) => {
+      if (overlay) overlay.style.willChange = promoted ? "transform" : "auto";
+      if (underlay) underlay.style.willChange = promoted ? "transform" : "auto";
+      if (scrim) scrim.style.willChange = promoted ? "opacity" : "auto";
+    };
+
+    if (prefersReducedMotion() || phase === "idle") {
+      motionPendingRef.current = false;
+      setPromoted(false);
+      return;
+    }
+    if (phase === "entering" || phase === "dragging" || phase === "exiting") {
+      motionPendingRef.current = true;
+      setPromoted(true);
+      return;
+    }
+    if (!motionPendingRef.current) {
+      setPromoted(false);
+      return;
+    }
+
+    setPromoted(true);
+    const settle = () => {
+      motionPendingRef.current = false;
+      setPromoted(false);
+    };
+    const onEnd = (event: TransitionEvent) => {
+      if (event.target === overlay && event.propertyName === "transform") settle();
+    };
+    overlay?.addEventListener("transitionend", onEnd);
+    const timer = window.setTimeout(settle, THREAD_FALLBACK_MS);
+    return () => {
+      overlay?.removeEventListener("transitionend", onEnd);
+      window.clearTimeout(timer);
+    };
+  }, [active, phase, pathname]);
 
   const triggerBack = useCallback(
     (event?: MouseEvent<HTMLElement>): boolean => {
