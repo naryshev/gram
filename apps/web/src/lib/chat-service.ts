@@ -231,6 +231,8 @@ export interface ChatService {
   removeFriend(account: AccountId): Promise<void>;
   disconnect(): void;
   onRealtime(listener: () => void): () => void;
+  onGroups(listener: (groups: GroupRecord[]) => void): () => void;
+  refreshAll(): Promise<void>;
   watchedTopics(): string[];
 }
 
@@ -319,6 +321,8 @@ export function createChatService(
 
   const AUTH_FAILURE_MESSAGE =
     "Could not authenticate your session with Gram. Please reconnect your wallet and try again.";
+  const DEVICE_LINK_REQUIRED_MESSAGE =
+    "Sign the device link request in your wallet (HashPack) to finish linking this device.";
 
   /**
    * Incremented on disconnect() and on every account switch so an ensureReady()
@@ -327,6 +331,7 @@ export function createChatService(
    */
   let lifecycle = 0;
   let authInFlight: { key: string; promise: Promise<void> } | null = null;
+  let deviceBindRequired = false;
 
   function isStale(epoch: number, accountId: string): boolean {
     return epoch !== lifecycle || session?.accountId !== accountId;
@@ -338,6 +343,29 @@ export function createChatService(
       if (cause.code === "UNAUTHORIZED") return true;
     }
     return cause instanceof Error && /missing (bearer|access) token/i.test(cause.message);
+  }
+
+  function isDeviceNotActiveError(cause: unknown): boolean {
+    if (cause instanceof ApiError && cause.status === 401) {
+      if (cause.code === "DEVICE_NOT_ACTIVE") return true;
+      if (/device is not an active device/i.test(cause.message)) return true;
+    }
+    return false;
+  }
+
+  function formatAuthError(cause: unknown): Error {
+    if (cause instanceof Error) {
+      if (
+        cause.message === DEVICE_LIMIT_NOTICE ||
+        cause.message === DEVICE_LINK_REQUIRED_MESSAGE ||
+        /Sign the device link request|cannot sign a Gram device binding|signature Gram could not normalize/i.test(
+          cause.message,
+        )
+      ) {
+        return cause;
+      }
+    }
+    return new Error(AUTH_FAILURE_MESSAGE);
   }
 
   /** Single-flight challenge/verify for the currently connected account. */
@@ -352,9 +380,39 @@ export function createChatService(
     const key = `${epoch}:${accountId}`;
     if (authInFlight && authInFlight.key === key) return authInFlight.promise;
     const promise = (async () => {
-      await api.authenticate(accountId, device);
+      let activeDevice = device;
+      let relinked = false;
+      try {
+        await api.authenticate(accountId, activeDevice);
+      } catch (cause) {
+        // When POST /v1/auth/token rejects with 401 DEVICE_NOT_ACTIVE, this browser's
+        // local device key is not registered in /v1/directory/:account. Route through
+        // bindDeviceIfNeeded (bounded to 1 re-link attempt) instead of looping 401s.
+        if (!isDeviceNotActiveError(cause)) throw cause;
+        deviceBindRequired = true;
+        activeDevice = await bindDeviceWithRevokeRecovery(current, epoch);
+        if (isStale(epoch, accountId) || apiSession !== api) return;
+        await api.authenticate(accountId, activeDevice);
+        relinked = true;
+      }
       if (isStale(epoch, accountId) || apiSession !== api) return;
       if (!api.tokens?.access) throw new Error(AUTH_FAILURE_MESSAGE);
+      deviceBindRequired = false;
+      if (relinked) {
+        try {
+          const listed = await api.client.devicesList();
+          if (isStale(epoch, accountId) || apiSession !== api) return;
+          const mine = listed.find((item) => item.deviceId === activeDevice.material.deviceId);
+          if (mine) {
+            inboxTopic = mine.inboxTopic;
+            localStorage.setItem(accountStorageKey(INBOX_KEY, accountId), inboxTopic);
+          }
+          await uploadKeyPackages();
+          await syncDirectory();
+        } catch {
+          // Tokens are already active; auxiliary sync will retry on next refresh.
+        }
+      }
     })();
     const entry = { key, promise };
     authInFlight = entry;
@@ -370,8 +428,8 @@ export function createChatService(
     if (apiSession.tokens?.access) return;
     try {
       await authenticateApi();
-    } catch {
-      throw new Error(AUTH_FAILURE_MESSAGE);
+    } catch (cause) {
+      throw formatAuthError(cause);
     }
   }
 
@@ -388,13 +446,13 @@ export function createChatService(
       if (!isAuthFailure(cause)) throw cause;
       try {
         await authenticateApi();
-      } catch {
-        throw new Error(AUTH_FAILURE_MESSAGE);
+      } catch (authCause) {
+        throw formatAuthError(authCause);
       }
       try {
         return await run();
       } catch (retryCause) {
-        if (isAuthFailure(retryCause)) throw new Error(AUTH_FAILURE_MESSAGE);
+        if (isAuthFailure(retryCause)) throw formatAuthError(retryCause);
         throw retryCause;
       }
     }
@@ -475,8 +533,36 @@ export function createChatService(
   let topicSync: TopicSync | null = null;
   const watchedAccounts = new Set<string>();
   const realtimeListeners = new Set<() => void>();
+  const groupListeners = new Set<(groups: GroupRecord[]) => void>();
   const friendRequestListeners = new Set<(state: FriendRequestsListResponse) => void>();
   let friendRequestsState: FriendRequestsListResponse = EMPTY_FRIEND_REQUESTS;
+
+  function emitGroups(): void {
+    const snapshot = [...groups.values()];
+    for (const listener of groupListeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // Listener errors must not break chat service state updates.
+      }
+    }
+  }
+
+  function hydrateLocalGroups(accountId: string): GroupRecord[] {
+    const stored = readAccountJson<GroupRecord[]>(GROUP_KEY, accountId, []);
+    for (const group of stored) {
+      if (!groups.has(group.id)) {
+        groups.set(group.id, group);
+      }
+    }
+    emitGroups();
+    return [...groups.values()];
+  }
+
+  function persistGroups(accountId: string): void {
+    writeAccountJson(GROUP_KEY, accountId, [...groups.values()]);
+    emitGroups();
+  }
 
   function emitFriendRequests(next: FriendRequestsListResponse): void {
     friendRequestsState = next;
@@ -835,12 +921,52 @@ export function createChatService(
     if (!account || (account.keyType !== "ED25519" && account.keyType !== "ECDSA_SECP256K1")) {
       throw new Error("This account key type cannot sign a Gram device binding.");
     }
-    const signed = await next.signMessage(prepared.template);
+    let signed: { signatureMapB64url: string };
+    try {
+      signed = await next.signMessage(prepared.template);
+    } catch (cause) {
+      deviceBindRequired = true;
+      if (cause instanceof Error && /signature Gram could not normalize/i.test(cause.message)) {
+        throw cause;
+      }
+      throw new Error(DEVICE_LINK_REQUIRED_MESSAGE);
+    }
     await api.client.devicesRegister({
       text: prepared.template,
       sig: signed.signatureMapB64url,
       keyType: account.keyType === "ED25519" ? "ed25519" : "ecdsa",
     });
+    deviceBindRequired = false;
+  }
+
+  async function bindDeviceWithRevokeRecovery(
+    next: HederaWalletSession,
+    epoch: number,
+  ): Promise<StoredDevice> {
+    const deviceStore = keyStoreFor(`${next.accountId}:device`);
+    let device = storedDevice;
+    if (!device) {
+      device = (await loadDevice(deviceStore, next.accountId)) ?? (await createDevice(next.accountId));
+      await saveDevice(deviceStore, device);
+      if (isStale(epoch, next.accountId)) return device;
+      storedDevice = device;
+      engine = await createMlsEngine(device);
+    }
+    try {
+      await bindDeviceIfNeeded(next, device);
+      return device;
+    } catch (cause) {
+      if (!(cause instanceof Error) || cause.message !== "revoked-device") throw cause;
+      if (isStale(epoch, next.accountId)) return device;
+      const fresh = await createDevice(next.accountId);
+      await saveDevice(deviceStore, fresh);
+      if (isStale(epoch, next.accountId)) return fresh;
+      storedDevice = fresh;
+      engine = await createMlsEngine(fresh);
+      resetDirectoryState();
+      await bindDeviceIfNeeded(next, fresh);
+      return fresh;
+    }
   }
 
   return {
@@ -854,9 +980,12 @@ export function createChatService(
         // Invalidate any ensureReady()/authenticate() still running for the previous account.
         lifecycle += 1;
         authInFlight = null;
+        deviceBindRequired = false;
         // A direct wallet switch (no logout) must drop the previous account's cached
-        // friend requests immediately, before any async work, so they can never be
-        // shown or re-emitted under the next account if its list refresh fails.
+        // friend requests and groups immediately, before any async work, so they can never
+        // be shown or re-emitted under the next account if its list refresh fails.
+        groups.clear();
+        emitGroups();
         emitFriendRequests(EMPTY_FRIEND_REQUESTS);
       }
       const epoch = lifecycle;
@@ -871,7 +1000,11 @@ export function createChatService(
         freshApiSession();
         activeDirectoryTopic = directoryTopic;
         inboxTopic = null;
+        deviceBindRequired = false;
       }
+      // Restore saved local groups immediately so they remain visible even if
+      // wallet device-linking or network auth is still pending or fails.
+      hydrateLocalGroups(next.accountId);
       const deviceStore = keyStoreFor(`${next.accountId}:device`);
       let device = await loadDevice(deviceStore, next.accountId);
       if (!device) {
@@ -889,17 +1022,7 @@ export function createChatService(
       if (apiSession) {
         const api = apiSession;
         try {
-          try {
-            await bindDeviceIfNeeded(next, storedDevice);
-          } catch (cause) {
-            if (!(cause instanceof Error) || cause.message !== "revoked-device") throw cause;
-            if (isStale(epoch, next.accountId)) return;
-            storedDevice = await createDevice(next.accountId);
-            await saveDevice(deviceStore, storedDevice);
-            engine = await createMlsEngine(storedDevice);
-            resetDirectoryState();
-            await bindDeviceIfNeeded(next, storedDevice);
-          }
+          storedDevice = await bindDeviceWithRevokeRecovery(next, epoch);
           if (isStale(epoch, next.accountId) || apiSession !== api) return;
           await api.authenticate(next.accountId, storedDevice);
           if (isStale(epoch, next.accountId) || apiSession !== api) return;
@@ -958,7 +1081,9 @@ export function createChatService(
         });
       }
       if (isStale(epoch, next.accountId)) return;
+      emitGroups();
       topicSync?.update(watchedTopics());
+      notifyRealtime();
     },
 
     async openSelf() {
@@ -1311,6 +1436,7 @@ export function createChatService(
       const current = session;
       const mls = engine;
       if (!current || !mls) return [];
+      if (apiSession && !apiSession.tokens?.access && deviceBindRequired) return [];
       await syncDirectory();
       const inbox =
         inboxTopic ??
@@ -1372,8 +1498,9 @@ export function createChatService(
             members,
             kind: "group",
           };
+          hydrateLocalGroups(current.accountId);
           groups.set(group.id, group);
-          writeAccountJson(GROUP_KEY, current.accountId, [...groups.values()]);
+          persistGroups(current.accountId);
           threads.set(`group:${group.id}`, thread);
           await persistThread(`group:${group.id}`, thread);
           opened.push(group.id);
@@ -1501,8 +1628,9 @@ export function createChatService(
         members: [current.accountId, ...parsed.members],
         kind: "group",
       };
+      hydrateLocalGroups(current.accountId);
       groups.set(group.id, group);
-      writeAccountJson(GROUP_KEY, current.accountId, [...groups.values()]);
+      persistGroups(current.accountId);
       const thread = {
         topicId: created.topicId,
         mls: opened.state,
@@ -1519,6 +1647,7 @@ export function createChatService(
       starts[created.topicId] = thread.startedAt;
       writeAccountJson(THREAD_START_KEY, current.accountId, starts);
       topicSync?.update(watchedTopics());
+      notifyRealtime();
       return group;
     },
 
@@ -1554,7 +1683,7 @@ export function createChatService(
       thread.mls = added.state;
       group.members = [...new Set([...group.members, ...adding])];
       groups.set(group.id, group);
-      writeAccountJson(GROUP_KEY, current.accountId, [...groups.values()]);
+      persistGroups(current.accountId);
       await persistThread(`group:${group.id}`, thread);
       return group;
     },
@@ -1578,7 +1707,7 @@ export function createChatService(
       thread.mls = removed.state;
       group.members = group.members.filter((item) => item !== parsed.accountId);
       groups.set(group.id, group);
-      writeAccountJson(GROUP_KEY, current.accountId, [...groups.values()]);
+      persistGroups(current.accountId);
       await persistThread(`group:${group.id}`, thread);
       return group;
     },
@@ -1598,7 +1727,7 @@ export function createChatService(
       }
       groups.delete(groupId);
       threads.delete(`group:${groupId}`);
-      writeAccountJson(GROUP_KEY, current.accountId, [...groups.values()]);
+      persistGroups(current.accountId);
     },
 
     async loadGroupThread(groupId) {
@@ -1706,7 +1835,7 @@ export function createChatService(
         group.channelId = channel.id;
         group.name = `#${channel.name}`;
         groups.set(group.id, group);
-        writeAccountJson(GROUP_KEY, current.accountId, [...groups.values()]);
+        persistGroups(current.accountId);
         channel.groupId = group.id;
         upsertServer(server);
       }
@@ -1725,7 +1854,7 @@ export function createChatService(
       group.channelId = channel.id;
       group.name = `#${channel.name}`;
       groups.set(group.id, group);
-      writeAccountJson(GROUP_KEY, current.accountId, [...groups.values()]);
+      persistGroups(current.accountId);
       channel.groupId = group.id;
       return upsertServer(server);
     },
@@ -1855,6 +1984,7 @@ export function createChatService(
     disconnect() {
       lifecycle += 1;
       authInFlight = null;
+      deviceBindRequired = false;
       topicSync?.stop();
       topicSync = null;
       apiSession?.clear();
@@ -1864,7 +1994,9 @@ export function createChatService(
       threads.clear();
       groups.clear();
       resetDirectoryState();
+      emitGroups();
       emitFriendRequests(EMPTY_FRIEND_REQUESTS);
+      notifyRealtime();
     },
 
     onRealtime(listener) {
@@ -1872,6 +2004,56 @@ export function createChatService(
       return () => {
         realtimeListeners.delete(listener);
       };
+    },
+
+    onGroups(listener) {
+      groupListeners.add(listener);
+      return () => {
+        groupListeners.delete(listener);
+      };
+    },
+
+    async refreshAll() {
+      const current = session;
+      if (!current) return;
+      const epoch = lifecycle;
+      const accountId = current.accountId;
+      hydrateLocalGroups(accountId);
+      const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, accountId, {});
+      const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, accountId, {});
+      for (const group of groups.values()) {
+        if (isStale(epoch, accountId)) return;
+        const key = `group:${group.id}`;
+        if (!threads.has(key)) {
+          const mls = await restoreThread(group.topicId);
+          if (isStale(epoch, accountId)) return;
+          threads.set(key, {
+            topicId: group.topicId,
+            mls,
+            cursor: cursors[group.topicId] ?? 0,
+            startedAt: starts[group.topicId] ?? nowConsensusTimestamp(),
+          });
+        }
+      }
+      const api = apiSession;
+      if (api) {
+        await ensureApiAuthenticated();
+        if (isStale(epoch, accountId) || apiSession !== api) return;
+        await syncDirectory();
+        if (isStale(epoch, accountId) || apiSession !== api) return;
+        await this.pollInbox();
+        if (isStale(epoch, accountId) || apiSession !== api) return;
+        try {
+          await refreshFriendRequestsForEpoch(epoch, accountId, api);
+        } catch {
+          // Do not fail refreshAll if friend-requests endpoint is unavailable.
+        }
+        if (isStale(epoch, accountId) || apiSession !== api) return;
+        topicSync?.update(watchedTopics());
+      }
+      if (isStale(epoch, accountId)) return;
+      emitGroups();
+      notifyRealtime();
     },
 
     getFriendRequests() {

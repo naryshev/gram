@@ -5,6 +5,8 @@ import { EMPTY_FRIEND_REQUESTS } from "../lib/friends.js";
 import type { WalletProfile } from "../lib/profile.js";
 import type { WalletSession } from "../adapters/interfaces.js";
 import type { ChatBubble } from "../lib/chat-service.js";
+import type { GroupRecord } from "../lib/groups.js";
+import { useShell } from "./shell.js";
 import { mergeChatBubbles } from "../lib/bubbles.js";
 import {
   createGroupSystemEventBubble,
@@ -44,8 +46,10 @@ interface SessionState {
   threads: Record<string, ChatBubble[]>;
   threadPrefs: ThreadPrefsStore;
   groupSettings: GroupSettingsStore;
+  groups: GroupRecord[];
   friendRequests: FriendRequestsListResponse;
   setSession(session: WalletSession | null): void;
+  setGroups(groups: GroupRecord[]): void;
   setFriendRequests(friendRequests: FriendRequestsListResponse): void;
   setProfile(accountId: string, profile: WalletProfile | null): void;
   openThread(peer: AccountId): void;
@@ -86,6 +90,7 @@ export const useSession = create<SessionState>((set, get) => ({
   threads: {},
   threadPrefs: {},
   groupSettings: {},
+  groups: [],
   friendRequests: EMPTY_FRIEND_REQUESTS,
   setSession(session) {
     const prevAccount = get().session?.accountId ?? null;
@@ -94,17 +99,32 @@ export const useSession = create<SessionState>((set, get) => ({
       session,
       threadPrefs: session ? readThreadPrefs(session.accountId) : {},
       groupSettings: session ? readGroupSettings(session.accountId) : {},
-      ...(prevAccount !== nextAccount ? { friendRequests: EMPTY_FRIEND_REQUESTS } : {}),
+      ...(prevAccount !== nextAccount
+        ? { threads: {}, groups: [], friendRequests: EMPTY_FRIEND_REQUESTS }
+        : {}),
     });
   },
+  setGroups(groups) {
+    if (!get().session) {
+      set({ groups: [] });
+      return;
+    }
+    set({ groups: [...groups] });
+  },
   setFriendRequests(friendRequests) {
+    if (!get().session) {
+      set({ friendRequests: EMPTY_FRIEND_REQUESTS });
+      return;
+    }
     set({ friendRequests });
   },
   setProfile(accountId, profile) {
+    if (!get().session) return;
     set((state) => ({ profiles: { ...state.profiles, [accountId]: profile } }));
   },
   openThread(peer) {
     const accountId = get().session?.accountId;
+    if (!accountId) return;
     const wasDeleted = Boolean(get().threadPrefs[peer]?.deleted);
     const nextPrefs =
       accountId && wasDeleted ? updateThreadPrefs(accountId, peer, { deleted: false }) : null;
@@ -115,10 +135,12 @@ export const useSession = create<SessionState>((set, get) => ({
   },
   setThread(peer, messages) {
     const accountId = get().session?.accountId;
+    if (!accountId) return;
     set((state) => ({ threads: { ...state.threads, [peer]: hydrate(peer, messages, accountId) } }));
   },
   appendMessage(peer, message) {
     const accountId = get().session?.accountId;
+    if (!accountId) return;
     const stamped = stampChatBubble(message);
     const next = accountId ? (applyMessageUx(accountId, peer, [stamped])[0] ?? stamped) : stamped;
     const wasDeleted = Boolean(get().threadPrefs[peer]?.deleted);
@@ -134,6 +156,7 @@ export const useSession = create<SessionState>((set, get) => ({
   },
   mergeThread(peer, messages) {
     const accountId = get().session?.accountId;
+    if (!accountId) return;
     set((state) => ({
       threads: {
         ...state.threads,
@@ -243,7 +266,9 @@ export const useSession = create<SessionState>((set, get) => ({
       threads: {},
       threadPrefs: {},
       groupSettings: {},
+      groups: [],
       friendRequests: EMPTY_FRIEND_REQUESTS,
     });
+    useShell.getState().reset();
   },
 }));

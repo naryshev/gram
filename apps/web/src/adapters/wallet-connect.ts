@@ -381,6 +381,7 @@ async function disconnectWalletConnect(connector: ConnectorHandle): Promise<void
   } catch {
     // ignore
   }
+  await dropStoredSessions(connector);
   await dropAllPairings(connector);
 }
 

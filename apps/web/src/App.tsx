@@ -21,6 +21,7 @@ import { useSession } from "./state/session.js";
 export function App({ runtime }: { runtime: AppRuntime }) {
   const setSession = useSession((state) => state.setSession);
   const setProfile = useSession((state) => state.setProfile);
+  const setGroups = useSession((state) => state.setGroups);
   const setFriendRequests = useSession((state) => state.setFriendRequests);
 
   useEffect(() => {
@@ -28,6 +29,12 @@ export function App({ runtime }: { runtime: AppRuntime }) {
       setFriendRequests(next);
     });
   }, [runtime, setFriendRequests]);
+
+  useEffect(() => {
+    return runtime.chat.onGroups((next) => {
+      setGroups(next);
+    });
+  }, [runtime, setGroups]);
 
   useEffect(() => {
     let cancelled = false;
