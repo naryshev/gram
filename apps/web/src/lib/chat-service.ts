@@ -560,8 +560,23 @@ export function createChatService(
   }
 
   function persistGroups(accountId: string): void {
+    // Never dump the shared in-memory map into another account's storage (or emit it)
+    // once the active account changed or the user logged out.
+    if (session?.accountId !== accountId) return;
     writeAccountJson(GROUP_KEY, accountId, [...groups.values()]);
     emitGroups();
+  }
+
+  /** Merge records into one account's own saved groups without touching shared state. */
+  function mergeStoredGroups(accountId: string, records: GroupRecord[]): void {
+    const stored = readAccountJson<GroupRecord[]>(GROUP_KEY, accountId, []);
+    const next = [...stored];
+    for (const record of records) {
+      const index = next.findIndex((item) => item.id === record.id);
+      if (index >= 0) next[index] = record;
+      else next.push(record);
+    }
+    writeAccountJson(GROUP_KEY, accountId, next);
   }
 
   function emitFriendRequests(next: FriendRequestsListResponse): void {
@@ -1436,8 +1451,11 @@ export function createChatService(
       const current = session;
       const mls = engine;
       if (!current || !mls) return [];
+      const epoch = lifecycle;
+      const stale = () => isStale(epoch, current.accountId);
       if (apiSession && !apiSession.tokens?.access && deviceBindRequired) return [];
       await syncDirectory();
+      if (stale()) return [];
       const inbox =
         inboxTopic ??
         localStorage.getItem(accountStorageKey(INBOX_KEY, current.accountId)) ??
@@ -1446,6 +1464,7 @@ export function createChatService(
       const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, current.accountId, {});
       const after = cursors[inbox] ?? 0;
       const messages = await readTopic(inbox, after);
+      if (stale()) return [];
       const opened: AccountId[] = [];
       let cursor = after;
       for (const message of messages) {
@@ -1458,11 +1477,13 @@ export function createChatService(
               watchedAccounts.add(account);
             }
             await syncDirectory();
+            if (stale()) return opened;
           }
           const state = await mls.joinWelcome(
             envelope.body,
             mls.directory.asOfAt(message.consensusTimestamp),
           );
+          if (stale()) return opened;
           const topicId = readWelcomeTopic(envelope.body);
           if (!topicId) continue;
           const members = accountsFromState(state);
@@ -1475,11 +1496,13 @@ export function createChatService(
           );
           starts[topicId] = thread.startedAt;
           writeAccountJson(THREAD_START_KEY, current.accountId, starts);
+          if (stale()) return opened;
           if (members.length <= 2) {
             const peer = others[0] ?? peerAccountFromState(state, current.accountId);
             if (!peer) continue;
             threads.set(peer, thread);
             await persistThread(peer, thread);
+            if (stale()) return opened;
             const stored = readAccountJson<Record<string, string>>(
               THREAD_KEY,
               current.accountId,
@@ -1498,16 +1521,24 @@ export function createChatService(
             members,
             kind: "group",
           };
+          if (stale()) {
+            // Keep the joined group for this account's next login, without touching
+            // the shared maps now owned by another account (or cleared by logout).
+            mergeStoredGroups(current.accountId, [group]);
+            return opened;
+          }
           hydrateLocalGroups(current.accountId);
           groups.set(group.id, group);
           persistGroups(current.accountId);
           threads.set(`group:${group.id}`, thread);
           await persistThread(`group:${group.id}`, thread);
+          if (stale()) return opened;
           opened.push(group.id);
         } catch {
           // Ignore Welcomes for another device or already-joined groups.
         }
       }
+      if (stale()) return opened;
       cursors[inbox] = cursor;
       writeAccountJson(CURSOR_KEY, current.accountId, cursors);
       topicSync?.update(watchedTopics());
@@ -1603,21 +1634,30 @@ export function createChatService(
 
     async createGroup(name, members) {
       const current = requireSession();
+      const epoch = lifecycle;
+      const stale = () => isStale(epoch, current.accountId);
+      const changed = () => new Error("Your Gram session changed while creating the group.");
       if (!apiSession) throw new Error(MISSING_API_NOTICE);
       const parsed = parseMemberAccounts(members, current.accountId);
       if (!parsed.ok) throw new Error(parsed.message);
       for (const member of parsed.members) watchedAccounts.add(member);
       await syncDirectory();
+      if (stale()) throw changed();
       const peers = await collectPeerDevices(parsed.members);
+      if (stale()) throw changed();
       const mls = requireEngine();
       const membersForApi = [...new Set([current.accountId, ...parsed.members])];
       const created = await apiSession.client.groupsCreate({ members: membersForApi });
+      if (stale()) throw changed();
       const opened = await mls.createGroup(peers.devices);
+      if (stale()) throw changed();
       if (opened.commitEnvelope.byteLength > 0) {
         await submitEnvelope(created.topicId, opened.commitEnvelope);
+        if (stale()) throw changed();
         const welcome = frameWelcomeForTopic(created.topicId, opened.welcomeBytes, opened.tree);
         for (const inbox of peers.inboxes) {
           await submitEnvelope(inbox, welcome);
+          if (stale()) throw changed();
         }
       }
       const group: GroupRecord = {
@@ -1628,6 +1668,12 @@ export function createChatService(
         members: [current.accountId, ...parsed.members],
         kind: "group",
       };
+      if (stale()) {
+        // Created on the server for this account, but the session changed meanwhile:
+        // save it only into this account's own storage and never into shared state.
+        mergeStoredGroups(current.accountId, [group]);
+        return group;
+      }
       hydrateLocalGroups(current.accountId);
       groups.set(group.id, group);
       persistGroups(current.accountId);
@@ -1639,6 +1685,7 @@ export function createChatService(
       };
       threads.set(`group:${group.id}`, thread);
       await persistThread(`group:${group.id}`, thread);
+      if (stale()) return group;
       const starts = readAccountJson<Record<string, string>>(
         THREAD_START_KEY,
         current.accountId,

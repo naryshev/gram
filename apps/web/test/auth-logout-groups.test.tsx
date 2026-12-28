@@ -266,3 +266,99 @@ describe("Bug 3 & refreshAll: Created groups persist across reload, logout -> re
     expect(chat3.listGroups().map((g) => g.name)).toContain("Solo Founders");
   });
 });
+
+describe("PR #38 review B3: late createGroup must not cross accounts", () => {
+  function storedGroups(accountId: string): string[] {
+    const raw = localStorage.getItem(`gram-groups:${accountId}`);
+    return raw ? (JSON.parse(raw) as { name: string }[]).map((g) => g.name) : [];
+  }
+
+  it("a slow Account A createGroup finishing after switch to Account B leaves B's groups and storage untouched", async () => {
+    const fake = createFakeV1();
+    const stores = sharedStores();
+    const a = await walletSession("0.0.6001");
+    const b = await walletSession("0.0.6002");
+    let release: (() => void) | null = null;
+    let hold = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (hold && request.method === "POST" && path === "/v1/groups") {
+        hold = false;
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+      return fake.fetch(request);
+    };
+    const chat = createChatService(mirror(), null, stores, undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    const emitted: string[][] = [];
+    chat.onGroups((next) => emitted.push(next.map((g) => g.name)));
+
+    await chat.ensureReady(a);
+    await chat.createGroup("A First", []);
+    expect(storedGroups("0.0.6001")).toEqual(["A First"]);
+
+    hold = true;
+    const late = chat.createGroup("A Late", []);
+    await vi.waitFor(() => expect(release).not.toBeNull());
+
+    // Direct switch to B while A's create is held.
+    await chat.ensureReady(b);
+    await chat.createGroup("B Group", []);
+    expect(chat.listGroups().map((g) => g.name)).toEqual(["B Group"]);
+
+    release!();
+    await late.catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(chat.listGroups().map((g) => g.name)).toEqual(["B Group"]);
+    expect(storedGroups("0.0.6002")).toEqual(["B Group"]);
+    expect(storedGroups("0.0.6001")).not.toContain("B Group");
+    expect(storedGroups("0.0.6001")).toContain("A First");
+    for (const snapshot of emitted.slice(emitted.findIndex((s) => s.includes("B Group")))) {
+      expect(snapshot).not.toContain("A Late");
+      expect(snapshot).not.toContain("A First");
+    }
+  });
+
+  it("a slow Account A createGroup finishing after logout does not repopulate groups or emit them", async () => {
+    const fake = createFakeV1();
+    const stores = sharedStores();
+    const a = await walletSession("0.0.6101");
+    let release: (() => void) | null = null;
+    let hold = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (hold && request.method === "POST" && path === "/v1/groups") {
+        hold = false;
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+      }
+      return fake.fetch(request);
+    };
+    const chat = createChatService(mirror(), null, stores, undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    await chat.ensureReady(a);
+    hold = true;
+    const late = chat.createGroup("A Late", []);
+    await vi.waitFor(() => expect(release).not.toBeNull());
+
+    chat.disconnect();
+    const emitted: string[][] = [];
+    chat.onGroups((next) => emitted.push(next.map((g) => g.name)));
+    release!();
+    await late.catch(() => undefined);
+    await new Promise((r) => setTimeout(r, 20));
+
+    expect(chat.listGroups()).toEqual([]);
+    for (const snapshot of emitted) expect(snapshot).toEqual([]);
+  });
+});
