@@ -42,6 +42,10 @@ describe("desktop viewport fit and header pill", () => {
     expect(css).toMatch(/\.sidebar-scroll \{[^}]*overflow:\s*auto/);
     expect(css).toMatch(/\.log \{[^}]*overflow-y:\s*auto/);
     expect(css).toMatch(/\.inspector-scroll \{[^}]*overflow:\s*auto/);
+    expect(css).toMatch(/\.inspector-scroll > \* \{[^}]*flex-shrink:\s*0/);
+    expect(css).toMatch(/\.inspector-tabs \{[^}]*flex-shrink:\s*0/);
+    expect(css).toMatch(/\.group-invite-panel \.invite-copy code \{[^}]*overflow-wrap:\s*anywhere/);
+    expect(css).toMatch(/\.group-invite-panel \.invite-copy code \{[^}]*min-width:\s*0/);
     expect(css).toMatch(/\.center-stage \{[^}]*overflow:\s*auto/);
   });
 
