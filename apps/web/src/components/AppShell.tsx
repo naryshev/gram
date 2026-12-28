@@ -1,7 +1,9 @@
 import { Link, useLocation, useNavigate } from "react-router";
 import type { ReactNode } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
+import { useMobileThreadTransition } from "../hooks/useMobileThreadTransition.js";
+import { MobileThreadContext } from "./MobileThreadContext.js";
 import { assertMainnetSession } from "../adapters/chain-wallet.js";
 import { formatHandle } from "../lib/handles.js";
 import { resolveWalletProfile, viewProfile } from "../lib/profile.js";
@@ -313,6 +315,15 @@ export function AppShell({ children }: { children: ReactNode }) {
   const showMobileFab = mobile && isListHome(location.pathname);
   const showListFilters =
     !location.pathname.startsWith("/servers") && !location.pathname.startsWith("/i/");
+  const navigateBackToChats = useCallback(() => {
+    navigate("/chats");
+  }, [navigate]);
+  const mobileThread = useMobileThreadTransition({
+    mobile,
+    threadOpen,
+    pathname: location.pathname,
+    onNavigateBack: navigateBackToChats,
+  });
 
   useEffect(() => {
     if (typeof window.matchMedia !== "function") return;
@@ -781,7 +792,10 @@ export function AppShell({ children }: { children: ReactNode }) {
           mobileDetail ? " mobile-detail" : ""
         }${isChatCanvas(location.pathname) ? " chat-open" : ""}${
           threadOpen ? " thread-open" : ""
-        }${mobileSwipeMode ? " mobile-swipe" : ""}`}
+        }${mobileSwipeMode ? " mobile-swipe" : ""}${
+          mobileThread.active ? ` thread-phase-${mobileThread.phase}` : ""
+        }`}
+        data-thread-phase={mobileThread.active ? mobileThread.phase : undefined}
       >
         <nav className="icon-rail" aria-label="App">
           <div className="icon-rail-top">
@@ -846,7 +860,12 @@ export function AppShell({ children }: { children: ReactNode }) {
           </main>
         ) : (
           <>
-            <aside className="chat-list-pane">
+            <aside
+              ref={mobileThread.active ? mobileThread.underlayRef : undefined}
+              className={`chat-list-pane${mobileThread.active ? " mobile-thread-underlay" : ""}`}
+              aria-hidden={mobileThread.active || undefined}
+              inert={mobileThread.active || undefined}
+            >
               {!mobile ? (
                 <div className="chat-list-header">
                   <h1 className="chat-list-title">Chats</h1>
@@ -861,9 +880,24 @@ export function AppShell({ children }: { children: ReactNode }) {
               ) : null}
               {chatListBody}
             </aside>
-            <main id="main-stage" tabIndex={-1} className="center-stage">
-              {children}
-            </main>
+            {mobileThread.active ? (
+              <div
+                ref={mobileThread.scrimRef}
+                className="mobile-thread-scrim"
+                aria-hidden="true"
+              />
+            ) : null}
+            <MobileThreadContext.Provider value={mobileThread.active ? mobileThread.triggerBack : null}>
+              <main
+                id="main-stage"
+                ref={mobileThread.active ? mobileThread.overlayRef : undefined}
+                tabIndex={-1}
+                className={`center-stage${mobileThread.active ? " mobile-thread-overlay" : ""}`}
+                {...(mobileThread.active ? mobileThread.overlayHandlers : {})}
+              >
+                {children}
+              </main>
+            </MobileThreadContext.Provider>
           </>
         )}
         {canInspect && inspectorOpen ? <ThreadInspector /> : null}
