@@ -16,6 +16,7 @@ const FILTERS: Array<{ id: ChatListFilter; label: string }> = [
   { id: "unread", label: "Unread" },
   { id: "friends", label: "Friends" },
   { id: "groups", label: "Groups" },
+  { id: "requests", label: "Requests" },
 ];
 
 type MobilePane = "chats" | "connect";
@@ -85,13 +86,18 @@ function PlusIcon() {
 function isChatCanvas(pathname: string): boolean {
   return (
     /^\/chats\/[^/]+$/.test(pathname) ||
+    /^\/chats\/request\/[^/]+$/.test(pathname) ||
     /^\/groups\/[^/]+$/.test(pathname) ||
     /^\/servers\/[^/]+/.test(pathname)
   );
 }
 
 function isOpenMobileThread(pathname: string): boolean {
-  return /^\/chats\/[^/]+$/.test(pathname) || /^\/groups\/[^/]+$/.test(pathname);
+  return (
+    /^\/chats\/[^/]+$/.test(pathname) ||
+    /^\/chats\/request\/[^/]+$/.test(pathname) ||
+    /^\/groups\/[^/]+$/.test(pathname)
+  );
 }
 
 function isListHome(pathname: string): boolean {
@@ -115,6 +121,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
   const threadPrefs = useSession((state) => state.threadPrefs);
+  const incomingRequestCount = useSession((state) => state.friendRequests.incoming.length);
   const location = useLocation();
   const navigate = useNavigate();
   const search = useShell((state) => state.search);
@@ -318,17 +325,23 @@ export function AppShell({ children }: { children: ReactNode }) {
       </label>
       {showListFilters && !search.trim() ? (
         <div className="filter-pills" role="group" aria-label="Chat filters">
-          {FILTERS.map((item) => (
-            <button
-              key={item.id}
-              className="filter-pill"
-              type="button"
-              aria-pressed={listFilter === item.id}
-              onClick={() => setListFilter(item.id)}
-            >
-              {item.label}
-            </button>
-          ))}
+          {FILTERS.map((item) => {
+            const label =
+              item.id === "requests" && incomingRequestCount > 0
+                ? `Requests (${incomingRequestCount})`
+                : item.label;
+            return (
+              <button
+                key={item.id}
+                className="filter-pill"
+                type="button"
+                aria-pressed={listFilter === item.id}
+                onClick={() => setListFilter(item.id)}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
       ) : null}
       <ConversationSidebar />

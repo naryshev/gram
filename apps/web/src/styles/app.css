@@ -240,11 +240,20 @@ select {
 
 .filter-pills {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.filter-pills::-webkit-scrollbar {
+  display: none;
 }
 
 .filter-pill {
+  flex-shrink: 0;
+  white-space: nowrap;
   min-height: 32px;
   padding: 0 12px;
   border: 1px solid var(--line);
@@ -3393,5 +3402,227 @@ select {
   .pane .composer,
   .split-shell.thread-open .pane .composer {
     padding-bottom: max(22px, calc(12px + env(safe-area-inset-bottom, 0px)));
+  }
+}
+
+
+/* ── Friend & Message Requests UI ─────────────────────────────────────── */
+.request-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  font-weight: 700;
+  background: var(--surface-active);
+  color: var(--ink);
+  border: 1px solid var(--card-border);
+  white-space: nowrap;
+}
+
+.request-status-pill.is-friend {
+  background: var(--pay-bg);
+  color: var(--pay-fg);
+  border-color: var(--pay-border);
+}
+
+.friend-request-form {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 12px;
+  background: var(--elevated);
+  border: 1px solid var(--card-border);
+}
+
+.friend-request-label {
+  display: block;
+  width: 100%;
+}
+
+.friend-request-input {
+  width: 100%;
+  min-height: 60px;
+  resize: vertical;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font: inherit;
+  font-size: 1rem;
+  line-height: 1.4;
+}
+
+.friend-request-input:focus-visible {
+  outline: 2px solid var(--cta);
+  outline-offset: 2px;
+}
+
+.friend-request-form-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.friend-request-count {
+  font-size: 0.76rem;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.friend-request-form-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pending-requests-section {
+  display: grid;
+  gap: 4px;
+  padding-bottom: 8px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.pending-requests-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface-hover);
+  color: var(--ink);
+  font: inherit;
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.pending-requests-toggle:hover {
+  background: var(--surface-active);
+}
+
+.pending-requests-chevron {
+  color: var(--muted);
+}
+
+.pending-requests-list {
+  display: grid;
+  gap: 2px;
+}
+
+.request-row-badge {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  background: var(--pay-bg);
+  color: var(--pay-fg);
+  border: 1px solid var(--pay-border);
+}
+
+.pending-request-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px 16px;
+  text-align: center;
+}
+
+.pending-request-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.pending-request-avatar {
+  width: 68px;
+  height: 68px;
+  font-size: 1.5rem;
+}
+
+.pending-request-identity {
+  display: grid;
+  gap: 2px;
+}
+
+.pending-request-handle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-size: 1.05rem;
+}
+
+.pending-request-identity small {
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+
+.pending-intro-wrap {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  max-width: 420px;
+  text-align: left;
+}
+
+.pending-intro-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.pending-intro-bubble {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.pending-request-note {
+  max-width: 380px;
+}
+
+.pending-request-actions {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.pending-request-actions .btn,
+.pending-request-actions .ghost {
+  flex: 1 1 0;
+  max-width: 200px;
+}
+
+@media (max-width: 767px) {
+  .friend-request-input {
+    font-size: 16px;
+  }
+
+  .pending-request-body {
+    padding: 20px 16px;
+  }
+
+  .pending-request-actions {
+    padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
   }
 }

@@ -1,3 +1,4 @@
+import type { FriendRequest, FriendRequestsListResponse } from "@gram/api-client";
 import { parseAccountId } from "./account.js";
 
 export interface FriendBookmark {
@@ -6,6 +7,19 @@ export interface FriendBookmark {
   note: string;
   addedAt: string;
 }
+
+export const EMPTY_FRIEND_REQUESTS: FriendRequestsListResponse = {
+  incoming: [],
+  outgoing: [],
+  friends: [],
+};
+
+export type FriendRelationship =
+  | { kind: "self" }
+  | { kind: "friends"; request?: FriendRequest }
+  | { kind: "outgoing"; request: FriendRequest }
+  | { kind: "incoming"; request: FriendRequest }
+  | { kind: "none" };
 
 const FRIENDS_KEY = "gram-friends";
 
@@ -110,4 +124,65 @@ export function unbookmarkFriend(ownerAccountId: string, peerAccountId: string):
 
 export function isFriend(ownerAccountId: string, peerAccountId: string): boolean {
   return listFriends(ownerAccountId).some((item) => item.accountId === peerAccountId);
+}
+
+export function friendAccountFromRequest(selfAccountId: string, request: FriendRequest): string {
+  return request.fromAccount === selfAccountId ? request.toAccount : request.fromAccount;
+}
+
+export function relationshipForAccount(
+  selfAccountId: string,
+  targetAccountId: string,
+  state: FriendRequestsListResponse,
+): FriendRelationship {
+  if (selfAccountId === targetAccountId) return { kind: "self" };
+  const serverFriend = state.friends.find(
+    (item) => friendAccountFromRequest(selfAccountId, item) === targetAccountId,
+  );
+  if (serverFriend) return { kind: "friends", request: serverFriend };
+  // Server pending requests take priority over stale locally saved friend bookmarks,
+  // so Accept/Decline (or Cancel request) stay reachable for a bookmarked peer.
+  const incoming = state.incoming.find(
+    (item) => item.status === "pending" && item.fromAccount === targetAccountId,
+  );
+  if (incoming) return { kind: "incoming", request: incoming };
+  const outgoing = state.outgoing.find(
+    (item) => item.status === "pending" && item.toAccount === targetAccountId,
+  );
+  if (outgoing) return { kind: "outgoing", request: outgoing };
+  if (isFriend(selfAccountId, targetAccountId)) return { kind: "friends" };
+  return { kind: "none" };
+}
+
+export function isFriendWithState(
+  selfAccountId: string,
+  targetAccountId: string,
+  state: FriendRequestsListResponse,
+): boolean {
+  return relationshipForAccount(selfAccountId, targetAccountId, state).kind === "friends";
+}
+
+export function mergedFriendsList(
+  ownerAccountId: string,
+  serverFriends: FriendRequest[],
+): FriendBookmark[] {
+  const local = listFriends(ownerAccountId);
+  const byAccount = new Map<string, FriendBookmark>();
+  for (const item of local) {
+    byAccount.set(item.accountId, item);
+  }
+  for (const req of serverFriends) {
+    const accountId = friendAccountFromRequest(ownerAccountId, req);
+    if (accountId === ownerAccountId) continue;
+    const existing = byAccount.get(accountId);
+    if (!existing) {
+      byAccount.set(accountId, {
+        accountId,
+        nickname: "",
+        note: "",
+        addedAt: req.updatedAt || req.createdAt,
+      });
+    }
+  }
+  return [...byAccount.values()];
 }
