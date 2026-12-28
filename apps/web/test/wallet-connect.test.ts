@@ -550,3 +550,57 @@ describe("PR #38 review: logout storage cleanup vs slow disconnectAll", () => {
     expect(restored?.accountId).toBe("0.0.4321");
   });
 });
+
+describe("wallet-connect signMessage response formats and iOS relay resume", () => {
+  async function restoredSession() {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [{ topic: "s1" }];
+    const restored = await createWalletConnectConnector("project").restore();
+    expect(restored).not.toBeNull();
+    return restored!;
+  }
+
+  it("accepts HashPack mobile response shapes without throwing", async () => {
+    const { extractWalletSignature } = await import("../src/adapters/wallet-connect.js");
+    expect(extractWalletSignature("AQID")).toBe("AQID");
+    expect(extractWalletSignature({ signatureMap: "AQID" })).toBe("AQID");
+    expect(extractWalletSignature({ signature: "AQID" })).toBe("AQID");
+    expect(extractWalletSignature({ result: { signatureMap: "AQID" } })).toBe("AQID");
+    expect(extractWalletSignature(new Uint8Array([1, 2, 3]))).toBe("AQID");
+    expect(extractWalletSignature({ type: "Buffer", data: [1, 2, 3] })).toBe("AQID");
+    expect(extractWalletSignature({})).toBeNull();
+    expect(extractWalletSignature(null)).toBeNull();
+
+    const session = await restoredSession();
+    type Inst = { signMessage: () => Promise<unknown> };
+    const inst = h.instances.at(-1) as Inst;
+    for (const shape of [{ signatureMap: "AQID" }, "AQID", { signature: "AQID" }, { result: { signatureMap: "AQID" } }]) {
+      inst.signMessage = async () => shape;
+      await expect(session.signMessage("bind")).resolves.toEqual({ signatureMapB64url: "AQID" });
+    }
+    inst.signMessage = async () => ({ unexpected: true });
+    await expect(session.signMessage("bind")).rejects.toThrow(/could not normalize/);
+  });
+
+  it("nudges a suspended relay socket when the page returns while signMessage is pending", async () => {
+    const session = await restoredSession();
+    type Inst = { signMessage: () => Promise<unknown> };
+    const inst = h.instances.at(-1) as Inst;
+    let resolveSign: ((value: unknown) => void) | null = null;
+    inst.signMessage = () =>
+      new Promise((resolve) => {
+        resolveSign = resolve;
+      });
+    h.connected = false;
+    h.transportOpenCalls = 0;
+    const pending = session.signMessage("bind");
+    await Promise.resolve();
+    setVisibility("hidden");
+    expect(h.transportOpenCalls).toBe(0);
+    setVisibility("visible");
+    await vi.waitFor(() => expect(h.transportOpenCalls).toBeGreaterThan(0));
+    resolveSign!({ signatureMap: "AQID" });
+    await expect(pending).resolves.toEqual({ signatureMapB64url: "AQID" });
+  });
+});
+

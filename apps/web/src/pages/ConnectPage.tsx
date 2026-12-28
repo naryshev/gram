@@ -38,7 +38,7 @@ export function ConnectPage() {
       setSession(next);
       const profile = await resolveWalletProfile(next.accountId, runtime.profileProviders);
       setProfile(next.accountId, profile);
-      await runtime.chat.ensureReady(next);
+      await runtime.chat.ensureReady(next, { explicitDeviceLink: true });
       await runtime.chat.openSelf();
       navigate(`/chats/${next.accountId}`);
     } catch (cause) {

@@ -350,6 +350,58 @@ export function hip30SignerAccountId(accountId: string): string {
   return `hedera:mainnet:${accountId}`;
 }
 
+/**
+ * Pull the wallet-native signature string out of whatever shape the wallet returned:
+ * a bare string, { signatureMap }, { signature }, { result: ... } wrappers, byte arrays,
+ * or { type: "Buffer", data: number[] }. Returns null when no signature string is found.
+ */
+export function extractWalletSignature(result: unknown, depth = 0): string | null {
+  if (typeof result === "string") return result.trim().length > 0 ? result : null;
+  if (depth > 3 || result === null || typeof result !== "object") return null;
+  if (result instanceof Uint8Array) {
+    let binary = "";
+    for (const byte of result) binary += String.fromCharCode(byte);
+    return btoa(binary);
+  }
+  if (Array.isArray(result)) {
+    if (result.length > 0 && result.every((n) => typeof n === "number")) {
+      return extractWalletSignature(Uint8Array.from(result as number[]), depth + 1);
+    }
+    return null;
+  }
+  const obj = result as Record<string, unknown>;
+  if (obj.type === "Buffer" && Array.isArray(obj.data)) {
+    return extractWalletSignature(obj.data, depth + 1);
+  }
+  for (const key of ["signatureMap", "signatureMapB64", "signature", "sig", "result", "data"]) {
+    if (key in obj) {
+      const found = extractWalletSignature(obj[key], depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+/** Reopen a suspended WalletConnect relay socket whenever the page returns to the foreground. */
+function watchRelayResumeWhileSigning(connector: ConnectorHandle): () => void {
+  const hasDocument = typeof document !== "undefined";
+  const hasWindow = typeof window !== "undefined";
+  const onReturn = () => {
+    if (hasDocument && document.visibilityState !== "visible") return;
+    void nudgeRelayTransport(connector);
+  };
+  const onVisibility = () => {
+    if (document.visibilityState === "hidden") return;
+    onReturn();
+  };
+  if (hasDocument) document.addEventListener("visibilitychange", onVisibility);
+  if (hasWindow) window.addEventListener("pageshow", onReturn);
+  return () => {
+    if (hasDocument) document.removeEventListener("visibilitychange", onVisibility);
+    if (hasWindow) window.removeEventListener("pageshow", onReturn);
+  };
+}
+
 function sessionFromConnector(connector: ConnectorHandle, accountId: string): HederaWalletSession {
   const signerAccountId = hip30SignerAccountId(accountId);
   return {
@@ -357,12 +409,21 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
     network: "mainnet",
     walletName: "Hedera wallet",
     async signMessage(ascii: string) {
-      const result = await connector.signMessage({
-        signerAccountId,
-        message: ascii,
-      });
-      const native = typeof result === "string" ? result : (result.signatureMap ?? "");
-      const signatureMapB64url = normalizeWalletSignature(native);
+      // While the user is in HashPack on iOS, the relay socket can be suspended; if the
+      // approval response is not delivered the signature promise never settles and the
+      // approved device link is lost. Nudge the relay when the page becomes visible again.
+      const stopWatching = watchRelayResumeWhileSigning(connector);
+      let result: unknown;
+      try {
+        result = await connector.signMessage({
+          signerAccountId,
+          message: ascii,
+        });
+      } finally {
+        stopWatching();
+      }
+      const native = extractWalletSignature(result);
+      const signatureMapB64url = native ? normalizeWalletSignature(native) : null;
       if (!signatureMapB64url) throw new Error("Wallet returned a signature Gram could not normalize");
       return { signatureMapB64url };
     },
