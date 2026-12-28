@@ -19,6 +19,9 @@ const h = vi.hoisted(() => {
     nextApproval: null as null | (() => Promise<string | null>),
     pendingRejects: [] as ((reason: Error) => void)[],
     account: "0.0.1234" as string,
+    disconnectAllCalls: 0,
+    disconnectAllHangs: false,
+    disconnectAllThrows: false,
   };
   return state;
 });
@@ -84,7 +87,11 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
       return { topic: "session" };
     }
     async disconnectAll() {
+      h.disconnectAllCalls += 1;
+      if (h.disconnectAllHangs) await new Promise(() => undefined);
+      if (h.disconnectAllThrows) throw new Error("relay down");
       this.signers = [];
+      h.sessions = [];
     }
     async signMessage() {
       return "AQID";
@@ -132,6 +139,9 @@ beforeEach(() => {
   h.initFails = false;
   h.nextApproval = null;
   h.account = "0.0.1234";
+  h.disconnectAllCalls = 0;
+  h.disconnectAllHangs = false;
+  h.disconnectAllThrows = false;
   setVisibility("visible");
 });
 
@@ -358,3 +368,46 @@ describe("WalletConnect iOS background/foreground relay nudge", () => {
   });
 });
 
+
+describe("WalletConnect logout then second login", () => {
+  it("disconnect clears the cached session so the next connect opens a fresh pairing", async () => {
+    const connector = createWalletConnectConnector("project");
+    const first = await connector.connect();
+    expect(first.accountId).toBe("0.0.1234");
+    h.pairings = [{ topic: "live-session", expiry: Math.floor(Date.now() / 1000) + 1000, active: true }];
+    h.sessions = [{ topic: "s1", pairingTopic: "live-session" }];
+
+    await first.disconnect();
+    expect(h.disconnectAllCalls).toBeGreaterThan(0);
+    expect(h.pairings).toEqual([]);
+
+    h.account = "0.0.4321";
+    const second = await connector.connect();
+    expect(second.accountId).toBe("0.0.4321");
+    expect(h.openModalCalls).toBe(2);
+  });
+
+  it("disconnect resolves even when disconnectAll throws or hangs, and the next connect pairs fresh", async () => {
+    const connector = createWalletConnectConnector("project");
+    const first = await connector.connect();
+    h.disconnectAllThrows = true;
+    await expect(first.disconnect()).resolves.toBeUndefined();
+
+    h.disconnectAllThrows = false;
+    h.disconnectAllHangs = true;
+    vi.useFakeTimers();
+    const again = first.disconnect();
+    await vi.advanceTimersByTimeAsync(7_000);
+    await expect(again).resolves.toBeUndefined();
+    vi.useRealTimers();
+    h.disconnectAllHangs = false;
+
+    // Even if the library still reports the old signer, the next connect must not reuse it.
+    const instance = h.instances[0] as { signers: Array<{ getAccountId(): { toString(): string } }> };
+    instance.signers = [{ getAccountId: () => ({ toString: () => "0.0.1234" }) }];
+    h.account = "0.0.4321";
+    const second = await connector.connect();
+    expect(second.accountId).toBe("0.0.4321");
+    expect(h.openModalCalls).toBe(2);
+  });
+});

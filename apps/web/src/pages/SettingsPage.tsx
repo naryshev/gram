@@ -74,16 +74,19 @@ export function SettingsPage() {
     setLogoutError("");
     setAccountStatus("");
     try {
-      runtime.chat.disconnect();
+      // A WalletConnect relay/network error must never block logout.
       await session.disconnect();
+    } catch {
+      // Local state is still cleared below.
+    } finally {
+      // Always clear chat state, WebSocket sync, API tokens, and the session store.
+      runtime.chat.disconnect();
       reset();
       setCleared(false);
+      setLogoutError("");
       setAccountStatus("You are logged out on this browser.");
       // Move focus to the Log in control that replaces Log out.
       requestAnimationFrame(() => loginRef.current?.focus());
-    } catch (cause) {
-      setLogoutError(messageOf(cause, "Could not log out. Try again."));
-    } finally {
       setLogoutPending(false);
     }
   }

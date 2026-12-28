@@ -64,6 +64,12 @@ export const WALLET_CONNECT_TIMEOUT_MESSAGE =
 
 let connectorPromise: Promise<ConnectorHandle> | null = null;
 let inFlightConnect: Promise<HederaWalletSession> | null = null;
+/** Bumped on disconnect so a connect attempt that settles afterwards cannot resurrect the old session. */
+let connectGeneration = 0;
+/** Set by disconnect: the next connect() must pair fresh instead of reusing a leftover session. */
+let forceFreshPairing = false;
+/** Upper bound on disconnectAll so a stuck relay can never block logout. */
+const DISCONNECT_BUDGET_MS = 3_000;
 
 async function loadConnector(projectId: string): Promise<ConnectorHandle> {
   if (!connectorPromise) {
@@ -107,6 +113,8 @@ async function loadConnector(projectId: string): Promise<ConnectorHandle> {
 export function resetWalletConnectStateForTests(): void {
   connectorPromise = null;
   inFlightConnect = null;
+  connectGeneration = 0;
+  forceFreshPairing = false;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
@@ -337,9 +345,73 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
       return { transactionId: result.transactionId };
     },
     async disconnect() {
-      await connector.disconnectAll();
+      await disconnectWalletConnect(connector);
     },
   };
+}
+
+/**
+ * Log out of WalletConnect cleanly. Never throws and never blocks longer than
+ * DISCONNECT_BUDGET_MS + STALE_CLEANUP_BUDGET_MS: a relay/network error must not
+ * leave the app half logged out. Clears the cached in-flight connect, closes the
+ * modal, drops the active session, and removes leftover pairings so the next
+ * connect() opens a fresh `wc:` pairing.
+ */
+async function disconnectWalletConnect(connector: ConnectorHandle): Promise<void> {
+  connectGeneration += 1;
+  inFlightConnect = null;
+  forceFreshPairing = true;
+  closeModalQuietly(connector);
+  try {
+    await withTimeout(
+      Promise.resolve().then(() => connector.disconnectAll()),
+      DISCONNECT_BUDGET_MS,
+    );
+  } catch {
+    // ignore: local cleanup below still runs
+  }
+  try {
+    if ((connector.signers?.length ?? 0) > 0) connector.signers = [];
+  } catch {
+    // ignore
+  }
+  await dropAllPairings(connector);
+}
+
+/** Remove every pairing, including ones that still back a session (used on logout). */
+async function dropAllPairings(connector: ConnectorHandle): Promise<void> {
+  try {
+    const pairing = connector.walletConnectClient?.core?.pairing;
+    if (!pairing?.getPairings) return;
+    const all = pairing.getPairings().filter((p) => Boolean(p?.topic));
+    await withTimeout(
+      Promise.all(
+        all.map(async (p) => {
+          let disconnected = false;
+          if (pairing.disconnect) {
+            const result = await withTimeout(
+              Promise.resolve()
+                .then(() => pairing.disconnect?.({ topic: p.topic }))
+                .then(() => "ok" as const),
+              PER_PAIRING_CLEANUP_MS,
+            );
+            disconnected = result === "ok";
+          }
+          if (!disconnected && pairing.pairings?.delete) {
+            await withTimeout(
+              Promise.resolve().then(() =>
+                pairing.pairings?.delete?.(p.topic, { code: 6000, message: "User disconnected." }),
+              ),
+              PER_PAIRING_CLEANUP_MS,
+            );
+          }
+        }),
+      ),
+      STALE_CLEANUP_BUDGET_MS,
+    );
+  } catch {
+    // Never block logout on cleanup errors.
+  }
 }
 
 function existingSession(connector: ConnectorHandle): HederaWalletSession | null {
@@ -356,13 +428,33 @@ async function connectFresh(
   graceMs: number,
 ): Promise<HederaWalletSession> {
   const connector = await loadConnector(projectId);
+  const generation = connectGeneration;
 
-  // A previous attempt may have been approved after we stopped waiting (e.g. the
-  // user came back from HashPack late). Reuse that session instead of re-pairing.
-  const already = existingSession(connector);
-  if (already) return already;
+  if (forceFreshPairing) {
+    // Logged out since the last session: never reuse a leftover session/signer.
+    forceFreshPairing = false;
+    try {
+      await withTimeout(
+        Promise.resolve().then(() => connector.disconnectAll()),
+        DISCONNECT_BUDGET_MS,
+      );
+    } catch {
+      // ignore
+    }
+    try {
+      if ((connector.signers?.length ?? 0) > 0) connector.signers = [];
+    } catch {
+      // ignore
+    }
+    await dropAllPairings(connector);
+  } else {
+    // A previous attempt may have been approved after we stopped waiting (e.g. the
+    // user came back from HashPack late). Reuse that session instead of re-pairing.
+    const already = existingSession(connector);
+    if (already) return already;
 
-  await cleanupStalePairings(connector);
+    await cleanupStalePairings(connector);
+  }
   void nudgeRelayTransport(connector);
 
   // throwErrorOnReject=true so closing the modal (cancel) rejects promptly.
@@ -379,6 +471,10 @@ async function connectFresh(
     throw cause;
   }
 
+  if (generation !== connectGeneration) {
+    // Logged out while this pairing was pending: discard the late approval.
+    throw new Error("Wallet connection was cancelled by logging out. Tap Connect wallet to try again.");
+  }
   const signer = connector.signers?.[0];
   if (!signer) throw new Error("WalletConnect did not return a Hedera account");
   const parsed = parseSignerAccountId(signer.getAccountId().toString());
