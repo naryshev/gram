@@ -13,6 +13,7 @@ import { ConversationSidebar, totalUnreadCount } from "./ConversationSidebar.js"
 import { ProfileCardHost } from "./ProfileCard.js";
 import { ProfileFooter } from "./ProfileFooter.js";
 import { useRuntime } from "./RuntimeProvider.js";
+import { DEVICE_LINK_REFRESH_NOTICE } from "../lib/chat-service.js";
 import { inspectorAvailable, ThreadInspector } from "./ThreadInspector.js";
 
 const FILTERS: Array<{ id: ChatListFilter; label: string }> = [
@@ -104,7 +105,6 @@ function RefreshIcon() {
 
 export const REFRESH_TIMEOUT_MS = 10_000;
 export const MANUAL_REFRESH_EVENT = "gram:manual-refresh";
-export const DEVICE_LINK_REFRESH_NOTICE = "Tap to link this device in HashPack";
 
 let refreshTimeoutOverrideMs: number | null = null;
 
@@ -533,11 +533,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         }
         let opened: string[] = [];
         if (!stale) {
-          opened = await runtime.chat.pollInbox();
+          opened = await runtime.chat.pollInbox({ interactiveDeviceLink: false });
           if (!stillCurrent()) stale = true;
         }
         if (!stale) {
-          const requests = await runtime.chat.refreshFriendRequests().catch(() => null);
+          const requests = await runtime.chat
+            .refreshFriendRequests({ interactiveDeviceLink: false })
+            .catch(() => null);
           if (!stillCurrent()) stale = true;
           else if (requests) setFriendRequests(requests);
         }
@@ -556,7 +558,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           await Promise.all([
             ...[...dmPeers].map(async (peer) => {
               try {
-                const loaded = await runtime.chat.loadThread(peer);
+                const loaded = await runtime.chat.loadThread(peer, { interactiveDeviceLink: false });
                 if (!stillCurrent()) {
                   stale = true;
                   return;
@@ -570,7 +572,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             }),
             ...groups.map(async (group) => {
               try {
-                const loaded = await runtime.chat.loadGroupThread(group.id);
+                const loaded = await runtime.chat.loadGroupThread(group.id, {
+                  interactiveDeviceLink: false,
+                });
                 if (!stillCurrent()) {
                   stale = true;
                   return;
@@ -625,7 +629,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         // The session changed mid-refresh: don't announce a result for the old account.
         setRefreshStatus("");
       } else if (timedOut) {
-        setRefreshStatus("Refresh timed out. Try again.");
+        // A logout / wallet switch during the refresh wins: don't announce the old run.
+        setRefreshStatus(stale ? "" : "Refresh timed out. Try again.");
         refreshStatusTimerRef.current = window.setTimeout(() => {
           if (!mountedRef.current) return;
           setRefreshStatus("");
@@ -674,6 +679,16 @@ export function AppShell({ children }: { children: ReactNode }) {
       }
     };
   }, []);
+
+  const refreshAccountId = session?.accountId ?? null;
+  useEffect(() => {
+    // Logout or wallet switch clears any leftover refresh status (e.g. "Refresh timed out").
+    setRefreshStatus("");
+    if (refreshStatusTimerRef.current !== null) {
+      window.clearTimeout(refreshStatusTimerRef.current);
+      refreshStatusTimerRef.current = null;
+    }
+  }, [refreshAccountId]);
 
   const onRefresh = () => {
     void refreshAll();

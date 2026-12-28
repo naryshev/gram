@@ -183,7 +183,8 @@ export const DEVICE_LINK_REFRESH_NOTICE = "Tap to link this device in HashPack";
 /** iOS Safari reports a dropped fetch as TypeError "Load failed". */
 export function isTransientNetworkError(cause: unknown): boolean {
   if (cause instanceof ApiError) return false;
-  if (cause instanceof TypeError) return true;
+  // Only fetch/network failures. Programming TypeErrors ("Cannot read properties of
+  // undefined") must not be treated as transient network errors.
   return (
     cause instanceof Error &&
     /load failed|failed to fetch|networkerror|network request failed/i.test(cause.message)
@@ -202,11 +203,11 @@ export interface ChatService {
   openSelf(): Promise<{ topicId: string | null; status: string }>;
   openPeer(peer: AccountId): Promise<{ topicId: string | null; status: string }>;
   lookupWallet(raw: string): Promise<WalletLookup>;
-  loadThread(peer: AccountId): Promise<ChatBubble[]>;
+  loadThread(peer: AccountId, options?: EnsureReadyOptions): Promise<ChatBubble[]>;
   sendText(peer: AccountId, text: string): Promise<void>;
   sendHbar(peer: AccountId, tinybars: bigint): Promise<{ transactionId: string; tinybars: bigint }>;
   announcePayment(peer: AccountId, transactionId: string, tinybars: bigint): Promise<void>;
-  pollInbox(): Promise<AccountId[]>;
+  pollInbox(options?: EnsureReadyOptions): Promise<AccountId[]>;
   listDevices(): Promise<DeviceRow[]>;
   currentDeviceId(): string | null;
   revokeDevice(deviceId: string): Promise<void>;
@@ -215,7 +216,7 @@ export interface ChatService {
   addGroupMembers(groupId: string, members: string[]): Promise<GroupRecord>;
   removeGroupMember(groupId: string, account: string): Promise<GroupRecord>;
   leaveGroup(groupId: string): Promise<void>;
-  loadGroupThread(groupId: string): Promise<ChatBubble[]>;
+  loadGroupThread(groupId: string, options?: EnsureReadyOptions): Promise<ChatBubble[]>;
   sendGroupText(groupId: string, text: string): Promise<void>;
   sendAttachment(
     target: { kind: "dm"; peer: AccountId } | { kind: "group"; groupId: string },
@@ -242,7 +243,7 @@ export interface ChatService {
   getFriendRequests(): FriendRequestsListResponse;
   onFriendRequests(listener: (state: FriendRequestsListResponse) => void): () => void;
   listFriendRequests(): Promise<FriendRequestsListResponse>;
-  refreshFriendRequests(): Promise<FriendRequestsListResponse>;
+  refreshFriendRequests(options?: EnsureReadyOptions): Promise<FriendRequestsListResponse>;
   sendFriendRequest(
     account: AccountId,
     introMessage?: string | null,
@@ -377,19 +378,53 @@ export function createChatService(
    * request (iOS Safari "Load failed" right after returning from HashPack, or a
    * brief relay restart). A logout / wallet switch during the delay cancels the retry.
    */
+  function requestMethod(input: RequestInfo | URL, init?: RequestInit): string {
+    if (init?.method) return init.method.toUpperCase();
+    if (typeof Request !== "undefined" && input instanceof Request) return input.method.toUpperCase();
+    return "GET";
+  }
+
+  function hasIdempotencyKey(input: RequestInfo | URL, init?: RequestInit): boolean {
+    const headers = new Headers(
+      init?.headers ??
+        (typeof Request !== "undefined" && input instanceof Request ? input.headers : undefined),
+    );
+    return headers.has("idempotency-key") || headers.has("x-idempotency-key");
+  }
+
+  /**
+   * Only retry calls that are safe to repeat: GET/HEAD, auth endpoints, device prepare,
+   * or requests carrying an idempotency key. Never blindly repeat creates such as
+   * POST /v1/groups or /v1/topics, or key-package claims.
+   */
+  function isSafeToRetry(input: RequestInfo | URL, init: RequestInit | undefined, url: string): boolean {
+    const method = requestMethod(input, init);
+    if (method === "GET" || method === "HEAD") return true;
+    let path = url;
+    try {
+      path = new URL(url, "https://gram.invalid").pathname;
+    } catch {
+      // keep raw url
+    }
+    if (path.includes("/v1/auth/")) return true;
+    if (path.includes("/v1/devices/prepare")) return true;
+    return hasIdempotencyKey(input, init);
+  }
+
   async function retryTransientFetch(
     input: RequestInfo | URL,
     init?: RequestInit,
   ): Promise<Response> {
     const url = requestUrl(input);
-    const retryable = url.includes("/v1/");
+    const retryable = url.includes("/v1/") && isSafeToRetry(input, init, url);
     const epoch = lifecycle;
     const accountId = session?.accountId ?? null;
     const stale = () => epoch !== lifecycle || (session?.accountId ?? null) !== accountId;
     try {
       return await baseFetch(cloneRequestInput(input), init);
     } catch (cause) {
-      if (!retryable || !isTransientNetworkError(cause)) throw cause;
+      if (!isTransientNetworkError(cause) || !url.includes("/v1/")) throw cause;
+      if (!retryable) throw new Error(CONNECTION_INTERRUPTED_MESSAGE);
       if (stale()) throw new Error(CONNECTION_INTERRUPTED_MESSAGE);
       await new Promise((resolve) => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS));
       if (stale()) throw new Error(CONNECTION_INTERRUPTED_MESSAGE);
@@ -403,8 +438,6 @@ export function createChatService(
   }
   let authInFlight: { key: string; promise: Promise<void> } | null = null;
   let deviceBindRequired = false;
-  /** >0 while a passive Refresh is running, so auth recovery never opens signMessage. */
-  let passiveDeviceLinkDepth = 0;
 
   function isStale(epoch: number, accountId: string): boolean {
     return epoch !== lifecycle || session?.accountId !== accountId;
@@ -442,7 +475,7 @@ export function createChatService(
   }
 
   /** Single-flight challenge/verify for the currently connected account. */
-  async function authenticateApi(): Promise<void> {
+  async function authenticateApi(interactive = true): Promise<void> {
     const api = apiSession;
     const current = session;
     const device = storedDevice;
@@ -450,7 +483,9 @@ export function createChatService(
     if (!current || !device) throw new Error(AUTH_FAILURE_MESSAGE);
     const epoch = lifecycle;
     const accountId = current.accountId;
-    const key = `${epoch}:${accountId}`;
+    // Passive and interactive auth never share a single-flight promise, so a passive
+    // refresh can neither suppress nor be joined by an interactive re-link.
+    const key = `${epoch}:${accountId}:${interactive ? "i" : "p"}`;
     if (authInFlight && authInFlight.key === key) return authInFlight.promise;
     const promise = (async () => {
       let activeDevice = device;
@@ -463,7 +498,7 @@ export function createChatService(
         // bindDeviceIfNeeded (bounded to 1 re-link attempt) instead of looping 401s.
         if (!isDeviceNotActiveError(cause)) throw cause;
         deviceBindRequired = true;
-        if (passiveDeviceLinkDepth > 0) {
+        if (!interactive) {
           // Passive refresh must not wait on an interactive HashPack signature.
           throw new PassiveDeviceLinkRequired();
         }
@@ -500,12 +535,13 @@ export function createChatService(
     }
   }
 
-  async function ensureApiAuthenticated(): Promise<void> {
+  async function ensureApiAuthenticated(interactive = true): Promise<void> {
     if (!apiSession || !session) return;
     if (apiSession.tokens?.access) return;
     try {
-      await authenticateApi();
+      await authenticateApi(interactive);
     } catch (cause) {
+      if (!interactive && cause instanceof PassiveDeviceLinkRequired) throw cause;
       throw formatAuthError(cause);
     }
   }
@@ -514,16 +550,17 @@ export function createChatService(
    * Run an authenticated /v1 call. Authenticates first when the bearer token is
    * missing, and on HTTP 401 / UNAUTHORIZED re-authenticates once and retries.
    */
-  async function withApiAuth<T>(run: () => Promise<T>): Promise<T> {
+  async function withApiAuth<T>(run: () => Promise<T>, interactive = true): Promise<T> {
     if (!apiSession || !session) return run();
-    await ensureApiAuthenticated();
+    await ensureApiAuthenticated(interactive);
     try {
       return await run();
     } catch (cause) {
       if (!isAuthFailure(cause)) throw cause;
       try {
-        await authenticateApi();
+        await authenticateApi(interactive);
       } catch (authCause) {
+        if (!interactive && authCause instanceof PassiveDeviceLinkRequired) throw authCause;
         throw formatAuthError(authCause);
       }
       try {
@@ -555,18 +592,37 @@ export function createChatService(
     "exploreServers",
   ]);
   const guardedClients = new WeakSet<object>();
+  /** Unguarded originals, so passive refresh can call them through passive withApiAuth. */
+  const originalClientMethods = new WeakMap<object, Record<string, (...args: unknown[]) => Promise<unknown>>>();
 
   /** Wrap every bearer-protected client method with withApiAuth (in place). */
   function guardApiSession(api: GramApiSession | null): void {
     if (!api || guardedClients.has(api.client)) return;
     guardedClients.add(api.client);
     const client = api.client as unknown as Record<string, unknown>;
+    const originals: Record<string, (...args: unknown[]) => Promise<unknown>> = {};
     for (const name of Object.keys(client)) {
       const original = client[name];
-      if (typeof original !== "function" || PUBLIC_CLIENT_METHODS.has(name)) continue;
+      if (typeof original !== "function") continue;
       const fn = original as (...args: unknown[]) => Promise<unknown>;
+      originals[name] = (...args: unknown[]) => fn.apply(client, args);
+      if (PUBLIC_CLIENT_METHODS.has(name)) continue;
       client[name] = (...args: unknown[]) => withApiAuth(() => fn.apply(client, args));
     }
+    originalClientMethods.set(api.client, originals);
+  }
+
+  /**
+   * Call a bearer-protected client method for a passive Refresh: auth recovery is
+   * scoped to this call ({ interactiveDeviceLink: false }) and never prompts HashPack.
+   */
+  function passiveClientCall<T>(api: GramApiSession, name: string, ...args: unknown[]): Promise<T> {
+    const originals = originalClientMethods.get(api.client);
+    const fn =
+      originals?.[name] ??
+      ((api.client as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[name]!);
+    if (PUBLIC_CLIENT_METHODS.has(name)) return fn(...args) as Promise<T>;
+    return withApiAuth(() => fn(...args), false) as Promise<T>;
   }
 
   function freshApiSession(): void {
@@ -679,11 +735,14 @@ export function createChatService(
     epoch: number,
     accountId: string,
     api: GramApiSession | null,
+    interactive = true,
   ): Promise<void> {
     if (!api) return;
     let listed: { conversations: ConversationSummary[] };
     try {
-      listed = await withApiAuth(() => api.client.conversationsList());
+      listed = interactive
+        ? await withApiAuth(() => api.client.conversationsList())
+        : await passiveClientCall<{ conversations: ConversationSummary[] }>(api, "conversationsList");
     } catch {
       return;
     }
@@ -733,9 +792,12 @@ export function createChatService(
     epoch: number,
     accountId: string,
     api: GramApiSession | null,
+    interactive = true,
   ): Promise<FriendRequestsListResponse> {
     if (!api) return EMPTY_FRIEND_REQUESTS;
-    const listed = await api.client.friendRequestsList();
+    const listed = interactive
+      ? await api.client.friendRequestsList()
+      : await passiveClientCall<FriendRequestsListResponse>(api, "friendRequestsList");
     if (isStale(epoch, accountId) || apiSession !== api) {
       return EMPTY_FRIEND_REQUESTS;
     }
@@ -949,13 +1011,22 @@ export function createChatService(
     };
   }
 
-  async function readTopic(topicId: string, afterSequence: number): Promise<LedgerMessage[]> {
+  async function readTopic(
+    topicId: string,
+    afterSequence: number,
+    interactive = true,
+  ): Promise<LedgerMessage[]> {
     if (!isRemoteTopicId(topicId)) return [];
     if (apiSession) {
-      const result = await apiSession.client.topicsMessagesGet(topicId, {
-        after: afterSequence,
-        limit: 100,
-      });
+      const query = { after: afterSequence, limit: 100 };
+      const result = interactive
+        ? await apiSession.client.topicsMessagesGet(topicId, query)
+        : await passiveClientCall<Awaited<ReturnType<typeof apiSession.client.topicsMessagesGet>>>(
+            apiSession,
+            "topicsMessagesGet",
+            topicId,
+            query,
+          );
       return result.messages.flatMap((message) => {
         const payload = decodeBase64Url(message.payload);
         if (!payload) return [];
@@ -1137,6 +1208,123 @@ export function createChatService(
     }
   }
 
+  async function pollInboxInternal(interactive: boolean): Promise<AccountId[]> {
+      const current = session;
+      const mls = engine;
+      if (!current || !mls) return [];
+      const epoch = lifecycle;
+      const stale = () => isStale(epoch, current.accountId);
+      if (apiSession && !apiSession.tokens?.access && deviceBindRequired) return [];
+      await syncDirectory();
+      if (stale()) return [];
+      const inbox =
+        inboxTopic ??
+        localStorage.getItem(accountStorageKey(INBOX_KEY, current.accountId)) ??
+        readJson<Record<string, string>>(INBOX_KEY, {})[current.accountId];
+      if (!inbox || !apiSession) return [];
+      const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, current.accountId, {});
+      const after = cursors[inbox] ?? 0;
+      const messages = await readTopic(inbox, after, interactive);
+      if (stale()) return [];
+      const opened: AccountId[] = [];
+      let cursor = after;
+      for (const message of messages) {
+        cursor = Math.max(cursor, message.lastSeq);
+        const envelope = decodeEnvelope(message.payload);
+        if (!envelope || envelope.kind !== EnvelopeKind.MLS_WELCOME) continue;
+        try {
+          if (apiSession) {
+            for (const account of accountsFromWelcomeBody(envelope.body)) {
+              watchedAccounts.add(account);
+            }
+            await syncDirectory();
+            if (stale()) return opened;
+          }
+          const state = await mls.joinWelcome(
+            envelope.body,
+            mls.directory.asOfAt(message.consensusTimestamp),
+          );
+          if (stale()) return opened;
+          const topicId = readWelcomeTopic(envelope.body);
+          if (!topicId) continue;
+          const members = accountsFromState(state);
+          const others = members.filter((account) => account !== current.accountId);
+          const thread = { topicId, mls: state, cursor: 0, startedAt: message.consensusTimestamp };
+          const starts = readAccountJson<Record<string, string>>(
+            THREAD_START_KEY,
+            current.accountId,
+            {},
+          );
+          starts[topicId] = thread.startedAt;
+          writeAccountJson(THREAD_START_KEY, current.accountId, starts);
+          if (stale()) return opened;
+          if (members.length <= 2) {
+            const peer = others[0] ?? peerAccountFromState(state, current.accountId);
+            if (!peer) continue;
+            threads.set(peer, thread);
+            await persistThread(peer, thread);
+            if (stale()) return opened;
+            const stored = readAccountJson<Record<string, string>>(
+              THREAD_KEY,
+              current.accountId,
+              {},
+            );
+            stored[peer] = topicId;
+            writeAccountJson(THREAD_KEY, current.accountId, stored);
+            opened.push(peer);
+            continue;
+          }
+          const welcomeName = `Group with ${others.join(", ")}`;
+          // The server sync (GET /v1/conversations) may already have added this group
+          // under the server conversation id before its Welcome was processed. Reuse
+          // that record (by topicId) instead of creating a duplicate UUID group.
+          const findExisting = (records: GroupRecord[]) =>
+            records.find((item) => item.topicId === topicId);
+          const existing =
+            findExisting([...groups.values()]) ??
+            findExisting(readAccountJson<GroupRecord[]>(GROUP_KEY, current.accountId, []));
+          const group: GroupRecord = existing
+            ? {
+                ...existing,
+                // Upgrade the server-sync placeholder name; keep any real local name.
+                name:
+                  !existing.name.trim() || existing.name === `Group ${topicId}`
+                    ? welcomeName
+                    : existing.name,
+                members: [...new Set([...existing.members, ...members])],
+              }
+            : {
+                id: newConversationId(),
+                name: welcomeName,
+                topicId,
+                owner: others[0] ?? current.accountId,
+                members,
+                kind: "group",
+              };
+          if (stale()) {
+            // Keep the joined group for this account's next login, without touching
+            // the shared maps now owned by another account (or cleared by logout).
+            mergeStoredGroups(current.accountId, [group]);
+            return opened;
+          }
+          hydrateLocalGroups(current.accountId);
+          groups.set(group.id, group);
+          persistGroups(current.accountId);
+          threads.set(`group:${group.id}`, thread);
+          await persistThread(`group:${group.id}`, thread);
+          if (stale()) return opened;
+          opened.push(group.id);
+        } catch {
+          // Ignore Welcomes for another device or already-joined groups.
+        }
+      }
+      if (stale()) return opened;
+      cursors[inbox] = cursor;
+      writeAccountJson(CURSOR_KEY, current.accountId, cursors);
+      topicSync?.update(watchedTopics());
+      return opened;
+  }
+
   return {
     deviceLinkPending() {
       return deviceBindRequired;
@@ -1225,7 +1413,7 @@ export function createChatService(
           }
           if (isStale(epoch, next.accountId) || apiSession !== api) return;
           // Pull groups created on other devices before restoring saved groups below.
-          await syncServerGroups(epoch, next.accountId, api);
+          await syncServerGroups(epoch, next.accountId, api, interactiveDeviceLink);
           if (isStale(epoch, next.accountId) || apiSession !== api) return;
           }
         } catch (cause) {
@@ -1450,7 +1638,8 @@ export function createChatService(
       };
     },
 
-    async loadThread(peer) {
+    async loadThread(peer, loadOptions) {
+      const interactive = loadOptions?.interactiveDeviceLink !== false;
       const thread = threads.get(peer);
       if (!thread) return [];
       const mls = requireEngine();
@@ -1459,7 +1648,7 @@ export function createChatService(
         return readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
       }
       await syncDirectory();
-      const messages = await readTopic(thread.topicId, thread.cursor);
+      const messages = await readTopic(thread.topicId, thread.cursor, interactive);
       const bubbles: ChatBubble[] = [];
       for (const message of messages) {
         thread.cursor = Math.max(thread.cursor, message.lastSeq);
@@ -1627,121 +1816,8 @@ export function createChatService(
       }
     },
 
-    async pollInbox() {
-      const current = session;
-      const mls = engine;
-      if (!current || !mls) return [];
-      const epoch = lifecycle;
-      const stale = () => isStale(epoch, current.accountId);
-      if (apiSession && !apiSession.tokens?.access && deviceBindRequired) return [];
-      await syncDirectory();
-      if (stale()) return [];
-      const inbox =
-        inboxTopic ??
-        localStorage.getItem(accountStorageKey(INBOX_KEY, current.accountId)) ??
-        readJson<Record<string, string>>(INBOX_KEY, {})[current.accountId];
-      if (!inbox || !apiSession) return [];
-      const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, current.accountId, {});
-      const after = cursors[inbox] ?? 0;
-      const messages = await readTopic(inbox, after);
-      if (stale()) return [];
-      const opened: AccountId[] = [];
-      let cursor = after;
-      for (const message of messages) {
-        cursor = Math.max(cursor, message.lastSeq);
-        const envelope = decodeEnvelope(message.payload);
-        if (!envelope || envelope.kind !== EnvelopeKind.MLS_WELCOME) continue;
-        try {
-          if (apiSession) {
-            for (const account of accountsFromWelcomeBody(envelope.body)) {
-              watchedAccounts.add(account);
-            }
-            await syncDirectory();
-            if (stale()) return opened;
-          }
-          const state = await mls.joinWelcome(
-            envelope.body,
-            mls.directory.asOfAt(message.consensusTimestamp),
-          );
-          if (stale()) return opened;
-          const topicId = readWelcomeTopic(envelope.body);
-          if (!topicId) continue;
-          const members = accountsFromState(state);
-          const others = members.filter((account) => account !== current.accountId);
-          const thread = { topicId, mls: state, cursor: 0, startedAt: message.consensusTimestamp };
-          const starts = readAccountJson<Record<string, string>>(
-            THREAD_START_KEY,
-            current.accountId,
-            {},
-          );
-          starts[topicId] = thread.startedAt;
-          writeAccountJson(THREAD_START_KEY, current.accountId, starts);
-          if (stale()) return opened;
-          if (members.length <= 2) {
-            const peer = others[0] ?? peerAccountFromState(state, current.accountId);
-            if (!peer) continue;
-            threads.set(peer, thread);
-            await persistThread(peer, thread);
-            if (stale()) return opened;
-            const stored = readAccountJson<Record<string, string>>(
-              THREAD_KEY,
-              current.accountId,
-              {},
-            );
-            stored[peer] = topicId;
-            writeAccountJson(THREAD_KEY, current.accountId, stored);
-            opened.push(peer);
-            continue;
-          }
-          const welcomeName = `Group with ${others.join(", ")}`;
-          // The server sync (GET /v1/conversations) may already have added this group
-          // under the server conversation id before its Welcome was processed. Reuse
-          // that record (by topicId) instead of creating a duplicate UUID group.
-          const findExisting = (records: GroupRecord[]) =>
-            records.find((item) => item.topicId === topicId);
-          const existing =
-            findExisting([...groups.values()]) ??
-            findExisting(readAccountJson<GroupRecord[]>(GROUP_KEY, current.accountId, []));
-          const group: GroupRecord = existing
-            ? {
-                ...existing,
-                // Upgrade the server-sync placeholder name; keep any real local name.
-                name:
-                  !existing.name.trim() || existing.name === `Group ${topicId}`
-                    ? welcomeName
-                    : existing.name,
-                members: [...new Set([...existing.members, ...members])],
-              }
-            : {
-                id: newConversationId(),
-                name: welcomeName,
-                topicId,
-                owner: others[0] ?? current.accountId,
-                members,
-                kind: "group",
-              };
-          if (stale()) {
-            // Keep the joined group for this account's next login, without touching
-            // the shared maps now owned by another account (or cleared by logout).
-            mergeStoredGroups(current.accountId, [group]);
-            return opened;
-          }
-          hydrateLocalGroups(current.accountId);
-          groups.set(group.id, group);
-          persistGroups(current.accountId);
-          threads.set(`group:${group.id}`, thread);
-          await persistThread(`group:${group.id}`, thread);
-          if (stale()) return opened;
-          opened.push(group.id);
-        } catch {
-          // Ignore Welcomes for another device or already-joined groups.
-        }
-      }
-      if (stale()) return opened;
-      cursors[inbox] = cursor;
-      writeAccountJson(CURSOR_KEY, current.accountId, cursors);
-      topicSync?.update(watchedTopics());
-      return opened;
+    async pollInbox(pollOptions) {
+      return pollInboxInternal(pollOptions?.interactiveDeviceLink !== false);
     },
 
     async listDevices() {
@@ -1976,10 +2052,10 @@ export function createChatService(
       persistGroups(current.accountId);
     },
 
-    async loadGroupThread(groupId) {
+    async loadGroupThread(groupId, groupOptions) {
       const group = groups.get(groupId);
       if (!group) return [];
-      return this.loadThread(`group:${groupId}`);
+      return this.loadThread(`group:${groupId}`, groupOptions);
     },
 
     async sendGroupText(groupId, text) {
@@ -2260,15 +2336,14 @@ export function createChatService(
     },
 
     async refreshAll() {
-      passiveDeviceLinkDepth += 1;
-      try {
       const current = session;
       if (!current) return;
       const epoch = lifecycle;
       const accountId = current.accountId;
       hydrateLocalGroups(accountId);
       if (apiSession) {
-        await syncServerGroups(epoch, accountId, apiSession);
+        // Passive: auth recovery for this refresh's own requests never prompts HashPack.
+        await syncServerGroups(epoch, accountId, apiSession, false);
         if (isStale(epoch, accountId)) return;
       }
       const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, accountId, {});
@@ -2288,33 +2363,27 @@ export function createChatService(
         }
       }
       const api = apiSession;
-      if (api) {
-        if (deviceBindRequired && !api.tokens?.access) {
-          // Passive refresh: do not prompt HashPack to link this device.
-        } else {
-          await ensureApiAuthenticated();
-        }
+      if (api && !(deviceBindRequired && !api.tokens?.access)) {
         if (isStale(epoch, accountId) || apiSession !== api) return;
-        if (!(deviceBindRequired && !api.tokens?.access)) {
         await syncDirectory();
         if (isStale(epoch, accountId) || apiSession !== api) return;
-        await this.pollInbox();
+        try {
+          await pollInboxInternal(false);
+        } catch (cause) {
+          if (!(cause instanceof PassiveDeviceLinkRequired)) throw cause;
+        }
         if (isStale(epoch, accountId) || apiSession !== api) return;
         try {
-          await refreshFriendRequestsForEpoch(epoch, accountId, api);
+          await refreshFriendRequestsForEpoch(epoch, accountId, api, false);
         } catch {
           // Do not fail refreshAll if friend-requests endpoint is unavailable.
         }
         if (isStale(epoch, accountId) || apiSession !== api) return;
         topicSync?.update(watchedTopics());
-        }
       }
       if (isStale(epoch, accountId)) return;
       emitGroups();
       notifyRealtime();
-      } finally {
-        passiveDeviceLinkDepth = Math.max(0, passiveDeviceLinkDepth - 1);
-      }
     },
     getFriendRequests() {
       return friendRequestsState;
@@ -2331,12 +2400,17 @@ export function createChatService(
       return this.refreshFriendRequests();
     },
 
-    async refreshFriendRequests() {
+    async refreshFriendRequests(requestOptions) {
       const current = session;
       const api = apiSession;
       if (!current || !api) return EMPTY_FRIEND_REQUESTS;
       const epoch = lifecycle;
-      return refreshFriendRequestsForEpoch(epoch, current.accountId, api);
+      return refreshFriendRequestsForEpoch(
+        epoch,
+        current.accountId,
+        api,
+        requestOptions?.interactiveDeviceLink !== false,
+      );
     },
 
     async sendFriendRequest(account, introMessage) {

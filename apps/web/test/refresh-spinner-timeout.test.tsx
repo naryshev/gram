@@ -1,4 +1,4 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryKeyStore, type KeyStore } from "@gram/crypto";
@@ -166,47 +166,80 @@ describe("refresh spinner hard timeout", () => {
   });
 
   it("does not let a timed-out refresh clear a newer refresh spinner or write late threads", async () => {
+    vi.useFakeTimers();
+    try {
+      setRefreshTimeoutMsForTests(10_000);
+      useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+      const runtime = composerRuntime();
+      let releaseFirst: () => void = () => {};
+      const firstGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+      let releaseSecond: () => void = () => {};
+      const secondGate = new Promise<void>((resolve) => {
+        releaseSecond = resolve;
+      });
+      let polls = 0;
+      vi.spyOn(runtime.chat, "pollInbox").mockImplementation(async () => {
+        polls += 1;
+        if (polls === 1) await firstGate;
+        else await secondGate;
+        return [];
+      });
+      renderApp("/chats", runtime);
+      const refresh = screen.getByRole("button", { name: "Refresh chats" });
+      await act(async () => {
+        fireEvent.click(refresh);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(refresh).toHaveAttribute("aria-busy", "true");
+
+      // First run hits the 10s bound and releases the button.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10_000);
+      });
+      expect(refresh).toHaveAttribute("aria-busy", "false");
+
+      await act(async () => {
+        fireEvent.click(refresh);
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(refresh).toHaveAttribute("aria-busy", "true");
+      const pollsAfterSecond = polls;
+
+      // The abandoned first refresh finishing late must not stop the newer spinner.
+      await act(async () => {
+        releaseFirst();
+        await vi.advanceTimersByTimeAsync(5_000);
+      });
+      expect(refresh).toHaveAttribute("aria-busy", "true");
+      expect(pollsAfterSecond).toBeGreaterThanOrEqual(2);
+
+      await act(async () => {
+        releaseSecond();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(refresh).toHaveAttribute("aria-busy", "false");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("clears a Refresh timed out status after logout", async () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     const runtime = composerRuntime();
-    let releaseFirst: () => void = () => {};
-    const firstGate = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
-    let releaseSecond: () => void = () => {};
-    const secondGate = new Promise<void>((resolve) => {
-      releaseSecond = resolve;
-    });
-    let polls = 0;
-    vi.spyOn(runtime.chat, "pollInbox").mockImplementation(async () => {
-      polls += 1;
-      if (polls === 1) await firstGate;
-      else await secondGate;
-      return [];
-    });
-    vi.spyOn(runtime.chat, "loadThread").mockImplementation(async (peer: string) => [
-      bubble(peer, polls === 1 ? "late-first" : "second"),
-    ]);
+    vi.spyOn(runtime.chat, "ensureReady").mockImplementation(() => never());
     renderApp("/chats", runtime);
     const user = userEvent.setup();
     const refresh = await screen.findByRole("button", { name: "Refresh chats" });
     await user.click(refresh);
-    await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "true"));
-    await waitForRefreshIdle();
-
-    await user.click(refresh);
-    await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "true"));
-
+    await waitFor(() =>
+      expect(document.querySelector(".refresh-live")).toHaveTextContent(/timed out/i),
+    );
     await act(async () => {
-      releaseFirst();
-      await new Promise((r) => setTimeout(r, 30));
+      useSession.getState().reset();
     });
-    // The abandoned first refresh must not stop the newer refresh's spinner.
-    expect(refresh).toHaveAttribute("aria-busy", "true");
-
-    await act(async () => {
-      releaseSecond();
-    });
-    await waitForRefreshIdle();
+    await waitFor(() => expect(document.querySelector(".refresh-live")).toHaveTextContent(""));
   });
 
   it("asks ensureReady not to open an interactive device-link signature", async () => {
@@ -336,3 +369,119 @@ describe("transient Load failed retry", () => {
   });
 });
 
+
+describe("hung passive refreshAll does not block interactive re-linking", () => {
+  it("lets a concurrent interactive action prompt signMessage while passive refreshAll hangs", async () => {
+    const fake = createFakeV1();
+    let signCalls = 0;
+    const base = await walletSession("0.0.8888");
+    const session = createMemorySession({
+      accountId: "0.0.8888",
+      signMessage: async (text: string) => {
+        signCalls += 1;
+        return base.signMessage(text);
+      },
+    });
+    let holdRefresh = false;
+    let refreshHeld = false;
+    let deviceInactive = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (holdRefresh && path === "/v1/conversations") {
+        refreshHeld = true;
+        await never();
+      }
+      if (deviceInactive && path.startsWith("/v1/directory/")) {
+        const response = await fake.fetch(request);
+        const body = (await response.json()) as { devices?: { status: string }[] };
+        if (Array.isArray(body.devices)) {
+          body.devices = body.devices.map((d) => ({ ...d, status: "revoked" }));
+        }
+        return new Response(JSON.stringify(body), {
+          status: response.status,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (
+        deviceInactive &&
+        path !== "/v1/auth/challenge" &&
+        path !== "/v1/devices/prepare" &&
+        path !== "/v1/devices/register" &&
+        !path.startsWith("/v1/directory/")
+      ) {
+        if (path === "/v1/auth/token" || path === "/v1/auth/refresh" || request.headers.get("authorization")) {
+          return new Response(
+            JSON.stringify({
+              error: { code: "DEVICE_NOT_ACTIVE", message: "device is not an active device of this account" },
+            }),
+            { status: 401, headers: { "content-type": "application/json" } },
+          );
+        }
+      }
+      const response = await fake.fetch(request);
+      if (path === "/v1/devices/register" && response.ok) deviceInactive = false;
+      return response;
+    };
+    const chat = createChatService(mirror(), null, sharedStores(), undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+
+    await chat.ensureReady(session);
+    expect(signCalls).toBe(1);
+
+    // Server now considers this device inactive; passive refresh hangs on conversations.
+    deviceInactive = true;
+    holdRefresh = true;
+    void chat.refreshAll();
+    await vi.waitFor(() => expect(refreshHeld).toBe(true));
+
+    const before = signCalls;
+    await chat.refreshFriendRequests();
+    expect(signCalls).toBeGreaterThan(before);
+  });
+});
+
+describe("transient retry is limited to safe calls", () => {
+  it("does not retry a non-idempotent POST and does not retry programming TypeErrors", async () => {
+    const fake = createFakeV1();
+    const session = await walletSession("0.0.9991");
+    const posts: string[] = [];
+    let failGroups = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (failGroups && request.method === "POST" && path === "/v1/groups") {
+        posts.push(path);
+        throw new TypeError("Load failed");
+      }
+      return fake.fetch(request);
+    };
+    const chat = createChatService(mirror(), null, sharedStores(), undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    await chat.ensureReady(session);
+    failGroups = true;
+    await expect(chat.createGroup("No retry", [])).rejects.toThrow(CONNECTION_INTERRUPTED_MESSAGE);
+    expect(posts).toHaveLength(1);
+
+    const session2 = await walletSession("0.0.9992");
+    let programErrors = 0;
+    const fetchImpl2: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (new URL(request.url).pathname.startsWith("/v1/")) {
+        programErrors += 1;
+        throw new TypeError("Cannot read properties of undefined (reading 'x')");
+      }
+      return fake.fetch(request);
+    };
+    const chat2 = createChatService(mirror(), null, sharedStores(), undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl2,
+    });
+    await expect(chat2.ensureReady(session2)).rejects.toThrow(/Cannot read properties of undefined/);
+    expect(programErrors).toBe(1);
+  });
+});
