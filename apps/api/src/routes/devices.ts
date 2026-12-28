@@ -41,6 +41,7 @@ const DirectorySubmitRequestSchema = z
     text: z.string().min(1).optional(),
     sig: z.string().min(1).optional(),
     keyType: z.enum(["ed25519", "ecdsa"]).optional(),
+    deviceLabel: z.string().max(80).nullable().optional(),
   })
   .strict();
 
@@ -68,7 +69,10 @@ export const deviceRoutes: FastifyPluginAsync<{
     },
     async (request) => {
       rateLimiter.hit(`prepare:${request.ip}`, 5, 60 * 60 * 1000);
-      return prepareDevice(opts.db, opts.runtime, request.body.account, request.body.devicePk);
+      return prepareDevice(opts.db, opts.runtime, request.body.account, request.body.devicePk, {
+        deviceLabel: request.body.deviceLabel,
+        headers: request.headers,
+      });
     },
   );
 
@@ -83,7 +87,11 @@ export const deviceRoutes: FastifyPluginAsync<{
         response: { 200: DevicesRegisterResponseSchema, 400: ErrorBodySchema },
       },
     },
-    async (request) => registerDevice(opts.db, opts.runtime, request.body),
+    async (request) =>
+      registerDevice(opts.db, opts.runtime, {
+        ...request.body,
+        headers: request.headers,
+      }),
   );
 
   typed.post(
@@ -96,12 +104,19 @@ export const deviceRoutes: FastifyPluginAsync<{
     },
     async (request) => {
       const body = DirectorySubmitRequestSchema.parse(request.body);
-      if (body.envelope) return submitDirectoryEnvelope(opts.db, opts.runtime, body.envelope);
+      if (body.envelope) {
+        return submitDirectoryEnvelope(opts.db, opts.runtime, body.envelope, {
+          deviceLabel: body.deviceLabel,
+          headers: request.headers,
+        });
+      }
       if (body.text && body.sig && body.keyType) {
         return registerDevice(opts.db, opts.runtime, {
           text: body.text,
           sig: body.sig,
           keyType: body.keyType,
+          deviceLabel: body.deviceLabel,
+          headers: request.headers,
         });
       }
       throw new HttpError(400, ErrorCode.INVALID_REQUEST, "directory submit requires an envelope or binding");

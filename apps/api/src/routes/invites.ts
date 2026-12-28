@@ -2,6 +2,9 @@ import type { FastifyPluginAsync } from "fastify";
 import type { ZodTypeProvider } from "@fastify/type-provider-zod";
 import {
   InviteCodeParamsSchema,
+  InviteGetResponseSchema,
+  InvitesCreateRequestSchema,
+  InvitesRedeemResponseSchema,
   ServerIdParamsSchema,
   ServerMemberParamsSchema,
   ServerSchema,
@@ -10,7 +13,6 @@ import {
   ServersPendingResponseSchema,
   ServersRoleRequestSchema,
 } from "@gram/api-client";
-import { z } from "zod";
 import type { Database } from "../db/client.js";
 import { createAuthGuards } from "../auth/middleware.js";
 import {
@@ -22,15 +24,6 @@ import {
   pendingMembers,
   setMemberRole,
 } from "../invites/service.js";
-
-const InvitesCreateRequestSchema = z
-  .object({
-    serverId: z.string().min(1).optional(),
-    conversationId: z.string().min(1).optional(),
-    expiresAt: z.string().min(1).optional(),
-    maxUses: z.number().int().min(1).optional(),
-  })
-  .strict();
 
 export const inviteRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string }> = async (
   app,
@@ -65,22 +58,28 @@ export const inviteRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string 
 
   typed.post(
     "/v1/invites",
-    { preHandler: guards.requireAccess },
-    async (request) => {
-      const body = InvitesCreateRequestSchema.parse(request.body);
-      return createInvite(opts.db, request.device!.account, body);
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        body: InvitesCreateRequestSchema,
+        response: { 200: ServersInviteResponseSchema },
+      },
     },
+    async (request) => createInvite(opts.db, request.device!.account, request.body),
   );
 
   typed.get(
     "/v1/invites/:code",
-    { schema: { params: InviteCodeParamsSchema } },
+    { schema: { params: InviteCodeParamsSchema, response: { 200: InviteGetResponseSchema } } },
     async (request) => getInvite(opts.db, request.params.code),
   );
 
   typed.post(
     "/v1/invites/:code/join",
-    { preHandler: guards.requireAccess, schema: { params: InviteCodeParamsSchema } },
+    {
+      preHandler: guards.requireAccess,
+      schema: { params: InviteCodeParamsSchema, response: { 200: InvitesRedeemResponseSchema } },
+    },
     async (request) => joinInvite(opts.db, request.device!.account, request.params.code),
   );
 

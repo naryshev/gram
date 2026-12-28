@@ -36,6 +36,15 @@ function requestErrorSource(request: { body: unknown; params: unknown; query: un
 const redactPaths = [
   "req.headers.authorization",
   "req.headers.cookie",
+  "req.headers.user-agent",
+  "req.headers['user-agent']",
+  "req.headers['x-forwarded-for']",
+  "req.headers['x-real-ip']",
+  "req.headers['cf-connecting-ip']",
+  "req.headers['true-client-ip']",
+  "req.headers['x-vercel-forwarded-for']",
+  "req.remoteAddress",
+  "req.ip",
   "access",
   "refresh",
   "sig",
@@ -60,6 +69,15 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
     logger: {
       level: config.logLevel,
       redact: { paths: redactPaths, censor: "[redacted]" },
+      serializers: {
+        req(request) {
+          return {
+            method: request.method,
+            url: request.url,
+            hostname: request.hostname,
+          };
+        },
+      },
     },
     bodyLimit: config.bodyLimit,
   }).withTypeProvider<ZodTypeProvider>();

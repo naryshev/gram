@@ -25,7 +25,7 @@ export const DmsCreateResponseSchema = z
 
 export const GroupsCreateRequestSchema = z
   .object({
-    members: z.array(AccountIdSchema).min(1).max(500),
+    members: z.array(AccountIdSchema).max(500).optional().default([]),
     serverId: z.string().min(1).optional(),
     channelId: z.string().min(1).optional(),
   })
@@ -62,7 +62,7 @@ export const TopicsCreateRequestSchema = z
   .object({
     kind: z.enum(["inbox", "conversation", "dm", "group", "channel"]).optional(),
     peer: AccountIdSchema.optional(),
-    members: z.array(AccountIdSchema).optional(),
+    members: z.array(AccountIdSchema).max(500).optional(),
   })
   .strict();
 
@@ -119,7 +119,7 @@ export const TopicsMessagesGetResponseSchema = z
 
 export type DmsCreateRequest = z.infer<typeof DmsCreateRequestSchema>;
 export type DmsCreateResponse = z.infer<typeof DmsCreateResponseSchema>;
-export type GroupsCreateRequest = z.infer<typeof GroupsCreateRequestSchema>;
+export type GroupsCreateRequest = z.input<typeof GroupsCreateRequestSchema>;
 export type GroupsCreateResponse = z.infer<typeof GroupsCreateResponseSchema>;
 export type ConversationsAclRequest = z.infer<typeof ConversationsAclRequestSchema>;
 export type TopicsMessagesPostRequest = z.infer<typeof TopicsMessagesPostRequestSchema>;

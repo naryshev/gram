@@ -43,10 +43,14 @@ export const ServersChannelCreateResponseSchema = z
   })
   .strict();
 
+export const INVITE_DEFAULT_TTL_SECONDS = 72 * 60 * 60;
+export const INVITE_MAX_TTL_SECONDS = 30 * 24 * 60 * 60;
+
 export const ServersInviteResponseSchema = z
   .object({
     code: InviteCodeSchema,
     expires: z.string().min(1),
+    expiresAt: z.string().min(1).optional(),
   })
   .strict();
 
@@ -61,6 +65,7 @@ export const InvitesCreateRequestSchema = z
     serverId: ServerIdSchema.optional(),
     conversationId: z.string().min(1).max(128).optional(),
     expiresAt: z.string().min(1).optional(),
+    ttlSeconds: z.number().int().min(1).max(INVITE_MAX_TTL_SECONDS).optional(),
     maxUses: z.number().int().min(1).optional(),
   })
   .strict();
@@ -71,6 +76,7 @@ export const InviteGetResponseSchema = z
     serverId: ServerIdSchema.nullable(),
     conversationId: z.string().nullable(),
     expires: z.string().min(1),
+    expiresAt: z.string().min(1).optional(),
     revoked: z.boolean(),
     expired: z.boolean(),
     uses: z.number().int().min(0),

@@ -106,7 +106,8 @@ export async function createSponsoredTopic(
     if (input.peer) {
       await db.insert(acl).values({ conversationId, account: input.peer, role: "member" }).onConflictDoNothing();
     }
-    for (const member of input.members ?? []) {
+    const members = [...new Set(input.members ?? [])];
+    for (const member of members) {
       await db
         .insert(acl)
         .values({ conversationId, account: member, role: member === account ? "owner" : "member" })
@@ -141,11 +142,12 @@ export async function createGroup(
   db: Database,
   runtime: ApiRuntime,
   account: string,
-  members: string[],
+  members: string[] | undefined,
   serverId?: string,
   channelId?: string,
 ) {
-  const unique = [...new Set([account, ...members])];
+  const unique = [...new Set([account, ...(members ?? [])])];
+  assertAccountIds(unique);
   if (unique.length > 500) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "groups are limited to 500 accounts");
   }
