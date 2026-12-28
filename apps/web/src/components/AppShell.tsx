@@ -1,9 +1,10 @@
-import { Link, useLocation } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
 import type { ReactNode } from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { ConnectPage } from "../pages/ConnectPage.js";
+import { NetworkPage } from "../pages/NetworkPage.js";
 import { useSession } from "../state/session.js";
 import { useShell, type ChatListFilter } from "../state/shell.js";
-import { BetaBanner } from "./BetaBanner.js";
 import { ConversationSidebar, totalUnreadCount } from "./ConversationSidebar.js";
 import { ProfileCardHost } from "./ProfileCard.js";
 import { ProfileFooter } from "./ProfileFooter.js";
@@ -16,6 +17,12 @@ const FILTERS: Array<{ id: ChatListFilter; label: string }> = [
   { id: "friends", label: "Friends" },
   { id: "groups", label: "Groups" },
 ];
+
+type MobilePane = "chats" | "connect";
+
+interface SnapEvent extends Event {
+  readonly snapTargetInline?: Element | null;
+}
 
 function ChatsIcon() {
   return (
@@ -61,6 +68,20 @@ function ComposeIcon() {
   );
 }
 
+function PlusIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false">
+      <path
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.4"
+        strokeLinecap="round"
+        d="M12 5v14M5 12h14"
+      />
+    </svg>
+  );
+}
+
 function isChatCanvas(pathname: string): boolean {
   return (
     /^\/chats\/[^/]+$/.test(pathname) ||
@@ -77,12 +98,25 @@ function isListHome(pathname: string): boolean {
   return pathname === "/" || pathname === "/chats" || pathname === "/groups";
 }
 
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function paneFromTarget(target: Element | null | undefined): MobilePane | null {
+  const pane = target?.getAttribute("data-pane");
+  return pane === "chats" || pane === "connect" ? pane : null;
+}
+
 export function AppShell({ children }: { children: ReactNode }) {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
   const threadPrefs = useSession((state) => state.threadPrefs);
   const location = useLocation();
+  const navigate = useNavigate();
   const search = useShell((state) => state.search);
   const setSearch = useShell((state) => state.setSearch);
   const inspectorOpen = useShell((state) => state.inspectorOpen);
@@ -92,6 +126,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   const setListFilter = useShell((state) => state.setListFilter);
   const canInspect = inspectorAvailable(location.pathname);
   const [mobile, setMobile] = useState(false);
+  const [pendingPane, setPendingPane] = useState<MobilePane | null>(null);
+  const swipeTrackRef = useRef<HTMLDivElement | null>(null);
+  const swipeInitializedRef = useRef(false);
+  const programmaticScrollRef = useRef(false);
+  const programmaticTimerRef = useRef<number | null>(null);
 
   const chatsActive =
     location.pathname === "/" ||
@@ -116,6 +155,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     : 0;
   const mobileDetail = mobile && !isListHome(location.pathname);
   const threadOpen = isOpenMobileThread(location.pathname);
+  const mobileSwipeMode = mobile && !threadOpen && (isListHome(location.pathname) || connectActive);
+  const showMobileHeader = mobile && !threadOpen;
+  const showMobileFab = mobile && isListHome(location.pathname);
   const showListFilters =
     !location.pathname.startsWith("/servers") && !location.pathname.startsWith("/i/");
 
@@ -136,18 +178,209 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (!canInspect) setInspectorOpen(false);
   }, [canInspect, location.pathname, setInspectorOpen]);
 
+  // Sync horizontal scroll-snap track position with the active route on mobile.
+  useEffect(() => {
+    if (!mobileSwipeMode) {
+      swipeInitializedRef.current = false;
+      setPendingPane(null);
+      return;
+    }
+    const track = swipeTrackRef.current;
+    if (!track) return;
+    const width = track.clientWidth;
+    if (width <= 0) return;
+    const targetLeft = connectActive ? width : 0;
+    const alreadyAligned = Math.abs(track.scrollLeft - targetLeft) < 4;
+    if (!swipeInitializedRef.current) {
+      swipeInitializedRef.current = true;
+      if (!alreadyAligned) {
+        track.scrollLeft = targetLeft;
+      }
+      return;
+    }
+    if (alreadyAligned) return;
+    programmaticScrollRef.current = true;
+    if (programmaticTimerRef.current !== null) {
+      window.clearTimeout(programmaticTimerRef.current);
+    }
+    if (typeof track.scrollTo === "function") {
+      track.scrollTo({
+        left: targetLeft,
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
+    } else {
+      track.scrollLeft = targetLeft;
+    }
+    programmaticTimerRef.current = window.setTimeout(() => {
+      programmaticScrollRef.current = false;
+      programmaticTimerRef.current = null;
+    }, 360);
+  }, [mobileSwipeMode, connectActive]);
+
+  // Scroll-snap state sync (native scrollsnapchanging / scrollsnapchange with rAF + scrollend fallback).
+  useEffect(() => {
+    if (!mobileSwipeMode) return;
+    const track = swipeTrackRef.current;
+    if (!track) return;
+
+    const activePane: MobilePane = connectActive ? "connect" : "chats";
+    const closestPane = (): MobilePane => {
+      const width = track.clientWidth;
+      if (width <= 0) return activePane;
+      return track.scrollLeft >= width / 2 ? "connect" : "chats";
+    };
+
+    const commitPane = (pane: MobilePane) => {
+      setPendingPane(null);
+      if (programmaticScrollRef.current) return;
+      if (pane === "connect" && !connectActive) {
+        navigate(connectTo);
+      } else if (pane === "chats" && !chatsActive) {
+        navigate("/chats");
+      }
+    };
+
+    const onSnapChanging = (event: Event) => {
+      if (programmaticScrollRef.current) return;
+      const pane = paneFromTarget((event as SnapEvent).snapTargetInline);
+      if (pane) setPendingPane(pane);
+    };
+
+    const onSnapChange = (event: Event) => {
+      const pane = paneFromTarget((event as SnapEvent).snapTargetInline) ?? closestPane();
+      commitPane(pane);
+    };
+
+    const supportsSnapEvents =
+      typeof HTMLElement !== "undefined" && "onscrollsnapchange" in HTMLElement.prototype;
+
+    track.addEventListener("scrollsnapchanging", onSnapChanging);
+    track.addEventListener("scrollsnapchange", onSnapChange);
+
+    let rafId: number | null = null;
+    let scrollTimer: number | null = null;
+
+    const onScroll = () => {
+      if (supportsSnapEvents || programmaticScrollRef.current) return;
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          setPendingPane(closestPane());
+        });
+      }
+      if (scrollTimer !== null) window.clearTimeout(scrollTimer);
+      scrollTimer = window.setTimeout(() => {
+        scrollTimer = null;
+        commitPane(closestPane());
+      }, 120);
+    };
+
+    const onScrollEnd = () => {
+      if (supportsSnapEvents) return;
+      if (scrollTimer !== null) {
+        window.clearTimeout(scrollTimer);
+        scrollTimer = null;
+      }
+      commitPane(closestPane());
+    };
+
+    track.addEventListener("scroll", onScroll, { passive: true });
+    track.addEventListener("scrollend", onScrollEnd);
+
+    return () => {
+      track.removeEventListener("scrollsnapchanging", onSnapChanging);
+      track.removeEventListener("scrollsnapchange", onSnapChange);
+      track.removeEventListener("scroll", onScroll);
+      track.removeEventListener("scrollend", onScrollEnd);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (scrollTimer !== null) window.clearTimeout(scrollTimer);
+    };
+  }, [mobileSwipeMode, connectActive, chatsActive, connectTo, navigate]);
+
+  useEffect(() => {
+    return () => {
+      if (programmaticTimerRef.current !== null) {
+        window.clearTimeout(programmaticTimerRef.current);
+      }
+    };
+  }, []);
+
+  const chatListBody = (
+    <>
+      <label className="sidebar-search">
+        <span className="sr-only">Search chats or 0.0.x</span>
+        <input
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
+          aria-label="Search chats or 0.0.x"
+          placeholder="Search chats or 0.0.x"
+        />
+      </label>
+      {showListFilters && !search.trim() ? (
+        <div className="filter-pills" role="group" aria-label="Chat filters">
+          {FILTERS.map((item) => (
+            <button
+              key={item.id}
+              className="filter-pill"
+              type="button"
+              aria-pressed={listFilter === item.id}
+              onClick={() => setListFilter(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <ConversationSidebar />
+    </>
+  );
+
   return (
     <div className="app-frame">
       <a className="skip-link visually-hidden" href="#main-stage">
         Skip to main content
       </a>
-      <BetaBanner />
+      {showMobileHeader ? (
+        <header className="mobile-header">
+          <nav className="mobile-header-nav" aria-label="Mobile navigation">
+            <Link
+              to="/chats"
+              className={`mobile-header-tab${chatsActive ? " active" : ""}${
+                pendingPane === "chats" ? " pending" : ""
+              }`}
+              aria-current={chatsActive ? "page" : undefined}
+            >
+              <span>Chats</span>
+              {unreadTotal > 0 ? (
+                <span className="unread-badge mobile-tab-unread">{unreadTotal}</span>
+              ) : null}
+            </Link>
+            <Link
+              to={connectTo}
+              className={`mobile-header-tab${connectActive ? " active" : ""}${
+                pendingPane === "connect" ? " pending" : ""
+              }`}
+              aria-current={connectActive ? "page" : undefined}
+            >
+              Connect
+            </Link>
+          </nav>
+          <Link
+            to="/settings"
+            className={`icon-btn mobile-settings-btn${settingsActive ? " active" : ""}`}
+            aria-label="Settings"
+            aria-current={settingsActive ? "page" : undefined}
+          >
+            <SettingsIcon />
+          </Link>
+        </header>
+      ) : null}
       <div
         className={`split-shell${canInspect && inspectorOpen ? " with-inspector" : ""}${
           mobileDetail ? " mobile-detail" : ""
         }${isChatCanvas(location.pathname) ? " chat-open" : ""}${
           threadOpen ? " thread-open" : ""
-        }`}
+        }${mobileSwipeMode ? " mobile-swipe" : ""}`}
       >
         <nav className="icon-rail" aria-label="App">
           <div className="icon-rail-top">
@@ -183,69 +416,58 @@ export function AppShell({ children }: { children: ReactNode }) {
             <ProfileFooter />
           </div>
         </nav>
-        <aside className="chat-list-pane">
-          <div className="chat-list-header">
-            <h1 className="chat-list-title">Chats</h1>
-            <Link className="icon-btn" to={connectTo} aria-label="New chat">
-              <ComposeIcon />
-            </Link>
-          </div>
-          <label className="sidebar-search">
-            <span className="sr-only">Search chats or 0.0.x</span>
-            <input
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              aria-label="Search chats or 0.0.x"
-              placeholder="Search chats or 0.0.x"
-            />
-          </label>
-          {showListFilters && !search.trim() ? (
-            <div className="filter-pills" role="group" aria-label="Chat filters">
-              {FILTERS.map((item) => (
-                <button
-                  key={item.id}
-                  className="filter-pill"
-                  type="button"
-                  aria-pressed={listFilter === item.id}
-                  onClick={() => setListFilter(item.id)}
-                >
-                  {item.label}
-                </button>
-              ))}
+        {mobileSwipeMode ? (
+          <main id="main-stage" tabIndex={-1} className="mobile-swipe-stage">
+            <div
+              ref={swipeTrackRef}
+              className="mobile-swipe-track"
+              data-testid="mobile-swipe-track"
+            >
+              <section
+                className="mobile-swipe-pane mobile-chats-pane"
+                data-pane="chats"
+                aria-label="Chats"
+                aria-hidden={connectActive || undefined}
+              >
+                <div className="mobile-swipe-pane-inner chat-list-pane">{chatListBody}</div>
+              </section>
+              <section
+                className="mobile-swipe-pane mobile-connect-pane"
+                data-pane="connect"
+                aria-label="Connect"
+                aria-hidden={!connectActive || undefined}
+              >
+                <div className="mobile-swipe-pane-inner center-stage">
+                  {connectActive ? children : session ? <NetworkPage /> : <ConnectPage />}
+                </div>
+              </section>
             </div>
-          ) : null}
-          <ConversationSidebar />
-        </aside>
-        <main id="main-stage" tabIndex={-1} className="center-stage">
-          {children}
-        </main>
+          </main>
+        ) : (
+          <>
+            <aside className="chat-list-pane">
+              {!mobile ? (
+                <div className="chat-list-header">
+                  <h1 className="chat-list-title">Chats</h1>
+                  <Link className="icon-btn" to={connectTo} aria-label="New chat">
+                    <ComposeIcon />
+                  </Link>
+                </div>
+              ) : null}
+              {chatListBody}
+            </aside>
+            <main id="main-stage" tabIndex={-1} className="center-stage">
+              {children}
+            </main>
+          </>
+        )}
         {canInspect && inspectorOpen ? <ThreadInspector /> : null}
       </div>
       <ProfileCardHost />
-      {mobile && !threadOpen ? (
-        <nav className="mobile-dock" aria-label="App dock">
-          <Link
-            to="/chats"
-            className={chatsActive ? "active" : undefined}
-            aria-current={chatsActive ? "page" : undefined}
-          >
-            Chats
-          </Link>
-          <Link
-            to={connectTo}
-            className={connectActive ? "active" : undefined}
-            aria-current={connectActive ? "page" : undefined}
-          >
-            Connect
-          </Link>
-          <Link
-            to="/settings"
-            className={settingsActive ? "active" : undefined}
-            aria-current={settingsActive ? "page" : undefined}
-          >
-            Settings
-          </Link>
-        </nav>
+      {showMobileFab ? (
+        <Link to={connectTo} className="mobile-fab" aria-label="New chat">
+          <PlusIcon />
+        </Link>
       ) : null}
     </div>
   );

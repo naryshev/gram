@@ -6,7 +6,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
 import type { AppRuntime } from "../src/adapters/runtime.js";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
-import { BETA_BANNER_COPY } from "../src/components/BetaBanner.js";
 import { EVM_ACCOUNT_MESSAGE } from "../src/lib/account.js";
 import { MISSING_PROJECT_ID_NOTICE } from "../src/lib/config.js";
 import { useSession } from "../src/state/session.js";
@@ -245,9 +244,9 @@ describe("Gram web shell", () => {
     );
   });
 
-  it("shows the Beta banner on every main route", () => {
+  it("drops the top Beta banner strip on every main route", () => {
     renderApp("/settings");
-    expect(screen.getByText(BETA_BANNER_COPY)).toBeInTheDocument();
+    expect(document.querySelector(".beta")).not.toBeInTheDocument();
   });
 
   it("toggles light and dark theme via data-theme from Settings", async () => {
@@ -289,7 +288,7 @@ describe("Gram web shell", () => {
     expect(screen.queryByRole("button", { name: /demo/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/maya/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: /simulated wallet/i })).not.toBeInTheDocument();
-    expect(screen.getByText(BETA_BANNER_COPY)).toBeInTheDocument();
+    expect(document.querySelector(".beta")).not.toBeInTheDocument();
   });
 
   it("rejects a 0x chat route and does not render the composer", () => {
@@ -309,7 +308,6 @@ describe("Gram web shell", () => {
       screen.getByLabelText("Search wallets"),
       "0x52908400098527886E0F7030069857D2E4169EE7",
     );
-    await user.click(screen.getByRole("button", { name: /search/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(EVM_ACCOUNT_MESSAGE);
   });
 
@@ -329,7 +327,6 @@ describe("Gram web shell", () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/network");
     await user.type(screen.getByLabelText("Search wallets"), "0.0.5678");
-    await user.click(screen.getByRole("button", { name: /search/i }));
     expect(await screen.findByText("kabila-user")).toBeInTheDocument();
     expect(screen.getByLabelText("Wallet 0.0.5678")).toHaveTextContent("0.0.5678");
     expect(
@@ -366,7 +363,6 @@ describe("Gram web shell", () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/network");
     await user.type(screen.getByLabelText("Search wallets"), "0.0.42");
-    await user.click(screen.getByRole("button", { name: /search/i }));
     expect(await screen.findByLabelText("Wallet 0.0.42")).toHaveTextContent("0.0.42");
     expect(screen.queryByText("Verified account 0.0.42")).not.toBeInTheDocument();
     expect(screen.queryByText(/No wallet profile · showing account ID/)).not.toBeInTheDocument();

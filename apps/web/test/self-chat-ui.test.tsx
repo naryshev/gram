@@ -44,7 +44,8 @@ describe("self-chat You header", () => {
     const header = await screen.findByRole("banner");
     expect(header).toHaveTextContent("You");
     expect(header).not.toHaveTextContent("Saved Notes");
-    expect(screen.getByPlaceholderText("Message yourself")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Beta — unaudited. Don't use for sensitive information.")).toBeInTheDocument();
+    expect(screen.queryByPlaceholderText("Message yourself")).not.toBeInTheDocument();
     expect(screen.queryByPlaceholderText("Type a message")).not.toBeInTheDocument();
   });
 

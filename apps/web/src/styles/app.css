@@ -560,7 +560,8 @@ select {
   display: none;
 }
 
-.mobile-dock {
+.mobile-header,
+.mobile-fab {
   display: none;
 }
 
@@ -1576,7 +1577,7 @@ select {
     grid-template-columns: 1fr;
     min-height: 0;
     overflow: hidden;
-    padding-bottom: 56px;
+    padding-bottom: 0;
   }
 
   .icon-rail {
@@ -1596,6 +1597,12 @@ select {
 
   .split-shell:not(.mobile-detail) .center-stage {
     display: none;
+  }
+
+  /* Keep both swipe panes visible side-by-side while swiping Chats <-> Connect. */
+  .split-shell.mobile-detail .mobile-swipe-track .chat-list-pane,
+  .split-shell:not(.mobile-detail) .mobile-swipe-track .center-stage {
+    display: flex;
   }
 
   .center-stage {
@@ -1641,52 +1648,153 @@ select {
     bottom: 0;
   }
 
-  .mobile-dock {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 8;
+  .mobile-header {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 56px;
+    padding: max(8px, env(safe-area-inset-top)) 12px 8px;
     background: var(--panel);
-    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    z-index: 8;
   }
 
-  .mobile-dock a {
+  .mobile-header-nav {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    min-width: 0;
+  }
+
+  .mobile-header-tab {
     display: inline-flex;
     align-items: center;
-    justify-content: center;
-    min-height: 56px;
-    text-decoration: none;
-    font-weight: 600;
-  }
-
-  .mobile-dock a {
-    color: var(--muted);
-    margin: 8px 6px;
+    gap: 6px;
+    min-height: 40px;
+    padding: 0 14px;
     border-radius: 999px;
+    color: var(--muted);
+    text-decoration: none;
+    font:
+      700 18px/1.1 Gabarito,
+      sans-serif;
+    white-space: nowrap;
   }
 
-  .mobile-dock a[aria-current="page"],
-  .mobile-dock a.active {
+  .mobile-header-tab.pending {
+    background: var(--surface-hover);
+    color: var(--ink);
+  }
+
+  .mobile-header-tab[aria-current="page"],
+  .mobile-header-tab.active {
     background: var(--dock-active);
     color: var(--ink);
     font-weight: 800;
   }
 
-  :root[data-theme="dark"] .mobile-dock a[aria-current="page"],
-  :root[data-theme="dark"] .mobile-dock a.active {
+  :root[data-theme="dark"] .mobile-header-tab[aria-current="page"],
+  :root[data-theme="dark"] .mobile-header-tab.active {
     background: var(--dock-active);
     color: var(--ink);
     font-weight: 800;
+  }
+
+  .mobile-tab-unread {
+    position: static;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    font-size: 11px;
+  }
+
+  .mobile-settings-btn.active {
+    background: var(--dock-active);
+    color: var(--ink);
+  }
+
+  .mobile-swipe-stage {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    height: 100%;
+    overflow: hidden;
+  }
+
+  .mobile-swipe-track {
+    position: relative;
+    display: flex;
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scroll-snap-type: x mandatory;
+    scroll-behavior: smooth;
+    overscroll-behavior-x: contain;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  .mobile-swipe-track::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mobile-swipe-pane {
+    flex: 0 0 100%;
+    width: 100%;
+    min-width: 100%;
+    height: 100%;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scroll-snap-align: start;
+    scroll-snap-stop: always;
+    overscroll-behavior-y: contain;
+    touch-action: pan-x pan-y;
+  }
+
+  .mobile-swipe-pane-inner {
+    min-height: 100%;
+    min-width: 0;
+  }
+
+  .mobile-chats-pane .mobile-swipe-pane-inner {
+    padding-bottom: calc(88px + env(safe-area-inset-bottom));
+  }
+
+  .mobile-connect-pane .mobile-swipe-pane-inner {
+    height: auto;
+    overflow: visible;
+    padding: 12px 12px calc(24px + env(safe-area-inset-bottom));
+  }
+
+  .mobile-fab {
+    position: fixed;
+    right: 20px;
+    bottom: calc(20px + env(safe-area-inset-bottom));
+    z-index: 9;
+    display: inline-grid;
+    place-items: center;
+    width: 56px;
+    height: 56px;
+    border-radius: 50%;
+    background: var(--cta);
+    color: var(--btnt);
+    text-decoration: none;
+    box-shadow: var(--shadow-md);
+    animation: gram-pop-in var(--dur-med) var(--ease-out-expo) both;
   }
 
   .inspector-card {
     position: fixed;
-    top: 36px;
+    top: 0;
     right: 0;
-    bottom: 56px;
+    bottom: 0;
     width: min(92vw, 360px);
     z-index: 10;
     min-height: auto;
@@ -1982,7 +2090,8 @@ select {
 .wallet-grid button,
 .pay-keypad button,
 .inspector-tab,
-.mobile-dock a,
+.mobile-header-tab,
+.mobile-fab,
 .profile-card-account,
 .thread-header-profile,
 .profile-open,
@@ -2148,12 +2257,20 @@ select {
   background: var(--surface-hover);
 }
 
-.mobile-dock a:hover {
+.mobile-header-tab:hover {
   background: var(--surface-hover);
 }
 
-.mobile-dock a:active {
+.mobile-header-tab:active {
   transform: scale(0.96);
+}
+
+.mobile-fab:hover {
+  filter: brightness(1.06);
+}
+
+.mobile-fab:active {
+  transform: scale(0.94);
 }
 
 /* Message bubble & receipt entrances */
@@ -2718,6 +2835,218 @@ dialog.profile-card-dialog .profile-card {
   border-radius: 10px;
   object-fit: contain;
   background: var(--canvas);
+}
+
+/* ==========================================================================
+   Network — Friends first, condensed Wallet discovery type-ahead
+   ========================================================================== */
+
+.network-stack {
+  min-width: 0;
+}
+
+.wallet-discovery {
+  min-width: 0;
+}
+
+.wallet-search {
+  display: flex;
+  min-width: 0;
+}
+
+.wallet-search-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--ink);
+  transition:
+    border-color var(--dur-fast) var(--ease-out-expo),
+    box-shadow var(--dur-fast) var(--ease-out-expo);
+}
+
+.wallet-search-field:focus-within {
+  border-color: var(--cta);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cta) 28%, transparent);
+}
+
+.wallet-search-icon {
+  flex: 0 0 auto;
+  margin-left: 14px;
+  color: var(--muted);
+}
+
+.card .wallet-search-field .wallet-search-input {
+  flex: 1 1 auto;
+  width: auto;
+  height: 44px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0 8px 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  box-shadow: none;
+  outline: none;
+  font:
+    500 15px Figtree,
+    sans-serif;
+}
+
+.card .wallet-search-field .wallet-search-input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.wallet-search-clear {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-right: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out-expo),
+    color var(--dur-fast) var(--ease-out-expo),
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.wallet-search-clear:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.wallet-search-clear:active {
+  transform: scale(0.92);
+}
+
+.wallet-search-clear:focus-visible {
+  outline: 2px solid var(--cta);
+  outline-offset: 2px;
+}
+
+.wallet-search-helper {
+  margin: 0 4px;
+  color: var(--muted);
+}
+
+.wallet-suggestions {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-height: min(60dvh, 440px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 8px;
+  border: 1px solid var(--card-border);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--shadow-md);
+  animation: gram-pop-in var(--dur-med) var(--ease-out-expo) both;
+  transform-origin: top center;
+}
+
+.wallet-suggestion {
+  min-width: 0;
+}
+
+.wallet-suggestion .wallet-row {
+  padding: 8px 2px;
+}
+
+.wallet-suggestion .wallet-avatar {
+  width: 36px;
+  height: 36px;
+  flex-basis: 36px;
+}
+
+@media (max-width: 480px) {
+  .wallet-suggestion .wallet-row-actions {
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wallet-suggestions {
+    animation: none;
+  }
+
+  .wallet-search-field,
+  .wallet-search-clear {
+    transition: none;
+  }
+
+  .wallet-search-clear:active {
+    transform: none;
+  }
+}
+
+/* ==========================================================================
+   Mobile Swipe Parallax (Modern Web Guidance 1.0 — Scroll-Driven Animations)
+   ========================================================================== */
+
+@keyframes mobile-pane-parallax {
+  0% {
+    transform: translateX(24px) scale(0.985);
+    opacity: 0.78;
+  }
+  50% {
+    transform: translateX(0) scale(1);
+    opacity: 1;
+  }
+  100% {
+    transform: translateX(-24px) scale(0.985);
+    opacity: 0.78;
+  }
+}
+
+@supports ((animation-timeline: view()) and (animation-range: entry)) {
+  @media (max-width: 767px) {
+    .mobile-swipe-pane {
+      view-timeline-name: --mobile-pane;
+      view-timeline-axis: inline;
+    }
+
+    .mobile-swipe-pane-inner {
+      animation: mobile-pane-parallax linear both;
+      animation-timeline: --mobile-pane;
+      animation-range: entry 0% exit 100%;
+    }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mobile-swipe-track {
+    scroll-behavior: auto;
+  }
+
+  .mobile-swipe-pane-inner,
+  .mobile-fab {
+    animation: none !important;
+  }
+
+  .mobile-swipe-pane-inner {
+    transform: none !important;
+    opacity: 1 !important;
+  }
+
+  .mobile-header-tab:active,
+  .mobile-fab:active {
+    transform: none;
+  }
 }
 
 .device-meta {

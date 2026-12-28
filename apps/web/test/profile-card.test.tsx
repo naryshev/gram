@@ -147,6 +147,7 @@ describe("Profile Cards", () => {
     const user = userEvent.setup();
     bookmarkFriend("0.0.1234", "0.0.5678");
     renderApp("/network", signedInRuntime());
+    await user.type(await screen.findByLabelText("Search wallets"), "0.0.5678");
     const directory = await screen.findByLabelText("Wallet 0.0.5678");
     await user.click(within(directory).getByRole("button", { name: /open profile for maya/i }));
     expect(await openDialog()).toHaveTextContent("0.0.5678");
@@ -229,6 +230,7 @@ describe("Profile Cards", () => {
       value: { writeText },
     });
     renderApp("/network", signedInRuntime({ onGram: false }));
+    await user.type(await screen.findByLabelText("Search wallets"), "0.0.8888");
     const row = await screen.findByLabelText("Wallet 0.0.8888");
     await user.click(within(row).getByRole("button", { name: /open profile for 0\.0\.8888/i }));
     const dialog = await openDialog();

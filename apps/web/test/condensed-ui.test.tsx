@@ -149,12 +149,12 @@ describe("condensed Home, Connect, and wallet directory", () => {
     );
 
     renderApp("/network", runtime);
-    expect(await screen.findByRole("heading", { name: "Wallet directory" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Wallet discovery" })).toBeInTheDocument();
     expect(screen.getByLabelText("Search wallets")).toHaveAttribute(
       "placeholder",
-      "0.0.12345 or name.hbar",
+      "Search wallets by 0.0.x or name.hbar…",
     );
-    const directory = screen.getByRole("heading", { name: "Wallet directory" }).closest("section");
+    const directory = screen.getByRole("heading", { name: "Wallet discovery" }).closest("section");
     expect(directory).not.toBeNull();
     expect(within(directory!).queryByRole("button", { name: "All" })).not.toBeInTheDocument();
     expect(within(directory!).queryByRole("button", { name: "On Gram" })).not.toBeInTheDocument();
@@ -165,6 +165,8 @@ describe("condensed Home, Connect, and wallet directory", () => {
       screen.queryByText(/Directory names and pictures stay display-only/),
     ).not.toBeInTheDocument();
 
+    expect(screen.queryByLabelText(/^Wallet 0\.0\./)).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("Search wallets"), "0.0.");
     const verified = await screen.findByLabelText("Wallet 0.0.5678");
     expect(verified).toHaveTextContent("kabila-user");
     expect(verified).toHaveTextContent("2.5 ℏ");
@@ -192,11 +194,11 @@ describe("condensed Home, Connect, and wallet directory", () => {
       within(verified).getByRole("button", { name: "Add kabila-user as friend" }),
     ).toHaveAttribute("aria-pressed", "false");
 
+    await user.clear(screen.getByLabelText("Search wallets"));
     await user.type(
       screen.getByLabelText("Search wallets"),
       "0x52908400098527886E0F7030069857D2E4169EE7",
     );
-    await user.click(screen.getByRole("button", { name: /search/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(EVM_ACCOUNT_MESSAGE);
   });
 

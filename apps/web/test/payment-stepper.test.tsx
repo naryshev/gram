@@ -21,7 +21,7 @@ function renderApp(runtime = composerRuntime()) {
 }
 
 async function openPayment(user: ReturnType<typeof userEvent.setup>) {
-  await screen.findByPlaceholderText("Type a message");
+  await screen.findByPlaceholderText("Beta — unaudited. Don't use for sensitive information.");
   await user.click(screen.getByRole("button", { name: /composer actions/i }));
   await user.click(screen.getByRole("menuitem", { name: /send payment/i }));
 }
@@ -126,6 +126,6 @@ describe("Apple Cash-style HBAR payment stepper", () => {
     await openPayment(user);
     await user.click(screen.getByRole("button", { name: /cancel/i }));
     expect(screen.queryByRole("button", { name: /^send ℏ$/i })).not.toBeInTheDocument();
-    expect(screen.getByPlaceholderText("Type a message")).toBeInTheDocument();
+    expect(screen.getByPlaceholderText("Beta — unaudited. Don't use for sensitive information.")).toBeInTheDocument();
   });
 });

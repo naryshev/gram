@@ -50,10 +50,11 @@ describe("Connect networking hub", () => {
     });
     vi.stubGlobal("fetch", fetchImpl);
     renderApp("/network", exploreRuntime());
-    expect(await screen.findByRole("heading", { name: /wallet directory/i })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /wallet discovery/i })).toBeInTheDocument();
     expect(
       screen.queryByRole("heading", { name: /connect a hedera wallet/i }),
     ).not.toBeInTheDocument();
+    await userEvent.setup().type(screen.getByLabelText("Search wallets"), "kabila");
     expect(await screen.findByText("kabila-user")).toBeInTheDocument();
     expect(
       screen.getByLabelText("Wallet 0.0.5678").querySelector(".verified-mark.gold"),
@@ -80,8 +81,11 @@ describe("Connect networking hub", () => {
       }),
     );
     renderApp("/network", exploreRuntime());
+    expect(await screen.findByRole("heading", { name: "Wallet discovery" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Wallet 0.0.5678")).not.toBeInTheDocument();
+    await userEvent.setup().type(screen.getByLabelText("Search wallets"), "kabila");
     expect(await screen.findByText("kabila-user")).toBeInTheDocument();
-    const directory = screen.getByRole("heading", { name: "Wallet directory" }).closest("section");
+    const directory = screen.getByRole("heading", { name: "Wallet discovery" }).closest("section");
     expect(directory).not.toBeNull();
     expect(within(directory!).queryByRole("button", { name: "All" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "On Gram" })).not.toBeInTheDocument();
@@ -113,7 +117,6 @@ describe("Connect networking hub", () => {
       await screen.findByLabelText("Search wallets"),
       "0x52908400098527886E0F7030069857D2E4169EE7",
     );
-    await user.click(screen.getByRole("button", { name: /search/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(EVM_ACCOUNT_MESSAGE);
     expect(screen.queryByLabelText("NFT collection ID")).not.toBeInTheDocument();
   });
@@ -134,11 +137,12 @@ describe("Connect networking hub", () => {
     }));
     runtime.chat.lookupWallet = lookupWallet;
     renderApp("/network", runtime);
-    expect(await screen.findByText(/directory needs the Gram API/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Handle search needs the Gram API/i),
+    ).toBeInTheDocument();
     await user.type(screen.getByLabelText("Search wallets"), "0.0.5678");
-    await user.click(screen.getByRole("button", { name: /search/i }));
-    expect(lookupWallet).toHaveBeenCalledWith("0.0.5678");
     expect(await screen.findByLabelText("Wallet 0.0.5678")).toBeInTheDocument();
+    expect(lookupWallet).toHaveBeenCalledWith("0.0.5678");
     expect(
       screen.getByLabelText("Wallet 0.0.5678").querySelector(".verified-mark.gold"),
     ).not.toBeNull();
@@ -193,6 +197,7 @@ describe("Connect networking hub", () => {
     });
 
     renderApp("/network", runtime);
+    await user.type(await screen.findByLabelText("Search wallets"), "0.0.");
     expect(await screen.findByLabelText("Wallet 0.0.5678")).toBeInTheDocument();
     expect(screen.queryByLabelText("Friend nickname for 0.0.5678")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Friend note for 0.0.5678")).not.toBeInTheDocument();
@@ -236,7 +241,11 @@ describe("Connect networking hub", () => {
       }),
     );
     const view = renderApp("/network", exploreRuntime());
-    expect(await screen.findByRole("heading", { name: /wallet directory/i })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: /wallet discovery/i })).toBeInTheDocument();
+    await userEvent.setup().type(screen.getByLabelText("Search wallets"), "kabila");
+    await waitFor(() => {
+      expect(signals.length).toBeGreaterThan(0);
+    });
     view.unmount();
     expect(signals.some((signal) => signal.aborted)).toBe(true);
   });
@@ -259,7 +268,6 @@ describe("Connect networking hub", () => {
     );
     renderApp("/network", exploreRuntime());
     await user.type(await screen.findByLabelText("Search wallets"), "nobody.hbar");
-    await user.click(screen.getByRole("button", { name: /search/i }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/No wallet found/i);
     expect(screen.queryByText(/Handle search needs the Gram API/i)).not.toBeInTheDocument();
   });
@@ -284,10 +292,9 @@ describe("Connect networking hub", () => {
     );
     renderApp("/network", exploreRuntime());
     await user.type(await screen.findByLabelText("Search wallets"), "alice.hbar");
-    await user.click(screen.getByRole("button", { name: /search/i }));
     expect(await screen.findByLabelText("Wallet 0.0.7777")).toBeInTheDocument();
     expect(screen.getByText("alice.ħ")).toBeInTheDocument();
-    expect(screen.getByLabelText("Wallet 0.0.5678")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Wallet 0.0.5678")).not.toBeInTheDocument();
   });
 
   it("does not start a DM when Directory verification fails even if explore says onGram", async () => {
@@ -319,6 +326,8 @@ describe("Connect networking hub", () => {
       }),
     );
     renderApp("/network", runtime);
+    await user.type(await screen.findByLabelText("Search wallets"), "0.0.5678");
+    await screen.findByLabelText("Wallet 0.0.5678");
     await user.click(await screen.findByRole("button", { name: /^message$/i }));
     expect(await screen.findByText(/no verified Gram device binding/i)).toBeInTheDocument();
     expect(openPeer).not.toHaveBeenCalled();

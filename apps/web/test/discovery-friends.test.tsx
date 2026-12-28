@@ -42,12 +42,10 @@ describe("wallet discovery and Friends", () => {
       screen.getByLabelText("Search wallets"),
       "0x52908400098527886E0F7030069857D2E4169EE7",
     );
-    await user.click(screen.getByRole("button", { name: /search/i }));
     expect(screen.getByRole("alert")).toHaveTextContent(EVM_ACCOUNT_MESSAGE);
 
     await user.clear(screen.getByLabelText("Search wallets"));
     await user.type(screen.getByLabelText("Search wallets"), "0.0.5678");
-    await user.click(screen.getByRole("button", { name: /search/i }));
     expect(await screen.findByText("0.0.5678 has an active Gram device.")).toBeInTheDocument();
     expect(screen.getByLabelText("Wallet 0.0.5678")).toBeInTheDocument();
     expect(
@@ -76,7 +74,6 @@ describe("wallet discovery and Friends", () => {
     });
     renderApp("/network", runtime);
     await user.type(screen.getByLabelText("Search wallets"), "0.0.5678");
-    await user.click(screen.getByRole("button", { name: /search/i }));
     expect(screen.queryByLabelText("Friend nickname for 0.0.5678")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Friend note for 0.0.5678")).not.toBeInTheDocument();
     const card = await screen.findByLabelText("Wallet 0.0.5678");
