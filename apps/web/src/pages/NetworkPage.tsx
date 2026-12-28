@@ -80,6 +80,8 @@ function WalletCard({
   const [status, setStatus] = useState("");
   const [copied, setCopied] = useState(false);
   const [composingRequest, setComposingRequest] = useState(false);
+  // Synchronous in-flight guard: rapid double-clicks land before React re-renders `disabled`.
+  const actionInFlight = useRef(false);
   const relationship = relationshipForAccount(ownerAccountId, wallet.account, friendRequests);
   const own = wallet.account === ownerAccountId;
   const view = viewProfile(
@@ -157,6 +159,8 @@ function WalletCard({
   }
 
   async function handleSendRequest(introMessage: string) {
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
     onBusy(true);
     setStatus("");
     try {
@@ -167,11 +171,14 @@ function WalletCard({
     } catch (cause) {
       setStatus(cause instanceof Error ? cause.message : "Could not send friend request.");
     } finally {
+      actionInFlight.current = false;
       onBusy(false);
     }
   }
 
   async function handleAcceptIncoming(requestId: string) {
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
     onBusy(true);
     setStatus("");
     try {
@@ -181,11 +188,14 @@ function WalletCard({
     } catch (cause) {
       setStatus(cause instanceof Error ? cause.message : "Could not accept request.");
     } finally {
+      actionInFlight.current = false;
       onBusy(false);
     }
   }
 
   async function handleDeclineOrCancel(requestId: string, canceled: boolean) {
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
     onBusy(true);
     setStatus("");
     try {
@@ -201,6 +211,7 @@ function WalletCard({
             : "Could not decline request.",
       );
     } finally {
+      actionInFlight.current = false;
       onBusy(false);
     }
   }

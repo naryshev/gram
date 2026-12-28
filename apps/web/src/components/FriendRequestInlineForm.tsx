@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { FRIEND_REQUEST_INTRO_MAX } from "@gram/api-client";
 
 export function FriendRequestInlineForm({
@@ -13,11 +13,18 @@ export function FriendRequestInlineForm({
   onCancel: () => void;
 }) {
   const [intro, setIntro] = useState("");
+  // Synchronous in-flight guard: rapid double submits land before React re-renders `disabled`.
+  const submitInFlight = useRef(false);
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
-    if (busy) return;
-    await onSubmit(intro);
+    if (busy || submitInFlight.current) return;
+    submitInFlight.current = true;
+    try {
+      await onSubmit(intro);
+    } finally {
+      submitInFlight.current = false;
+    }
   }
 
   return (

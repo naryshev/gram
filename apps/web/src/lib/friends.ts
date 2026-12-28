@@ -140,7 +140,8 @@ export function relationshipForAccount(
     (item) => friendAccountFromRequest(selfAccountId, item) === targetAccountId,
   );
   if (serverFriend) return { kind: "friends", request: serverFriend };
-  if (isFriend(selfAccountId, targetAccountId)) return { kind: "friends" };
+  // Server pending requests take priority over stale locally saved friend bookmarks,
+  // so Accept/Decline (or Cancel request) stay reachable for a bookmarked peer.
   const incoming = state.incoming.find(
     (item) => item.status === "pending" && item.fromAccount === targetAccountId,
   );
@@ -149,6 +150,7 @@ export function relationshipForAccount(
     (item) => item.status === "pending" && item.toAccount === targetAccountId,
   );
   if (outgoing) return { kind: "outgoing", request: outgoing };
+  if (isFriend(selfAccountId, targetAccountId)) return { kind: "friends" };
   return { kind: "none" };
 }
 

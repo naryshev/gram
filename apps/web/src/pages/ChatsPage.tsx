@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ThreadAvatar } from "../components/ConversationSidebar.js";
@@ -30,6 +30,8 @@ function PendingRequestPane({ request }: { request: FriendRequest }) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [imageFailed, setImageFailed] = useState(false);
+  // Synchronous in-flight guard: rapid double-clicks land before React re-renders `disabled`.
+  const actionInFlight = useRef(false);
 
   useEffect(() => {
     setImageFailed(false);
@@ -51,6 +53,8 @@ function PendingRequestPane({ request }: { request: FriendRequest }) {
   const showImage = Boolean(view.avatarUrl) && !imageFailed;
 
   async function handleAccept() {
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
     setBusy(true);
     setStatus("");
     try {
@@ -60,11 +64,14 @@ function PendingRequestPane({ request }: { request: FriendRequest }) {
     } catch (cause) {
       setStatus(cause instanceof Error ? cause.message : "Could not accept request.");
     } finally {
+      actionInFlight.current = false;
       setBusy(false);
     }
   }
 
   async function handleDecline() {
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
     setBusy(true);
     setStatus("");
     try {
@@ -73,6 +80,7 @@ function PendingRequestPane({ request }: { request: FriendRequest }) {
     } catch (cause) {
       setStatus(cause instanceof Error ? cause.message : "Could not decline request.");
     } finally {
+      actionInFlight.current = false;
       setBusy(false);
     }
   }

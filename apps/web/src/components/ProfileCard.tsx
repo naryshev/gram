@@ -39,6 +39,8 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
   const [busy, setBusy] = useState(false);
   const [friendTick, setFriendTick] = useState(0);
   const [composingRequest, setComposingRequest] = useState(false);
+  // Synchronous in-flight guard: rapid double-clicks land before React re-renders `disabled`.
+  const actionInFlight = useRef(false);
   const parsed = parseAccountId(accountId);
   const view = parsed.ok ? viewProfile(parsed.accountId, profile.data ?? null) : null;
   const own = Boolean(session && parsed.ok && session.accountId === parsed.accountId);
@@ -217,7 +219,8 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
   }
 
   async function handleSendRequest(introMessage: string) {
-    if (!parsed.ok) return;
+    if (!parsed.ok || actionInFlight.current) return;
+    actionInFlight.current = true;
     setBusy(true);
     setStatus("");
     try {
@@ -227,12 +230,14 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
     } catch (cause) {
       setStatus(cause instanceof Error ? cause.message : "Could not send friend request.");
     } finally {
+      actionInFlight.current = false;
       setBusy(false);
     }
   }
 
   async function handleAcceptIncoming(requestId: string) {
-    if (!parsed.ok) return;
+    if (!parsed.ok || actionInFlight.current) return;
+    actionInFlight.current = true;
     setBusy(true);
     setStatus("");
     try {
@@ -242,11 +247,14 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
     } catch (cause) {
       setStatus(cause instanceof Error ? cause.message : "Could not accept request.");
     } finally {
+      actionInFlight.current = false;
       setBusy(false);
     }
   }
 
   async function handleDeclineOrCancel(requestId: string, canceled: boolean) {
+    if (actionInFlight.current) return;
+    actionInFlight.current = true;
     setBusy(true);
     setStatus("");
     try {
@@ -261,6 +269,7 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
             : "Could not decline request.",
       );
     } finally {
+      actionInFlight.current = false;
       setBusy(false);
     }
   }

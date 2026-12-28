@@ -854,6 +854,10 @@ export function createChatService(
         // Invalidate any ensureReady()/authenticate() still running for the previous account.
         lifecycle += 1;
         authInFlight = null;
+        // A direct wallet switch (no logout) must drop the previous account's cached
+        // friend requests immediately, before any async work, so they can never be
+        // shown or re-emitted under the next account if its list refresh fails.
+        emitFriendRequests(EMPTY_FRIEND_REQUESTS);
       }
       const epoch = lifecycle;
       session = next;

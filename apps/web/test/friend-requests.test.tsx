@@ -8,6 +8,7 @@ import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { createChatService } from "../src/lib/chat-service.js";
 import type { MirrorClient } from "../src/lib/mirror.js";
 import { useSession } from "../src/state/session.js";
+import { bookmarkFriend, relationshipForAccount } from "../src/lib/friends.js";
 import { useShell } from "../src/state/shell.js";
 import { composerRuntime } from "./composer-runtime.js";
 import { apiChatOptions, createFakeV1 } from "./fake-v1.js";
@@ -387,5 +388,134 @@ describe("Friend & Message Requests UI", () => {
     // Account A's requests must NEVER bleed into Account B
     expect(chat.getFriendRequests().incoming).toHaveLength(0);
     expect(observed.at(-1)?.incoming).toHaveLength(0);
+  });
+
+  it("clears Account A's cached friend requests on a direct A→B switch without logout when B's list fails", async () => {
+    const fake = createFakeV1();
+    const a = await walletSession("0.0.100");
+    const b = await walletSession("0.0.200");
+    const sender = await walletSession("0.0.300");
+
+    const senderChat = createChatService(mirror(), "0.0.77", sharedStores(), undefined, apiChatOptions(fake));
+    await senderChat.ensureReady(sender);
+    await senderChat.sendFriendRequest("0.0.100", "For Account A only");
+
+    let failList = false;
+    const wrappedFetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const path = new URL(req.url).pathname;
+      if (failList && path === "/v1/friend-requests" && req.method === "GET") {
+        return new Response(
+          JSON.stringify({ error: { code: "INTERNAL", message: "friend requests unavailable" } }),
+          { status: 500, headers: { "content-type": "application/json" } },
+        );
+      }
+      return fake.fetch(req);
+    };
+
+    const chat = createChatService(mirror(), "0.0.77", sharedStores(), undefined, {
+      ...apiChatOptions(fake),
+      fetch: wrappedFetch,
+    });
+    const observed: FriendRequestsListResponse[] = [];
+    chat.onFriendRequests((next) => observed.push(next));
+
+    await chat.ensureReady(a);
+    expect(chat.getFriendRequests().incoming).toHaveLength(1);
+    expect(chat.getFriendRequests().incoming[0]?.introMessage).toBe("For Account A only");
+
+    // Direct wallet switch: Settings/Connect "Log in" call ensureReady(B) without chat.disconnect().
+    failList = true;
+    await chat.ensureReady(b);
+
+    const afterSwitch = chat.getFriendRequests();
+    expect(afterSwitch.incoming).toHaveLength(0);
+    expect(afterSwitch.outgoing).toHaveLength(0);
+    expect(afterSwitch.friends).toHaveLength(0);
+    expect(JSON.stringify(afterSwitch)).not.toContain("For Account A only");
+    // Listeners (the session store) were notified of the cleared state.
+    expect(observed.some((state) => state.incoming.length === 0)).toBe(true);
+
+    // A B mutation whose follow-up list refresh also fails must not re-emit A's requests.
+    await chat.sendFriendRequest("0.0.400", "From B");
+    const afterMutation = chat.getFriendRequests();
+    expect(afterMutation.incoming).toHaveLength(0);
+    expect(JSON.stringify(afterMutation)).not.toContain("For Account A only");
+    for (const state of observed.slice(observed.findIndex((s) => s.incoming.length === 0))) {
+      expect(state.incoming).toHaveLength(0);
+    }
+  });
+
+  it("prioritizes server incoming/outgoing requests over stale local friend bookmarks", () => {
+    bookmarkFriend("0.0.1234", "0.0.5678");
+    bookmarkFriend("0.0.1234", "0.0.7777");
+
+    const incoming = relationshipForAccount("0.0.1234", "0.0.5678", {
+      incoming: [makeRequest({ id: "fr-in", fromAccount: "0.0.5678", toAccount: "0.0.1234" })],
+      outgoing: [],
+      friends: [],
+    });
+    expect(incoming.kind).toBe("incoming");
+
+    const outgoing = relationshipForAccount("0.0.1234", "0.0.7777", {
+      incoming: [],
+      outgoing: [makeRequest({ id: "fr-out", fromAccount: "0.0.1234", toAccount: "0.0.7777" })],
+      friends: [],
+    });
+    expect(outgoing.kind).toBe("outgoing");
+
+    // Without a server request, the local bookmark still counts as a friend.
+    expect(
+      relationshipForAccount("0.0.1234", "0.0.5678", { incoming: [], outgoing: [], friends: [] }).kind,
+    ).toBe("friends");
+  });
+
+  it("ignores rapid double-clicks on Accept and Decline before the buttons re-render disabled", async () => {
+    const incomingReq = makeRequest({ id: "fr-dbl", fromAccount: "0.0.5678", toAccount: "0.0.1234" });
+    const { runtime } = apiUiRuntime({ incoming: [incomingReq], outgoing: [], friends: [] });
+    let releaseAccept: () => void = () => undefined;
+    const accept = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          releaseAccept = () =>
+            resolve({
+              request: { ...incomingReq, status: "accepted" as const, conversationId: "conv-dbl" },
+              conversationId: "conv-dbl",
+              peer: "0.0.5678",
+              topicId: "0.0.8001",
+              status: "Opened.",
+            });
+        }),
+    );
+    runtime.chat.acceptFriendRequest = accept as unknown as typeof runtime.chat.acceptFriendRequest;
+    const decline = vi.fn(async () => new Promise<never>(() => undefined));
+    runtime.chat.declineFriendRequest = decline as unknown as typeof runtime.chat.declineFriendRequest;
+    useSession.getState().setFriendRequests({ incoming: [incomingReq], outgoing: [], friends: [] });
+
+    renderApp("/chats/request/fr-dbl", runtime);
+    const acceptBtn = await screen.findByRole("button", { name: "Accept" });
+    const declineBtn = screen.getByRole("button", { name: "Decline" });
+    // Fire clicks synchronously, before React can re-render the disabled state.
+    acceptBtn.click();
+    acceptBtn.click();
+    acceptBtn.click();
+    declineBtn.click();
+    expect(accept).toHaveBeenCalledTimes(1);
+    expect(decline).not.toHaveBeenCalled();
+    releaseAccept();
+    await waitFor(() => expect(accept).toHaveBeenCalledTimes(1));
+  });
+
+  it("keeps the chat filter pills on a single horizontally scrollable row", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const css = readFileSync(join(process.cwd(), "src/styles/app.css"), "utf8");
+    const pills = css.slice(css.indexOf(".filter-pills {"));
+    const block = pills.slice(0, pills.indexOf("}"));
+    expect(block).toMatch(/flex-wrap:\s*nowrap;/);
+    expect(block).toMatch(/overflow-x:\s*auto;/);
+    expect(block).toMatch(/scrollbar-width:\s*none;/);
+    const pill = css.slice(css.indexOf(".filter-pill {"));
+    expect(pill.slice(0, pill.indexOf("}"))).toMatch(/flex-shrink:\s*0;/);
   });
 });
