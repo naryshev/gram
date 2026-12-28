@@ -173,6 +173,12 @@ export interface EnsureReadyOptions {
    * restoring local chats instead of waiting on HashPack.
    */
   interactiveDeviceLink?: boolean;
+  /**
+   * True only when an explicit user action (Connect wallet / Settings log in) started
+   * this ensureReady. Background restore and mount effects leave it unset, so a
+   * rejected or failed HashPack device-link signature is not re-prompted by them.
+   */
+  explicitDeviceLink?: boolean;
 }
 
 export const CONNECTION_INTERRUPTED_MESSAGE =
@@ -361,6 +367,8 @@ export function createChatService(
   let lifecycle = 0;
 
   const TRANSIENT_RETRY_DELAY_MS = 500;
+  const DEVICE_REGISTER_RETRY_DELAY_MS = 1_200;
+  const DEVICE_REGISTER_VISIBLE_WAIT_MS = 3_000;
 
   function requestUrl(input: RequestInfo | URL): string {
     if (typeof input === "string") return input;
@@ -411,6 +419,40 @@ export function createChatService(
     return hasIdempotencyKey(input, init);
   }
 
+  function requestPath(url: string): string {
+    try {
+      return new URL(url, "https://gram.invalid").pathname;
+    } catch {
+      return url;
+    }
+  }
+
+  /**
+   * iOS suspends the page while the user is in HashPack. If a retry would fire while
+   * the document is still hidden, wait (bounded) until it is visible again so the
+   * request goes out on awake sockets.
+   */
+  async function waitUntilVisible(maxMs: number): Promise<void> {
+    if (typeof document === "undefined" || document.visibilityState !== "hidden") return;
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        document.removeEventListener("visibilitychange", onVisible);
+        if (typeof window !== "undefined") window.removeEventListener("pageshow", onVisible);
+        resolve();
+      };
+      const onVisible = () => {
+        if (document.visibilityState === "visible") finish();
+      };
+      const timer = setTimeout(finish, maxMs);
+      document.addEventListener("visibilitychange", onVisible);
+      if (typeof window !== "undefined") window.addEventListener("pageshow", onVisible);
+    });
+  }
+
   async function retryTransientFetch(
     input: RequestInfo | URL,
     init?: RequestInit,
@@ -420,21 +462,35 @@ export function createChatService(
     const epoch = lifecycle;
     const accountId = session?.accountId ?? null;
     const stale = () => epoch !== lifecycle || (session?.accountId ?? null) !== accountId;
+    // POST /v1/devices/register is idempotent for a given signed binding, and it is the
+    // first request fired right after the user approves in HashPack and returns to iOS.
+    // Give it two retries (500ms, then 1200ms) so an approved signature is not dropped.
+    const isRegister = url.includes("/v1/") && requestPath(url).includes("/v1/devices/register");
+    const delays = isRegister
+      ? [TRANSIENT_RETRY_DELAY_MS, DEVICE_REGISTER_RETRY_DELAY_MS]
+      : [TRANSIENT_RETRY_DELAY_MS];
+    let lastCause: unknown;
     try {
       return await baseFetch(cloneRequestInput(input), init);
     } catch (cause) {
       if (!isTransientNetworkError(cause) || !url.includes("/v1/")) throw cause;
-      if (!retryable) throw new Error(CONNECTION_INTERRUPTED_MESSAGE);
+      if (!retryable && !isRegister) throw new Error(CONNECTION_INTERRUPTED_MESSAGE);
+      lastCause = cause;
+    }
+    for (const delay of delays) {
       if (stale()) throw new Error(CONNECTION_INTERRUPTED_MESSAGE);
-      await new Promise((resolve) => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS));
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      if (isRegister) await waitUntilVisible(DEVICE_REGISTER_VISIBLE_WAIT_MS);
       if (stale()) throw new Error(CONNECTION_INTERRUPTED_MESSAGE);
       try {
         return await baseFetch(cloneRequestInput(input), init);
       } catch (retryCause) {
-        if (isTransientNetworkError(retryCause)) throw new Error(CONNECTION_INTERRUPTED_MESSAGE);
-        throw retryCause;
+        if (!isTransientNetworkError(retryCause)) throw retryCause;
+        lastCause = retryCause;
       }
     }
+    void lastCause;
+    throw new Error(CONNECTION_INTERRUPTED_MESSAGE);
   }
   let authInFlight: { key: string; promise: Promise<void> } | null = null;
   let deviceBindRequired = false;
@@ -523,6 +579,11 @@ export function createChatService(
           await syncDirectory();
         } catch {
           // Tokens are already active; auxiliary sync will retry on next refresh.
+        }
+        if (!isStale(epoch, accountId) && apiSession === api) {
+          // Device link finished through 401 DEVICE_NOT_ACTIVE recovery: load pending
+          // friend requests right away so Requests (N) updates without a manual reload.
+          void refreshFriendRequestsForEpoch(epoch, accountId, api, interactive).catch(() => {});
         }
       }
     })();
@@ -1122,15 +1183,72 @@ export function createChatService(
     }
   }
 
+  type PendingDeviceRegistration = {
+    accountId: string;
+    deviceId: string;
+    text: string;
+    sig: string;
+    keyType: "ed25519" | "ecdsa";
+  };
+  /**
+   * A HashPack-approved binding whose POST /v1/devices/register failed on the network.
+   * Kept so the next link attempt re-sends the SAME approved signature instead of
+   * asking the user to approve again.
+   */
+  let pendingDeviceRegistration: PendingDeviceRegistration | null = null;
+  /** Set when the user rejects (or the wallet fails) the device-link signature. */
+  let deviceLinkRejected: { epoch: number; accountId: string } | null = null;
+  /** Explicit user actions (Connect / Send / Create group ...) currently running. */
+  let explicitDeviceLinkDepth = 0;
+  let bindInFlight: {
+    key: string;
+    interactive: boolean;
+    promise: Promise<StoredDevice>;
+  } | null = null;
+
+  function deviceLinkCoolingDown(epoch: number, accountId: string): boolean {
+    return (
+      deviceLinkRejected !== null &&
+      deviceLinkRejected.epoch === epoch &&
+      deviceLinkRejected.accountId === accountId
+    );
+  }
+
+  async function withExplicitDeviceLink<T>(run: () => Promise<T>): Promise<T> {
+    explicitDeviceLinkDepth += 1;
+    try {
+      return await run();
+    } finally {
+      explicitDeviceLinkDepth -= 1;
+    }
+  }
+
+  async function registerApprovedBinding(
+    api: GramApiSession,
+    pending: PendingDeviceRegistration,
+  ): Promise<void> {
+    // retryTransientFetch retries /v1/devices/register on iOS "Load failed" with the
+    // same body, so the already-approved signature is reused.
+    await api.client.devicesRegister({
+      text: pending.text,
+      sig: pending.sig,
+      keyType: pending.keyType,
+    });
+  }
+
   async function bindDeviceIfNeeded(
     next: HederaWalletSession,
     device: StoredDevice,
     interactive = true,
+    explicit = false,
   ): Promise<void> {
     const api = requireApi();
+    const epoch = lifecycle;
     const own = await api.client.directoryGet(next.accountId);
+    if (isStale(epoch, next.accountId)) return;
     const currentRow = own.devices.find((item) => item.deviceId === device.material.deviceId);
     if (currentRow?.status === "active") {
+      if (pendingDeviceRegistration?.accountId === next.accountId) pendingDeviceRegistration = null;
       rememberDirectoryTopic(
         parseBindingText(currentRow.binding.text)?.dirTopic ?? currentRow.hcs.topicId,
       );
@@ -1140,10 +1258,38 @@ export function createChatService(
     if (currentRow?.status === "revoked") {
       throw new Error("revoked-device");
     }
+    // An approved signature is waiting to be registered: finish it without prompting.
+    const pending = pendingDeviceRegistration;
+    if (
+      pending &&
+      pending.accountId === next.accountId &&
+      pending.deviceId === device.material.deviceId
+    ) {
+      try {
+        await registerApprovedBinding(api, pending);
+      } catch (cause) {
+        if (cause instanceof ApiError) {
+          // Server rejected the stored binding (e.g. expired prepare): drop it.
+          pendingDeviceRegistration = null;
+        }
+        deviceBindRequired = true;
+        throw cause;
+      }
+      if (pendingDeviceRegistration === pending) pendingDeviceRegistration = null;
+      deviceBindRequired = false;
+      deviceLinkRejected = null;
+      return;
+    }
     if (!interactive) {
       // Passive refresh must not open HashPack signMessage. Leave linking pending.
       deviceBindRequired = true;
       throw new PassiveDeviceLinkRequired();
+    }
+    if (deviceLinkCoolingDown(epoch, next.accountId) && !explicit) {
+      // The user already rejected / failed the HashPack prompt. Background ticks,
+      // polling, re-renders and mount restores must not re-prompt in a loop.
+      deviceBindRequired = true;
+      throw new Error(DEVICE_LINK_REQUIRED_MESSAGE);
     }
     const activeCount = own.devices.filter((item) => item.status === "active").length;
     if (wouldExceedDeviceCap(activeCount, false)) {
@@ -1164,25 +1310,98 @@ export function createChatService(
       signed = await next.signMessage(prepared.template);
     } catch (cause) {
       deviceBindRequired = true;
+      if (!isStale(epoch, next.accountId)) {
+        deviceLinkRejected = { epoch, accountId: next.accountId };
+      }
       if (cause instanceof Error && /signature Gram could not normalize/i.test(cause.message)) {
         throw cause;
       }
       throw new Error(DEVICE_LINK_REQUIRED_MESSAGE);
     }
-    await api.client.devicesRegister({
+    const approved: PendingDeviceRegistration = {
+      accountId: next.accountId,
+      deviceId: device.material.deviceId,
       text: prepared.template,
       sig: signed.signatureMapB64url,
       keyType: account.keyType === "ED25519" ? "ed25519" : "ecdsa",
-    });
+    };
+    if (!isStale(epoch, next.accountId)) pendingDeviceRegistration = approved;
+    try {
+      await registerApprovedBinding(api, approved);
+    } catch (cause) {
+      deviceBindRequired = true;
+      if (cause instanceof ApiError && pendingDeviceRegistration === approved) {
+        pendingDeviceRegistration = null;
+      }
+      throw cause;
+    }
+    if (pendingDeviceRegistration === approved) pendingDeviceRegistration = null;
     deviceBindRequired = false;
+    deviceLinkRejected = null;
   }
 
+  /**
+   * Single-flight per (accountId, generation): concurrent callers (App restore,
+   * Connect, Chats, 401 DEVICE_NOT_ACTIVE recovery) share ONE prepare + signMessage,
+   * so HashPack is never prompted twice in parallel.
+   */
   async function bindDeviceWithRevokeRecovery(
     next: HederaWalletSession,
     epoch: number,
     interactive = true,
+    explicit = explicitDeviceLinkDepth > 0,
   ): Promise<StoredDevice> {
-    const deviceStore = keyStoreFor(`${next.accountId}:device`);
+    const key = String(epoch) + ":" + next.accountId;
+    const existing = bindInFlight;
+    if (existing && existing.key === key) {
+      if (existing.interactive || !interactive) {
+        try {
+          return await existing.promise;
+        } catch (cause) {
+          // An explicit user action may retry after the shared attempt was rejected.
+          if (
+            explicit &&
+            interactive &&
+            deviceLinkCoolingDown(epoch, next.accountId) &&
+            bindInFlight !== existing
+          ) {
+            return bindDeviceWithRevokeRecovery(next, epoch, interactive, explicit);
+          }
+          throw cause;
+        }
+      }
+      // Interactive caller arrived while a passive check is running: wait for it,
+      // then link interactively only if linking is still required.
+      try {
+        const device = await existing.promise;
+        if (!deviceBindRequired) return device;
+      } catch (cause) {
+        if (!(cause instanceof PassiveDeviceLinkRequired)) throw cause;
+      }
+      if (isStale(epoch, next.accountId)) return storedDevice!;
+      if (bindInFlight && bindInFlight !== existing && bindInFlight.key === key) {
+        return bindInFlight.promise;
+      }
+    }
+    const entry = {
+      key,
+      interactive,
+      promise: null as unknown as Promise<StoredDevice>,
+    };
+    entry.promise = bindDeviceUncoalesced(next, epoch, interactive, explicit).finally(() => {
+      if (bindInFlight === entry) bindInFlight = null;
+    });
+    bindInFlight = entry;
+    return entry.promise;
+  }
+
+  async function bindDeviceUncoalesced(
+    next: HederaWalletSession,
+    epoch: number,
+    interactive: boolean,
+    explicit: boolean,
+  ): Promise<StoredDevice> {
+    const deviceStore = keyStoreFor(next.accountId + ":device");
     let device = storedDevice;
     if (!device) {
       device = (await loadDevice(deviceStore, next.accountId)) ?? (await createDevice(next.accountId));
@@ -1192,7 +1411,7 @@ export function createChatService(
       engine = await createMlsEngine(device);
     }
     try {
-      await bindDeviceIfNeeded(next, device, interactive);
+      await bindDeviceIfNeeded(next, device, interactive, explicit);
       return device;
     } catch (cause) {
       if (!(cause instanceof Error) || cause.message !== "revoked-device") throw cause;
@@ -1203,7 +1422,7 @@ export function createChatService(
       storedDevice = fresh;
       engine = await createMlsEngine(fresh);
       resetDirectoryState();
-      await bindDeviceIfNeeded(next, fresh, interactive);
+      await bindDeviceIfNeeded(next, fresh, interactive, explicit);
       return fresh;
     }
   }
@@ -1325,7 +1544,7 @@ export function createChatService(
       return opened;
   }
 
-  return {
+  const service: ChatService = {
     deviceLinkPending() {
       return deviceBindRequired;
     },
@@ -1341,6 +1560,9 @@ export function createChatService(
         // Invalidate any ensureReady()/authenticate() still running for the previous account.
         lifecycle += 1;
         authInFlight = null;
+        bindInFlight = null;
+        pendingDeviceRegistration = null;
+        deviceLinkRejected = null;
         deviceBindRequired = false;
         // A direct wallet switch (no logout) must drop the previous account's cached
         // friend requests and groups immediately, before any async work, so they can never
@@ -1384,7 +1606,13 @@ export function createChatService(
         const api = apiSession;
         try {
           try {
-            storedDevice = await bindDeviceWithRevokeRecovery(next, epoch, interactiveDeviceLink);
+            storedDevice = await bindDeviceWithRevokeRecovery(
+            next,
+            epoch,
+            interactiveDeviceLink,
+            interactiveDeviceLink &&
+              (readyOptions?.explicitDeviceLink === true || explicitDeviceLinkDepth > 0),
+          );
           } catch (cause) {
             if (!(cause instanceof PassiveDeviceLinkRequired)) throw cause;
             if (isStale(epoch, next.accountId) || apiSession !== api) return;
@@ -2306,6 +2534,9 @@ export function createChatService(
     disconnect() {
       lifecycle += 1;
       authInFlight = null;
+      bindInFlight = null;
+      pendingDeviceRegistration = null;
+      deviceLinkRejected = null;
       deviceBindRequired = false;
       topicSync?.stop();
       topicSync = null;
@@ -2592,6 +2823,37 @@ export function createChatService(
       return getServer(serverId) ?? approved;
     },
   };
+
+  // Explicit user actions may re-open the HashPack device-link prompt after the user
+  // rejected or failed it; background ticks, polling and mount effects may not.
+  const explicitMethods: Array<keyof ChatService> = [
+    "sendText",
+    "sendHbar",
+    "announcePayment",
+    "revokeDevice",
+    "createGroup",
+    "addGroupMembers",
+    "removeGroupMember",
+    "leaveGroup",
+    "sendGroupText",
+    "sendAttachment",
+    "createServer",
+    "createChannel",
+    "createInvite",
+    "createGroupInvite",
+    "redeemInvite",
+    "sendFriendRequest",
+    "acceptFriendRequest",
+    "declineFriendRequest",
+    "removeFriend",
+    "approvePending",
+  ];
+  for (const name of explicitMethods) {
+    const original = service[name] as (...args: unknown[]) => Promise<unknown>;
+    (service as unknown as Record<string, unknown>)[name] = (...args: unknown[]) =>
+      withExplicitDeviceLink(() => original.apply(service, args));
+  }
+  return service;
 
   async function ensureVerifiedMemberBinding(account: AccountId): Promise<void> {
     if (apiSession) {
