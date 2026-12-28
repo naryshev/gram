@@ -52,6 +52,7 @@ import {
 import {
   activeBindingsForAccount,
   deviceRows,
+  readServerDeviceLabel,
   wouldExceedDeviceCap,
   type DeviceRow,
 } from "./devices.js";
@@ -310,6 +311,7 @@ export function createChatService(
   let directoryCursor = 0;
   const bindings: VerifiedBinding[] = [];
   const revoked = new Set<string>();
+  const deviceLabels = new Map<string, string>();
   const activeDevices = new Map<string, Set<string>>();
   let activeDirectoryTopic = directoryTopic;
   let inboxTopic: string | null = null;
@@ -388,6 +390,7 @@ export function createChatService(
     bindings.length = 0;
     revoked.clear();
     activeDevices.clear();
+    deviceLabels.clear();
   }
 
   function rememberBinding(binding: VerifiedBinding | null): void {
@@ -424,6 +427,8 @@ export function createChatService(
         revoked,
       });
       rememberBinding(verified);
+      const deviceLabel = readServerDeviceLabel(device);
+      if (deviceLabel) deviceLabels.set(device.deviceId, deviceLabel);
     }
   }
 
@@ -1177,19 +1182,25 @@ export function createChatService(
         current.accountId,
         engine?.device.deviceId ?? null,
       );
-      if (!apiSession) return rows;
-      try {
-        const listed = await apiSession.client.devicesList();
-        const labels = new Map(
-          listed.flatMap((item) => (item.label ? [[item.deviceId, item.label] as const] : [])),
-        );
+      if (!apiSession) {
         return rows.map((row) => {
-          const deviceLabel = labels.get(row.deviceId);
+          const deviceLabel = deviceLabels.get(row.deviceId);
           return deviceLabel ? { ...row, deviceLabel } : row;
         });
-      } catch {
-        return rows;
       }
+      try {
+        const listed = await apiSession.client.devicesList();
+        for (const item of listed) {
+          const deviceLabel = readServerDeviceLabel(item);
+          if (deviceLabel) deviceLabels.set(item.deviceId, deviceLabel);
+        }
+      } catch {
+        // Directory labels still apply when the device list is unavailable.
+      }
+      return rows.map((row) => {
+        const deviceLabel = deviceLabels.get(row.deviceId);
+        return deviceLabel ? { ...row, deviceLabel } : row;
+      });
     },
 
     currentDeviceId() {
@@ -1547,8 +1558,8 @@ export function createChatService(
           };
           saveInvites([...listInvites().filter((item) => item.code !== invite.code), invite]);
           return { invite, url: inviteUrl(invite.code) };
-        } catch {
-          // Fall through to a local 3-day invite when the relay is unreachable.
+        } catch (cause) {
+          if (!isNetworkOrOfflineError(cause)) throw cause;
         }
       }
       const invite = createGroupInviteRecord(group.id, current.accountId, { expiresAt });
@@ -1563,15 +1574,17 @@ export function createChatService(
       if (!apiSession) return lookupInvite(code);
       try {
         const invite = await apiSession.client.invitesGet(code);
+        const expired = invite.expired || isInviteExpired(invite.expires);
         return {
           code: invite.code,
           serverId: invite.serverId ?? "",
           conversationId: invite.conversationId ?? undefined,
           createdBy: session?.accountId ?? "0.0.0",
           createdAt: new Date().toISOString(),
-          expiresAt: invite.expires,
+          expiresAt: expired ? new Date(0).toISOString() : invite.expires,
         };
-      } catch {
+      } catch (cause) {
+        if (isExpiredInviteError(cause)) return expiredInviteRecord(code);
         return lookupInvite(code);
       }
     },
@@ -1602,7 +1615,7 @@ export function createChatService(
             groupId,
           };
         } catch (cause) {
-          if (cause instanceof ApiError && cause.code === "INVITE_EXPIRED") {
+          if (isExpiredInviteError(cause)) {
             return { status: "expired", server: null, groupId: local?.conversationId ?? null };
           }
           if (!local?.conversationId) return { status: "unknown", server: null };
@@ -1717,6 +1730,31 @@ export function createChatService(
     }
     return { devices, inboxes };
   }
+}
+
+function isExpiredInviteError(cause: unknown): boolean {
+  return cause instanceof ApiError && (cause.status === 410 || cause.code === "INVITE_EXPIRED");
+}
+
+function isNetworkOrOfflineError(cause: unknown): boolean {
+  if (cause instanceof ApiError) return false;
+  if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
+  if (cause instanceof TypeError) return true;
+  return (
+    cause instanceof Error && /failed to fetch|network|offline|load failed/i.test(cause.message)
+  );
+}
+
+function expiredInviteRecord(code: string): InviteRecord {
+  const local = lookupInvite(code);
+  return {
+    code,
+    serverId: local?.serverId ?? "",
+    conversationId: local?.conversationId,
+    createdBy: local?.createdBy ?? "0.0.0",
+    createdAt: local?.createdAt ?? new Date(0).toISOString(),
+    expiresAt: new Date(0).toISOString(),
+  };
 }
 
 function readWelcomeTopic(body: Uint8Array): string | null {

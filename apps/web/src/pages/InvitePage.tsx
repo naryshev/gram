@@ -104,6 +104,17 @@ export function InvitePage() {
     );
   }
 
+  if ((known && isInviteExpired(known.expiresAt)) || message === GROUP_INVITE_EXPIRED_COPY) {
+    return (
+      <section className="card stack">
+        <h2>Join with an invite</h2>
+        <p className="hint err" role="alert">
+          {GROUP_INVITE_EXPIRED_COPY}
+        </p>
+      </section>
+    );
+  }
+
   if (!known) {
     return (
       <section className="card stack">
@@ -111,17 +122,6 @@ export function InvitePage() {
         <p className="hint err" role="alert">
           This invite is not available on this device. Ask an admin for a current invite created on
           a device that holds the server record.
-        </p>
-      </section>
-    );
-  }
-
-  if (isInviteExpired(known.expiresAt) || message === GROUP_INVITE_EXPIRED_COPY) {
-    return (
-      <section className="card stack">
-        <h2>Join with an invite</h2>
-        <p className="hint err" role="alert">
-          {GROUP_INVITE_EXPIRED_COPY}
         </p>
       </section>
     );

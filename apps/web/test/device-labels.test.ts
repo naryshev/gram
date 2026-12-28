@@ -3,6 +3,7 @@ import {
   detectBrowserOsLabel,
   deviceDisplayName,
   formatLinkedDate,
+  readServerDeviceLabel,
   shortenDeviceId,
   timezoneRegionLabel,
 } from "../src/lib/devices.js";
@@ -59,6 +60,14 @@ describe("generic device labels", () => {
         deviceId: "77e86bbca72e5705",
       }),
     ).toBe("Linked device");
+  });
+
+  it("reads deviceLabel from server payloads and falls back to label", () => {
+    expect(readServerDeviceLabel({ deviceLabel: "Chrome on Windows", label: "ignored" })).toBe(
+      "Chrome on Windows",
+    );
+    expect(readServerDeviceLabel({ label: "Work laptop" })).toBe("Work laptop");
+    expect(readServerDeviceLabel({ deviceLabel: null, label: "  " })).toBeUndefined();
   });
 
   it("shortens a device id into a compact badge", () => {

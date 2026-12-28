@@ -13,6 +13,7 @@ import {
   redeemGroupInviteRecord,
 } from "../src/lib/group-invites.js";
 import type { MirrorClient } from "../src/lib/mirror.js";
+import { listInvites } from "../src/lib/servers.js";
 import { apiChatOptions, createFakeV1 } from "./fake-v1.js";
 
 function sharedStores(): (name: string) => KeyStore {
@@ -165,6 +166,73 @@ describe("solo group creation and 3-day invites", () => {
     });
     expect(isInviteExpired(expired.expiresAt)).toBe(true);
     expect(redeemGroupInviteRecord(expired.code, "0.0.200").status).toBe("expired");
+  });
+
+  it("treats HTTP 410 invite lookups as expired even when the local store is empty", async () => {
+    const code = "expiredremoteinvite01";
+    const chat = createChatService(
+      {
+        async getAccount() {
+          return null;
+        },
+        async getMessages() {
+          return [];
+        },
+        async getTransaction() {
+          return null;
+        },
+      },
+      "0.0.77",
+      sharedStores(),
+      undefined,
+      {
+        apiUrl: "https://gram.test",
+        fetch: async (input) => {
+          const url = new URL(String(input));
+          if (url.pathname === `/v1/invites/${code}`) {
+            return new Response(
+              JSON.stringify({ error: { code: "INVITE_EXPIRED", message: "Invite link expired" } }),
+              { status: 410, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response("null", { status: 404 });
+        },
+      },
+    );
+    expect(chat.lookupInvite(code)).toBeNull();
+    const remote = await chat.lookupInviteRemote(code);
+    expect(remote).not.toBeNull();
+    expect(isInviteExpired(remote!.expiresAt)).toBe(true);
+  });
+
+  it("does not mint a local-only group invite after an explicit API error", async () => {
+    const fake = createFakeV1();
+    const ledger = createFakeLedger();
+    const alice = await walletSession("0.0.100", ledger);
+    const chat = createChatService(ledger.mirror, "0.0.77", sharedStores(), undefined, {
+      apiUrl: "https://gram.test",
+      fetch: async (input, init) => {
+        const request = new Request(input, init);
+        if (request.method === "POST" && new URL(request.url).pathname === "/v1/invites") {
+          return new Response(
+            JSON.stringify({
+              error: {
+                code: "FORBIDDEN",
+                message: "only conversation owners or admins may create invites",
+              },
+            }),
+            { status: 403, headers: { "content-type": "application/json" } },
+          );
+        }
+        return fake.fetch(input, init);
+      },
+    });
+    await chat.ensureReady(alice);
+    const group = await chat.createGroup("Crew", []);
+    await expect(chat.createGroupInvite(group.id)).rejects.toThrow(
+      /owners or admins|FORBIDDEN|403/i,
+    );
+    expect(listInvites()).toEqual([]);
   });
 
   it("rejects a 0x account when adding a group member", async () => {

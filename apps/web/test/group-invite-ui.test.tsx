@@ -8,6 +8,8 @@ import type { AppRuntime } from "../src/adapters/runtime.js";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { EVM_ACCOUNT_MESSAGE } from "../src/lib/account.js";
 import { GROUP_INVITE_TTL_MS } from "../src/lib/group-invites.js";
+import { createChatService } from "../src/lib/chat-service.js";
+import { memoryKeyStore } from "@gram/crypto";
 import { useSession } from "../src/state/session.js";
 import { chatMethodStubs } from "./chat-stubs.js";
 
@@ -235,6 +237,45 @@ describe("solo group invite UI and device labels", () => {
     );
     await user.click(within(inspector).getByRole("button", { name: /add member/i }));
     expect(await within(inspector).findByRole("alert")).toHaveTextContent(EVM_ACCOUNT_MESSAGE);
+  });
+
+  it("shows the expired copy when GET /v1/invites/:code returns 410 and the local store is empty", async () => {
+    const code = "expiredremoteinvite01";
+    const chat = createChatService(
+      {
+        async getAccount() {
+          return null;
+        },
+        async getMessages() {
+          return [];
+        },
+        async getTransaction() {
+          return null;
+        },
+      },
+      "0.0.77",
+      () => memoryKeyStore(),
+      undefined,
+      {
+        apiUrl: "https://gram.test",
+        fetch: async (input) => {
+          const url = new URL(String(input));
+          if (url.pathname === `/v1/invites/${code}`) {
+            return new Response(
+              JSON.stringify({ error: { code: "INVITE_EXPIRED", message: "Invite link expired" } }),
+              { status: 410, headers: { "content-type": "application/json" } },
+            );
+          }
+          return new Response("null", { status: 404 });
+        },
+      },
+    );
+    const runtime = soloGroupRuntime();
+    runtime.apiUrl = "https://gram.test";
+    runtime.chat = chat;
+    renderApp(`/i/${code}`, runtime);
+    expect(await screen.findByRole("alert")).toHaveTextContent("This invite link has expired");
+    expect(screen.queryByText(/not available on this device/i)).not.toBeInTheDocument();
   });
 
   it("shows that a group invite link has expired", async () => {

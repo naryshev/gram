@@ -96,6 +96,15 @@ export function currentDeviceLabel(
   return region ? `${browserOs} · ${region}` : browserOs;
 }
 
+export function readServerDeviceLabel(source: object | null | undefined): string | undefined {
+  if (!source) return undefined;
+  const record = source as { deviceLabel?: unknown; label?: unknown };
+  for (const value of [record.deviceLabel, record.label]) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
 export function deviceDisplayName(input: {
   current: boolean;
   deviceId: string;
