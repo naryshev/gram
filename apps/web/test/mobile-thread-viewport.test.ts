@@ -65,7 +65,12 @@ describe("Mobile active-thread composer stays inside the visible viewport", () =
   it("pins the composer above the bottom safe area", () => {
     const composer = rule(css, ".split-shell.thread-open .pane .composer");
     expect(composer).toMatch(/flex-shrink:\s*0;/);
-    expect(composer).toMatch(/padding-bottom:\s*max\(12px,\s*env\(safe-area-inset-bottom\)\);/);
+    expect(composer).toMatch(/flex:\s*0 0 auto;/);
+    // The later mobile composer-lift rule raises this above the home indicator.
+    const lifted = appCss.slice(appCss.indexOf("Mobile zoom guards"));
+    expect(lifted).toMatch(
+      /\.split-shell\.thread-open \.pane \.composer\s*\{[^}]*padding-bottom:\s*max\(\s*22px,\s*calc\(12px \+ env\(safe-area-inset-bottom,\s*0px\)\)\s*\);/,
+    );
   });
 
   it("scopes the lock to open chat/group threads so other mobile detail pages scroll", () => {

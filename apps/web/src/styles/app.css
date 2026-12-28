@@ -3358,3 +3358,40 @@ dialog.profile-card-dialog .profile-card {
     padding-bottom: max(12px, env(safe-area-inset-bottom));
   }
 }
+
+/* ==========================================================================
+   Mobile zoom guards + composer lift (iPhone Safari / PWA)
+   - 16px form controls stop iOS Safari auto-zoom on focus.
+   - touch-action: manipulation removes double-tap zoom; panning still works,
+     and .mobile-swipe-track keeps its own pan-x pan-y.
+   - Lift the composer above the iPhone home indicator.
+   ========================================================================== */
+html,
+body {
+  touch-action: manipulation;
+}
+
+button,
+a,
+input,
+textarea,
+select {
+  touch-action: manipulation;
+}
+
+@media (max-width: 767px) {
+  input,
+  textarea,
+  select,
+  .sidebar-search input,
+  .thread-search,
+  .composer-input,
+  .group-field textarea {
+    font-size: 16px;
+  }
+
+  .pane .composer,
+  .split-shell.thread-open .pane .composer {
+    padding-bottom: max(22px, calc(12px + env(safe-area-inset-bottom, 0px)));
+  }
+}
