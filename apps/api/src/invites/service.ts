@@ -1,11 +1,36 @@
 import { and, eq, sql } from "drizzle-orm";
-import { ErrorCode } from "@gram/api-client";
+import { ErrorCode, INVITE_DEFAULT_TTL_SECONDS, INVITE_MAX_TTL_SECONDS } from "@gram/api-client";
 import type { Database } from "../db/client.js";
 import { acl, inviteRedemptions, invites, serverMembers, servers } from "../db/schema.js";
 import { HttpError } from "../errors.js";
 import { randomNonce } from "../auth/crypto.js";
 
-const DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const DEFAULT_TTL_MS = INVITE_DEFAULT_TTL_SECONDS * 1000;
+const MAX_TTL_MS = INVITE_MAX_TTL_SECONDS * 1000;
+
+export function resolveInviteExpiry(
+  input: { expiresAt?: string; ttlSeconds?: number },
+  now = Date.now(),
+): Date {
+  let expiresAt: Date;
+  if (input.expiresAt) {
+    expiresAt = new Date(input.expiresAt);
+  } else if (input.ttlSeconds !== undefined) {
+    if (!Number.isInteger(input.ttlSeconds) || input.ttlSeconds <= 0) {
+      throw new HttpError(400, ErrorCode.INVALID_REQUEST, "invite TTL must be a positive number of seconds");
+    }
+    expiresAt = new Date(now + input.ttlSeconds * 1000);
+  } else {
+    expiresAt = new Date(now + DEFAULT_TTL_MS);
+  }
+  if (Number.isNaN(expiresAt.getTime()) || expiresAt.getTime() <= now) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "invite expiry must be in the future");
+  }
+  if (expiresAt.getTime() - now > MAX_TTL_MS) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "invite expiry cannot exceed 30 days");
+  }
+  return expiresAt;
+}
 
 function inviteCode(): string {
   return randomNonce().replace(/[^A-Za-z0-9_-]/g, "A").slice(0, 22);
@@ -62,17 +87,20 @@ async function requireConversationAdmin(db: Database, conversationId: string, ac
 export async function createInvite(
   db: Database,
   account: string,
-  input: { serverId?: string; conversationId?: string; expiresAt?: string; maxUses?: number },
+  input: {
+    serverId?: string;
+    conversationId?: string;
+    expiresAt?: string;
+    ttlSeconds?: number;
+    maxUses?: number;
+  },
 ) {
   if (!input.serverId && !input.conversationId) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "serverId or conversationId is required");
   }
   if (input.serverId) await requireServerAdmin(db, input.serverId, account);
   if (input.conversationId) await requireConversationAdmin(db, input.conversationId, account);
-  const expiresAt = input.expiresAt ? new Date(input.expiresAt) : new Date(Date.now() + DEFAULT_TTL_MS);
-  if (Number.isNaN(expiresAt.getTime()) || expiresAt.getTime() <= Date.now()) {
-    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "invite expiry must be in the future");
-  }
+  const expiresAt = resolveInviteExpiry(input);
   const code = inviteCode();
   await db.insert(invites).values({
     code,
@@ -83,7 +111,8 @@ export async function createInvite(
     maxUses: input.maxUses ?? null,
     uses: 0,
   });
-  return { code, expires: expiresAt.toISOString() };
+  const expires = expiresAt.toISOString();
+  return { code, expires, expiresAt: expires };
 }
 
 export async function getInvite(db: Database, code: string) {
@@ -91,14 +120,19 @@ export async function getInvite(db: Database, code: string) {
   const invite = rows[0];
   if (!invite) throw new HttpError(404, ErrorCode.NOT_FOUND, "invite not found");
   const expired = invite.expiresAt.getTime() <= Date.now();
+  if (expired) {
+    throw new HttpError(410, ErrorCode.INVITE_EXPIRED, "Invite link expired");
+  }
   const exhausted = invite.maxUses !== null && invite.uses >= invite.maxUses;
+  const expires = invite.expiresAt.toISOString();
   return {
     code: invite.code,
     serverId: invite.serverId,
     conversationId: invite.conversationId,
-    expires: invite.expiresAt.toISOString(),
+    expires,
+    expiresAt: expires,
     revoked: invite.revokedAt !== null,
-    expired: expired || exhausted,
+    expired: exhausted,
     uses: invite.uses,
     maxUses: invite.maxUses,
   };
@@ -111,7 +145,7 @@ export async function joinInvite(db: Database, account: string, code: string) {
     if (!invite) throw new HttpError(404, ErrorCode.NOT_FOUND, "invite not found");
     if (invite.revokedAt) throw new HttpError(410, ErrorCode.INVITE_REVOKED, "invite has been revoked");
     if (invite.expiresAt.getTime() <= Date.now()) {
-      throw new HttpError(410, ErrorCode.INVITE_EXPIRED, "invite has expired");
+      throw new HttpError(410, ErrorCode.INVITE_EXPIRED, "Invite link expired");
     }
     const existing = await tx
       .select()
