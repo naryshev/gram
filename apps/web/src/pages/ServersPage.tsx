@@ -7,6 +7,7 @@ import {
 } from "../lib/explore.js";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { IdentityChip } from "../components/IdentityChip.js";
+import { MessageRow } from "../components/MessageRow.js";
 import { MessageComposer } from "../components/MessageComposer.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
@@ -349,22 +350,22 @@ export function ServersPage() {
               />
               <div className="log" role="log" tabIndex={0} aria-label="Channel messages">
                 <p className="encrypt-pill">Messages are end-to-end encrypted</p>
-                {visibleBubbles.map((bubble, index) =>
-                  bubble.attachment ? (
-                    <AttachmentBubble
-                      key={`${bubble.from}-${index}`}
-                      message={bubble}
-                      mine={bubble.from === current.accountId}
-                    />
-                  ) : (
-                    <div
-                      key={`${bubble.from}-${index}`}
-                      className={`bubble${bubble.from === current.accountId ? " me" : ""}`}
-                    >
-                      {bubble.text}
-                    </div>
-                  ),
-                )}
+                {visibleBubbles.map((bubble, index) => (
+                  <MessageRow
+                    key={bubble.id ?? `${bubble.from}-${index}`}
+                    threadKey={threadKey}
+                    message={bubble}
+                    mine={bubble.from === current.accountId}
+                  >
+                    {bubble.attachment ? (
+                      <AttachmentBubble message={bubble} mine={bubble.from === current.accountId} />
+                    ) : (
+                      <div className={`bubble${bubble.from === current.accountId ? " me" : ""}`}>
+                        {bubble.text}
+                      </div>
+                    )}
+                  </MessageRow>
+                ))}
               </div>
               <MessageComposer
                 key={channel.id}

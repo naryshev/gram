@@ -1003,6 +1003,230 @@ select {
   border-color: transparent;
 }
 
+.message-row {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: flex-start;
+  max-width: min(82%, 560px);
+  position: relative;
+}
+
+.message-row.me {
+  align-items: flex-end;
+  align-self: flex-end;
+}
+
+.message-row.has-reactions {
+  padding-bottom: 14px;
+}
+
+.message-stamp {
+  display: block;
+  width: 100%;
+  margin: 0 0 3px;
+  padding: 0 4px;
+  color: var(--muted);
+  font:
+    600 11px/1.2 Figtree,
+    sans-serif;
+}
+
+.message-row.me .message-stamp {
+  text-align: right;
+}
+
+.message-row-body {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  position: relative;
+}
+
+.message-bubble-wrap {
+  position: relative;
+  max-width: 100%;
+}
+
+.message-row .bubble,
+.message-row .pay-receipt {
+  max-width: 100%;
+}
+
+.message-actions-wrap {
+  position: relative;
+  flex: 0 0 28px;
+  width: 28px;
+  height: 28px;
+}
+
+.message-actions {
+  position: absolute;
+  inset: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  opacity: 0;
+  font:
+    800 18px/1 Gabarito,
+    sans-serif;
+}
+
+.message-row:hover .message-actions,
+.message-row:focus-within .message-actions,
+.message-actions[aria-expanded="true"] {
+  opacity: 1;
+}
+
+.message-actions:hover,
+.message-actions:focus-visible {
+  background: var(--elevated);
+  color: var(--ink);
+}
+
+@media (hover: none) {
+  .message-actions {
+    opacity: 1;
+  }
+}
+
+.message-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 6;
+  display: grid;
+  gap: 6px;
+  min-width: 236px;
+  padding: 8px 10px;
+  border: 1px solid var(--card-border);
+  border-radius: 16px;
+  background: var(--elevated);
+  color: var(--ink);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--deep) 18%, transparent);
+}
+
+.message-menu.me {
+  left: auto;
+  right: 0;
+}
+
+.message-menu-reactions {
+  display: flex;
+  justify-content: space-between;
+  gap: 2px;
+}
+
+.message-menu-reactions button,
+.message-menu-delete {
+  min-height: 36px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.message-menu-reactions button {
+  width: 32px;
+  min-width: 32px;
+  padding: 0;
+  font-size: 18px;
+}
+
+.message-menu-reactions button:hover,
+.message-menu-reactions button:focus-visible,
+.message-menu-delete:hover,
+.message-menu-delete:focus-visible {
+  background: var(--panel);
+}
+
+.message-menu-delete {
+  justify-self: stretch;
+  padding: 0 10px;
+  text-align: left;
+  font:
+    700 14px Figtree,
+    sans-serif;
+}
+
+.reaction-cluster {
+  position: absolute;
+  right: -4px;
+  bottom: -12px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.reaction-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 28px;
+  height: 24px;
+  padding: 0 7px;
+  border: 2px solid var(--canvas);
+  border-radius: 999px;
+  background: var(--elevated);
+  color: var(--ink);
+  cursor: pointer;
+  font:
+    700 12px/1 Figtree,
+    sans-serif;
+}
+
+.message-tombstone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  align-self: center;
+  gap: 4px;
+  width: 100%;
+  max-width: 100%;
+  padding: 4px 0;
+}
+
+.message-tombstone-stamp {
+  color: var(--muted);
+  font:
+    600 11px/1.2 Figtree,
+    sans-serif;
+}
+
+.message-tombstone-copy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(100%, 420px);
+  margin: 0;
+  color: var(--muted);
+  font:
+    600 13px/1.3 Figtree,
+    sans-serif;
+  text-align: center;
+}
+
+.message-tombstone-copy::before,
+.message-tombstone-copy::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--line);
+}
+
 .pane .composer {
   padding: 8px 12px 16px;
   padding-bottom: max(16px, env(safe-area-inset-bottom));

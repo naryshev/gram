@@ -108,12 +108,23 @@ import {
 import { apiErrorMessage, createGramApiSession, type GramApiSession } from "./api-session.js";
 import { createTopicSync, type TopicSync } from "./ws-sync.js";
 
+export interface MessageReaction {
+  emoji: string;
+  accounts: AccountId[];
+}
+
 export interface ChatBubble {
   from: AccountId;
   text?: string;
   amount?: string;
   consensusTimestamp?: string;
   attachment?: AttachDesc;
+  id?: string;
+  sentAt?: string;
+  deleted?: boolean;
+  deletedAt?: string;
+  deletedBy?: AccountId;
+  reactions?: MessageReaction[];
 }
 
 export interface WalletLookup {

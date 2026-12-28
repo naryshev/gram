@@ -3,11 +3,13 @@ import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ThreadAvatar } from "../components/ConversationSidebar.js";
 import { MessageComposer } from "../components/MessageComposer.js";
+import { MessageRow } from "../components/MessageRow.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
 import { paymentReceiptCopy } from "../components/ThreadInspector.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
+import { mergeChatBubbles } from "../lib/bubbles.js";
 import { formatHandle } from "../lib/handles.js";
 import { formatTinybars, parseHbarToTinybars } from "../lib/hbar.js";
 import { viewProfile } from "../lib/profile.js";
@@ -85,17 +87,7 @@ export function ChatsPage() {
       }
       if (loaded.length > 0) {
         const local = useSession.getState().threads[peerId] ?? [];
-        const merged = [...local];
-        for (const bubble of loaded) {
-          const exists = merged.some(
-            (item) =>
-              item.consensusTimestamp &&
-              bubble.consensusTimestamp &&
-              item.consensusTimestamp === bubble.consensusTimestamp,
-          );
-          if (!exists) merged.push(bubble);
-        }
-        setThread(peerId, merged);
+        setThread(peerId, mergeChatBubbles(local, loaded));
       }
     };
     void tick();
@@ -205,29 +197,23 @@ export function ChatsPage() {
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>
             {visibleMessages.map((message, index) => {
               const mine = message.from === current.accountId;
-              if (message.attachment) {
-                return (
-                  <AttachmentBubble
-                    key={`${message.from}-${index}`}
-                    message={message}
-                    mine={mine}
-                  />
-                );
-              }
-              if (message.amount) {
-                return (
-                  <div
-                    key={`${message.from}-${index}`}
-                    className={`pay-receipt${mine ? " me" : ""}`}
-                  >
-                    {paymentReceiptCopy(message.amount, mine)}
-                  </div>
-                );
-              }
               return (
-                <div key={`${message.from}-${index}`} className={`bubble${mine ? " me" : ""}`}>
-                  {message.text}
-                </div>
+                <MessageRow
+                  key={message.id ?? `${message.from}-${index}`}
+                  threadKey={peerId}
+                  message={message}
+                  mine={mine}
+                >
+                  {message.attachment ? (
+                    <AttachmentBubble message={message} mine={mine} />
+                  ) : message.amount ? (
+                    <div className={`pay-receipt${mine ? " me" : ""}`}>
+                      {paymentReceiptCopy(message.amount, mine)}
+                    </div>
+                  ) : (
+                    <div className={`bubble${mine ? " me" : ""}`}>{message.text}</div>
+                  )}
+                </MessageRow>
               );
             })}
           </div>
