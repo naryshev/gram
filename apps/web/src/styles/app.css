@@ -1599,6 +1599,12 @@ select {
     display: none;
   }
 
+  /* Keep both swipe panes visible side-by-side while swiping Chats <-> Connect. */
+  .split-shell.mobile-detail .mobile-swipe-track .chat-list-pane,
+  .split-shell:not(.mobile-detail) .mobile-swipe-track .center-stage {
+    display: flex;
+  }
+
   .center-stage {
     min-height: 0;
     height: 100%;

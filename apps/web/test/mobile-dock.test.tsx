@@ -187,4 +187,41 @@ describe("mobile header navigation, FAB, and swipe parallax", () => {
       /\.pane \.composer \{[^}]*padding-bottom:\s*max\([^)]*env\(safe-area-inset-bottom\)/,
     );
   });
+
+  it("renders real Chats and Connect content side-by-side inside the swipe track", async () => {
+    const chats = renderApp("/chats", composerRuntime());
+    const track = await screen.findByTestId("mobile-swipe-track");
+    const chatsPane = track.querySelector('[data-pane="chats"]')!;
+    const connectPane = track.querySelector('[data-pane="connect"]')!;
+    expect(within(chatsPane as HTMLElement).getByLabelText("Search chats or 0.0.x")).toBeInTheDocument();
+    expect(
+      within(connectPane as HTMLElement).getByRole("region", { name: "Friends", hidden: true }),
+    ).toBeInTheDocument();
+    expect(connectPane.querySelector(".center-stage")).not.toBeNull();
+    expect(chatsPane.querySelector(".chat-list-pane")).not.toBeNull();
+    chats.unmount();
+
+    renderApp("/network", composerRuntime());
+    const track2 = await screen.findByTestId("mobile-swipe-track");
+    expect(
+      within(track2.querySelector('[data-pane="chats"]') as HTMLElement).getByLabelText(
+        "Search chats or 0.0.x",
+      ),
+    ).toBeInTheDocument();
+    expect(
+      within(track2.querySelector('[data-pane="connect"]') as HTMLElement).getByRole("region", {
+        name: "Friends",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("keeps both swipe panes visible despite the mobile single-pane display rules", () => {
+    expect(css).toMatch(
+      /\.split-shell\.mobile-detail \.mobile-swipe-track \.chat-list-pane,\s*\.split-shell:not\(\.mobile-detail\) \.mobile-swipe-track \.center-stage \{\s*display:\s*flex;/,
+    );
+    const hideChats = css.indexOf(".split-shell.mobile-detail .chat-list-pane {");
+    const override = css.indexOf(".split-shell.mobile-detail .mobile-swipe-track .chat-list-pane");
+    expect(hideChats).toBeGreaterThan(-1);
+    expect(override).toBeGreaterThan(hideChats);
+  });
 });
