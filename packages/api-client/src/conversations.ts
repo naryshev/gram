@@ -127,3 +127,31 @@ export type TopicsCreateRequest = z.infer<typeof TopicsCreateRequestSchema>;
 export type TopicsCreateResponse = z.infer<typeof TopicsCreateResponseSchema>;
 export type TopicsMessagesPostResponse = z.infer<typeof TopicsMessagesPostResponseSchema>;
 export type TopicsMessagesGetResponse = z.infer<typeof TopicsMessagesGetResponseSchema>;
+
+export const ConversationKindSchema = z.enum(["dm", "group", "channel"]);
+export const ConversationRoleSchema = z.enum(["owner", "admin", "member"]);
+
+/** One conversation the authenticated caller belongs to (GET /v1/conversations). */
+export const ConversationSummarySchema = z
+  .object({
+    id: ConversationIdSchema,
+    kind: ConversationKindSchema,
+    topicId: TopicIdSchema,
+    name: z.string().nullable(),
+    role: ConversationRoleSchema,
+    members: z.array(AccountIdSchema),
+    createdAt: z.iso.datetime(),
+    updatedAt: z.iso.datetime(),
+  })
+  .strict();
+
+export const ConversationsListResponseSchema = z
+  .object({
+    conversations: z.array(ConversationSummarySchema),
+  })
+  .strict();
+
+export type ConversationKind = z.infer<typeof ConversationKindSchema>;
+export type ConversationRole = z.infer<typeof ConversationRoleSchema>;
+export type ConversationSummary = z.infer<typeof ConversationSummarySchema>;
+export type ConversationsListResponse = z.infer<typeof ConversationsListResponseSchema>;

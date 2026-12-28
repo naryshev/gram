@@ -9,6 +9,7 @@ import {
   GroupsCreateRequestSchema,
   GroupsCreateResponseSchema,
   AccountIdSchema,
+  ConversationsListResponseSchema,
   TopicIdParamsSchema,
   TopicsMessagesGetQuerySchema,
   TopicsMessagesGetResponseSchema,
@@ -32,6 +33,7 @@ import {
   submitTopicMessage,
   updateAcl,
 } from "../relay/service.js";
+import { listConversations } from "../conversations/list.js";
 
 const TopicsCreateRequestSchema = z
   .object({
@@ -90,6 +92,19 @@ export const topicRoutes: FastifyPluginAsync<{
         request.body.serverId,
         request.body.channelId,
       );
+    },
+  );
+
+  typed.get(
+    "/v1/conversations",
+    {
+      preHandler: guards.requireAccess,
+      schema: { response: { 200: ConversationsListResponseSchema } },
+    },
+    async (request) => {
+      const caller = request.device!.account;
+      rateLimiter.hit("conversations-list:" + caller, 120, 60_000);
+      return listConversations(opts.db, caller);
     },
   );
 
