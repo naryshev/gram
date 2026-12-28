@@ -40,6 +40,8 @@ describe("friend & message requests", () => {
   }
 
   async function session(): Promise<Session> {
+    // Challenge issuance is IP rate limited (20/min); tests create many sessions.
+    rateLimiter.reset();
     const account = nextAccount();
     const tokens = await issueAccess(api(), account, generateDevice());
     return { account, access: tokens.access };
@@ -418,5 +420,123 @@ describe("friend & message requests", () => {
       api()
         .sql`INSERT INTO friend_requests (id, from_account, to_account, intro_message, status) VALUES ('long-x', '0.0.1', '0.0.2', ${"z".repeat(501)}, 'pending')`,
     ).rejects.toThrow();
+  });
+
+  it("B1: 24 concurrent accepts on distinct pairs never deadlock the pool", async () => {
+    const pairs: Array<{ from: Session; to: Session; id: string }> = [];
+    for (let i = 0; i < 24; i++) {
+      const from = await session();
+      const to = await session();
+      const created = await call(from, "POST", "/v1/friend-requests", {
+        toAccount: to.account,
+        introMessage: "concurrent",
+      });
+      expect(created.statusCode).toBe(201);
+      pairs.push({ from, to, id: created.json().request.id });
+    }
+    const started = Date.now();
+    const results = await Promise.race([
+      Promise.all(pairs.map((p) => call(p.to, "POST", `/v1/friend-requests/${p.id}/accept`))),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 20_000)),
+    ]);
+    expect(results, "accepts deadlocked the connection pool").not.toBeNull();
+    expect(Date.now() - started).toBeLessThan(20_000);
+    for (const res of results!) {
+      expect(res.statusCode).toBe(200);
+      expect(res.json().conversationId).toBeTruthy();
+    }
+    for (const p of pairs) {
+      const dms = await dmFor(p.from.account, p.to.account);
+      expect(dms).toHaveLength(1);
+    }
+    // Pool is healthy afterwards.
+    const list = await call(pairs[0]!.from, "GET", "/v1/friend-requests");
+    expect(list.statusCode).toBe(200);
+  }, 40_000);
+
+  it("B1: 24 concurrent mutual auto-accepts never deadlock the pool", async () => {
+    const pairs: Array<{ a: Session; b: Session }> = [];
+    for (let i = 0; i < 24; i++) {
+      const a = await session();
+      const b = await session();
+      const created = await call(a, "POST", "/v1/friend-requests", { toAccount: b.account });
+      expect(created.statusCode).toBe(201);
+      pairs.push({ a, b });
+    }
+    const results = await Promise.race([
+      Promise.all(
+        pairs.map((p) => call(p.b, "POST", "/v1/friend-requests", { toAccount: p.a.account })),
+      ),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 20_000)),
+    ]);
+    expect(results, "auto-accepts deadlocked the connection pool").not.toBeNull();
+    for (const res of results!) {
+      expect(res.statusCode).toBe(200);
+      expect(res.json().request.status).toBe("accepted");
+    }
+  }, 40_000);
+
+  it("strips control and bidi override characters from introMessage", async () => {
+    const alice = await session();
+    const bob = await session();
+    const carol = await session();
+    const rlo = String.fromCharCode(0x202e);
+    const esc = String.fromCharCode(0x1b);
+    const res = await call(alice, "POST", "/v1/friend-requests", {
+      toAccount: bob.account,
+      introMessage: `hi ${rlo}bob${esc}[31m\nline${String.fromCharCode(0x2066)}2`,
+    });
+    expect(res.statusCode).toBe(201);
+    expect(res.json().request.introMessage).toBe("hi bob[31m\nline2");
+    const onlyUnsafe = await call(alice, "POST", "/v1/friend-requests", {
+      toAccount: carol.account,
+      introMessage: ` ${rlo}${String.fromCharCode(0x200f)} `,
+    });
+    expect(onlyUnsafe.statusCode).toBe(201);
+    expect(onlyUnsafe.json().request.introMessage).toBeNull();
+  });
+
+  it("clears intro_message on decline, cancel, and friend removal", async () => {
+    const alice = await session();
+    const bob = await session();
+    const carol = await session();
+    const dave = await session();
+    const introOf = async (id: string) => {
+      const rows = await api()
+        .sql`SELECT status, intro_message FROM friend_requests WHERE id = ${id}`;
+      return rows[0]!;
+    };
+
+    const declined = await call(alice, "POST", "/v1/friend-requests", {
+      toAccount: bob.account,
+      introMessage: "decline me",
+    });
+    const declinedId = declined.json().request.id;
+    const d = await call(bob, "POST", `/v1/friend-requests/${declinedId}/decline`);
+    expect(d.statusCode).toBe(200);
+    expect(d.json().request.introMessage).toBeNull();
+    expect((await introOf(declinedId)).intro_message).toBeNull();
+
+    const cancelled = await call(alice, "POST", "/v1/friend-requests", {
+      toAccount: carol.account,
+      introMessage: "cancel me",
+    });
+    const cancelledId = cancelled.json().request.id;
+    expect(
+      (await call(alice, "POST", `/v1/friend-requests/${cancelledId}/decline`)).statusCode,
+    ).toBe(200);
+    expect((await introOf(cancelledId)).intro_message).toBeNull();
+
+    const req = await call(alice, "POST", "/v1/friend-requests", {
+      toAccount: dave.account,
+      introMessage: "remove me",
+    });
+    const reqId = req.json().request.id;
+    expect((await call(dave, "POST", `/v1/friend-requests/${reqId}/accept`)).statusCode).toBe(200);
+    expect((await introOf(reqId)).intro_message).toBe("remove me");
+    expect((await call(alice, "DELETE", `/v1/friends/${dave.account}`)).statusCode).toBe(200);
+    const removed = await introOf(reqId);
+    expect(removed.status).toBe("declined");
+    expect(removed.intro_message).toBeNull();
   });
 });
