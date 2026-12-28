@@ -531,7 +531,7 @@ export function createChatService(
   }
 
   /** Single-flight challenge/verify for the currently connected account. */
-  async function authenticateApi(interactive = true): Promise<void> {
+  async function authenticateApi(interactive = true, explicit = false): Promise<void> {
     const api = apiSession;
     const current = session;
     const device = storedDevice;
@@ -553,12 +553,13 @@ export function createChatService(
         // local device key is not registered in /v1/directory/:account. Route through
         // bindDeviceIfNeeded (bounded to 1 re-link attempt) instead of looping 401s.
         if (!isDeviceNotActiveError(cause)) throw cause;
+        if (isStale(epoch, accountId) || apiSession !== api) throw cause;
         deviceBindRequired = true;
         if (!interactive) {
           // Passive refresh must not wait on an interactive HashPack signature.
           throw new PassiveDeviceLinkRequired();
         }
-        activeDevice = await bindDeviceWithRevokeRecovery(current, epoch);
+        activeDevice = await bindDeviceWithRevokeRecovery(current, epoch, interactive, explicit);
         if (isStale(epoch, accountId) || apiSession !== api) return;
         await api.authenticate(accountId, activeDevice);
         relinked = true;
@@ -596,11 +597,11 @@ export function createChatService(
     }
   }
 
-  async function ensureApiAuthenticated(interactive = true): Promise<void> {
+  async function ensureApiAuthenticated(interactive = true, explicit = false): Promise<void> {
     if (!apiSession || !session) return;
     if (apiSession.tokens?.access) return;
     try {
-      await authenticateApi(interactive);
+      await authenticateApi(interactive, explicit);
     } catch (cause) {
       if (!interactive && cause instanceof PassiveDeviceLinkRequired) throw cause;
       throw formatAuthError(cause);
@@ -611,15 +612,19 @@ export function createChatService(
    * Run an authenticated /v1 call. Authenticates first when the bearer token is
    * missing, and on HTTP 401 / UNAUTHORIZED re-authenticates once and retries.
    */
-  async function withApiAuth<T>(run: () => Promise<T>, interactive = true): Promise<T> {
+  async function withApiAuth<T>(
+    run: () => Promise<T>,
+    interactive = true,
+    explicit = false,
+  ): Promise<T> {
     if (!apiSession || !session) return run();
-    await ensureApiAuthenticated(interactive);
+    await ensureApiAuthenticated(interactive, explicit);
     try {
       return await run();
     } catch (cause) {
       if (!isAuthFailure(cause)) throw cause;
       try {
-        await authenticateApi(interactive);
+        await authenticateApi(interactive, explicit);
       } catch (authCause) {
         if (!interactive && authCause instanceof PassiveDeviceLinkRequired) throw authCause;
         throw formatAuthError(authCause);
@@ -684,6 +689,28 @@ export function createChatService(
       ((api.client as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[name]!);
     if (PUBLIC_CLIENT_METHODS.has(name)) return fn(...args) as Promise<T>;
     return withApiAuth(() => fn(...args), false) as Promise<T>;
+  }
+
+  /**
+   * Bearer-protected client whose auth / 401 DEVICE_NOT_ACTIVE recovery is explicit:
+   * it may re-open the HashPack device-link prompt after a rejection. Only explicit
+   * user actions use it, and only along their own call chain, so a concurrent
+   * background ensureReady()/poll never inherits explicitness.
+   */
+  function explicitApiClient(api: GramApiSession): GramApiSession["client"] {
+    return new Proxy(api.client, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver) as unknown;
+        if (typeof prop !== "string" || typeof value !== "function") return value;
+        const originals = originalClientMethods.get(api.client);
+        const fn =
+          originals?.[prop] ?? (value as (...args: unknown[]) => Promise<unknown>);
+        if (PUBLIC_CLIENT_METHODS.has(prop)) {
+          return (...args: unknown[]) => fn(...args);
+        }
+        return (...args: unknown[]) => withApiAuth(() => fn(...args), true, true);
+      },
+    });
   }
 
   function freshApiSession(): void {
@@ -1017,10 +1044,10 @@ export function createChatService(
     }
   }
 
-  async function findPeerKeyPackage(binding: VerifiedBinding): Promise<Uint8Array | null> {
+  async function findPeerKeyPackage(binding: VerifiedBinding, explicit = false): Promise<Uint8Array | null> {
     if (apiSession) {
       try {
-        const claimed = await apiSession.client.keypackagesClaim({
+        const claimed = await (explicit ? explicitApiClient(apiSession) : apiSession.client).keypackagesClaim({
           account: binding.account,
           deviceId: binding.deviceId,
         });
@@ -1053,11 +1080,12 @@ export function createChatService(
     return Boolean(topicId && parseAccountId(topicId).ok);
   }
 
-  async function submitEnvelope(topicId: string, payload: Uint8Array): Promise<LedgerMessage> {
+  async function submitEnvelope(topicId: string, payload: Uint8Array, explicit = false): Promise<LedgerMessage> {
     if (!isRemoteTopicId(topicId)) {
       throw new Error("Remote topic submit requires a 0.0.x topic ID.");
     }
-    const api = requireApi();
+    const base = requireApi();
+    const api = explicit ? { client: explicitApiClient(base) } : base;
     const posted = await api.client.topicsMessagesPost(
       topicId,
       { envelope: encodeBase64Url(payload) },
@@ -1130,10 +1158,10 @@ export function createChatService(
     return [...topics];
   }
 
-  async function createSelfConversationTopic(accountId: string): Promise<string | null> {
+  async function createSelfConversationTopic(accountId: string, explicit = false): Promise<string | null> {
     if (!apiSession) return null;
     try {
-      const created = await apiSession.client.topicsCreate({
+      const created = await (explicit ? explicitApiClient(apiSession) : apiSession.client).topicsCreate({
         kind: "conversation",
         members: [accountId],
       });
@@ -1155,9 +1183,9 @@ export function createChatService(
     topicSync?.update(watchedTopics());
   }
 
-  async function upgradeSelfTopic(accountId: string, thread: ThreadState): Promise<ThreadState> {
+  async function upgradeSelfTopic(accountId: string, thread: ThreadState, explicit = false): Promise<ThreadState> {
     if (isRemoteTopicId(thread.topicId)) return thread;
-    const created = await createSelfConversationTopic(accountId);
+    const created = await createSelfConversationTopic(accountId, explicit);
     if (!created) return thread;
     const upgraded = { ...thread, topicId: created };
     await persistSelfThread(accountId, upgraded);
@@ -1198,8 +1226,6 @@ export function createChatService(
   let pendingDeviceRegistration: PendingDeviceRegistration | null = null;
   /** Set when the user rejects (or the wallet fails) the device-link signature. */
   let deviceLinkRejected: { epoch: number; accountId: string } | null = null;
-  /** Explicit user actions (Connect / Send / Create group ...) currently running. */
-  let explicitDeviceLinkDepth = 0;
   let bindInFlight: {
     key: string;
     interactive: boolean;
@@ -1212,15 +1238,6 @@ export function createChatService(
       deviceLinkRejected.epoch === epoch &&
       deviceLinkRejected.accountId === accountId
     );
-  }
-
-  async function withExplicitDeviceLink<T>(run: () => Promise<T>): Promise<T> {
-    explicitDeviceLinkDepth += 1;
-    try {
-      return await run();
-    } finally {
-      explicitDeviceLinkDepth -= 1;
-    }
   }
 
   async function registerApprovedBinding(
@@ -1268,27 +1285,31 @@ export function createChatService(
       try {
         await registerApprovedBinding(api, pending);
       } catch (cause) {
-        if (cause instanceof ApiError) {
-          // Server rejected the stored binding (e.g. expired prepare): drop it.
-          pendingDeviceRegistration = null;
+        if (!isStale(epoch, next.accountId)) {
+          if (cause instanceof ApiError && pendingDeviceRegistration === pending) {
+            // Server rejected the stored binding (e.g. expired prepare): drop it.
+            pendingDeviceRegistration = null;
+          }
+          deviceBindRequired = true;
         }
-        deviceBindRequired = true;
         throw cause;
       }
-      if (pendingDeviceRegistration === pending) pendingDeviceRegistration = null;
-      deviceBindRequired = false;
-      deviceLinkRejected = null;
+      if (!isStale(epoch, next.accountId)) {
+        if (pendingDeviceRegistration === pending) pendingDeviceRegistration = null;
+        deviceBindRequired = false;
+        deviceLinkRejected = null;
+      }
       return;
     }
     if (!interactive) {
       // Passive refresh must not open HashPack signMessage. Leave linking pending.
-      deviceBindRequired = true;
+      if (!isStale(epoch, next.accountId)) deviceBindRequired = true;
       throw new PassiveDeviceLinkRequired();
     }
     if (deviceLinkCoolingDown(epoch, next.accountId) && !explicit) {
       // The user already rejected / failed the HashPack prompt. Background ticks,
       // polling, re-renders and mount restores must not re-prompt in a loop.
-      deviceBindRequired = true;
+      if (!isStale(epoch, next.accountId)) deviceBindRequired = true;
       throw new Error(DEVICE_LINK_REQUIRED_MESSAGE);
     }
     const activeCount = own.devices.filter((item) => item.status === "active").length;
@@ -1309,8 +1330,8 @@ export function createChatService(
     try {
       signed = await next.signMessage(prepared.template);
     } catch (cause) {
-      deviceBindRequired = true;
       if (!isStale(epoch, next.accountId)) {
+        deviceBindRequired = true;
         deviceLinkRejected = { epoch, accountId: next.accountId };
       }
       if (cause instanceof Error && /signature Gram could not normalize/i.test(cause.message)) {
@@ -1329,15 +1350,19 @@ export function createChatService(
     try {
       await registerApprovedBinding(api, approved);
     } catch (cause) {
-      deviceBindRequired = true;
-      if (cause instanceof ApiError && pendingDeviceRegistration === approved) {
-        pendingDeviceRegistration = null;
+      if (!isStale(epoch, next.accountId)) {
+        deviceBindRequired = true;
+        if (cause instanceof ApiError && pendingDeviceRegistration === approved) {
+          pendingDeviceRegistration = null;
+        }
       }
       throw cause;
     }
-    if (pendingDeviceRegistration === approved) pendingDeviceRegistration = null;
-    deviceBindRequired = false;
-    deviceLinkRejected = null;
+    if (!isStale(epoch, next.accountId)) {
+      if (pendingDeviceRegistration === approved) pendingDeviceRegistration = null;
+      deviceBindRequired = false;
+      deviceLinkRejected = null;
+    }
   }
 
   /**
@@ -1349,7 +1374,7 @@ export function createChatService(
     next: HederaWalletSession,
     epoch: number,
     interactive = true,
-    explicit = explicitDeviceLinkDepth > 0,
+    explicit = false,
   ): Promise<StoredDevice> {
     const key = String(epoch) + ":" + next.accountId;
     const existing = bindInFlight;
@@ -1544,6 +1569,111 @@ export function createChatService(
       return opened;
   }
 
+  async function openSelfInternal(explicit: boolean): Promise<{ topicId: string | null; status: string }> {
+      if (openingSelf) return openingSelf;
+      openingSelf = (async () => {
+        const current = requireSession();
+        const existing = threads.get(current.accountId);
+        if (existing?.mls) {
+          const ready = await upgradeSelfTopic(current.accountId, existing, explicit);
+          return { topicId: ready.topicId, status: "Saved Notes ready." };
+        }
+        const mls = requireEngine();
+        const opened = await mls.createGroup([]);
+        let topicId =
+          existing?.topicId && isRemoteTopicId(existing.topicId)
+            ? existing.topicId
+            : `self:${current.accountId}`;
+        if (!isRemoteTopicId(topicId)) {
+          topicId = (await createSelfConversationTopic(current.accountId, explicit)) ?? topicId;
+        }
+        const thread = {
+          topicId,
+          mls: opened.state,
+          cursor: existing?.cursor ?? 0,
+          startedAt: existing?.startedAt ?? nowConsensusTimestamp(),
+        };
+        await persistSelfThread(current.accountId, thread);
+        return { topicId, status: `Opened Saved Notes for ${current.accountId}.` };
+      })();
+      try {
+        return await openingSelf;
+      } finally {
+        openingSelf = null;
+      }
+  }
+
+  async function openPeerInternal(
+    peer: AccountId,
+    explicit: boolean,
+  ): Promise<{ topicId: string | null; status: string }> {
+      const parsed = parseAccountId(peer);
+      if (!parsed.ok) throw new Error(parsed.message);
+      const current = requireSession();
+      if (parsed.accountId === current.accountId) return openSelfInternal(explicit);
+      const account = await mirror.getAccount(parsed.accountId);
+      if (!account) throw new Error(`Account ${parsed.accountId} was not found on Hedera mainnet.`);
+      const existing = threads.get(parsed.accountId);
+      if (existing) return { topicId: existing.topicId, status: "Thread ready." };
+      if (!apiSession) return { topicId: null, status: MISSING_API_NOTICE };
+      watchedAccounts.add(parsed.accountId);
+      await syncDirectory();
+      const binding = latestBinding(
+        bindings.filter((item) => !revoked.has(`${item.account}/${item.deviceId}`)),
+        parsed.accountId,
+      );
+      if (!binding) {
+        return {
+          topicId: null,
+          status: `${parsed.accountId} has not published a verified Gram device binding yet. Ask them to connect on app.usegram.app.`,
+        };
+      }
+      const keyPackage = await findPeerKeyPackage(binding, explicit);
+      if (!keyPackage) {
+        return {
+          topicId: null,
+          status: `${parsed.accountId} has a verified binding, but no KeyPackage is available yet.`,
+        };
+      }
+      const mls = requireEngine();
+      const peerDevice = mls.importPeer({
+        account: binding.account,
+        deviceId: binding.deviceId,
+        keyPackage,
+      });
+      const dm = await (explicit ? explicitApiClient(apiSession) : apiSession.client).dmsCreate({ peer: parsed.accountId });
+      const opened = await mls.openDirect(peerDevice);
+      await submitEnvelope(dm.topicId, opened.commitEnvelope, explicit);
+      await submitEnvelope(
+        binding.inboxTopic,
+        frameWelcomeForTopic(dm.topicId, opened.welcomeBytes, opened.tree),
+        explicit,
+      );
+      const thread = {
+        topicId: dm.topicId,
+        mls: opened.state,
+        cursor: 0,
+        startedAt: nowConsensusTimestamp(),
+      };
+      threads.set(parsed.accountId, thread);
+      await persistThread(parsed.accountId, thread);
+      const stored = readAccountJson<Record<string, string>>(THREAD_KEY, current.accountId, {});
+      stored[parsed.accountId] = dm.topicId;
+      writeAccountJson(THREAD_KEY, current.accountId, stored);
+      const starts = readAccountJson<Record<string, string>>(
+        THREAD_START_KEY,
+        current.accountId,
+        {},
+      );
+      starts[dm.topicId] = thread.startedAt;
+      writeAccountJson(THREAD_START_KEY, current.accountId, starts);
+      topicSync?.update(watchedTopics());
+      return {
+        topicId: dm.topicId,
+        status: `Opened a mainnet thread with ${parsed.accountId}.`,
+      };
+  }
+
   const service: ChatService = {
     deviceLinkPending() {
       return deviceBindRequired;
@@ -1611,7 +1741,7 @@ export function createChatService(
             epoch,
             interactiveDeviceLink,
             interactiveDeviceLink &&
-              (readyOptions?.explicitDeviceLink === true || explicitDeviceLinkDepth > 0),
+              readyOptions?.explicitDeviceLink === true,
           );
           } catch (cause) {
             if (!(cause instanceof PassiveDeviceLinkRequired)) throw cause;
@@ -1698,37 +1828,7 @@ export function createChatService(
     },
 
     async openSelf() {
-      if (openingSelf) return openingSelf;
-      openingSelf = (async () => {
-        const current = requireSession();
-        const existing = threads.get(current.accountId);
-        if (existing?.mls) {
-          const ready = await upgradeSelfTopic(current.accountId, existing);
-          return { topicId: ready.topicId, status: "Saved Notes ready." };
-        }
-        const mls = requireEngine();
-        const opened = await mls.createGroup([]);
-        let topicId =
-          existing?.topicId && isRemoteTopicId(existing.topicId)
-            ? existing.topicId
-            : `self:${current.accountId}`;
-        if (!isRemoteTopicId(topicId)) {
-          topicId = (await createSelfConversationTopic(current.accountId)) ?? topicId;
-        }
-        const thread = {
-          topicId,
-          mls: opened.state,
-          cursor: existing?.cursor ?? 0,
-          startedAt: existing?.startedAt ?? nowConsensusTimestamp(),
-        };
-        await persistSelfThread(current.accountId, thread);
-        return { topicId, status: `Opened Saved Notes for ${current.accountId}.` };
-      })();
-      try {
-        return await openingSelf;
-      } finally {
-        openingSelf = null;
-      }
+      return openSelfInternal(false);
     },
 
     async lookupWallet(raw) {
@@ -1800,70 +1900,7 @@ export function createChatService(
     },
 
     async openPeer(peer) {
-      const parsed = parseAccountId(peer);
-      if (!parsed.ok) throw new Error(parsed.message);
-      const current = requireSession();
-      if (parsed.accountId === current.accountId) return this.openSelf();
-      const account = await mirror.getAccount(parsed.accountId);
-      if (!account) throw new Error(`Account ${parsed.accountId} was not found on Hedera mainnet.`);
-      const existing = threads.get(parsed.accountId);
-      if (existing) return { topicId: existing.topicId, status: "Thread ready." };
-      if (!apiSession) return { topicId: null, status: MISSING_API_NOTICE };
-      watchedAccounts.add(parsed.accountId);
-      await syncDirectory();
-      const binding = latestBinding(
-        bindings.filter((item) => !revoked.has(`${item.account}/${item.deviceId}`)),
-        parsed.accountId,
-      );
-      if (!binding) {
-        return {
-          topicId: null,
-          status: `${parsed.accountId} has not published a verified Gram device binding yet. Ask them to connect on app.usegram.app.`,
-        };
-      }
-      const keyPackage = await findPeerKeyPackage(binding);
-      if (!keyPackage) {
-        return {
-          topicId: null,
-          status: `${parsed.accountId} has a verified binding, but no KeyPackage is available yet.`,
-        };
-      }
-      const mls = requireEngine();
-      const peerDevice = mls.importPeer({
-        account: binding.account,
-        deviceId: binding.deviceId,
-        keyPackage,
-      });
-      const dm = await apiSession.client.dmsCreate({ peer: parsed.accountId });
-      const opened = await mls.openDirect(peerDevice);
-      await submitEnvelope(dm.topicId, opened.commitEnvelope);
-      await submitEnvelope(
-        binding.inboxTopic,
-        frameWelcomeForTopic(dm.topicId, opened.welcomeBytes, opened.tree),
-      );
-      const thread = {
-        topicId: dm.topicId,
-        mls: opened.state,
-        cursor: 0,
-        startedAt: nowConsensusTimestamp(),
-      };
-      threads.set(parsed.accountId, thread);
-      await persistThread(parsed.accountId, thread);
-      const stored = readAccountJson<Record<string, string>>(THREAD_KEY, current.accountId, {});
-      stored[parsed.accountId] = dm.topicId;
-      writeAccountJson(THREAD_KEY, current.accountId, stored);
-      const starts = readAccountJson<Record<string, string>>(
-        THREAD_START_KEY,
-        current.accountId,
-        {},
-      );
-      starts[dm.topicId] = thread.startedAt;
-      writeAccountJson(THREAD_START_KEY, current.accountId, starts);
-      topicSync?.update(watchedTopics());
-      return {
-        topicId: dm.topicId,
-        status: `Opened a mainnet thread with ${parsed.accountId}.`,
-      };
+      return openPeerInternal(peer, false);
     },
 
     async loadThread(peer, loadOptions) {
@@ -1947,8 +1984,8 @@ export function createChatService(
       if (peer === current.accountId) {
         const existing = threads.get(peer);
         if (!existing?.mls || !isRemoteTopicId(existing.topicId)) {
-          if (!engine) await this.ensureReady(current);
-          await this.openSelf();
+          if (!engine) await this.ensureReady(current, { explicitDeviceLink: true });
+          await openSelfInternal(true);
         }
       }
       const thread = threads.get(peer);
@@ -1975,13 +2012,13 @@ export function createChatService(
           writeAccountJson(SELF_BUBBLE_KEY, current.accountId, bubbles);
           if (apiSession && isRemoteTopicId(thread.topicId)) {
             try {
-              await submitEnvelope(thread.topicId, encrypted.envelope);
+              await submitEnvelope(thread.topicId, encrypted.envelope, true);
             } catch {
               // Keep the locally persisted encrypted note when the relay submit fails.
             }
           }
         } else {
-          await submitEnvelope(thread.topicId, encrypted.envelope);
+          await submitEnvelope(thread.topicId, encrypted.envelope, true);
         }
         await persistThread(peer, thread);
       } catch (cause) {
@@ -2036,7 +2073,7 @@ export function createChatService(
       );
       thread.mls = encrypted.state;
       try {
-        await submitEnvelope(thread.topicId, encrypted.envelope);
+        await submitEnvelope(thread.topicId, encrypted.envelope, true);
         await persistThread(peer, thread);
       } catch (cause) {
         thread.mls = previous;
@@ -2117,7 +2154,7 @@ export function createChatService(
           sig: signed.signatureMapB64url,
         }),
       );
-      await apiSession.client.devicesRevoke({
+      await explicitApiClient(apiSession).devicesRevoke({
         envelope: encodeBase64Url(
           encodeEnvelope({ ver: 1, kind: EnvelopeKind.KEY_REVOKE, offchain: false, body }),
         ),
@@ -2146,20 +2183,20 @@ export function createChatService(
       for (const member of parsed.members) watchedAccounts.add(member);
       await syncDirectory();
       if (stale()) throw changed();
-      const peers = await collectPeerDevices(parsed.members);
+      const peers = await collectPeerDevices(parsed.members, true);
       if (stale()) throw changed();
       const mls = requireEngine();
       const membersForApi = [...new Set([current.accountId, ...parsed.members])];
-      const created = await apiSession.client.groupsCreate({ members: membersForApi });
+      const created = await explicitApiClient(apiSession).groupsCreate({ members: membersForApi });
       if (stale()) throw changed();
       const opened = await mls.createGroup(peers.devices);
       if (stale()) throw changed();
       if (opened.commitEnvelope.byteLength > 0) {
-        await submitEnvelope(created.topicId, opened.commitEnvelope);
+        await submitEnvelope(created.topicId, opened.commitEnvelope, true);
         if (stale()) throw changed();
         const welcome = frameWelcomeForTopic(created.topicId, opened.welcomeBytes, opened.tree);
         for (const inbox of peers.inboxes) {
-          await submitEnvelope(inbox, welcome);
+          await submitEnvelope(inbox, welcome, true);
           if (stale()) throw changed();
         }
       }
@@ -2220,15 +2257,15 @@ export function createChatService(
         await ensureVerifiedMemberBinding(parsedMember.accountId);
       }
       await syncDirectory();
-      const peers = await collectPeerDevices(adding);
+      const peers = await collectPeerDevices(adding, true);
       const thread = threads.get(`group:${groupId}`);
       if (!thread?.mls) throw new Error("Open the group after messaging is ready.");
       const mls = requireEngine();
       const added = await mls.addMembers(thread.mls, peers.devices);
-      await submitEnvelope(thread.topicId, added.commitEnvelope);
+      await submitEnvelope(thread.topicId, added.commitEnvelope, true);
       const welcome = frameWelcomeForTopic(thread.topicId, added.welcomeBytes, added.tree);
       for (const inbox of peers.inboxes) {
-        await submitEnvelope(inbox, welcome);
+        await submitEnvelope(inbox, welcome, true);
       }
       thread.mls = added.state;
       group.members = [...new Set([...group.members, ...adding])];
@@ -2253,7 +2290,7 @@ export function createChatService(
       if (!thread?.mls) throw new Error("Open the group after messaging is ready.");
       const mls = requireEngine();
       const removed = await mls.removeAccounts(thread.mls, [parsed.accountId]);
-      await submitEnvelope(thread.topicId, removed.commitEnvelope);
+      await submitEnvelope(thread.topicId, removed.commitEnvelope, true);
       thread.mls = removed.state;
       group.members = group.members.filter((item) => item !== parsed.accountId);
       groups.set(group.id, group);
@@ -2272,7 +2309,7 @@ export function createChatService(
         if (others.length > 0) {
           const mls = requireEngine();
           const removed = await mls.removeAccounts(thread.mls, [current.accountId]);
-          await submitEnvelope(thread.topicId, removed.commitEnvelope);
+          await submitEnvelope(thread.topicId, removed.commitEnvelope, true);
         }
       }
       groups.delete(groupId);
@@ -2296,7 +2333,7 @@ export function createChatService(
       const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text));
       thread.mls = encrypted.state;
       try {
-        await submitEnvelope(thread.topicId, encrypted.envelope);
+        await submitEnvelope(thread.topicId, encrypted.envelope, true);
         await persistThread(`group:${groupId}`, thread);
       } catch (cause) {
         thread.mls = previous;
@@ -2315,7 +2352,12 @@ export function createChatService(
       const bytes = new Uint8Array(await file.arrayBuffer());
       const encrypted = encryptAttachmentBytes(bytes);
       onProgress?.(0.15);
-      const uploaded = await liveBlobs.uploadAttachment(
+      // Explicit user action: blob presign auth recovery may re-prompt after a rejection.
+      const uploadBlobs =
+        apiSession && !blobStore.configured
+          ? createApiBlobStore(explicitApiClient(apiSession), fetchImpl)
+          : liveBlobs;
+      const uploaded = await uploadBlobs.uploadAttachment(
         encrypted.ciphertext,
         encrypted.ctSha256,
         (ratio) => {
@@ -2334,7 +2376,7 @@ export function createChatService(
       const sealed = await mls.encryptBytes(thread.mls, encodeAttachMessage(desc));
       thread.mls = sealed.state;
       try {
-        await submitEnvelope(thread.topicId, sealed.envelope);
+        await submitEnvelope(thread.topicId, sealed.envelope, true);
         await persistThread(threadKey, thread);
       } catch (cause) {
         thread.mls = previous;
@@ -2373,7 +2415,7 @@ export function createChatService(
       const current = requireSession();
       let backendId: string | undefined;
       if (apiSession) {
-        const created = await apiSession.client.serversCreate({ name });
+        const created = await explicitApiClient(apiSession).serversCreate({ name });
         backendId = created.id;
       }
       const server = createServerRecord(name, current.accountId, backendId);
@@ -2412,7 +2454,7 @@ export function createChatService(
     async createInvite(serverId) {
       const current = requireSession();
       if (apiSession) {
-        const created = await apiSession.client.invitesCreate({ serverId });
+        const created = await explicitApiClient(apiSession).invitesCreate({ serverId });
         const invite: InviteRecord = {
           code: created.code,
           serverId,
@@ -2437,7 +2479,7 @@ export function createChatService(
       const expiresAt = new Date(Date.now() + GROUP_INVITE_TTL_MS).toISOString();
       if (apiSession) {
         try {
-          const created = await apiSession.client.invitesCreate({
+          const created = await explicitApiClient(apiSession).invitesCreate({
             conversationId: group.id,
             expiresAt,
           });
@@ -2494,7 +2536,7 @@ export function createChatService(
       }
       if (apiSession) {
         try {
-          const redeemed = await apiSession.client.invitesJoin(code);
+          const redeemed = await explicitApiClient(apiSession).invitesJoin(code);
           const groupId = redeemed.conversationId ?? local?.conversationId ?? null;
           if (groupId && redeemed.status !== "member") {
             const group = groups.get(groupId);
@@ -2658,7 +2700,7 @@ export function createChatService(
       if (trimmed.length > FRIEND_REQUEST_INTRO_MAX) {
         throw new Error(`Intro message must be ${FRIEND_REQUEST_INTRO_MAX} characters or fewer.`);
       }
-      const created = await api.client.friendRequestsCreate({
+      const created = await explicitApiClient(api).friendRequestsCreate({
         toAccount: parsed.accountId,
         introMessage: trimmed ? trimmed : null,
       });
@@ -2701,7 +2743,7 @@ export function createChatService(
       const api = apiSession;
       if (!api) throw new Error(MISSING_API_NOTICE);
       const epoch = lifecycle;
-      const accepted = await api.client.friendRequestsAccept(id);
+      const accepted = await explicitApiClient(api).friendRequestsAccept(id);
       const peer = friendAccountFromRequest(current.accountId, accepted.request);
       if (isStale(epoch, current.accountId) || apiSession !== api) {
         return {
@@ -2731,7 +2773,7 @@ export function createChatService(
       let topicId: string | null = null;
       let status = "";
       try {
-        const opened = await this.openPeer(peer);
+        const opened = await openPeerInternal(peer, true);
         topicId = opened.topicId;
         status = opened.status;
       } catch (cause) {
@@ -2750,7 +2792,7 @@ export function createChatService(
       const api = apiSession;
       if (!api) throw new Error(MISSING_API_NOTICE);
       const epoch = lifecycle;
-      const declined = await api.client.friendRequestsDecline(id);
+      const declined = await explicitApiClient(api).friendRequestsDecline(id);
       if (!isStale(epoch, current.accountId) && apiSession === api) {
         try {
           await refreshFriendRequestsForEpoch(epoch, current.accountId, api);
@@ -2779,7 +2821,7 @@ export function createChatService(
       const api = apiSession;
       if (!api) return;
       const epoch = lifecycle;
-      await api.client.friendsRemove(parsed.accountId);
+      await explicitApiClient(api).friendsRemove(parsed.accountId);
       if (!isStale(epoch, current.accountId) && apiSession === api) {
         try {
           await refreshFriendRequestsForEpoch(epoch, current.accountId, api);
@@ -2824,35 +2866,6 @@ export function createChatService(
     },
   };
 
-  // Explicit user actions may re-open the HashPack device-link prompt after the user
-  // rejected or failed it; background ticks, polling and mount effects may not.
-  const explicitMethods: Array<keyof ChatService> = [
-    "sendText",
-    "sendHbar",
-    "announcePayment",
-    "revokeDevice",
-    "createGroup",
-    "addGroupMembers",
-    "removeGroupMember",
-    "leaveGroup",
-    "sendGroupText",
-    "sendAttachment",
-    "createServer",
-    "createChannel",
-    "createInvite",
-    "createGroupInvite",
-    "redeemInvite",
-    "sendFriendRequest",
-    "acceptFriendRequest",
-    "declineFriendRequest",
-    "removeFriend",
-    "approvePending",
-  ];
-  for (const name of explicitMethods) {
-    const original = service[name] as (...args: unknown[]) => Promise<unknown>;
-    (service as unknown as Record<string, unknown>)[name] = (...args: unknown[]) =>
-      withExplicitDeviceLink(() => original.apply(service, args));
-  }
   return service;
 
   async function ensureVerifiedMemberBinding(account: AccountId): Promise<void> {
@@ -2869,7 +2882,7 @@ export function createChatService(
     }
   }
 
-  async function collectPeerDevices(accounts: AccountId[]): Promise<{
+  async function collectPeerDevices(accounts: AccountId[], explicit = false): Promise<{
     devices: DeviceMaterial[];
     inboxes: string[];
   }> {
@@ -2884,7 +2897,7 @@ export function createChatService(
         );
       }
       for (const binding of active) {
-        const keyPackage = await findPeerKeyPackage(binding);
+        const keyPackage = await findPeerKeyPackage(binding, explicit);
         if (!keyPackage) {
           throw new Error(`${account} has a verified binding, but no KeyPackage is available yet.`);
         }

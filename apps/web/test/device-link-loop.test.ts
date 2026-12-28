@@ -246,3 +246,188 @@ describe("friend requests after 401 DEVICE_NOT_ACTIVE recovery", () => {
     await vi.waitFor(() => expect(friendRequestGets).toBeGreaterThan(0));
   });
 });
+
+describe("stale device-link state across an account switch (B1)", () => {
+  it("does not let account A's late register success clear account B's rejection cooldown", async () => {
+    const fake = createFakeV1();
+    let releaseA: (() => void) | null = null;
+    const a = await walletSession("0.0.7100081");
+    let bSigns = 0;
+    const bBase = await walletSession("0.0.7100082");
+    const b = createMemorySession({
+      accountId: "0.0.7100082",
+      signMessage: async (t: string) => {
+        bSigns += 1;
+        throw new Error("User rejected");
+        return bBase.signMessage(t);
+      },
+    });
+    let holdA = true;
+    const fetchImpl: typeof fetch = async (i, init) => {
+      const req = new Request(i, init);
+      if (new URL(req.url).pathname === "/v1/devices/register") {
+        const body = await req.clone().text();
+        if (body.includes("0.0.7100081") && holdA) {
+          await new Promise<void>((r) => {
+            releaseA = r;
+          });
+        }
+      }
+      return fake.fetch(req);
+    };
+    const chat = createChatService(mirror(), null, sharedStores(), undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    const pa = chat.ensureReady(a).catch((e: unknown) => e);
+    await vi.waitFor(() => expect(releaseA).not.toBeNull());
+    // Switch to B, which rejects its HashPack prompt: B is now cooling down.
+    await chat.ensureReady(b).catch(() => undefined);
+    expect(bSigns).toBe(1);
+    expect(chat.deviceLinkPending?.()).toBe(true);
+    // A's register succeeds only after the switch.
+    holdA = false;
+    releaseA!();
+    await pa;
+    await tick(50);
+    expect(chat.deviceLinkPending?.()).toBe(true);
+    // Background retries for B must stay blocked by B's cooldown.
+    await chat.ensureReady(b).catch(() => undefined);
+    await chat.pollInbox().catch(() => undefined);
+    await chat.refreshFriendRequests().catch(() => undefined);
+    expect(bSigns).toBe(1);
+  });
+
+  it("does not let account A's late register failure mark account B as link-pending", async () => {
+    const fake = createFakeV1();
+    const a = await walletSession("0.0.7100071");
+    const b = await walletSession("0.0.7100072");
+    let releaseA: (() => void) | null = null;
+    const fetchImpl: typeof fetch = async (i, init) => {
+      const req = new Request(i, init);
+      if (new URL(req.url).pathname === "/v1/devices/register") {
+        const body = await req.clone().text();
+        if (body.includes("0.0.7100071")) {
+          await new Promise<void>((r) => {
+            releaseA = r;
+          });
+          throw new TypeError("Load failed");
+        }
+      }
+      return fake.fetch(req);
+    };
+    const chat = createChatService(mirror(), null, sharedStores(), undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    const pa = chat.ensureReady(a).catch((e: unknown) => e);
+    await vi.waitFor(() => expect(releaseA).not.toBeNull());
+    // B links normally.
+    await chat.ensureReady(b);
+    expect(chat.deviceLinkPending?.()).toBe(false);
+    releaseA!();
+    await pa;
+    // Let A's register retries (500ms, 1200ms) run out.
+    await tick(6000);
+    expect(chat.deviceLinkPending?.()).toBe(false);
+  }, 20000);
+
+  it("does not let account A's late signature rejection put account B into cooldown", async () => {
+    const fake = createFakeV1();
+    let releaseA: (() => void) | null = null;
+    let aSigns = 0;
+    const a = await walletSession("0.0.7100091", async () => {
+      aSigns += 1;
+      await new Promise<void>((r) => {
+        releaseA = r;
+      });
+      throw new Error("User rejected");
+    });
+    let bSigns = 0;
+    const bBase = await walletSession("0.0.7100092");
+    const b = createMemorySession({
+      accountId: "0.0.7100092",
+      signMessage: async (t: string) => {
+        bSigns += 1;
+        return bBase.signMessage(t);
+      },
+    });
+    const chat = createChatService(mirror(), null, sharedStores(), undefined, apiChatOptions(fake));
+    const pa = chat.ensureReady(a).catch((e: unknown) => e);
+    await vi.waitFor(() => expect(releaseA).not.toBeNull());
+    await chat.ensureReady(b);
+    expect(bSigns).toBe(1);
+    releaseA!();
+    await pa;
+    expect(aSigns).toBe(1);
+    expect(chat.deviceLinkPending?.()).toBe(false);
+  });
+});
+
+describe("explicit device link is scoped per call (B2)", () => {
+  it("keeps a background ensureReady blocked by cooldown while an explicit action is in flight", async () => {
+    const fake = createFakeV1();
+    const acct = "0.0.7100131";
+    let signCalls = 0;
+    const s = await walletSession(acct, async () => {
+      signCalls += 1;
+      throw new Error("User rejected");
+    });
+    let holdDir = false;
+    let releaseDir: (() => void) | null = null;
+    const fetchImpl: typeof fetch = async (i, init) => {
+      const req = new Request(i, init);
+      if (holdDir && new URL(req.url).pathname === "/v1/directory/" + acct) {
+        await new Promise<void>((r) => {
+          releaseDir = r;
+        });
+      }
+      return fake.fetch(req);
+    };
+    const chat = createChatService(mirror(), null, sharedStores(), undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    await chat.ensureReady(s).catch(() => undefined);
+    expect(signCalls).toBe(1);
+    await chat.ensureReady(s).catch(() => undefined);
+    expect(signCalls).toBe(1);
+
+    // Explicit action held on directoryGet BEFORE it reaches signing, so it is in
+    // flight (and explicit) while the background ensureReady runs.
+    holdDir = true;
+    const explicit = chat.sendFriendRequest("0.0.7100133").catch(() => undefined);
+    await vi.waitFor(() => expect(releaseDir).not.toBeNull(), { timeout: 3000 });
+    const bg = chat.ensureReady(s).catch(() => undefined);
+    await tick(100);
+    holdDir = false;
+    releaseDir!();
+    await Promise.allSettled([explicit, bg]);
+    await tick(100);
+    // Only the explicit action may re-prompt: exactly one extra signature.
+    expect(signCalls).toBe(2);
+
+    // Afterwards background callers are still blocked by the cooldown.
+    await chat.ensureReady(s).catch(() => undefined);
+    await chat.pollInbox().catch(() => undefined);
+    expect(signCalls).toBe(2);
+  }, 15000);
+
+  it("still lets an explicit action re-prompt after a rejection", async () => {
+    const fake = createFakeV1();
+    let signCalls = 0;
+    const s = await walletSession("0.0.7100141", async () => {
+      signCalls += 1;
+      throw new Error("User rejected");
+    });
+    const chat = createChatService(mirror(), null, sharedStores(), undefined, apiChatOptions(fake));
+    await chat.ensureReady(s).catch(() => undefined);
+    expect(signCalls).toBe(1);
+    await chat.sendFriendRequest("0.0.7100142").catch(() => undefined);
+    expect(signCalls).toBe(2);
+    await chat.createGroup("Again", []).catch(() => undefined);
+    expect(signCalls).toBe(3);
+    await chat.ensureReady(s).catch(() => undefined);
+    expect(signCalls).toBe(3);
+  });
+});
