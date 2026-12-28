@@ -283,6 +283,17 @@ export const refreshTokens = pgTable("refresh_tokens", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
+export const friendRequests = pgTable("friend_requests", {
+  id: text("id").primaryKey(),
+  fromAccount: text("from_account").notNull(),
+  toAccount: text("to_account").notNull(),
+  introMessage: text("intro_message"),
+  status: text("status").notNull(),
+  conversationId: text("conversation_id").references(() => conversations.id),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const walletDirectory = pgTable("wallet_directory", {
   account: text("account").primaryKey(),
   handle: text("handle"),

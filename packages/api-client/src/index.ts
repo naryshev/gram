@@ -236,5 +236,29 @@ export type {
   ExploreWalletsResponse,
 } from "./explore.js";
 
+export {
+  FRIEND_REQUEST_INTRO_MAX,
+  FriendRequestIdParamsSchema,
+  FriendRequestSchema,
+  FriendRequestStatusSchema,
+  FriendRequestsAcceptResponseSchema,
+  FriendRequestsCreateRequestSchema,
+  FriendRequestsCreateResponseSchema,
+  FriendRequestsDeclineResponseSchema,
+  FriendRequestsListResponseSchema,
+  FriendsRemoveParamsSchema,
+  FriendsRemoveResponseSchema,
+} from "./friends.js";
+export type {
+  FriendRequest,
+  FriendRequestStatus,
+  FriendRequestsAcceptResponse,
+  FriendRequestsCreateRequest,
+  FriendRequestsCreateResponse,
+  FriendRequestsDeclineResponse,
+  FriendRequestsListResponse,
+  FriendsRemoveResponse,
+} from "./friends.js";
+
 export { ApiError, createApiClient } from "./client.js";
 export type { ApiClient, ApiClientOptions } from "./client.js";

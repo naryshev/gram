@@ -18,6 +18,7 @@ import { authRoutes } from "./routes/auth.js";
 import { blobRoutes } from "./routes/blobs.js";
 import { deviceRoutes } from "./routes/devices.js";
 import { exploreRoutes } from "./routes/explore.js";
+import { friendRequestRoutes } from "./routes/friend-requests.js";
 import { inviteRoutes } from "./routes/invites.js";
 import { keyPackageRoutes } from "./routes/keypackages.js";
 import { topicRoutes } from "./routes/topics.js";
@@ -77,6 +78,10 @@ const redactPaths = [
   "payload",
   "packages",
   "blob",
+  "introMessage",
+  "*.introMessage",
+  "intro_message",
+  "*.intro_message",
   "keys",
   "password",
   "secret",
@@ -208,6 +213,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   await app.register(inviteRoutes, { db, jwtSecret: config.jwtSecret });
   await app.register(wsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(exploreRoutes, { db, config, mirror: resolved.mirror });
+  await app.register(friendRequestRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
 
   const cleanupWorker = new EphemeralCleanupWorker(db, config.cleanupIntervalMs);
   cleanupWorker.start();
