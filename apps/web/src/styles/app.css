@@ -148,7 +148,7 @@ select {
 
 .rail-btn.active,
 .rail-btn[aria-current="page"] {
-  background: color-mix(in srgb, var(--periwinkle) 72%, transparent);
+  background: var(--nav-active);
   color: var(--ink);
 }
 
@@ -259,13 +259,7 @@ select {
 
 .filter-pill[aria-pressed="true"] {
   background: var(--cta);
-  color: #ffffff;
-  border-color: var(--cta);
-}
-
-:root[data-theme="dark"] .filter-pill[aria-pressed="true"] {
-  background: var(--cta);
-  color: #ffffff;
+  color: var(--btnt);
   border-color: var(--cta);
 }
 
@@ -299,39 +293,23 @@ select {
 }
 
 .thread-row[aria-current="page"] {
-  background: color-mix(in srgb, var(--periwinkle) 70%, transparent);
+  background: var(--thread-active-bg);
+  border-left: 3px solid var(--thread-active-border);
 }
 
 :root[data-theme="dark"] .thread-row[aria-current="page"] {
-  background: #1b2444;
-  border-left: 3px solid #736bf1;
-  color: #f5f9fe;
+  background: #3c1d4d;
+  border-left: 3px solid #ffd02e;
+  color: #fff3e6;
 }
 
 :root[data-theme="dark"] .thread-row[aria-current="page"] b {
-  color: #f5f9fe;
+  color: #fff3e6;
 }
 
 :root[data-theme="dark"] .thread-row[aria-current="page"] small {
-  color: #a9b7d8;
+  color: #d6c2de;
   opacity: 1;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .thread-row[aria-current="page"] {
-    background: #1b2444;
-    border-left: 3px solid #736bf1;
-    color: #f5f9fe;
-  }
-
-  :root:not([data-theme="light"]) .thread-row[aria-current="page"] b {
-    color: #f5f9fe;
-  }
-
-  :root:not([data-theme="light"]) .thread-row[aria-current="page"] small {
-    color: #a9b7d8;
-    opacity: 1;
-  }
 }
 
 .thread-row-copy {
@@ -399,7 +377,7 @@ select {
   padding: 0 6px;
   border-radius: 999px;
   background: var(--cta);
-  color: #ffffff;
+  color: var(--btnt);
   font:
     800 12px Gabarito,
     sans-serif;
@@ -912,18 +890,8 @@ select {
 }
 
 .hint.err {
-  color: #9d241c;
+  color: var(--err);
   font-weight: 600;
-}
-
-:root[data-theme="dark"] .hint.err {
-  color: #ffb4ad;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .hint.err {
-    color: #ffb4ad;
-  }
 }
 
 .wallet-grid {
@@ -958,7 +926,7 @@ select {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: var(--periwinkle);
+  background: var(--sun);
   color: var(--ink);
   font:
     800 18px Gabarito,
@@ -1031,7 +999,7 @@ select {
 .bubble.me {
   align-self: flex-end;
   background: var(--cta);
-  color: #ffffff;
+  color: var(--btnt);
   border-color: transparent;
 }
 
@@ -1361,7 +1329,7 @@ select {
     inset: 0;
     z-index: 9;
     border: 0;
-    background: rgba(11, 15, 30, 0.42);
+    background: rgba(25, 8, 32, 0.56);
   }
 }
 
@@ -1473,7 +1441,7 @@ select {
 
   .mobile-dock a[aria-current="page"],
   .mobile-dock a.active {
-    background: var(--periwinkle);
+    background: var(--dock-active);
     color: var(--ink);
     font-weight: 800;
   }
@@ -1501,7 +1469,7 @@ select {
     inset: 0;
     z-index: 9;
     border: 0;
-    background: rgba(11, 15, 30, 0.42);
+    background: rgba(25, 8, 32, 0.56);
   }
 
   .profile-popover {
@@ -1514,9 +1482,9 @@ select {
 :root[data-theme="dark"] .card input,
 :root[data-theme="dark"] .stack input,
 :root[data-theme="dark"] .row input {
-  background: #1b2444;
-  color: #f5f9fe;
-  border-color: #1b2444;
+  background: #3c1d4d;
+  color: #fff3e6;
+  border-color: rgba(255, 243, 230, 0.2);
 }
 
 .note,
@@ -1560,7 +1528,7 @@ select {
   position: absolute;
   inset: 0;
   border: 0;
-  background: rgba(11, 15, 30, 0.42);
+  background: rgba(25, 8, 32, 0.56);
 }
 
 .profile-card {
@@ -1584,7 +1552,7 @@ select {
 
 .profile-card-banner {
   height: 88px;
-  background: linear-gradient(135deg, #bfd5fe, #9eb6fe, #736bf1);
+  background: linear-gradient(135deg, #2b1238 0%, #7b4bd1 55%, #ff6a5c 100%);
 }
 
 .profile-card-avatar {
@@ -1647,4 +1615,432 @@ select {
 .search-wallet-row,
 .search-wallet-id {
   width: 100%;
+}
+
+
+/* ==========================================================================
+   Modern Web Guidance 1.0 — Gram Landing Theme Refresh, Accessibility & Motion
+   ========================================================================== */
+
+.visually-hidden:where(:not(:focus-within, :active)) {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+}
+
+.skip-link:focus-visible {
+  position: fixed;
+  top: 10px;
+  left: 10px;
+  z-index: 100;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: var(--cta);
+  color: var(--btnt);
+  font:
+    700 14px Figtree,
+    sans-serif;
+  text-decoration: none;
+  box-shadow: var(--shadow-md);
+}
+
+/* Standard thin scrollbars adapted to Gram light & dark */
+.sidebar-scroll,
+.log,
+.inspector-scroll,
+.center-stage,
+.member-roster,
+.device-list {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+
+@supports not (scrollbar-color: auto) {
+  .sidebar-scroll::-webkit-scrollbar,
+  .log::-webkit-scrollbar,
+  .inspector-scroll::-webkit-scrollbar,
+  .center-stage::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  .sidebar-scroll::-webkit-scrollbar-thumb,
+  .log::-webkit-scrollbar-thumb,
+  .inspector-scroll::-webkit-scrollbar-thumb,
+  .center-stage::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+  }
+
+  .sidebar-scroll::-webkit-scrollbar-track,
+  .log::-webkit-scrollbar-track,
+  .inspector-scroll::-webkit-scrollbar-track,
+  .center-stage::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+  }
+}
+
+/* Keyframes (strictly GPU-composited transform & opacity) */
+@keyframes gram-bubble-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes gram-pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes gram-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes gram-slide-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes gram-badge-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.75);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* Interactive transitions & tactile Gram polish */
+.rail-btn,
+.icon-btn,
+.btn,
+.ghost,
+.theme,
+.filter-pill,
+.thread-row,
+.composer-icon,
+.composer-send,
+.composer-menu button,
+.wallet-grid button,
+.pay-keypad button,
+.inspector-tab,
+.mobile-dock a,
+.profile-card-account,
+.thread-header-profile,
+.profile-open,
+.wallet-profile-open {
+  transition:
+    background-color var(--dur-fast) var(--ease-out-expo),
+    border-color var(--dur-fast) var(--ease-out-expo),
+    color var(--dur-fast) var(--ease-out-expo),
+    box-shadow var(--dur-fast) var(--ease-out-expo),
+    transform var(--dur-fast) var(--ease-out-expo);
+}
+
+.rail-btn:hover {
+  background: var(--surface-hover);
+}
+
+.rail-btn:active {
+  transform: scale(0.94);
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--violet-soft);
+}
+
+.icon-btn:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cta) 88%, var(--ink));
+  box-shadow: var(--shadow-sm);
+  transform: translateY(-1px);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0) scale(0.97);
+}
+
+.ghost:hover:not(:disabled),
+.theme:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.ghost:active:not(:disabled),
+.theme:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.filter-pill:hover {
+  background: var(--surface-hover);
+  border-color: var(--violet-soft);
+}
+
+.filter-pill[aria-pressed="true"]:hover {
+  background: color-mix(in srgb, var(--cta) 88%, var(--ink));
+  border-color: var(--cta);
+}
+
+.filter-pill:active {
+  transform: scale(0.96);
+}
+
+.thread-row:hover {
+  background: var(--surface-hover);
+}
+
+.thread-row[aria-current="page"]:hover {
+  background: var(--thread-active-bg);
+}
+
+.thread-row:active {
+  transform: scale(0.992);
+}
+
+.sidebar-search input,
+.thread-search,
+.card input,
+.row input,
+.field input {
+  transition:
+    border-color var(--dur-fast) var(--ease-out-expo),
+    background-color var(--dur-fast) var(--ease-out-expo),
+    box-shadow var(--dur-fast) var(--ease-out-expo);
+}
+
+.sidebar-search input:hover,
+.thread-search:hover {
+  border-color: var(--violet-soft);
+}
+
+.sidebar-search input:focus,
+.thread-search:focus {
+  border-color: var(--coral);
+}
+
+.composer-bar {
+  box-shadow: var(--shadow-sm);
+  transition:
+    border-color var(--dur-fast) var(--ease-out-expo),
+    box-shadow var(--dur-fast) var(--ease-out-expo);
+}
+
+.composer-bar:focus-within {
+  border-color: var(--coral);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--coral) 22%, transparent);
+}
+
+.composer-icon:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+.composer-icon:active:not(:disabled) {
+  transform: scale(0.93);
+}
+
+.composer-send:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--cta) 88%, var(--ink));
+  box-shadow: var(--shadow-sm);
+  transform: translateY(-1px) scale(1.03);
+}
+
+.composer-send:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.composer-menu,
+.profile-popover,
+.pay-sheet {
+  box-shadow: var(--shadow-md);
+  animation: gram-pop-in var(--dur-med) var(--ease-out-expo) both;
+}
+
+@starting-style {
+  .composer-menu,
+  .profile-popover,
+  .pay-sheet {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+}
+
+.composer-menu button:hover {
+  background: var(--surface-hover);
+}
+
+.composer-menu button:active {
+  transform: scale(0.98);
+}
+
+.wallet-grid button:hover:not(:disabled),
+.pay-keypad button:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--coral);
+}
+
+.wallet-grid button:active:not(:disabled),
+.pay-keypad button:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.inspector-tab:hover {
+  background: var(--surface-hover);
+}
+
+.mobile-dock a:hover {
+  background: var(--surface-hover);
+}
+
+.mobile-dock a:active {
+  transform: scale(0.96);
+}
+
+/* Message bubble & receipt entrances */
+.bubble {
+  box-shadow: var(--shadow-sm);
+  animation: gram-bubble-in var(--dur-med) var(--ease-out-expo) both;
+}
+
+.pay-receipt {
+  box-shadow: var(--shadow-sm);
+  animation: gram-bubble-in var(--dur-med) var(--ease-out-expo) both;
+}
+
+.unread-badge {
+  animation: gram-badge-pop var(--dur-slow) var(--ease-spring) both;
+}
+
+.card {
+  animation: gram-fade-in var(--dur-med) var(--ease-out-expo) both;
+}
+
+/* Inspector drawer slide/fade reveal */
+.inspector-card {
+  animation: gram-slide-in-right var(--dur-med) var(--ease-out-expo) both;
+}
+
+.inspector-backdrop {
+  animation: gram-fade-in var(--dur-fast) ease-out both;
+}
+
+/* Native <dialog> Profile Card with MWG top-layer animations */
+dialog.profile-card-dialog {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  margin: 0;
+  padding: 16px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  overflow: auto;
+  opacity: 0;
+  transition:
+    opacity var(--dur-med) var(--ease-out-expo),
+    display var(--dur-med),
+    overlay var(--dur-med);
+  transition-behavior: allow-discrete;
+}
+
+dialog.profile-card-dialog[open] {
+  display: grid;
+  place-items: center;
+  opacity: 1;
+}
+
+@starting-style {
+  dialog.profile-card-dialog[open] {
+    opacity: 0;
+  }
+}
+
+dialog.profile-card-dialog::backdrop {
+  background-color: rgba(25, 8, 32, 0);
+  backdrop-filter: blur(0px);
+  transition:
+    background-color var(--dur-med) ease-out,
+    backdrop-filter var(--dur-med) ease-out,
+    display var(--dur-med),
+    overlay var(--dur-med);
+  transition-behavior: allow-discrete;
+}
+
+dialog.profile-card-dialog[open]::backdrop {
+  background-color: rgba(25, 8, 32, 0.56);
+  backdrop-filter: blur(4px);
+}
+
+@starting-style {
+  dialog.profile-card-dialog[open]::backdrop {
+    background-color: rgba(25, 8, 32, 0);
+    backdrop-filter: blur(0px);
+  }
+}
+
+dialog.profile-card-dialog .profile-card-backdrop {
+  background: transparent;
+}
+
+dialog.profile-card-dialog .profile-card {
+  box-shadow: var(--shadow-dialog);
+  animation: gram-pop-in var(--dur-med) var(--ease-out-expo) both;
+}
+
+.profile-card-account:hover {
+  color: var(--ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto !important;
+  }
+
+  dialog.profile-card-dialog,
+  dialog.profile-card-dialog::backdrop {
+    transition-duration: 0.01ms !important;
+  }
+
+  @starting-style {
+    .composer-menu,
+    .profile-popover,
+    .pay-sheet {
+      transform: none;
+    }
+  }
 }

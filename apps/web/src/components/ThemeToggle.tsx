@@ -11,7 +11,29 @@ export function ThemeToggle() {
   const [preference, setPreference] = useState<ThemePreference>(() =>
     typeof window === "undefined" ? "system" : readStoredTheme(),
   );
-  const resolved = typeof window === "undefined" ? "light" : resolvedTheme(preference);
+  const [systemDark, setSystemDark] = useState<boolean>(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(prefers-color-scheme: dark)").matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const media = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (event: MediaQueryListEvent) => setSystemDark(event.matches);
+    setSystemDark(media.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+
+  const resolved =
+    typeof window === "undefined"
+      ? "light"
+      : preference === "system"
+        ? systemDark
+          ? "dark"
+          : "light"
+        : resolvedTheme(preference);
 
   useEffect(() => {
     applyTheme(preference);

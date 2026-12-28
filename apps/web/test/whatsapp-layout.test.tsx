@@ -78,7 +78,7 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     const rail = await screen.findByRole("navigation", { name: "App" });
     expect(within(rail).getByText("1")).toHaveClass("unread-badge");
     expect(css).toMatch(/\.unread-badge \{[^}]*background:\s*var\(--cta\)/);
-    expect(css).toMatch(/\.unread-badge \{[^}]*color:\s*#ffffff/);
+    expect(css).toMatch(/\.unread-badge \{[^}]*color:\s*var\(--btnt\)/);
   });
 
   it("updates the Chats rail unread badge live when a message arrives", async () => {
@@ -186,8 +186,8 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     expect(css).toMatch(
       /\.mobile-dock a\[aria-current="page"\],\s*\.mobile-dock a\.active \{[^}]*color:\s*var\(--ink\)/,
     );
-    expect(contrast("#14192E", "#BFD5FE")).toBeGreaterThanOrEqual(4.5);
-    expect(contrast("#F5F9FE", "#131A33")).toBeGreaterThanOrEqual(4.5);
+    expect(contrast("#2b1238", "#fff1b0")).toBeGreaterThanOrEqual(4.5);
+    expect(contrast("#fff3e6", "#2b1238")).toBeGreaterThanOrEqual(4.5);
   });
 
   it("shows a gold verified check only for Gram-verified DM rows", async () => {
@@ -243,10 +243,10 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
   });
 
   it("locks the desktop split to Gram brand tokens and 100dvh overflow", () => {
-    expect(tokens).toMatch(/--backdrop:\s*light-dark\(#f5f9fe,\s*#0b0f1e\)/i);
-    expect(tokens).toMatch(/--panel:\s*light-dark\(#ffffff,\s*#131a33\)/i);
-    expect(tokens).toMatch(/--elevated:\s*light-dark\(#ffffff,\s*#1b2444\)/i);
-    expect(tokens).toMatch(/--cta:\s*#5b52e0/i);
+    expect(tokens).toMatch(/--backdrop:\s*light-dark\(#fff4cc,\s*#190820\)/i);
+    expect(tokens).toMatch(/--panel:\s*light-dark\(#ffffff,\s*#2b1238\)/i);
+    expect(tokens).toMatch(/--elevated:\s*light-dark\(#ffffff,\s*#3c1d4d\)/i);
+    expect(tokens).toMatch(/--cta:\s*light-dark\(#2b1238,\s*#ffd02e\)/i);
     expect(tokens).toMatch(/--gold:\s*#ffd02e/);
     expect(css).toMatch(/Gabarito/);
     expect(css).toMatch(/Figtree/);

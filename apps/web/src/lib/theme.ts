@@ -14,10 +14,13 @@ export function readStoredTheme(): ThemePreference {
 
 export function applyTheme(preference: ThemePreference): void {
   const root = document.documentElement;
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
   if (preference === "light" || preference === "dark") {
     root.setAttribute("data-theme", preference);
+    if (meta) meta.content = preference;
   } else {
     root.removeAttribute("data-theme");
+    if (meta) meta.content = "light dark";
   }
 }
 

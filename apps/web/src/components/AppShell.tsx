@@ -136,6 +136,9 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="app-frame">
+      <a className="skip-link visually-hidden" href="#main-stage">
+        Skip to main content
+      </a>
       <BetaBanner />
       <div
         className={`split-shell${canInspect && inspectorOpen ? " with-inspector" : ""}${
@@ -211,7 +214,9 @@ export function AppShell({ children }: { children: ReactNode }) {
           ) : null}
           <ConversationSidebar />
         </aside>
-        <div className="center-stage">{children}</div>
+        <main id="main-stage" tabIndex={-1} className="center-stage">
+          {children}
+        </main>
         {canInspect && inspectorOpen ? <ThreadInspector /> : null}
       </div>
       <ProfileCardHost />
