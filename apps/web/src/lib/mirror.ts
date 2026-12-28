@@ -114,7 +114,7 @@ export function reassembleTopicMessages(topicId: string, rows: MirrorChunkRow[])
   for (const group of groups.values()) {
     const total = group[0]?.chunk_info?.total ?? 1;
     if (!Number.isSafeInteger(total) || total < 1 || group.length !== total) continue;
-    const ordered = [...group].sort(
+    const ordered = group.toSorted(
       (left, right) => (left.chunk_info?.number ?? 1) - (right.chunk_info?.number ?? 1),
     );
     const numbers = ordered.map((row) => row.chunk_info?.number ?? 1);

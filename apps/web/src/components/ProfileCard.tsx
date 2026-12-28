@@ -12,14 +12,6 @@ import { useShell } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { VerifiedMark } from "./VerifiedMark.js";
 
-function focusableIn(root: HTMLElement): HTMLElement[] {
-  return [
-    ...root.querySelectorAll<HTMLElement>(
-      'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
-    ),
-  ].filter((node) => !node.hasAttribute("disabled") && node.tabIndex !== -1);
-}
-
 export function ProfileCardHost() {
   const accountId = useShell((state) => state.profileAccountId);
   const closeProfileCard = useShell((state) => state.closeProfileCard);
@@ -33,7 +25,8 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
   const profile = useWalletProfile(accountId);
   const requestPayment = useShell((state) => state.requestPayment);
   const navigate = useNavigate();
-  const dialogRef = useRef<HTMLDivElement>(null);
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
   const previousFocus = useRef<HTMLElement | null>(null);
   const [imageFailed, setImageFailed] = useState(false);
   const [verified, setVerified] = useState(false);
@@ -51,30 +44,54 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
     previousFocus.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const dialog = dialogRef.current;
-    const closeBtn = dialog?.querySelector<HTMLElement>("[data-profile-close]");
+    if (!dialog) return;
+
+    dialog.setAttribute("closedby", "any");
+    if (!dialog.open && typeof dialog.showModal === "function") {
+      dialog.showModal();
+    }
+
+    const closeBtn = dialog.querySelector<HTMLElement>("[data-profile-close]");
     closeBtn?.focus();
-    function onKey(event: KeyboardEvent) {
+
+    function handleCancel(event: Event) {
+      event.preventDefault();
+      onClose();
+    }
+
+    function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
         event.preventDefault();
         onClose();
-        return;
-      }
-      if (event.key !== "Tab" || !dialog) return;
-      const nodes = focusableIn(dialog);
-      if (nodes.length === 0) return;
-      const first = nodes[0]!;
-      const last = nodes[nodes.length - 1]!;
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
       }
     }
-    document.addEventListener("keydown", onKey);
+
+    function handleBackdropClick(event: MouseEvent) {
+      if (event.target !== dialog) return;
+      const card = cardRef.current;
+      if (card) {
+        const rect = card.getBoundingClientRect();
+        const insideCard =
+          rect.top <= event.clientY &&
+          event.clientY <= rect.top + rect.height &&
+          rect.left <= event.clientX &&
+          event.clientX <= rect.left + rect.width;
+        if (insideCard) return;
+      }
+      onClose();
+    }
+
+    dialog.addEventListener("cancel", handleCancel);
+    dialog.addEventListener("click", handleBackdropClick);
+    document.addEventListener("keydown", handleKeyDown);
+
     return () => {
-      document.removeEventListener("keydown", onKey);
+      dialog.removeEventListener("cancel", handleCancel);
+      dialog.removeEventListener("click", handleBackdropClick);
+      document.removeEventListener("keydown", handleKeyDown);
+      if (dialog.open && typeof dialog.close === "function") {
+        dialog.close();
+      }
       previousFocus.current?.focus();
     };
   }, [onClose]);
@@ -173,20 +190,20 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
   }
 
   return (
-    <div className="profile-card-layer">
+    <dialog
+      ref={dialogRef}
+      className="profile-card-dialog"
+      aria-modal="true"
+      aria-label={own ? "Your profile" : `Profile for ${label}`}
+    >
       <button
         className="profile-card-backdrop"
         type="button"
         aria-label="Dismiss profile"
+        tabIndex={-1}
         onClick={onClose}
       />
-      <div
-        ref={dialogRef}
-        className="profile-card"
-        role="dialog"
-        aria-modal="true"
-        aria-label={own ? "Your profile" : `Profile for ${label}`}
-      >
+      <div ref={cardRef} className="profile-card">
         <button
           className="icon-btn profile-card-close"
           type="button"
@@ -287,7 +304,7 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
           ) : null}
         </div>
       </div>
-    </div>
+    </dialog>
   );
 }
 
