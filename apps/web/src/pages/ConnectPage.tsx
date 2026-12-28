@@ -1,8 +1,13 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { connectWallet } from "../adapters/chain-wallet.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { MISSING_API_NOTICE, MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
+import {
+  CONNECTION_INTERRUPTED_MESSAGE,
+  isTransientNetworkError,
+} from "../lib/chat-service.js";
+import { MANUAL_REFRESH_EVENT } from "../components/AppShell.js";
 import { resolveWalletProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
 
@@ -16,6 +21,12 @@ export function ConnectPage() {
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const configured = Boolean(runtime.projectId);
+
+  useEffect(() => {
+    const clear = () => setError("");
+    window.addEventListener(MANUAL_REFRESH_EVENT, clear);
+    return () => window.removeEventListener(MANUAL_REFRESH_EVENT, clear);
+  }, []);
 
   async function connect() {
     setPending(true);
@@ -31,7 +42,12 @@ export function ConnectPage() {
       await runtime.chat.openSelf();
       navigate(`/chats/${next.accountId}`);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Wallet connection failed.");
+      const raw = cause instanceof Error ? cause.message : "Wallet connection failed.";
+      if (raw === CONNECTION_INTERRUPTED_MESSAGE || isTransientNetworkError(cause) || /^load failed$/i.test(raw)) {
+        setError(CONNECTION_INTERRUPTED_MESSAGE);
+      } else {
+        setError(raw);
+      }
     } finally {
       setPending(false);
     }

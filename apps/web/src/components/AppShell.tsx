@@ -13,6 +13,7 @@ import { ConversationSidebar, totalUnreadCount } from "./ConversationSidebar.js"
 import { ProfileCardHost } from "./ProfileCard.js";
 import { ProfileFooter } from "./ProfileFooter.js";
 import { useRuntime } from "./RuntimeProvider.js";
+import { DEVICE_LINK_REFRESH_NOTICE } from "../lib/chat-service.js";
 import { inspectorAvailable, ThreadInspector } from "./ThreadInspector.js";
 
 const FILTERS: Array<{ id: ChatListFilter; label: string }> = [
@@ -100,6 +101,20 @@ function RefreshIcon() {
       />
     </svg>
   );
+}
+
+export const REFRESH_TIMEOUT_MS = 10_000;
+export const MANUAL_REFRESH_EVENT = "gram:manual-refresh";
+
+let refreshTimeoutOverrideMs: number | null = null;
+
+/** Test hook so timeout regressions do not wait the full 10s. */
+export function setRefreshTimeoutMsForTests(ms: number | null): void {
+  refreshTimeoutOverrideMs = ms;
+}
+
+function currentRefreshTimeoutMs(): number {
+  return refreshTimeoutOverrideMs ?? REFRESH_TIMEOUT_MS;
 }
 
 function RefreshButton({
@@ -255,6 +270,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [refreshing, setRefreshing] = useState(false);
   const [refreshStatus, setRefreshStatus] = useState("");
   const refreshingRef = useRef(false);
+  const refreshRunRef = useRef(0);
+  const mountedRef = useRef(true);
+  const refreshTimeoutRef = useRef<number | null>(null);
   const refreshStatusTimerRef = useRef<number | null>(null);
   const setSession = useSession((state) => state.setSession);
   const setProfile = useSession((state) => state.setProfile);
@@ -442,30 +460,42 @@ export function AppShell({ children }: { children: ReactNode }) {
   const refreshAll = async () => {
     if (refreshingRef.current) return;
     refreshingRef.current = true;
+    const runId = ++refreshRunRef.current;
+    const runIsCurrent = () => mountedRef.current && refreshRunRef.current === runId;
     setRefreshing(true);
     setRefreshStatus("Refreshing chats");
+    window.dispatchEvent(new Event(MANUAL_REFRESH_EVENT));
     if (refreshStatusTimerRef.current !== null) {
       window.clearTimeout(refreshStatusTimerRef.current);
       refreshStatusTimerRef.current = null;
     }
     let ok = true;
+    let failureMessage = "";
+    let timedOut = false;
+    let linkPending = false;
     // B1: the account can log out, switch wallets, or log in while a refresh is
     // awaiting the network. Re-check the live session after every await and
     // before every store write so a stale refresh never writes the previous
-    // account's data (or session) back.
+    // account's data (or session) back. A timed-out run is also not current, so
+    // it cannot clobber a newer refresh.
     let stale = false;
     const startSession = useSession.getState().session;
-    try {
+
+    const work = (async () => {
       let current = startSession;
       if (!current) {
         const restored = await runtime.connector.restore().catch(() => null);
+        if (!runIsCurrent()) {
+          stale = true;
+          return;
+        }
         // Signed-out path: only adopt the restored wallet if nobody logged in meanwhile.
         if (useSession.getState().session !== null) {
           stale = true;
         } else if (restored) {
           try {
             current = assertMainnetSession(restored);
-            if (useSession.getState().session !== null) {
+            if (!runIsCurrent() || useSession.getState().session !== null) {
               stale = true;
               current = null;
             } else {
@@ -473,6 +503,7 @@ export function AppShell({ children }: { children: ReactNode }) {
               const accountId = current.accountId;
               void resolveWalletProfile(accountId, runtime.profileProviders)
                 .then((profile) => {
+                  if (!runIsCurrent()) return;
                   if (useSession.getState().session?.accountId !== accountId) return;
                   setProfile(accountId, profile);
                 })
@@ -486,10 +517,12 @@ export function AppShell({ children }: { children: ReactNode }) {
       if (!stale && current) {
         // Signed-in path (or freshly restored): every step must still belong to this account.
         const self = current.accountId;
-        const stillCurrent = () => useSession.getState().session?.accountId === self;
+        const stillCurrent = () =>
+          runIsCurrent() && useSession.getState().session?.accountId === self;
         if (!stillCurrent()) stale = true;
         if (!stale) {
-          await runtime.chat.ensureReady(current);
+          // Passive refresh: never wait on an interactive HashPack device-link signature.
+          await runtime.chat.ensureReady(current, { interactiveDeviceLink: false });
           if (!stillCurrent()) stale = true;
         }
         if (!stale) {
@@ -500,11 +533,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         }
         let opened: string[] = [];
         if (!stale) {
-          opened = await runtime.chat.pollInbox();
+          opened = await runtime.chat.pollInbox({ interactiveDeviceLink: false });
           if (!stillCurrent()) stale = true;
         }
         if (!stale) {
-          const requests = await runtime.chat.refreshFriendRequests().catch(() => null);
+          const requests = await runtime.chat
+            .refreshFriendRequests({ interactiveDeviceLink: false })
+            .catch(() => null);
           if (!stillCurrent()) stale = true;
           else if (requests) setFriendRequests(requests);
         }
@@ -523,7 +558,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           await Promise.all([
             ...[...dmPeers].map(async (peer) => {
               try {
-                const loaded = await runtime.chat.loadThread(peer);
+                const loaded = await runtime.chat.loadThread(peer, { interactiveDeviceLink: false });
                 if (!stillCurrent()) {
                   stale = true;
                   return;
@@ -537,7 +572,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             }),
             ...groups.map(async (group) => {
               try {
-                const loaded = await runtime.chat.loadGroupThread(group.id);
+                const loaded = await runtime.chat.loadGroupThread(group.id, {
+                  interactiveDeviceLink: false,
+                });
                 if (!stillCurrent()) {
                   stale = true;
                   return;
@@ -552,32 +589,106 @@ export function AppShell({ children }: { children: ReactNode }) {
           ]);
           if (!stillCurrent()) stale = true;
         }
+        if (!stale && runtime.chat.deviceLinkPending?.()) linkPending = true;
       }
-    } catch {
-      ok = false;
+    })();
+
+    let timer: number | null = null;
+    try {
+      const outcome = await Promise.race([
+        work.then(
+          () => "done" as const,
+          (cause: unknown) => {
+            failureMessage = cause instanceof Error ? cause.message : "";
+            return "error" as const;
+          },
+        ),
+        new Promise<"timeout">((resolve) => {
+          timer = window.setTimeout(() => resolve("timeout"), currentRefreshTimeoutMs());
+          refreshTimeoutRef.current = timer;
+        }),
+      ]);
+      if (outcome === "timeout") {
+        timedOut = true;
+        ok = false;
+        // Abandon this run so its late completion cannot write UI state or clear a newer spinner.
+        if (refreshRunRef.current === runId) refreshRunRef.current += 1;
+      } else if (outcome === "error") {
+        ok = false;
+      }
     } finally {
+      if (timer !== null) window.clearTimeout(timer);
+      if (refreshTimeoutRef.current === timer) refreshTimeoutRef.current = null;
+      const ownsSpinner =
+        mountedRef.current &&
+        (timedOut ? refreshRunRef.current === runId + 1 : refreshRunRef.current === runId);
+      if (ownsSpinner) {
       refreshingRef.current = false;
       setRefreshing(false);
-      if (stale) {
+      if (stale && !timedOut) {
         // The session changed mid-refresh: don't announce a result for the old account.
         setRefreshStatus("");
-      } else {
-        setRefreshStatus(ok ? "Chats refreshed" : "Couldn't refresh chats. Try again.");
+      } else if (timedOut) {
+        // A logout / wallet switch during the refresh wins: don't announce the old run.
+        setRefreshStatus(stale ? "" : "Refresh timed out. Try again.");
         refreshStatusTimerRef.current = window.setTimeout(() => {
+          if (!mountedRef.current) return;
           setRefreshStatus("");
           refreshStatusTimerRef.current = null;
         }, 3000);
+      } else if (linkPending) {
+        setRefreshStatus(DEVICE_LINK_REFRESH_NOTICE);
+        refreshStatusTimerRef.current = window.setTimeout(() => {
+          if (!mountedRef.current) return;
+          setRefreshStatus("");
+          refreshStatusTimerRef.current = null;
+        }, 3000);
+      } else {
+        const interrupted =
+          !ok && /Connection interrupted while returning from your wallet/i.test(failureMessage);
+        setRefreshStatus(
+          ok
+            ? "Chats refreshed"
+            : interrupted
+              ? failureMessage
+              : "Couldn't refresh chats. Try again.",
+        );
+        refreshStatusTimerRef.current = window.setTimeout(() => {
+          if (!mountedRef.current) return;
+          setRefreshStatus("");
+          refreshStatusTimerRef.current = null;
+        }, 3000);
+      }
       }
     }
   };
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
+      refreshRunRef.current += 1;
+      refreshingRef.current = false;
+      if (refreshTimeoutRef.current !== null) {
+        window.clearTimeout(refreshTimeoutRef.current);
+        refreshTimeoutRef.current = null;
+      }
       if (refreshStatusTimerRef.current !== null) {
         window.clearTimeout(refreshStatusTimerRef.current);
+        refreshStatusTimerRef.current = null;
       }
     };
   }, []);
+
+  const refreshAccountId = session?.accountId ?? null;
+  useEffect(() => {
+    // Logout or wallet switch clears any leftover refresh status (e.g. "Refresh timed out").
+    setRefreshStatus("");
+    if (refreshStatusTimerRef.current !== null) {
+      window.clearTimeout(refreshStatusTimerRef.current);
+      refreshStatusTimerRef.current = null;
+    }
+  }, [refreshAccountId]);
 
   const onRefresh = () => {
     void refreshAll();
