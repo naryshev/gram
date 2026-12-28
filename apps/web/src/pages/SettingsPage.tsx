@@ -69,19 +69,21 @@ export function SettingsPage() {
   }
 
   async function logOut() {
-    if (!session) return;
+    const activeSession = session;
+    if (!activeSession) return;
     setLogoutPending(true);
     setLogoutError("");
     setAccountStatus("");
+    // Immediately clear every chat, group, pending request, token, and UI state so
+    // nothing from the previous wallet remains visible while the relay disconnects.
+    runtime.chat.disconnect();
+    reset();
     try {
       // A WalletConnect relay/network error must never block logout.
-      await session.disconnect();
+      await activeSession.disconnect();
     } catch {
-      // Local state is still cleared below.
+      // Local state was already cleared above.
     } finally {
-      // Always clear chat state, WebSocket sync, API tokens, and the session store.
-      runtime.chat.disconnect();
-      reset();
       setCleared(false);
       setLogoutError("");
       setAccountStatus("You are logged out on this browser.");

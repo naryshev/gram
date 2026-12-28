@@ -6,6 +6,8 @@ const h = vi.hoisted(() => {
     instances: [] as unknown[],
     pairings: [] as { topic: string; expiry: number; active: boolean }[],
     sessions: [] as { topic: string; pairingTopic?: string }[],
+    deletedSessions: [] as string[],
+    restoreSessionsOnInit: false,
     deletedPairings: [] as string[],
     disconnectedPairings: [] as string[],
     pairingDisconnectHangs: false,
@@ -44,8 +46,18 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
     }
     async init() {
       if (h.initFails) return; // library swallows init errors and leaves client undefined
+      if (h.restoreSessionsOnInit && h.sessions.length > 0) {
+        // Like the library: init() restores signers from sessions persisted in storage.
+        this.signers = [{ getAccountId: () => ({ toString: () => h.account }) }];
+      }
       this.walletConnectClient = {
-        session: { getAll: () => h.sessions },
+        session: {
+          getAll: () => h.sessions,
+          delete: async (topic: string) => {
+            h.deletedSessions.push(topic);
+            h.sessions = h.sessions.filter((s) => s.topic !== topic);
+          },
+        },
         core: {
           pairing: {
             getPairings: () => h.pairings,
@@ -136,6 +148,8 @@ beforeEach(() => {
   h.instances = [];
   h.pairings = [];
   h.sessions = [];
+  h.deletedSessions = [];
+  h.restoreSessionsOnInit = false;
   h.deletedPairings = [];
   h.disconnectedPairings = [];
   h.pairingDisconnectHangs = false;
@@ -152,6 +166,7 @@ beforeEach(() => {
   h.disconnectAllThrows = false;
   h.deferDisconnectAll = false;
   h.pendingDisconnectAll = [];
+  localStorage.removeItem("gram-wc-logged-out");
   setVisibility("visible");
 });
 
@@ -452,3 +467,86 @@ describe("WalletConnect logout then second login", () => {
     expect(old).not.toBe(active);
     expect(old.signers).toEqual([]);
   });
+
+describe("PR #38 review: logout storage cleanup vs slow disconnectAll", () => {
+  it("B1: stored sessions are cleared before a pending disconnectAll settles, and a reload does not restore the logged-out session", async () => {
+    const connector = createWalletConnectConnector("project");
+    const first = await connector.connect();
+    h.pairings = [{ topic: "live-session", expiry: Math.floor(Date.now() / 1000) + 1000, active: true }];
+    h.sessions = [{ topic: "s1", pairingTopic: "live-session" }];
+
+    h.deferDisconnectAll = true;
+    const logout = first.disconnect();
+    // Let the synchronous start of logout run, but keep disconnectAll pending.
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.pendingDisconnectAll.length).toBe(1);
+    expect(h.sessions).toEqual([]);
+    expect(h.deletedSessions).toContain("s1");
+
+    // Simulated reload 1s into the slow logout: a fresh connector restores from storage.
+    resetWalletConnectStateForTests();
+    h.restoreSessionsOnInit = true;
+    const reloaded = createWalletConnectConnector("project");
+    expect(await reloaded.restore()).toBeNull();
+
+    for (const resolve of h.pendingDisconnectAll.splice(0)) resolve();
+    await logout;
+  });
+
+  it("B1: even if the stored-session delete has not landed, the persisted logout marker blocks restore", async () => {
+    const connector = createWalletConnectConnector("project");
+    const first = await connector.connect();
+    h.deferDisconnectAll = true;
+    const logout = first.disconnect();
+    await Promise.resolve();
+    // Simulate IndexedDB still holding the old session after reload.
+    h.sessions = [{ topic: "s1" }];
+    resetWalletConnectStateForTests();
+    h.restoreSessionsOnInit = true;
+    expect(await createWalletConnectConnector("project").restore()).toBeNull();
+    for (const resolve of h.pendingDisconnectAll.splice(0)) resolve();
+    await logout;
+  });
+
+  it("B2: a login during a slow logout keeps its stored session and signer when the old disconnectAll settles", async () => {
+    vi.useFakeTimers();
+    const connector = createWalletConnectConnector("project");
+    const first = await connector.connect();
+    h.sessions = [{ topic: "s1" }];
+    h.pairings = [{ topic: "p1", expiry: Math.floor(Date.now() / 1000) + 1000, active: true }];
+
+    h.deferDisconnectAll = true;
+    const logout = first.disconnect();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.sessions).toEqual([]);
+
+    // Re-login as account B while the old disconnectAll is still pending.
+    h.account = "0.0.4321";
+    const secondPending = connector.connect();
+    await vi.advanceTimersByTimeAsync(10);
+    const second = await secondPending;
+    expect(second.accountId).toBe("0.0.4321");
+    h.sessions = [{ topic: "s2-new-login" }];
+    h.pairings = [{ topic: "p2-new-login", expiry: Math.floor(Date.now() / 1000) + 1000, active: true }];
+
+    // Old logout hits its budget and then its disconnectAll finally settles.
+    await vi.advanceTimersByTimeAsync(7_000);
+    for (const resolve of h.pendingDisconnectAll.splice(0)) resolve();
+    await vi.advanceTimersByTimeAsync(10);
+    await expect(logout).resolves.toBeUndefined();
+
+    expect(h.sessions).toEqual([{ topic: "s2-new-login" }]);
+    expect(h.deletedSessions).not.toContain("s2-new-login");
+    expect(h.pairings.map((p) => p.topic)).toEqual(["p2-new-login"]);
+    type Instance = { signers: Array<{ getAccountId(): { toString(): string } }> };
+    const active = h.instances.at(-1) as Instance;
+    expect(active.signers.map((s) => s.getAccountId().toString())).toEqual(["0.0.4321"]);
+
+    // Reload after that still restores account B.
+    resetWalletConnectStateForTests();
+    h.restoreSessionsOnInit = true;
+    const restored = await createWalletConnectConnector("project").restore();
+    expect(restored?.accountId).toBe("0.0.4321");
+  });
+});

@@ -10,6 +10,8 @@ export function chatMethodStubs(): Pick<
   | "lookupInviteRemote"
   | "disconnect"
   | "onRealtime"
+  | "onGroups"
+  | "refreshAll"
   | "watchedTopics"
   | "getFriendRequests"
   | "onFriendRequests"
@@ -49,6 +51,10 @@ export function chatMethodStubs(): Pick<
     onRealtime() {
       return () => {};
     },
+    onGroups() {
+      return () => {};
+    },
+    async refreshAll() {},
     watchedTopics() {
       return [];
     },

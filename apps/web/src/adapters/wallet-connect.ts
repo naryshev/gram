@@ -69,6 +69,37 @@ let inFlightConnect: Promise<HederaWalletSession> | null = null;
 let connectGeneration = 0;
 /** Set by disconnect: the next connect() must pair fresh instead of reusing a leftover session. */
 let forceFreshPairing = false;
+/**
+ * Persisted logout marker. WalletConnect keeps sessions in IndexedDB, where deletes are
+ * asynchronous, so a reload right after logout could otherwise restore the logged-out
+ * session before the delete lands. restore() refuses to restore while this is set; the
+ * next successful connect() clears it.
+ */
+const LOGGED_OUT_MARKER_KEY = "gram-wc-logged-out";
+
+function markLoggedOut(): void {
+  try {
+    localStorage.setItem(LOGGED_OUT_MARKER_KEY, "1");
+  } catch {
+    // Storage unavailable: fall back to the in-memory/session cleanup below.
+  }
+}
+
+function clearLoggedOutMarker(): void {
+  try {
+    localStorage.removeItem(LOGGED_OUT_MARKER_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function isMarkedLoggedOut(): boolean {
+  try {
+    return localStorage.getItem(LOGGED_OUT_MARKER_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 /** Upper bound on disconnectAll so a stuck relay can never block logout. */
 const DISCONNECT_BUDGET_MS = 3_000;
 
@@ -360,14 +391,31 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
  */
 async function disconnectWalletConnect(connector: ConnectorHandle): Promise<void> {
   connectGeneration += 1;
+  const logoutGeneration = connectGeneration;
   inFlightConnect = null;
   forceFreshPairing = true;
+  // Persist the logout synchronously so a reload during a slow logout cannot restore it.
+  markLoggedOut();
+  // Snapshot exactly what belonged to the logged-out session, then start deleting only
+  // those topics right away (before disconnectAll, which waits on the relay). The store's
+  // delete removes the record from memory synchronously and persists in the background.
+  const oldSessionTopics = snapshotSessionTopics(connector);
+  const oldPairingTopics = snapshotPairingTopics(connector);
+  const earlyCleanup = Promise.all([
+    deleteStoredSessions(connector, oldSessionTopics),
+    deleteStoredPairings(connector, oldPairingTopics),
+  ]).catch(() => undefined);
   // Retire this connector instance: a disconnectAll() that outlives its timeout keeps
   // running and ends with `this.signers = []` on *its own* instance. Dropping the cached
   // reference makes the next connect()/restore() build a fresh DAppConnector, so that
   // late completion can never wipe the next login's signers.
   connectorPromise = null;
   closeModalQuietly(connector);
+  try {
+    if ((connector.signers?.length ?? 0) > 0) connector.signers = [];
+  } catch {
+    // ignore
+  }
   try {
     await withTimeout(
       Promise.resolve().then(() => connector.disconnectAll()),
@@ -376,12 +424,128 @@ async function disconnectWalletConnect(connector: ConnectorHandle): Promise<void
   } catch {
     // ignore: local cleanup below still runs
   }
+  await earlyCleanup;
+  if (logoutGeneration !== connectGeneration) {
+    // A newer connect()/disconnect() happened while this logout was waiting on the relay.
+    // Never touch storage again: it may now hold the next login's session.
+    return;
+  }
   try {
     if ((connector.signers?.length ?? 0) > 0) connector.signers = [];
   } catch {
     // ignore
   }
-  await dropAllPairings(connector);
+  // Re-apply only for the snapshotted old topics (e.g. if the library rewrote them).
+  await deleteStoredSessions(connector, oldSessionTopics);
+  if (logoutGeneration !== connectGeneration) return;
+  await dropPairingsByTopic(connector, oldPairingTopics);
+}
+
+function snapshotSessionTopics(connector: ConnectorHandle): string[] {
+  try {
+    return (connector.walletConnectClient?.session?.getAll?.() ?? [])
+      .map((item) => item?.topic)
+      .filter((topic): topic is string => Boolean(topic));
+  } catch {
+    return [];
+  }
+}
+
+function snapshotPairingTopics(connector: ConnectorHandle): string[] {
+  try {
+    return (connector.walletConnectClient?.core?.pairing?.getPairings?.() ?? [])
+      .map((item) => item?.topic)
+      .filter((topic): topic is string => Boolean(topic));
+  } catch {
+    return [];
+  }
+}
+
+/** Delete only the given session topics from local storage (no relay round trip). */
+async function deleteStoredSessions(connector: ConnectorHandle, topics: string[]): Promise<void> {
+  try {
+    const store = connector.walletConnectClient?.session;
+    if (!store?.delete || topics.length === 0) return;
+    const remove = store.delete.bind(store);
+    // Start every delete synchronously (the in-memory removal happens before the first await).
+    const pending = topics.map((topic) => {
+      try {
+        // Invoke immediately so the record leaves the in-memory store before we return.
+        return withTimeout(
+          Promise.resolve(remove(topic, { code: 6000, message: "User disconnected." })).catch(
+            () => undefined,
+          ),
+          PER_PAIRING_CLEANUP_MS,
+        );
+      } catch {
+        return Promise.resolve(undefined);
+      }
+    });
+    await withTimeout(Promise.all(pending), STALE_CLEANUP_BUDGET_MS);
+  } catch {
+    // Never block logout on cleanup errors.
+  }
+}
+
+/** Delete only the given pairing topics from local storage (no relay round trip). */
+async function deleteStoredPairings(connector: ConnectorHandle, topics: string[]): Promise<void> {
+  try {
+    const store = connector.walletConnectClient?.core?.pairing?.pairings;
+    if (!store?.delete || topics.length === 0) return;
+    const remove = store.delete.bind(store);
+    const pending = topics.map((topic) => {
+      try {
+        return withTimeout(
+          Promise.resolve(remove(topic, { code: 6000, message: "User disconnected." })).catch(
+            () => undefined,
+          ),
+          PER_PAIRING_CLEANUP_MS,
+        );
+      } catch {
+        return Promise.resolve(undefined);
+      }
+    });
+    await withTimeout(Promise.all(pending), STALE_CLEANUP_BUDGET_MS);
+  } catch {
+    // Never block logout on cleanup errors.
+  }
+}
+
+/** Relay-disconnect (bounded) only the given pairing topics, falling back to local deletion. */
+async function dropPairingsByTopic(connector: ConnectorHandle, topics: string[]): Promise<void> {
+  try {
+    const pairing = connector.walletConnectClient?.core?.pairing;
+    if (!pairing?.getPairings || topics.length === 0) return;
+    const wanted = new Set(topics);
+    const targets = pairing.getPairings().filter((p) => Boolean(p?.topic) && wanted.has(p.topic));
+    await withTimeout(
+      Promise.all(
+        targets.map(async (p) => {
+          let disconnected = false;
+          if (pairing.disconnect) {
+            const result = await withTimeout(
+              Promise.resolve()
+                .then(() => pairing.disconnect?.({ topic: p.topic }))
+                .then(() => "ok" as const),
+              PER_PAIRING_CLEANUP_MS,
+            );
+            disconnected = result === "ok";
+          }
+          if (!disconnected && pairing.pairings?.delete) {
+            await withTimeout(
+              Promise.resolve().then(() =>
+                pairing.pairings?.delete?.(p.topic, { code: 6000, message: "User disconnected." }),
+              ),
+              PER_PAIRING_CLEANUP_MS,
+            );
+          }
+        }),
+      ),
+      STALE_CLEANUP_BUDGET_MS,
+    );
+  } catch {
+    // Never block logout on cleanup errors.
+  }
 }
 
 /** Remove every pairing, including ones that still back a session (used on logout). */
@@ -511,14 +675,20 @@ async function connectFresh(
     } catch {
       // ignore
     }
-    await dropStoredSessions(connector);
-    await dropAllPairings(connector);
+    // Only wipe storage if no newer login started after that logout; otherwise the store
+    // may already hold the next account's session.
+    if (forceFreshPairing) {
+      await dropStoredSessions(connector);
+      await dropAllPairings(connector);
+    }
     throw new Error("Wallet connection was cancelled by logging out. Tap Connect wallet to try again.");
   }
   const signer = connector.signers?.[0];
   if (!signer) throw new Error("WalletConnect did not return a Hedera account");
   const parsed = parseSignerAccountId(signer.getAccountId().toString());
   if (!parsed.ok) throw new Error(parsed.message);
+  // A fresh login succeeded: future reloads may restore this session again.
+  clearLoggedOutMarker();
   return sessionFromConnector(connector, parsed.accountId);
 }
 
@@ -532,6 +702,8 @@ export function createWalletConnectConnector(
     async connect() {
       if (!projectId) throw new Error(MISSING_PROJECT_ID_NOTICE);
       if (inFlightConnect) return inFlightConnect;
+      // Bump the generation so a previous logout's delayed cleanup can never touch this login.
+      connectGeneration += 1;
       const attempt = connectFresh(projectId, timeoutMs, graceMs);
       inFlightConnect = attempt;
       try {
@@ -546,7 +718,9 @@ export function createWalletConnectConnector(
     },
     async restore() {
       if (!projectId) return null;
+      if (isMarkedLoggedOut()) return null;
       const connector = await loadConnector(projectId);
+      if (isMarkedLoggedOut()) return null;
       return existingSession(connector);
     },
   };

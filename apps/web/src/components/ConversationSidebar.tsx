@@ -442,6 +442,7 @@ export function ConversationSidebar() {
   const profiles = useSession((state) => state.profiles);
   const threadPrefs = useSession((state) => state.threadPrefs);
   const groupSettings = useSession((state) => state.groupSettings);
+  const sessionGroups = useSession((state) => state.groups);
   const friendRequests = useSession((state) => state.friendRequests);
   const [requestsExpanded, setRequestsExpanded] = useState(true);
   const setThreadMarkedUnread = useSession((state) => state.setThreadMarkedUnread);
@@ -458,7 +459,8 @@ export function ConversationSidebar() {
 
   const serversActive =
     location.pathname.startsWith("/servers") || location.pathname.startsWith("/i/");
-  const groups = runtime.chat.listGroups().filter((group) => group.kind === "group");
+  const rawGroups = sessionGroups.length > 0 ? sessionGroups : runtime.chat.listGroups();
+  const groups = rawGroups.filter((group) => group.kind === "group");
   const servers = runtime.chat.listServers();
   const dmIds = Object.keys(threads).filter(
     (id) => !id.startsWith("group:") && id !== session.accountId,

@@ -38,14 +38,14 @@ export function ConnectPage() {
   }
 
   async function disconnect() {
+    const activeSession = session;
+    runtime.chat.disconnect();
+    reset();
     try {
       // A WalletConnect relay/network error must never block logout.
-      if (session) await session.disconnect();
+      if (activeSession) await activeSession.disconnect();
     } catch {
-      // Local state is still cleared below.
-    } finally {
-      runtime.chat.disconnect();
-      reset();
+      // Local state was already cleared above.
     }
   }
 

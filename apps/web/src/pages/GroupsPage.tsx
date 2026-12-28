@@ -22,6 +22,7 @@ export function GroupsPage() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const groupSettings = useSession((state) => state.groupSettings);
+  const sessionGroups = useSession((state) => state.groups);
   const [name, setName] = useState("");
   const [memberDraft, setMemberDraft] = useState("");
   const [message, setMessage] = useState("");
@@ -29,10 +30,11 @@ export function GroupsPage() {
   const [busy, setBusy] = useState(false);
   const mergeThread = useSession((state) => state.mergeThread);
   const appendMessage = useSession((state) => state.appendMessage);
-  const groups = runtime.chat.listGroups().filter((group) => group.kind === "group");
+  const allGroups = sessionGroups.length > 0 ? sessionGroups : runtime.chat.listGroups();
+  const groups = allGroups.filter((group) => group.kind === "group");
   const group = groupId
     ? (groups.find((item) => item.id === groupId) ??
-      runtime.chat.listGroups().find((item) => item.id === groupId))
+      allGroups.find((item) => item.id === groupId))
     : null;
   const threadKey = group ? groupThreadKey(group.id) : "";
   const bubbles = useSession((state) =>

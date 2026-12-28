@@ -19,6 +19,7 @@ interface ShellState {
   closeProfileCard(): void;
   requestPayment(peer: string): void;
   clearPayment(): void;
+  reset(): void;
 }
 
 export const useShell = create<ShellState>((set) => ({
@@ -58,5 +59,15 @@ export const useShell = create<ShellState>((set) => ({
   },
   clearPayment() {
     set({ paymentPeer: null });
+  },
+  reset() {
+    set({
+      search: "",
+      inspectorOpen: false,
+      threadQuery: "",
+      listFilter: "all",
+      profileAccountId: null,
+      paymentPeer: null,
+    });
   },
 }));
