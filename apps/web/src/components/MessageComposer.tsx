@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useRuntime } from "./RuntimeProvider.js";
 import { HbarPaymentStepper } from "./HbarPaymentStepper.js";
 import { assertAttachmentPlaintextSize } from "../lib/attachments.js";
@@ -13,6 +13,7 @@ export function MessageComposer({
   inputAriaLabel,
   disabled,
   allowPayment,
+  paymentDisabledHint,
   balanceTinybars,
   onSendText,
   onSendAttachment,
@@ -23,6 +24,7 @@ export function MessageComposer({
   inputAriaLabel: string;
   disabled?: boolean;
   allowPayment: boolean;
+  paymentDisabledHint?: string;
   balanceTinybars: bigint | null;
   onSendText: (text: string) => Promise<void>;
   onSendAttachment: (file: File, onProgress?: (ratio: number) => void) => Promise<void>;
@@ -40,20 +42,25 @@ export function MessageComposer({
   const [progress, setProgress] = useState<number | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  const plusBtnRef = useRef<HTMLButtonElement>(null);
   const mountedRef = useRef(true);
   const conversationRef = useRef(conversationId);
   const sendLockRef = useRef(false);
+  const menuId = useId();
   conversationRef.current = conversationId;
 
   useEffect(() => {
     if (!menuOpen) return;
-    const first = wrapRef.current?.querySelector<HTMLElement>('[role="menuitem"]');
+    const first = wrapRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([disabled])');
     first?.focus();
     function onPointer(event: PointerEvent) {
       if (!wrapRef.current?.contains(event.target as Node)) setMenuOpen(false);
     }
-    function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") setMenuOpen(false);
+    function onKey(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+        plusBtnRef.current?.focus();
+      }
     }
     document.addEventListener("pointerdown", onPointer);
     document.addEventListener("keydown", onKey);
@@ -79,6 +86,22 @@ export function MessageComposer({
 
   function stillOnConversation(startedFor: string): boolean {
     return mountedRef.current && conversationRef.current === startedFor;
+  }
+
+  function onMenuKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const items = [
+      ...(wrapRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled])') ?? []),
+    ];
+    if (items.length === 0) return;
+    const index = items.findIndex((item) => item === document.activeElement);
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      items[(index + 1) % items.length]?.focus();
+    }
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      items[(index - 1 + items.length) % items.length]?.focus();
+    }
   }
 
   async function sendText(event: FormEvent) {
@@ -165,18 +188,26 @@ export function MessageComposer({
         <form className="composer-bar" onSubmit={(event) => void sendText(event)}>
           <div className="composer-plus">
             <button
-              className="composer-icon"
+              ref={plusBtnRef}
+              className={`composer-icon${menuOpen ? " is-open" : ""}`}
               type="button"
               aria-label="Composer actions"
               aria-haspopup="menu"
               aria-expanded={menuOpen}
+              aria-controls={menuOpen ? menuId : undefined}
               disabled={disabled || busy}
               onClick={() => setMenuOpen((open) => !open)}
             >
-              +
+              <PlusIcon />
             </button>
             {menuOpen ? (
-              <div className="composer-menu" role="menu" aria-label="Composer actions">
+              <div
+                id={menuId}
+                className="composer-menu"
+                role="menu"
+                aria-label="Composer actions"
+                onKeyDown={onMenuKeyDown}
+              >
                 <button
                   type="button"
                   role="menuitem"
@@ -185,8 +216,10 @@ export function MessageComposer({
                     fileRef.current?.click();
                   }}
                 >
-                  <PaperclipIcon />
-                  Attach files
+                  <span className="composer-menu-icon" aria-hidden="true">
+                    <PaperclipIcon />
+                  </span>
+                  <span className="composer-menu-label">Attach files</span>
                 </button>
                 {allowPayment ? (
                   <button
@@ -197,9 +230,21 @@ export function MessageComposer({
                       setMode("pay");
                     }}
                   >
-                    <HbarIcon />
-                    Send payment
+                    <span className="composer-menu-icon is-pay" aria-hidden="true">
+                      <HbarIcon />
+                    </span>
+                    <span className="composer-menu-label">Send payment</span>
                   </button>
+                ) : paymentDisabledHint ? (
+                  <div className="composer-menu-disabled" aria-disabled="true">
+                    <span className="composer-menu-icon is-pay" aria-hidden="true">
+                      <HbarIcon />
+                    </span>
+                    <span className="composer-menu-label">
+                      Send payment
+                      <small>{paymentDisabledHint}</small>
+                    </span>
+                  </div>
                 ) : null}
               </div>
             ) : null}
@@ -230,9 +275,9 @@ export function MessageComposer({
             className="composer-send"
             type="submit"
             aria-label="Send message"
-            disabled={disabled || busy || !draft.trim()}
+            disabled={disabled || busy || draft.trim().length === 0}
           >
-            <SendIcon />
+            <SendArrowIcon />
           </button>
         </form>
       ) : null}
@@ -249,31 +294,41 @@ export function MessageComposer({
   );
 }
 
+function PlusIcon() {
+  return (
+    <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+      <path
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        d="M10 4.2v11.6M4.2 10h11.6"
+      />
+    </svg>
+  );
+}
+
 function PaperclipIcon() {
   return (
-    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
       <path
         fill="currentColor"
-        d="M16.5 6.5v9.25a4.75 4.75 0 1 1-9.5 0V6a3.25 3.25 0 0 1 6.5 0v9.25a1.75 1.75 0 1 1-3.5 0V7.5h1.5v7.75a.25.25 0 0 0 .5 0V6a1.75 1.75 0 1 0-3.5 0v9.75a3.25 3.25 0 1 0 6.5 0V6.5h1.5Z"
+        d="M16.5 6.5v9.25a4.75 4.75 0 0 1-9.5 0V5.5a3.25 3.25 0 0 1 6.5 0v9.25a1.75 1.75 0 0 1-3.5 0V7.5h1.8v7.25a.05.05 0 0 0 .1 0V5.5a1.45 1.45 0 0 0-2.9 0v10.25a2.95 2.95 0 0 0 5.9 0V6.5h1.6Z"
       />
     </svg>
   );
 }
 
 function HbarIcon() {
-  return (
-    <span className="hbar-icon" aria-hidden="true">
-      ℏ
-    </span>
-  );
+  return <span className="hbar-icon">ℏ</span>;
 }
 
-function SendIcon() {
+function SendArrowIcon() {
   return (
-    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
       <path
         fill="currentColor"
-        d="M12 4.5 6.5 10l1.4 1.4L11 8.3V19h2V8.3l3.1 3.1L17.5 10 12 4.5Z"
+        d="M12 4.5 5.6 10.9l1.5 1.5 3.8-3.8V19.5h2.2V8.6l3.8 3.8 1.5-1.5L12 4.5Z"
       />
     </svg>
   );

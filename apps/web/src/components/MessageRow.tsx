@@ -50,6 +50,15 @@ export function MessageRow({
     };
   }, [menuOpen]);
 
+  if (message.systemEvent) {
+    return (
+      <div className="message-tombstone message-system-event" role="status">
+        {stamp ? <time className="message-tombstone-stamp">{stamp}</time> : null}
+        <p className="message-tombstone-copy">{message.systemEvent.text}</p>
+      </div>
+    );
+  }
+
   if (message.deleted) {
     return (
       <div className="message-tombstone">

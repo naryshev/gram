@@ -113,6 +113,12 @@ export interface MessageReaction {
   accounts: AccountId[];
 }
 
+export interface SystemEventMeta {
+  kind: string;
+  actor: AccountId;
+  text: string;
+}
+
 export interface ChatBubble {
   from: AccountId;
   text?: string;
@@ -125,6 +131,7 @@ export interface ChatBubble {
   deletedAt?: string;
   deletedBy?: AccountId;
   reactions?: MessageReaction[];
+  systemEvent?: SystemEventMeta;
 }
 
 export interface WalletLookup {

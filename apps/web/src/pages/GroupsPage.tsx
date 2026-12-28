@@ -2,10 +2,12 @@ import { MAX_GROUP_ACCOUNTS } from "@gram/protocol";
 import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
+import { ThreadAvatar } from "../components/ConversationSidebar.js";
 import { MessageComposer } from "../components/MessageComposer.js";
 import { MessageRow } from "../components/MessageRow.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
+import { resolveGroupDisplay } from "../lib/group-settings.js";
 import { parseMemberAccounts } from "../lib/groups.js";
 import { groupThreadKey, useSession } from "../state/session.js";
 import { useShell } from "../state/shell.js";
@@ -18,6 +20,7 @@ export function GroupsPage() {
   const navigate = useNavigate();
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
+  const groupSettings = useSession((state) => state.groupSettings);
   const [name, setName] = useState("");
   const [memberDraft, setMemberDraft] = useState("");
   const [message, setMessage] = useState("");
@@ -38,7 +41,9 @@ export function GroupsPage() {
   const visibleBubbles = bubbles.filter((bubble) => {
     const needle = threadQuery.trim().toLowerCase();
     if (!needle) return true;
-    return `${bubble.text ?? ""} ${bubble.attachment?.name ?? ""}`.toLowerCase().includes(needle);
+    return `${bubble.text ?? ""} ${bubble.attachment?.name ?? ""} ${bubble.systemEvent?.text ?? ""}`
+      .toLowerCase()
+      .includes(needle);
   });
 
   useEffect(() => {
@@ -97,17 +102,17 @@ export function GroupsPage() {
   }
 
   if (group) {
+    const display = resolveGroupDisplay(group, groupSettings[group.id]);
+    const subtitle = display.about
+      ? `${memberCount} members · ${display.about}`
+      : `${memberCount} members`;
     return (
       <div className="stage-stack chat-stage">
-        <section className="pane" aria-label={`Group ${group.name}`}>
+        <section className="pane" aria-label={`Group ${display.name}`}>
           <ThreadHeader
-            avatar={
-              <div className="avatar thread-avatar" aria-hidden="true">
-                {group.name.slice(0, 1).toUpperCase()}
-              </div>
-            }
-            title={group.name}
-            subtitle={`${memberCount} members`}
+            avatar={<ThreadAvatar imageUrl={display.avatarDataUrl} label={display.name} />}
+            title={display.name}
+            subtitle={subtitle}
           />
           <div className="log" role="log" tabIndex={0} aria-label="Group messages">
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>

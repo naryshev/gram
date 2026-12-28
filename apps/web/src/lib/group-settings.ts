@@ -1,0 +1,216 @@
+import type { AccountId } from "@gram/protocol";
+import type { ChatBubble } from "./chat-service.js";
+import type { GroupRecord } from "./groups.js";
+
+const GROUP_SETTINGS_KEY = "gram-group-settings";
+const GROUP_EVENTS_KEY = "gram-group-system-events";
+const MAX_AVATAR_FILE_BYTES = 5 * 1024 * 1024;
+
+export type GroupSystemEventKind =
+  | "group-name"
+  | "group-about"
+  | "group-avatar-updated"
+  | "group-avatar-removed";
+
+export interface GroupSettingsRecord {
+  name?: string;
+  about?: string;
+  avatarDataUrl?: string | null;
+  updatedAt?: string;
+  updatedBy?: AccountId;
+}
+
+export type GroupSettingsStore = Record<string, GroupSettingsRecord>;
+type AccountGroupSettingsStore = Record<string, GroupSettingsStore>;
+type GroupEventsByGroup = Record<string, ChatBubble[]>;
+type AccountGroupEventsStore = Record<string, GroupEventsByGroup>;
+
+function readAllSettings(): AccountGroupSettingsStore {
+  try {
+    const raw = localStorage.getItem(GROUP_SETTINGS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return parsed as AccountGroupSettingsStore;
+  } catch {
+    return {};
+  }
+}
+
+export function readGroupSettings(accountId: string): GroupSettingsStore {
+  const store = readAllSettings()[accountId];
+  if (!store || typeof store !== "object" || Array.isArray(store)) return {};
+  return { ...store };
+}
+
+export function writeGroupSettings(accountId: string, store: GroupSettingsStore): void {
+  const all = readAllSettings();
+  all[accountId] = store;
+  try {
+    localStorage.setItem(GROUP_SETTINGS_KEY, JSON.stringify(all));
+  } catch {
+    // Ignore storage quota or privacy-mode errors; in-memory state still updates.
+  }
+}
+
+export function persistGroupSettings(
+  accountId: string,
+  groupId: string,
+  patch: Partial<GroupSettingsRecord>,
+): GroupSettingsStore {
+  const current = readGroupSettings(accountId);
+  const nextRecord: GroupSettingsRecord = {
+    ...(current[groupId] ?? {}),
+    ...patch,
+    updatedAt: new Date().toISOString(),
+    updatedBy: accountId as AccountId,
+  };
+  const next: GroupSettingsStore = { ...current, [groupId]: nextRecord };
+  writeGroupSettings(accountId, next);
+  return next;
+}
+
+function readAllEvents(): AccountGroupEventsStore {
+  try {
+    const raw = localStorage.getItem(GROUP_EVENTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return parsed as AccountGroupEventsStore;
+  } catch {
+    return {};
+  }
+}
+
+export function readGroupSystemEvents(accountId: string, threadKey: string): ChatBubble[] {
+  const byGroup = readAllEvents()[accountId];
+  if (!byGroup || !Array.isArray(byGroup[threadKey])) return [];
+  return byGroup[threadKey] ?? [];
+}
+
+export function persistGroupSystemEvent(
+  accountId: string,
+  threadKey: string,
+  eventBubble: ChatBubble,
+): void {
+  const all = readAllEvents();
+  const byGroup = { ...(all[accountId] ?? {}) };
+  const existing = byGroup[threadKey] ?? [];
+  if (!existing.some((item) => item.id && item.id === eventBubble.id)) {
+    byGroup[threadKey] = [...existing, eventBubble];
+  }
+  all[accountId] = byGroup;
+  try {
+    localStorage.setItem(GROUP_EVENTS_KEY, JSON.stringify(all));
+  } catch {
+    // Ignore quota errors.
+  }
+}
+
+export function isGroupAdmin(group: GroupRecord, accountId: string | undefined): boolean {
+  return Boolean(accountId && group.owner === accountId);
+}
+
+export function resolveGroupDisplay(
+  group: GroupRecord,
+  settings?: GroupSettingsRecord,
+): { name: string; about: string; avatarDataUrl: string | null } {
+  const trimmedName = settings?.name?.trim();
+  return {
+    name: trimmedName ? trimmedName : group.name,
+    about: settings?.about?.trim() ?? "",
+    avatarDataUrl: settings?.avatarDataUrl ?? null,
+  };
+}
+
+export function formatGroupSystemNotice(
+  actor: AccountId,
+  kind: GroupSystemEventKind,
+  value?: string,
+): string {
+  switch (kind) {
+    case "group-name":
+      return `${actor} changed the group name to ${value?.trim() || "Untitled group"}`;
+    case "group-about":
+      return `${actor} updated the group about`;
+    case "group-avatar-updated":
+      return `${actor} updated the group photo`;
+    case "group-avatar-removed":
+      return `${actor} removed the group photo`;
+  }
+}
+
+export function createGroupSystemEventBubble(
+  actor: AccountId,
+  kind: GroupSystemEventKind,
+  value?: string,
+): ChatBubble {
+  const text = formatGroupSystemNotice(actor, kind, value);
+  const id =
+    typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.randomUUID === "function"
+      ? `sys-${globalThis.crypto.randomUUID()}`
+      : `sys-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  return {
+    id,
+    from: actor,
+    text,
+    sentAt: new Date().toISOString(),
+    systemEvent: { kind, actor, text },
+  };
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Could not read that image file."));
+    reader.onload = () => {
+      if (typeof reader.result === "string") resolve(reader.result);
+      else reject(new Error("Could not read that image file."));
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function resizeImageToAvatarDataUrl(file: File, maxDim = 256): Promise<string> {
+  if (!file.type.startsWith("image/")) {
+    throw new Error("Please choose an image file (PNG, JPG, WebP, or GIF).");
+  }
+  if (file.size > MAX_AVATAR_FILE_BYTES) {
+    throw new Error("Group photos must be 5 MB or smaller.");
+  }
+  const rawDataUrl = await readFileAsDataUrl(file);
+  if (typeof document === "undefined" || typeof Image === "undefined") {
+    return rawDataUrl;
+  }
+  try {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return rawDataUrl;
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      const timer = globalThis.setTimeout(() => reject(new Error("image decode timeout")), 1500);
+      el.onload = () => {
+        globalThis.clearTimeout(timer);
+        resolve(el);
+      };
+      el.onerror = () => {
+        globalThis.clearTimeout(timer);
+        reject(new Error("image decode skipped"));
+      };
+      el.src = rawDataUrl;
+    });
+    const width = img.naturalWidth || img.width;
+    const height = img.naturalHeight || img.height;
+    if (!width || !height) return rawDataUrl;
+    const scale = Math.min(1, maxDim / Math.max(width, height));
+    const targetW = Math.max(1, Math.round(width * scale));
+    const targetH = Math.max(1, Math.round(height * scale));
+    canvas.width = targetW;
+    canvas.height = targetH;
+    ctx.drawImage(img, 0, 0, targetW, targetH);
+    const resized = canvas.toDataURL("image/webp", 0.86);
+    return resized.startsWith("data:image/") ? resized : rawDataUrl;
+  } catch {
+    return rawDataUrl;
+  }
+}

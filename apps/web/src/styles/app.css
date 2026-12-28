@@ -2268,3 +2268,450 @@ dialog.profile-card-dialog .profile-card {
     }
   }
 }
+
+/* ==========================================================================
+   Streamlined Composer Bar & Popover Menu
+   ========================================================================== */
+
+.pane .composer {
+  padding: 6px 14px 14px;
+  padding-bottom: max(14px, env(safe-area-inset-bottom));
+}
+
+.composer-bar {
+  gap: 8px;
+  min-height: 48px;
+  padding: 4px 5px;
+  border-color: color-mix(in srgb, var(--ink) 16%, transparent);
+  transition:
+    border-color var(--dur-fast) ease,
+    box-shadow var(--dur-fast) ease;
+}
+
+.composer-bar:focus-within {
+  border-color: var(--cta);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--cta) 20%, transparent);
+}
+
+.composer-icon,
+.composer-send {
+  width: 38px;
+  height: 38px;
+  min-width: 38px;
+  min-height: 38px;
+  transition:
+    transform var(--dur-fast) var(--ease-spring),
+    background-color var(--dur-fast) ease,
+    border-color var(--dur-fast) ease,
+    opacity var(--dur-fast) ease;
+}
+
+.composer-icon {
+  border: 1.5px solid color-mix(in srgb, var(--ink) 32%, transparent);
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+}
+
+.composer-icon:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: color-mix(in srgb, var(--ink) 52%, transparent);
+}
+
+.composer-icon.is-open svg {
+  transform: rotate(45deg);
+}
+
+.composer-icon svg {
+  transition: transform var(--dur-fast) var(--ease-spring);
+}
+
+.composer-send:hover:not(:disabled) {
+  transform: scale(1.05);
+}
+
+.composer-send:active:not(:disabled),
+.composer-icon:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.composer-input {
+  height: 38px;
+  min-height: 38px;
+  padding: 0 6px;
+  font-size: 15px;
+}
+
+.composer-menu {
+  min-width: 216px;
+  padding: 6px;
+  gap: 2px;
+  border-radius: 16px;
+  box-shadow: var(--shadow-md);
+}
+
+.composer-menu button,
+.composer-menu-disabled {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  font-size: 14px;
+}
+
+.composer-menu button:hover,
+.composer-menu button:focus-visible {
+  background: var(--surface-hover);
+}
+
+.composer-menu-disabled {
+  color: var(--muted);
+  opacity: 0.72;
+  cursor: default;
+  user-select: none;
+}
+
+.composer-menu-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--ink) 10%, transparent);
+  color: var(--ink);
+}
+
+.composer-menu-icon.is-pay {
+  background: color-mix(in srgb, var(--cta) 20%, transparent);
+  color: var(--cta);
+}
+
+.composer-menu-label {
+  display: grid;
+  gap: 1px;
+  line-height: 1.2;
+}
+
+.composer-menu-label small {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+/* ==========================================================================
+   Sidebar Chat Row Three-Dots Menu & Muted Indicator
+   ========================================================================== */
+
+.thread-row-item {
+  position: relative;
+}
+
+.thread-row-item .thread-row {
+  padding-right: 10px;
+}
+
+.thread-row-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  padding-right: 34px;
+}
+
+.thread-row-bottom small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.thread-muted-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
+  flex: 0 0 auto;
+}
+
+.thread-row-menu-wrap {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  z-index: 4;
+}
+
+.thread-row-menu-wrap.is-open {
+  z-index: 20;
+}
+
+.thread-row-actions {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font:
+    800 18px/1 Figtree,
+    sans-serif;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--dur-fast) ease,
+    background-color var(--dur-fast) ease,
+    color var(--dur-fast) ease;
+}
+
+.thread-row-item:hover .thread-row-actions,
+.thread-row-item:focus-within .thread-row-actions,
+.thread-row-item.is-active .thread-row-actions,
+.thread-row-menu-wrap.is-open .thread-row-actions {
+  opacity: 1;
+}
+
+.thread-row-actions:hover,
+.thread-row-actions:focus-visible,
+.thread-row-menu-wrap.is-open .thread-row-actions {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+@media (hover: none) {
+  .thread-row-actions {
+    opacity: 1;
+  }
+}
+
+.thread-row-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 30;
+  display: grid;
+  gap: 2px;
+  min-width: 184px;
+  padding: 6px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: var(--elevated);
+  color: var(--ink);
+  box-shadow: var(--shadow-md);
+  animation: gram-pop-in var(--dur-fast) var(--ease-out-expo) both;
+}
+
+.thread-row-menu button {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 36px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font:
+    600 13px/1.2 Figtree,
+    sans-serif;
+  text-align: left;
+  cursor: pointer;
+}
+
+.thread-row-menu button:hover,
+.thread-row-menu button:focus-visible {
+  background: var(--surface-hover);
+}
+
+.thread-row-menu .thread-row-menu-delete {
+  color: var(--err);
+}
+
+/* ==========================================================================
+   Group Settings, Admin Controls & Media Tab Grid
+   ========================================================================== */
+
+.inspector-about {
+  margin: 0;
+  color: var(--muted);
+  font:
+    500 13px/1.4 Figtree,
+    sans-serif;
+  max-width: 28ch;
+  text-wrap: pretty;
+}
+
+.inspector-tabs {
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.inspector-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.inspector-tab {
+  white-space: nowrap;
+  font-size: 14px;
+}
+
+.admin-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--cta) 20%, transparent);
+  color: var(--cta);
+  font:
+    700 11px/1.3 Figtree,
+    sans-serif;
+  letter-spacing: 0.02em;
+}
+
+.group-settings-panel {
+  gap: 14px;
+}
+
+.group-avatar-editor {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.group-avatar-preview {
+  width: 56px;
+  height: 56px;
+  flex: 0 0 56px;
+  font-size: 22px;
+  object-fit: cover;
+}
+
+.group-avatar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.group-field {
+  display: grid;
+  gap: 6px;
+  font:
+    700 13px/1.2 Figtree,
+    sans-serif;
+  color: var(--ink);
+}
+
+.group-field textarea {
+  width: 100%;
+  padding: 10px 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: var(--elevated);
+  color: var(--ink);
+  font:
+    500 14px/1.4 Figtree,
+    sans-serif;
+  resize: vertical;
+}
+
+.group-readonly-field {
+  display: grid;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: var(--elevated);
+}
+
+.group-readonly-field small {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.inspector-media-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.inspector-media-tile {
+  display: grid;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: var(--elevated);
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color var(--dur-fast) ease,
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.inspector-media-tile:hover,
+.inspector-media-tile:focus-visible {
+  border-color: var(--cta);
+  transform: translateY(-1px);
+}
+
+.inspector-media-kind {
+  font:
+    700 11px/1.2 Figtree,
+    sans-serif;
+  color: var(--cta);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.inspector-media-name {
+  font:
+    700 13px/1.25 Figtree,
+    sans-serif;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-media-tile small {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.inspector-media-preview {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: var(--elevated);
+}
+
+.inspector-media-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.inspector-media-preview-head strong {
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inspector-media-img {
+  width: 100%;
+  max-height: 220px;
+  border-radius: 10px;
+  object-fit: contain;
+  background: var(--canvas);
+}

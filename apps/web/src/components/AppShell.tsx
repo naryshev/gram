@@ -81,6 +81,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
+  const threadPrefs = useSession((state) => state.threadPrefs);
   const location = useLocation();
   const search = useShell((state) => state.search);
   const setSearch = useShell((state) => state.setSearch);
@@ -110,6 +111,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           .filter((group) => group.kind === "group")
           .map((group) => group.id),
         threads,
+        threadPrefs,
       )
     : 0;
   const mobileDetail = mobile && !isListHome(location.pathname);
