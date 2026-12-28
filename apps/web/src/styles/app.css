@@ -3626,3 +3626,248 @@ select {
     padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px));
   }
 }
+
+/* Header refresh + signed-in / signed-out status (UI-9) */
+.mobile-header-actions,
+.chat-list-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.chat-list-header-actions {
+  margin-left: auto;
+}
+
+.refresh-btn .refresh-btn-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.refresh-btn.is-refreshing {
+  color: var(--violet);
+  cursor: progress;
+}
+
+.refresh-btn.is-refreshing .refresh-btn-icon {
+  animation: refresh-spin 0.8s linear infinite;
+  will-change: transform;
+}
+
+:root[data-theme="dark"] .refresh-btn.is-refreshing {
+  color: var(--gold);
+}
+
+@keyframes refresh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.auth-status {
+  --status-online: light-dark(#1b7f3b, #5fd68a);
+  --status-offline: light-dark(#8a5a00, #ffd02e);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 150px;
+  min-height: 32px;
+  padding: 3px 10px 3px 4px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--elevated);
+  color: var(--ink);
+  font:
+    700 13px/1.2 Figtree,
+    sans-serif;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.auth-status-dot {
+  flex: 0 0 auto;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--status-offline, light-dark(#8a5a00, #ffd02e));
+  box-shadow: 0 0 0 2px var(--panel);
+}
+
+.auth-status-in .auth-status-dot {
+  background: var(--status-online);
+}
+
+.auth-status-avatar {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--dock-active);
+  color: var(--ink);
+  font-weight: 800;
+  font-size: 12px;
+}
+
+.auth-status-avatar img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.auth-status-avatar .auth-status-dot {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+}
+
+.auth-status-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.auth-status-label-short {
+  display: none;
+}
+
+.auth-status-out {
+  min-height: 36px;
+  padding: 4px 12px;
+  border-color: color-mix(in srgb, var(--status-offline) 55%, transparent);
+  cursor: pointer;
+}
+
+.auth-status-out:hover {
+  background: var(--surface-hover);
+}
+
+/* Signed-out Chats empty state */
+.signed-out-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin: 16px 4px;
+  padding: 24px 18px;
+  border: 1px solid var(--card-border);
+  border-radius: 18px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  text-align: center;
+}
+
+.signed-out-empty .note {
+  margin: 0;
+  max-width: 30ch;
+}
+
+.signed-out-empty-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font:
+    700 12px/1.2 Figtree,
+    sans-serif;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+
+.signed-out-empty-title {
+  margin: 0;
+  font-size: 20px;
+}
+
+.signed-out-empty-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  margin-top: 4px;
+  padding: 0 20px;
+  border-radius: 999px;
+  text-decoration: none;
+  font-weight: 700;
+}
+
+@media (max-width: 767px) {
+  .mobile-header .mobile-header-nav {
+    flex: 0 1 auto;
+  }
+
+  .mobile-header .mobile-header-actions {
+    margin-left: auto;
+  }
+
+  .mobile-header .auth-status {
+    max-width: none;
+  }
+
+  .mobile-header .auth-status-label {
+    overflow: visible;
+  }
+
+  .mobile-header .auth-status-in .auth-status-label {
+    display: none;
+  }
+
+  .mobile-header .auth-status-in {
+    padding: 3px;
+    border-color: transparent;
+    background: transparent;
+  }
+}
+
+@media (max-width: 767px) {
+  .mobile-header .icon-btn {
+    flex: 0 0 auto;
+  }
+}
+
+@media (max-width: 430px) and (min-width: 390px) {
+  .mobile-header .mobile-header-tab {
+    padding: 0 10px;
+  }
+}
+
+@media (max-width: 389px) {
+  .mobile-header {
+    padding-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right));
+    gap: 6px;
+  }
+
+  .mobile-header .mobile-header-tab {
+    padding: 0 10px;
+    font-size: 17px;
+  }
+
+  .mobile-header .auth-status-out .auth-status-label {
+    display: none;
+  }
+
+  .mobile-header .auth-status-out .auth-status-label-short {
+    display: inline;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .refresh-btn.is-refreshing .refresh-btn-icon {
+    animation: none !important;
+  }
+
+  .refresh-btn.is-refreshing {
+    opacity: 0.7;
+  }
+}
