@@ -18,6 +18,7 @@ import { authRoutes } from "./routes/auth.js";
 import { blobRoutes } from "./routes/blobs.js";
 import { deviceRoutes } from "./routes/devices.js";
 import { exploreRoutes } from "./routes/explore.js";
+import { friendRequestRoutes } from "./routes/friend-requests.js";
 import { inviteRoutes } from "./routes/invites.js";
 import { keyPackageRoutes } from "./routes/keypackages.js";
 import { topicRoutes } from "./routes/topics.js";
@@ -26,6 +27,71 @@ import { RelayTopicNotFoundError } from "./relay/postgres-relay.js";
 import { createRuntime, type ApiRuntime } from "./runtime.js";
 
 const WS_MAX_PAYLOAD_BYTES = 16 * 1024;
+
+interface SafeLoggedError {
+  name: string;
+  message: string;
+  stack?: string;
+  code?: string;
+  constraint?: string;
+  query?: string;
+  cause?: SafeLoggedError;
+}
+
+function stripBindParams(text: string): string {
+  // DrizzleQueryError messages are "Failed query: <sql>\nparams: <bound values>".
+  const index = text.search(/\nparams: /);
+  return index === -1 ? text : text.slice(0, index);
+}
+
+function isDatabaseError(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const record = error as Record<string, unknown>;
+  if ("query" in record && "params" in record) return true;
+  if (typeof record.message === "string" && /\nparams: /.test(record.message)) return true;
+  if (
+    typeof record.code === "string" &&
+    /^[0-9A-Z]{5}$/.test(record.code) &&
+    "severity" in record
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Build a log-safe view of an error. Database/Drizzle errors carry bound
+ * parameter values (e.g. friend-request intro messages) in `message`, `stack`,
+ * and `params`; those are never logged. Only name, SQL text, Postgres
+ * code/constraint, and a sanitized cause chain are kept.
+ */
+export function sanitizeErrorForLog(error: unknown, depth = 0): unknown {
+  if (!(error instanceof Error) && (!error || typeof error !== "object")) return error;
+  const record = error as Record<string, unknown> & { cause?: unknown };
+  const dbLike =
+    isDatabaseError(error) ||
+    (record.cause !== undefined && depth < 5 && chainHasDatabaseError(record.cause, depth + 1));
+  if (!dbLike && depth === 0) return error;
+  const safe: SafeLoggedError = {
+    name: typeof record.name === "string" ? record.name : "Error",
+    message: stripBindParams(typeof record.message === "string" ? record.message : String(error)),
+  };
+  if (typeof record.stack === "string") safe.stack = stripBindParams(record.stack);
+  if (typeof record.code === "string") safe.code = record.code;
+  const constraint = record.constraint_name ?? record.constraint;
+  if (typeof constraint === "string") safe.constraint = constraint;
+  if (typeof record.query === "string") safe.query = record.query;
+  if (record.cause !== undefined && depth < 5) {
+    safe.cause = sanitizeErrorForLog(record.cause, depth + 1) as SafeLoggedError;
+  }
+  return safe;
+}
+
+function chainHasDatabaseError(error: unknown, depth: number): boolean {
+  if (!error || typeof error !== "object" || depth > 5) return false;
+  if (isDatabaseError(error)) return true;
+  return chainHasDatabaseError((error as { cause?: unknown }).cause, depth + 1);
+}
 
 export function sanitizeLogUrl(url: string): string {
   return url.replace(/([?&]ticket=)[^&]*/gi, "$1[redacted]");
@@ -77,6 +143,10 @@ const redactPaths = [
   "payload",
   "packages",
   "blob",
+  "introMessage",
+  "*.introMessage",
+  "intro_message",
+  "*.intro_message",
   "keys",
   "password",
   "secret",
@@ -178,7 +248,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
       }
       return sendError(reply, 400, ErrorCode.INVALID_REQUEST, err.message ?? "invalid request");
     }
-    request.log.error({ err: error }, "unhandled error");
+    request.log.error({ err: sanitizeErrorForLog(error) }, "unhandled error");
     return sendError(reply, 500, "INTERNAL", "internal error");
   });
 
@@ -208,6 +278,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   await app.register(inviteRoutes, { db, jwtSecret: config.jwtSecret });
   await app.register(wsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(exploreRoutes, { db, config, mirror: resolved.mirror });
+  await app.register(friendRequestRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
 
   const cleanupWorker = new EphemeralCleanupWorker(db, config.cleanupIntervalMs);
   cleanupWorker.start();

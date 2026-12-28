@@ -82,6 +82,7 @@ export async function setupApi(options?: { mirror?: MirrorFetcher }) {
   const { db, sql } = createDb(TEST_DATABASE_URL);
   await sql`
     TRUNCATE TABLE
+      friend_requests,
       invite_redemptions,
       invites,
       server_members,

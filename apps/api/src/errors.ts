@@ -21,7 +21,7 @@ export function sendError(reply: FastifyReply, status: number, code: string, mes
 function mentionsAccount(error: ZodError): boolean {
   return error.issues.some((issue) => {
     const path = issue.path.map(String);
-    if (path.includes("account") || path.includes("peer") || path.includes("accounts")) return true;
+    if (path.includes("account") || path.includes("Account") || path.includes("peer") || path.includes("accounts")) return true;
     if (path.includes("tokenId") || path.includes("accountOrHandle")) return true;
     if (path.includes("members") || path.includes("add") || path.includes("remove")) return true;
     return /account must be 0\.0/.test(issue.message);
@@ -31,7 +31,7 @@ function mentionsAccount(error: ZodError): boolean {
 export function zodToHttpError(error: ZodError, raw: unknown): HttpError {
   if (raw && typeof raw === "object") {
     const record = raw as Record<string, unknown>;
-    for (const key of ["account", "peer", "tokenId"]) {
+    for (const key of ["account", "peer", "tokenId", "toAccount"]) {
       const value = record[key];
       if (typeof value === "string" && value.length > 0 && !isAccountId(value)) {
         return new HttpError(400, ErrorCode.INVALID_ACCOUNT, "account must be 0.0.<num>");

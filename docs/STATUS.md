@@ -54,6 +54,7 @@ Done:
 - Hardening: random auth-test nonces, migrate without forced `NODE_ENV`, explicit `bodyLimit`, CORS for `https://app.usegram.app` + `CORS_ORIGINS`, 429s on challenge and relay.
 - PR #10 review: topic/WS authorization, Postgres chunk metadata, scoped atomic idempotency, WS tickets, production FakeLedger/memory-blob fail-fast, atomic blob quota and invite maxUses.
 - Explore wallet directory: Postgres `wallet_directory` plus public `GET /v1/explore/wallets`, `GET /v1/explore/wallets/:accountOrHandle`, and `GET /v1/explore/servers`. Servers stay private until `is_public` is set. Display-only handle/avatar/balance/NFT metadata stays on `/v1/explore/*`; `/v1/directory/:account` remains cryptographic identity only. Background Hedera mainnet Mirror Node indexer is gated by `EXPLORE_INDEXER_ENABLED` (off in test/development, on in production unless disabled).
+- Friend & message requests: migration `0010_friend_requests.sql` adds `friend_requests`. Authenticated `POST /v1/friend-requests` (optional intro message, max 500 chars, 20/hour per account), `GET /v1/friend-requests` (`{ incoming, outgoing, friends }` for the caller only), `POST /v1/friend-requests/:id/accept` (recipient only; creates/reuses the `dm_pair_key` DM), `POST /v1/friend-requests/:id/decline` (recipient declines or sender cancels), and `DELETE /v1/friends/:account`. A reverse pending request auto-accepts. Pair mutations are serialized with a Postgres advisory lock.
 
 Next:
 

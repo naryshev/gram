@@ -98,6 +98,21 @@ import {
 } from "./servers.js";
 import { WsTicketResponseSchema } from "./ws.js";
 import type {
+  FriendRequestsAcceptResponse,
+  FriendRequestsCreateRequest,
+  FriendRequestsCreateResponse,
+  FriendRequestsDeclineResponse,
+  FriendRequestsListResponse,
+  FriendsRemoveResponse,
+} from "./friends.js";
+import {
+  FriendRequestsAcceptResponseSchema,
+  FriendRequestsCreateResponseSchema,
+  FriendRequestsDeclineResponseSchema,
+  FriendRequestsListResponseSchema,
+  FriendsRemoveResponseSchema,
+} from "./friends.js";
+import type {
   ExploreServersQuery,
   ExploreServersResponse,
   ExploreWalletLookupResponse,
@@ -186,6 +201,11 @@ export interface ApiClient {
   exploreWallets(query?: Partial<ExploreWalletsQuery>): Promise<ExploreWalletsResponse>;
   exploreWallet(accountOrHandle: string): Promise<ExploreWalletLookupResponse>;
   exploreServers(query?: Partial<ExploreServersQuery>): Promise<ExploreServersResponse>;
+  friendRequestsCreate(body: FriendRequestsCreateRequest): Promise<FriendRequestsCreateResponse>;
+  friendRequestsList(): Promise<FriendRequestsListResponse>;
+  friendRequestsAccept(id: string): Promise<FriendRequestsAcceptResponse>;
+  friendRequestsDecline(id: string): Promise<FriendRequestsDeclineResponse>;
+  friendsRemove(account: string): Promise<FriendsRemoveResponse>;
 }
 
 function joinUrl(baseUrl: string, path: string): string {
@@ -405,6 +425,25 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       request("GET", `/v1/explore/wallets/${encodeURIComponent(accountOrHandle)}`, {
         auth: "none",
         schema: ExploreWalletLookupResponseSchema,
+      }),
+    friendRequestsCreate: (body) =>
+      request("POST", "/v1/friend-requests", {
+        body,
+        schema: FriendRequestsCreateResponseSchema,
+      }),
+    friendRequestsList: () =>
+      request("GET", "/v1/friend-requests", { schema: FriendRequestsListResponseSchema }),
+    friendRequestsAccept: (id) =>
+      request("POST", `/v1/friend-requests/${encodeURIComponent(id)}/accept`, {
+        schema: FriendRequestsAcceptResponseSchema,
+      }),
+    friendRequestsDecline: (id) =>
+      request("POST", `/v1/friend-requests/${encodeURIComponent(id)}/decline`, {
+        schema: FriendRequestsDeclineResponseSchema,
+      }),
+    friendsRemove: (account) =>
+      request("DELETE", `/v1/friends/${encodeURIComponent(account)}`, {
+        schema: FriendsRemoveResponseSchema,
       }),
     exploreServers: (query) => {
       const params = new URLSearchParams();
