@@ -117,6 +117,10 @@ export type {
 
 export {
   ConversationIdParamsSchema,
+  ConversationKindSchema,
+  ConversationRoleSchema,
+  ConversationSummarySchema,
+  ConversationsListResponseSchema,
   ConversationsAclRequestSchema,
   ConversationsAclResponseSchema,
   DmsCreateRequestSchema,
@@ -132,6 +136,10 @@ export {
   TopicsMessagesPostResponseSchema,
 } from "./conversations.js";
 export type {
+  ConversationKind,
+  ConversationRole,
+  ConversationSummary,
+  ConversationsListResponse,
   ConversationsAclRequest,
   DmsCreateRequest,
   DmsCreateResponse,

@@ -78,6 +78,7 @@ export const conversations = pgTable("conversations", {
   channelId: text("channel_id"),
   createdBy: text("created_by").notNull(),
   dmPairKey: text("dm_pair_key"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 export const acl = pgTable(
