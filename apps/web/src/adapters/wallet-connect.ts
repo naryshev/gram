@@ -4,9 +4,42 @@ import { normalizeWalletSignature } from "../lib/signature.js";
 import type { WalletConnector } from "./interfaces.js";
 import type { HederaWalletSession } from "./hedera-session.js";
 
+type PairingRecord = {
+  topic: string;
+  expiry?: number;
+  active?: boolean;
+};
+
+type SessionRecord = {
+  topic: string;
+  pairingTopic?: string;
+};
+
+type RelayerLike = {
+  connected?: boolean;
+  transportOpen?: () => Promise<void>;
+  restartTransport?: () => Promise<void>;
+};
+
+type SignClientLike = {
+  core?: {
+    pairing?: {
+      getPairings?: () => PairingRecord[];
+      disconnect?: (params: { topic: string }) => Promise<void>;
+      pairings?: { delete?: (topic: string, reason: { code: number; message: string }) => Promise<void> };
+    };
+    relayer?: RelayerLike;
+  };
+  session?: {
+    getAll?: () => SessionRecord[];
+  };
+};
+
 type ConnectorHandle = {
-  openModal(): Promise<unknown>;
+  openModal(pairingTopic?: string, throwErrorOnReject?: boolean): Promise<unknown>;
   disconnectAll(): Promise<void>;
+  walletConnectClient?: SignClientLike;
+  walletConnectModal?: { closeModal?: () => void };
   signers: Array<{
     getAccountId(): { toString(): string };
     signMessage?(params: { message: string }): Promise<{ signatureMap?: string } | string>;
@@ -18,11 +51,23 @@ type ConnectorHandle = {
   }): Promise<{ transactionId?: string }>;
 };
 
+/** Generous window so a user approving in HashPack on iPhone is not cut off early. */
+export const WALLET_CONNECT_TIMEOUT_MS = 120_000;
+/** After returning from HashPack, give the reopened relay time to deliver the approval. */
+export const WALLET_CONNECT_RETURN_GRACE_MS = 8_000;
+/** Upper bound on best-effort stale-pairing cleanup so it can never block a new pairing. */
+const STALE_CLEANUP_BUDGET_MS = 3_000;
+const PER_PAIRING_CLEANUP_MS = 1_500;
+
+export const WALLET_CONNECT_TIMEOUT_MESSAGE =
+  "Wallet connection timed out. Return to HashPack or tap Connect wallet to try again.";
+
 let connectorPromise: Promise<ConnectorHandle> | null = null;
+let inFlightConnect: Promise<HederaWalletSession> | null = null;
 
 async function loadConnector(projectId: string): Promise<ConnectorHandle> {
   if (!connectorPromise) {
-    connectorPromise = (async () => {
+    const pending = (async () => {
       await import("../polyfills.js");
       const [{ DAppConnector, HederaChainId, HederaJsonRpcMethod, HederaSessionEvent }, { LedgerId }] =
         await Promise.all([
@@ -44,10 +89,204 @@ async function loadConnector(projectId: string): Promise<ConnectorHandle> {
         [HederaChainId.Mainnet],
       );
       await connector.init({ logger: "error" });
+      // DAppConnector.init swallows its own errors; a missing client means init failed.
+      if (!(connector as unknown as ConnectorHandle).walletConnectClient) {
+        throw new Error("WalletConnect failed to initialize. Check your connection and tap Connect wallet to try again.");
+      }
       return connector as unknown as ConnectorHandle;
     })();
+    connectorPromise = pending;
+    pending.catch(() => {
+      if (connectorPromise === pending) connectorPromise = null;
+    });
   }
   return connectorPromise;
+}
+
+/** Test hook: drop cached connector and in-flight connect state. */
+export function resetWalletConnectStateForTests(): void {
+  connectorPromise = null;
+  inFlightConnect = null;
+}
+
+function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(undefined);
+      },
+    );
+  });
+}
+
+/**
+ * Remove pairings left over from abandoned/expired connection attempts so old
+ * `wc:` topics don't pile up on the relay. Pairings that back a live session are kept.
+ * Every step is best-effort: cleanup failures never block a new pairing.
+ */
+export async function cleanupStalePairings(connector: ConnectorHandle): Promise<string[]> {
+  const removed: string[] = [];
+  try {
+    const client = connector.walletConnectClient;
+    const pairing = client?.core?.pairing;
+    if (!pairing?.getPairings) return removed;
+    let livePairingTopics = new Set<string>();
+    try {
+      const sessions = client?.session?.getAll?.() ?? [];
+      livePairingTopics = new Set(sessions.map((s) => s.pairingTopic).filter((t): t is string => Boolean(t)));
+    } catch {
+      // Treat as no live sessions.
+    }
+    // If a signer exists but sessions could not be read, keep active pairings to avoid breaking it.
+    const hasSigners = (connector.signers?.length ?? 0) > 0;
+    const stale = pairing.getPairings().filter((p) => {
+      if (!p?.topic) return false;
+      if (livePairingTopics.has(p.topic)) return false;
+      if (hasSigners && livePairingTopics.size === 0 && p.active) return false;
+      return true;
+    });
+    await withTimeout(
+      Promise.all(
+        stale.map(async (p) => {
+          let disconnected = false;
+          if (pairing.disconnect) {
+            const result = await withTimeout(
+              pairing.disconnect({ topic: p.topic }).then(() => "ok" as const),
+              PER_PAIRING_CLEANUP_MS,
+            );
+            disconnected = result === "ok";
+          }
+          if (!disconnected && pairing.pairings?.delete) {
+            // Relay unreachable: drop the pairing from local storage directly.
+            await withTimeout(
+              pairing.pairings.delete(p.topic, { code: 6000, message: "User disconnected." }),
+              PER_PAIRING_CLEANUP_MS,
+            );
+          }
+          removed.push(p.topic);
+        }),
+      ),
+      STALE_CLEANUP_BUDGET_MS,
+    );
+  } catch {
+    // Never block pairing on cleanup errors.
+  }
+  return removed;
+}
+
+/** Reopen the WalletConnect relay socket if iOS suspended it while the page was backgrounded. */
+export async function nudgeRelayTransport(connector: ConnectorHandle): Promise<boolean> {
+  try {
+    const relayer = connector.walletConnectClient?.core?.relayer;
+    if (!relayer) return false;
+    if (relayer.connected) return false;
+    if (typeof relayer.transportOpen === "function") {
+      await withTimeout(Promise.resolve().then(() => relayer.transportOpen?.()), 5_000);
+      if (relayer.connected) return true;
+    }
+    if (typeof relayer.restartTransport === "function") {
+      await withTimeout(Promise.resolve().then(() => relayer.restartTransport?.()), 5_000);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function closeModalQuietly(connector: ConnectorHandle): void {
+  try {
+    connector.walletConnectModal?.closeModal?.();
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * Wait for the wallet approval with a generous timeout that accounts for iOS
+ * background/foreground app switches. Rejects with WALLET_CONNECT_TIMEOUT_MESSAGE.
+ */
+function awaitApproval(
+  connector: ConnectorHandle,
+  approval: Promise<unknown>,
+  timeoutMs: number,
+  graceMs: number,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const hasDocument = typeof document !== "undefined";
+    let settled = false;
+    let expired = false;
+    let wasHidden = false;
+    let lastVisibleAt = Date.now();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = () => {
+      if (timer) clearTimeout(timer);
+      if (hasDocument) document.removeEventListener("visibilitychange", onVisibility);
+      if (typeof window !== "undefined") window.removeEventListener("pageshow", onPageShow);
+    };
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve();
+    };
+    const schedule = (ms: number) => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(onDeadline, Math.max(0, ms));
+    };
+    function onDeadline() {
+      expired = true;
+      if (hasDocument && document.visibilityState === "hidden") return; // decide when the user returns
+      if (wasHidden) {
+        const sinceVisible = Date.now() - lastVisibleAt;
+        if (sinceVisible < graceMs) {
+          schedule(graceMs - sinceVisible);
+          return;
+        }
+      }
+      closeModalQuietly(connector);
+      finish(new Error(WALLET_CONNECT_TIMEOUT_MESSAGE));
+    }
+    const onReturn = () => {
+      if (hasDocument && document.visibilityState !== "visible") return;
+      lastVisibleAt = Date.now();
+      wasHidden = true;
+      void nudgeRelayTransport(connector);
+      if (expired) schedule(graceMs);
+    };
+    function onVisibility() {
+      if (document.visibilityState === "hidden") {
+        wasHidden = true;
+        return;
+      }
+      onReturn();
+    }
+    function onPageShow() {
+      onReturn();
+    }
+
+    if (hasDocument) document.addEventListener("visibilitychange", onVisibility);
+    if (typeof window !== "undefined") window.addEventListener("pageshow", onPageShow);
+    schedule(timeoutMs);
+
+    approval.then(
+      () => finish(),
+      (cause: unknown) => {
+        if (expired) {
+          finish(new Error(WALLET_CONNECT_TIMEOUT_MESSAGE));
+          return;
+        }
+        finish(cause instanceof Error ? cause : new Error(String(cause)));
+      },
+    );
+  });
 }
 
 /** HIP-30 / §4.2: accept only `hedera:mainnet:0.0.x` or a bare mainnet `0.0.x`. */
@@ -103,28 +342,76 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
   };
 }
 
+function existingSession(connector: ConnectorHandle): HederaWalletSession | null {
+  const signer = connector.signers?.[0];
+  if (!signer) return null;
+  const parsed = parseSignerAccountId(signer.getAccountId().toString());
+  if (!parsed.ok) return null;
+  return sessionFromConnector(connector, parsed.accountId);
+}
+
+async function connectFresh(
+  projectId: string,
+  timeoutMs: number,
+  graceMs: number,
+): Promise<HederaWalletSession> {
+  const connector = await loadConnector(projectId);
+
+  // A previous attempt may have been approved after we stopped waiting (e.g. the
+  // user came back from HashPack late). Reuse that session instead of re-pairing.
+  const already = existingSession(connector);
+  if (already) return already;
+
+  await cleanupStalePairings(connector);
+  void nudgeRelayTransport(connector);
+
+  // throwErrorOnReject=true so closing the modal (cancel) rejects promptly.
+  const approval = Promise.resolve().then(() => connector.openModal(undefined, true));
+  // Keep a late settlement from surfacing as an unhandled rejection.
+  approval.catch(() => undefined);
+
+  try {
+    await awaitApproval(connector, approval, timeoutMs, graceMs);
+  } catch (cause) {
+    closeModalQuietly(connector);
+    // Drop abandoned pairings from this attempt in the background.
+    void cleanupStalePairings(connector);
+    throw cause;
+  }
+
+  const signer = connector.signers?.[0];
+  if (!signer) throw new Error("WalletConnect did not return a Hedera account");
+  const parsed = parseSignerAccountId(signer.getAccountId().toString());
+  if (!parsed.ok) throw new Error(parsed.message);
+  return sessionFromConnector(connector, parsed.accountId);
+}
+
 export function createWalletConnectConnector(
   projectId: string | null = reownProjectId(),
+  options: { timeoutMs?: number; returnGraceMs?: number } = {},
 ): WalletConnector {
+  const timeoutMs = options.timeoutMs ?? WALLET_CONNECT_TIMEOUT_MS;
+  const graceMs = options.returnGraceMs ?? WALLET_CONNECT_RETURN_GRACE_MS;
   return {
     async connect() {
       if (!projectId) throw new Error(MISSING_PROJECT_ID_NOTICE);
-      const connector = await loadConnector(projectId);
-      await connector.openModal();
-      const signer = connector.signers[0];
-      if (!signer) throw new Error("WalletConnect did not return a Hedera account");
-      const parsed = parseSignerAccountId(signer.getAccountId().toString());
-      if (!parsed.ok) throw new Error(parsed.message);
-      return sessionFromConnector(connector, parsed.accountId);
+      if (inFlightConnect) return inFlightConnect;
+      const attempt = connectFresh(projectId, timeoutMs, graceMs);
+      inFlightConnect = attempt;
+      try {
+        return await attempt;
+      } catch (cause) {
+        // Reset cached state so the next tap on Connect wallet starts a fresh pairing.
+        inFlightConnect = null;
+        throw cause;
+      } finally {
+        if (inFlightConnect === attempt) inFlightConnect = null;
+      }
     },
     async restore() {
       if (!projectId) return null;
       const connector = await loadConnector(projectId);
-      const signer = connector.signers[0];
-      if (!signer) return null;
-      const parsed = parseSignerAccountId(signer.getAccountId().toString());
-      if (!parsed.ok) return null;
-      return sessionFromConnector(connector, parsed.accountId);
+      return existingSession(connector);
     },
   };
 }

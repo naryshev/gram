@@ -3270,3 +3270,61 @@ dialog.profile-card-dialog .profile-card {
     transition: none !important;
   }
 }
+
+/* ==========================================================================
+   Mobile active-thread viewport lock (iOS Safari / iOS Chrome bottom toolbar)
+   .app-frame keeps min-height: 100vh from the base rule; on iOS 100vh is the
+   large viewport (toolbars collapsed), taller than the visible 100dvh, so the
+   thread column grew past the visible area and pushed .composer under the
+   bottom toolbar. Pin the open thread to the dynamic viewport instead.
+   Scoped to .thread-open so /settings and other mobile detail pages still scroll.
+   ========================================================================== */
+@media (max-width: 767px) {
+  .app-frame {
+    min-height: 0;
+    max-height: 100dvh;
+  }
+
+  .split-shell.thread-open {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    grid-template-rows: minmax(0, 1fr);
+  }
+
+  .split-shell.thread-open .center-stage,
+  .split-shell.thread-open .chat-stage,
+  .split-shell.thread-open .pane {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 0;
+    min-height: 0;
+    height: 100%;
+    max-height: 100%;
+    overflow: hidden;
+  }
+
+  .split-shell.thread-open .center-stage {
+    padding: 0;
+  }
+
+  .split-shell.thread-open .chat-stage {
+    gap: 0;
+  }
+
+  .split-shell.thread-open .log {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+  }
+
+  .split-shell.thread-open .pane .composer {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+}
