@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   createHashPackProfileProvider,
-  createKabilaProfileProvider,
+  createStaticProfileProvider,
+  defaultProfileProviders,
+  normalizeAvatarUrl,
   parseHashPackProfile,
-  parseKabilaProfile,
   resolveWalletProfile,
   viewProfile,
 } from "../src/lib/profile.js";
@@ -25,30 +26,34 @@ describe("wallet profile metadata", () => {
     });
   });
 
-  it("parses Kabila name and converts ipfs avatars to https", () => {
+  it("converts ipfs avatars to https", () => {
+    expect(normalizeAvatarUrl("ipfs://bafybeigdyrzt5examplecid")).toBe(
+      "https://ipfs.io/ipfs/bafybeigdyrzt5examplecid",
+    );
     expect(
-      parseKabilaProfile("0.0.1056380", {
-        idAccount: "0.0.1056380",
-        name: "hakkaofdev",
-        image: "ipfs://bafybeigdyrzt5examplecid",
-        description: "builder",
+      parseHashPackProfile("0.0.1056380", {
+        username: { name: "hakkaofdev" },
+        profilePicture: { thumbUrl: "ipfs://bafybeigdyrzt5examplecid" },
+        bio: "builder",
       }),
     ).toEqual({
       accountId: "0.0.1056380",
       displayName: "hakkaofdev",
       avatarUrl: "https://ipfs.io/ipfs/bafybeigdyrzt5examplecid",
       bio: "builder",
-      sourceWallet: "Kabila",
+      sourceWallet: "HashPack",
     });
   });
 
   it("never looks up a 0x address", async () => {
     const fetchImpl = vi.fn();
     const hashpack = createHashPackProfileProvider();
-    const kabila = createKabilaProfileProvider();
     await expect(hashpack.getProfile("0xabc", fetchImpl)).resolves.toBeNull();
-    await expect(kabila.getProfile("0xabc", fetchImpl)).resolves.toBeNull();
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("uses HashPack as the only default profile provider", () => {
+    expect(defaultProfileProviders().map((provider) => provider.id)).toEqual(["hashpack"]);
   });
 
   it("falls back to the 0.0.x ID when no wallet profile is configured", () => {
@@ -83,25 +88,27 @@ describe("wallet profile metadata", () => {
           status: 200,
         });
       }
-      return new Response(
-        JSON.stringify({
-          idAccount: "0.0.77",
-          name: "kabila-user",
-          image: "https://cdn.example/kabila.png",
-        }),
-        { status: 200 },
-      );
+      return new Response("null", { status: 404 });
     });
 
     const profile = await resolveWalletProfile(
       "0.0.77",
-      [createHashPackProfileProvider(), createKabilaProfileProvider()],
+      [
+        createHashPackProfileProvider(),
+        createStaticProfileProvider("Blade", {
+          "0.0.77": {
+            displayName: "peer-user",
+            avatarUrl: "https://cdn.example/peer.png",
+            bio: null,
+          },
+        }),
+      ],
       fetchImpl,
     );
     expect(profile).toMatchObject({
       accountId: "0.0.77",
-      displayName: "kabila-user",
-      sourceWallet: "Kabila",
+      displayName: "peer-user",
+      sourceWallet: "Blade",
     });
   });
 });

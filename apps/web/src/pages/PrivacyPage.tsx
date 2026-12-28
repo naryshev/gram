@@ -60,8 +60,8 @@ export function PrivacyPage() {
         <p>
           Hedera mainnet is a public ledger. Account IDs, balances, and user-initiated HBAR
           transfers are public on Hedera and read via the Hedera Mirror Node. Optional display-only
-          wallet names and avatars may be fetched from public providers (such as HashPack or
-          Kabila), and wallet pairing uses WalletConnect / Reown.
+          wallet names and avatars may be fetched from public providers (such as HashPack), and
+          wallet pairing uses WalletConnect / Reown.
         </p>
 
         <h2>5. Beta Notice</h2>

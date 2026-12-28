@@ -123,7 +123,7 @@ describe("condensed Home, Connect, and wallet directory", () => {
               {
                 account: "0.0.5678",
                 onGram: true,
-                handle: "kabila-user",
+                handle: "peer-user",
                 avatarUrl: null,
                 hbarBalanceTinybar: "250000000",
                 nftTokenIds: [],
@@ -168,7 +168,7 @@ describe("condensed Home, Connect, and wallet directory", () => {
     expect(screen.queryByLabelText(/^Wallet 0\.0\./)).not.toBeInTheDocument();
     await user.type(screen.getByLabelText("Search wallets"), "0.0.");
     const verified = await screen.findByLabelText("Wallet 0.0.5678");
-    expect(verified).toHaveTextContent("kabila-user");
+    expect(verified).toHaveTextContent("peer-user");
     expect(verified).toHaveTextContent("2.5 ℏ");
     expect(verified.querySelector(".verified-mark.gold")).not.toBeNull();
     expect(within(verified).getByRole("button", { name: "Message" })).toBeInTheDocument();
@@ -182,16 +182,16 @@ describe("condensed Home, Connect, and wallet directory", () => {
     expect(unverified.querySelector(".verified-mark.gold")).toBeNull();
     expect(within(unverified).getByRole("button", { name: "Invite" })).toBeInTheDocument();
 
-    const addFriend = within(verified).getByRole("button", { name: "Add kabila-user as friend" });
+    const addFriend = within(verified).getByRole("button", { name: "Add peer-user as friend" });
     expect(addFriend).toHaveAttribute("aria-pressed", "false");
     await user.click(addFriend);
     const removeFriend = within(verified).getByRole("button", {
-      name: "Remove kabila-user from friends",
+      name: "Remove peer-user from friends",
     });
     expect(removeFriend).toHaveAttribute("aria-pressed", "true");
     await user.click(removeFriend);
     expect(
-      within(verified).getByRole("button", { name: "Add kabila-user as friend" }),
+      within(verified).getByRole("button", { name: "Add peer-user as friend" }),
     ).toHaveAttribute("aria-pressed", "false");
 
     await user.clear(screen.getByLabelText("Search wallets"));

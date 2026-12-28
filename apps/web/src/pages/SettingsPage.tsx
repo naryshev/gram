@@ -136,7 +136,7 @@ export function SettingsPage() {
         ) : (
           <>
             <p className="note">
-              Log in with HashPack, Kabila, Blade, or another Hedera wallet through WalletConnect.
+              Log in with HashPack, Blade, or another Hedera wallet through WalletConnect.
               Gram accepts native <strong>0.0.x</strong> accounts on mainnet only.
             </p>
             {!configured ? (

@@ -30,7 +30,7 @@ describe("explore wallet sanitization", () => {
     const sanitized = sanitizeExploreWallet({
       account: "0.0.5678",
       onGram: true,
-      handle: "kabila-user",
+      handle: "peer-user",
       avatarUrl: "javascript:alert(1)",
       hbarBalanceTinybar: "250000000",
       nftTokenIds: ["0.0.99"],
@@ -40,7 +40,7 @@ describe("explore wallet sanitization", () => {
     expect(sanitized).toMatchObject({
       account: "0.0.5678",
       onGram: true,
-      handle: "kabila-user",
+      handle: "peer-user",
       avatarUrl: null,
       hbar: "2.5",
     });

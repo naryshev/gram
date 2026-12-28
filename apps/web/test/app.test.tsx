@@ -206,16 +206,16 @@ function mockRuntime(overrides: Partial<AppRuntime> = {}): AppRuntime {
         },
       },
       {
-        id: "kabila",
-        walletName: "Kabila",
+        id: "blade",
+        walletName: "Blade",
         async getProfile(accountId) {
           if (accountId !== "0.0.5678") return null;
           return {
             accountId,
-            displayName: "kabila-user",
+            displayName: "peer-user",
             avatarUrl: null,
             bio: null,
-            sourceWallet: "Kabila",
+            sourceWallet: "Blade",
           };
         },
       },
@@ -322,18 +322,18 @@ describe("Gram web shell", () => {
     expect(dialog.querySelector("[aria-label='Verified']")).not.toBeNull();
   });
 
-  it("shows a Kabila display name beside the peer 0.0.x ID", async () => {
+  it("shows a wallet display name beside the peer 0.0.x ID", async () => {
     const user = userEvent.setup();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/network");
     await user.type(screen.getByLabelText("Search wallets"), "0.0.5678");
-    expect(await screen.findByText("kabila-user")).toBeInTheDocument();
+    expect(await screen.findByText("peer-user")).toBeInTheDocument();
     expect(screen.getByLabelText("Wallet 0.0.5678")).toHaveTextContent("0.0.5678");
     expect(
       screen.getByLabelText("Wallet 0.0.5678").querySelector(".verified-mark.gold"),
     ).not.toBeNull();
     expect(screen.queryByText("Verified account 0.0.5678")).not.toBeInTheDocument();
-    expect(screen.queryByText(/Kabila profile · display only/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Blade profile · display only/)).not.toBeInTheDocument();
   });
 
   it("clears prior session threads when a different account connects", async () => {
