@@ -1,4 +1,4 @@
-import Fastify from "fastify";
+import Fastify, { type FastifyServerOptions } from "fastify";
 import cors from "@fastify/cors";
 import swagger from "@fastify/swagger";
 import websocket from "@fastify/websocket";
@@ -12,6 +12,7 @@ import { ErrorCode } from "@gram/api-client";
 import { ZodError } from "zod";
 import type { ApiConfig } from "./config.js";
 import type { Database } from "./db/client.js";
+import { EphemeralCleanupWorker } from "./db/cleanup.js";
 import { HttpError, sendError, zodToHttpError } from "./errors.js";
 import { authRoutes } from "./routes/auth.js";
 import { blobRoutes } from "./routes/blobs.js";
@@ -23,6 +24,26 @@ import { topicRoutes } from "./routes/topics.js";
 import { wsRoutes } from "./routes/ws.js";
 import { RelayTopicNotFoundError } from "./relay/postgres-relay.js";
 import { createRuntime, type ApiRuntime } from "./runtime.js";
+
+const WS_MAX_PAYLOAD_BYTES = 16 * 1024;
+
+export function sanitizeLogUrl(url: string): string {
+  return url.replace(/([?&]ticket=)[^&]*/gi, "$1[redacted]");
+}
+
+function appendVaryHeader(existing: unknown, value: string): string {
+  if (typeof existing !== "string" || existing.trim().length === 0) {
+    return value;
+  }
+  const parts = existing
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+  if (!parts.some((item) => item.toLowerCase() === value.toLowerCase())) {
+    parts.push(value);
+  }
+  return parts.join(", ");
+}
 
 function requestErrorSource(request: { body: unknown; params: unknown; query: unknown }): unknown {
   const parts = [request.params, request.body, request.query].filter(
@@ -49,6 +70,7 @@ const redactPaths = [
   "refresh",
   "sig",
   "token",
+  "ticket",
   "jwt",
   "devicePk",
   "envelope",
@@ -61,11 +83,15 @@ const redactPaths = [
   "*.access",
   "*.refresh",
   "*.sig",
+  "*.ticket",
   "*.authorization",
 ];
 
 export async function buildServer(config: ApiConfig, db: Database, runtime?: ApiRuntime) {
-  const app = Fastify({
+  const fastifyOptions: FastifyServerOptions = {
+    // Pass the configured value through unchanged. Fastify 5 treats a numeric
+    // hop count as fail-closed; do not wrap it in a custom hop callback.
+    trustProxy: config.trustProxy as FastifyServerOptions["trustProxy"],
     logger: {
       level: config.logLevel,
       redact: { paths: redactPaths, censor: "[redacted]" },
@@ -73,14 +99,15 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
         req(request) {
           return {
             method: request.method,
-            url: request.url,
+            url: sanitizeLogUrl(request.url),
             hostname: request.hostname,
           };
         },
       },
     },
     bodyLimit: config.bodyLimit,
-  }).withTypeProvider<ZodTypeProvider>();
+  };
+  const app = Fastify(fastifyOptions).withTypeProvider<ZodTypeProvider>();
 
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
@@ -97,18 +124,37 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
     credentials: true,
   });
 
-  await app.register(swagger, {
-    openapi: {
-      info: {
-        title: "gram API",
-        version: "1.0.0",
-        description: "gram /v1 REST API. Generated from @gram/api-client schemas.",
-      },
-    },
-    transform: jsonSchemaTransform,
+  app.addHook("onSend", async (request, reply, payload) => {
+    reply.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
+    reply.header("X-Content-Type-Options", "nosniff");
+    reply.header("X-Frame-Options", "DENY");
+    reply.header("Referrer-Policy", "no-referrer");
+    reply.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
+    if (request.url.startsWith("/v1/")) {
+      reply.header("Cache-Control", "private, no-store");
+      reply.header("Vary", appendVaryHeader(reply.getHeader("vary"), "Authorization"));
+    }
+    return payload;
   });
 
-  await app.register(websocket);
+  if (config.openApiEnabled) {
+    await app.register(swagger, {
+      openapi: {
+        info: {
+          title: "gram API",
+          version: "1.0.0",
+          description: "gram /v1 REST API. Generated from @gram/api-client schemas.",
+        },
+      },
+      transform: jsonSchemaTransform,
+    });
+  }
+
+  await app.register(websocket, {
+    options: {
+      maxPayload: WS_MAX_PAYLOAD_BYTES,
+    },
+  });
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof HttpError) {
@@ -138,7 +184,9 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
 
   app.get("/healthz", async () => ({ ok: true }));
 
-  app.get("/v1/openapi.json", async () => app.swagger());
+  if (config.openApiEnabled) {
+    app.get("/v1/openapi.json", async () => app.swagger());
+  }
 
   const resolved = runtime ?? (await createRuntime(config, db));
 
@@ -161,11 +209,15 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   await app.register(wsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(exploreRoutes, { db, config, mirror: resolved.mirror });
 
+  const cleanupWorker = new EphemeralCleanupWorker(db, config.cleanupIntervalMs);
+  cleanupWorker.start();
+
   if (config.exploreIndexerEnabled) {
     resolved.indexer.start();
   }
 
   app.addHook("onClose", async () => {
+    cleanupWorker.stop();
     await resolved.indexer.stop();
     await resolved.relay.close();
   });

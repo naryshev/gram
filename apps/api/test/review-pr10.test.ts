@@ -66,6 +66,7 @@ describe("PR #10 review regressions", () => {
       },
     });
     expect(registered.statusCode).toBe(200);
+    const regBody = registered.json() as { inboxTopic?: string };
     const challenge = await api().app.inject({
       method: "POST",
       url: "/v1/auth/challenge",
@@ -87,7 +88,7 @@ describe("PR #10 review regressions", () => {
       wallet,
       device,
       tokens: token.json() as { access: string; refresh: string },
-      inboxTopic: prep.inboxTopic,
+      inboxTopic: regBody.inboxTopic ?? prep.inboxTopic,
       template: prep.template,
       registerBody: registered.json() as { sequence: number },
     };

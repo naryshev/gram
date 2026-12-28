@@ -43,6 +43,7 @@ export type { ErrorBody, ErrorCode as ErrorCodeName } from "./errors.js";
 export {
   AuthChallengeRequestSchema,
   AuthChallengeResponseSchema,
+  AuthLogoutResponseSchema,
   AuthRefreshResponseSchema,
   AuthTokenRequestSchema,
   AuthTokenResponseSchema,

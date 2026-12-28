@@ -118,7 +118,7 @@ export function createGramApiSession(options: {
         tokens = stored;
         try {
           const refreshed = await raw.authRefresh();
-          tokens = { access: refreshed.access, refresh: stored.refresh };
+          tokens = { access: refreshed.access, refresh: refreshed.refresh ?? stored.refresh };
           writeStoredTokens(nextAccount, tokens);
           return tokens;
         } catch {
@@ -144,7 +144,7 @@ export function createGramApiSession(options: {
       refreshInFlight = (async () => {
         if (!tokens?.refresh) throw new Error("No refresh token is available.");
         const refreshed = await raw.authRefresh();
-        tokens = { access: refreshed.access, refresh: tokens.refresh };
+        tokens = { access: refreshed.access, refresh: refreshed.refresh ?? tokens.refresh };
         if (account) writeStoredTokens(account, tokens);
         return tokens.access;
       })().finally(() => {
@@ -153,10 +153,19 @@ export function createGramApiSession(options: {
       return refreshInFlight;
     },
     clear() {
+      const refreshToken = tokens?.refresh;
       if (account) writeStoredTokens(account, null);
       tokens = null;
       account = null;
       refreshInFlight = null;
+      if (refreshToken) {
+        const fetchImpl = options.fetch ?? fetch;
+        const base = options.baseUrl.replace(/\/$/, "");
+        void fetchImpl(`${base}/v1/auth/logout`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${refreshToken}`, accept: "application/json" },
+        }).catch(() => undefined);
+      }
     },
   };
 

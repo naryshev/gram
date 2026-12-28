@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { ErrorCode, isAccountId } from "@gram/api-client";
 import {
   EnvelopeKind,
@@ -20,6 +20,7 @@ import {
 import type { ApiRuntime } from "../runtime.js";
 import { rateLimiter } from "../rate-limit.js";
 import type { ApiConfig } from "../config.js";
+import { requireServerAdmin } from "../invites/service.js";
 
 export type TopicInfo =
   | { kind: "directory" }
@@ -72,6 +73,21 @@ export async function authorizeTopicAccess(
   return info;
 }
 
+export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+
+export function dmPairKey(a: string, b: string): string {
+  return a < b ? `${a}:${b}` : `${b}:${a}`;
+}
+
+function isUniqueViolation(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth++) {
+    if ("code" in current && (current as { code?: string }).code === "23505") return true;
+    current = "cause" in current ? (current as { cause?: unknown }).cause : undefined;
+  }
+  return false;
+}
+
 function assertAccountIds(values: Array<string | undefined>): void {
   for (const value of values) {
     if (value !== undefined && !isAccountId(value)) {
@@ -101,6 +117,7 @@ export async function createSponsoredTopic(
       topicId,
       kind: input.kind === "dm" ? "dm" : input.kind === "channel" ? "channel" : "group",
       createdBy: account,
+      dmPairKey: input.kind === "dm" && input.peer ? dmPairKey(account, input.peer) : null,
     });
     await db.insert(acl).values({ conversationId, account, role: "owner" });
     if (input.peer) {
@@ -122,20 +139,35 @@ export async function createDm(db: Database, runtime: ApiRuntime, account: strin
   if (peer === account) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "cannot start a DM with yourself");
   }
-  const existing = await db.select().from(conversations).where(eq(conversations.kind, "dm"));
-  for (const row of existing) {
-    const members = await db.select().from(acl).where(eq(acl.conversationId, row.id));
-    const accounts = new Set(members.map((item) => item.account));
-    if (accounts.has(account) && accounts.has(peer) && accounts.size === 2) {
-      return { conversationId: row.id, topicId: row.topicId, created: false };
-    }
+  const pairKey = dmPairKey(account, peer);
+  const existing = await db
+    .select({ id: conversations.id, topicId: conversations.topicId })
+    .from(conversations)
+    .where(eq(conversations.dmPairKey, pairKey))
+    .limit(1);
+  if (existing[0]) {
+    return { conversationId: existing[0].id, topicId: existing[0].topicId, created: false };
   }
-  const created = await createSponsoredTopic(db, runtime, account, { kind: "dm", peer });
-  return {
-    conversationId: created.conversationId as string,
-    topicId: created.topicId,
-    created: true,
-  };
+  try {
+    const created = await createSponsoredTopic(db, runtime, account, { kind: "dm", peer });
+    return {
+      conversationId: created.conversationId as string,
+      topicId: created.topicId,
+      created: true,
+    };
+  } catch (error) {
+    if (isUniqueViolation(error)) {
+      const raced = await db
+        .select({ id: conversations.id, topicId: conversations.topicId })
+        .from(conversations)
+        .where(eq(conversations.dmPairKey, pairKey))
+        .limit(1);
+      if (raced[0]) {
+        return { conversationId: raced[0].id, topicId: raced[0].topicId, created: false };
+      }
+    }
+    throw error;
+  }
 }
 
 export async function createGroup(
@@ -150,6 +182,9 @@ export async function createGroup(
   assertAccountIds(unique);
   if (unique.length > 500) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "groups are limited to 500 accounts");
+  }
+  if (serverId) {
+    await requireServerAdmin(db, serverId, account);
   }
   const topicId = await runtime.relay.createTopic({
     memo: "gram/1 conv",
@@ -212,6 +247,9 @@ export async function submitTopicMessage(
   envelopeB64: string,
   idempotencyKey: string | undefined,
 ) {
+  if (idempotencyKey !== undefined && !IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "invalid Idempotency-Key header");
+  }
   rateLimiter.hit(`relay:${caller.account}`, config.relayMsgsPerMin, 60_000);
   rateLimiter.hit(`relay-device:${caller.deviceId}`, config.relayMsgsPerMin, 60_000);
   const bytes = decodeEnvelopeBytes(envelopeB64);
@@ -349,6 +387,22 @@ export async function updateAcl(
       throw new HttpError(400, ErrorCode.INVALID_ACCOUNT, "account must be 0.0.<num>");
     }
     await db.insert(acl).values({ conversationId, account, role: "member" }).onConflictDoNothing();
+  }
+  if (remove.length > 0) {
+    for (const account of remove) {
+      if (!isAccountId(account)) {
+        throw new HttpError(400, ErrorCode.INVALID_ACCOUNT, "account must be 0.0.<num>");
+      }
+    }
+    if (membership[0].role !== "owner") {
+      const targets = await db
+        .select({ account: acl.account, role: acl.role })
+        .from(acl)
+        .where(and(eq(acl.conversationId, conversationId), inArray(acl.account, remove)));
+      if (targets.some((target) => target.role === "owner")) {
+        throw new HttpError(403, ErrorCode.FORBIDDEN, "only an owner may remove an owner");
+      }
+    }
   }
   for (const account of remove) {
     await db.delete(acl).where(and(eq(acl.conversationId, conversationId), eq(acl.account, account)));

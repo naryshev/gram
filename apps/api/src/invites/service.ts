@@ -52,14 +52,29 @@ export async function createServer(
   return { id, name: input.name, ...(input.icon ? { icon: input.icon } : {}), owner };
 }
 
-export async function getServer(db: Database, id: string) {
+export async function getServer(db: Database, id: string, callerAccount?: string) {
   const rows = await db.select().from(servers).where(eq(servers.id, id)).limit(1);
   const row = rows[0];
   if (!row) throw new HttpError(404, ErrorCode.NOT_FOUND, "server not found");
+  if (!row.isPublic) {
+    if (!callerAccount) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, "server is private");
+    }
+    if (row.owner !== callerAccount) {
+      const member = await db
+        .select()
+        .from(serverMembers)
+        .where(and(eq(serverMembers.serverId, id), eq(serverMembers.account, callerAccount)))
+        .limit(1);
+      if (!member[0] || member[0].status !== "member") {
+        throw new HttpError(403, ErrorCode.FORBIDDEN, "server is private");
+      }
+    }
+  }
   return { id: row.id, name: row.name, ...(row.icon ? { icon: row.icon } : {}), owner: row.owner };
 }
 
-async function requireServerAdmin(db: Database, serverId: string, account: string) {
+export async function requireServerAdmin(db: Database, serverId: string, account: string) {
   const rows = await db
     .select()
     .from(serverMembers)
@@ -155,6 +170,16 @@ export async function joinInvite(db: Database, account: string, code: string) {
     if (existing[0]) {
       return { serverId: invite.serverId, conversationId: invite.conversationId, status: "pending" as const };
     }
+    if (invite.serverId) {
+      const member = await tx
+        .select()
+        .from(serverMembers)
+        .where(and(eq(serverMembers.serverId, invite.serverId), eq(serverMembers.account, account)))
+        .limit(1);
+      if (member[0]?.status === "member") {
+        return { serverId: invite.serverId, conversationId: invite.conversationId, status: "member" as const };
+      }
+    }
     const claimed = await tx.execute(sql`
       UPDATE invites
       SET uses = uses + 1
@@ -168,14 +193,6 @@ export async function joinInvite(db: Database, account: string, code: string) {
       throw new HttpError(410, ErrorCode.INVITE_EXPIRED, "invite has no remaining uses");
     }
     if (invite.serverId) {
-      const member = await tx
-        .select()
-        .from(serverMembers)
-        .where(and(eq(serverMembers.serverId, invite.serverId), eq(serverMembers.account, account)))
-        .limit(1);
-      if (member[0]?.status === "member") {
-        return { serverId: invite.serverId, conversationId: invite.conversationId, status: "member" as const };
-      }
       await tx
         .insert(serverMembers)
         .values({

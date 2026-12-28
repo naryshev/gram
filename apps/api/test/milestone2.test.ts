@@ -70,8 +70,9 @@ describe("backend milestone 2", () => {
       },
     });
     expect(registered.statusCode).toBe(200);
+    const regBody = registered.json() as { inboxTopic?: string };
     const tokens = await issueAccessAfterLink(account, device);
-    return { account, wallet, device, tokens, inboxTopic: prep.inboxTopic };
+    return { account, wallet, device, tokens, inboxTopic: regBody.inboxTopic ?? prep.inboxTopic };
   }
 
   async function issueAccessAfterLink(account: string, device: ReturnType<typeof generateDevice>) {

@@ -83,7 +83,7 @@ export async function prepareDevice(
     .where(and(eq(devicePrepares.account, account), eq(devicePrepares.devicePk, devicePk)))
     .limit(1);
   let inboxTopic = prior[0]?.inboxTopic;
-  if (!inboxTopic) {
+  if (!inboxTopic || inboxTopic === "0.0.0") {
     inboxTopic = await runtime.relay.createTopic({
       memo: "gram/1 inbox",
       submitKey: true,
@@ -210,6 +210,9 @@ export async function registerDevice(
   if (!prepare[0] || prepare[0].inboxTopic !== parsed.inboxTopic) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "device prepare is missing or inbox topic mismatch");
   }
+  if (prepare[0].expiresAt.getTime() <= Date.now()) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "device prepare has expired");
+  }
   const accountKey = await runtime.relay.getAccountKey(parsed.account);
   const expectedType = keyTypeFromMirror(accountKey);
   if (!expectedType || expectedType !== input.keyType) {
@@ -240,9 +243,11 @@ export async function registerDevice(
       return {
         sequence: existing[0].linkedSeq,
         consensusTimestamp: existing[0].linkedConsensusTs,
+        ...(existing[0].inboxTopic ? { inboxTopic: existing[0].inboxTopic } : {}),
       };
     }
   }
+  const resolvedInboxTopic = parsed.inboxTopic;
   const body = encodeKeyBindingBody({ v: 1, kt: input.keyType, text: input.text, sig: input.sig });
   const envelope = encodeEnvelope({
     ver: 1,
@@ -268,7 +273,7 @@ export async function registerDevice(
       account: parsed.account,
       deviceId: parsed.deviceId,
       devicePk,
-      inboxTopic: parsed.inboxTopic,
+      inboxTopic: resolvedInboxTopic,
       status: "active",
       linkedSeq: submitted.lastSeq,
       bindingText: input.text,
@@ -290,18 +295,23 @@ export async function registerDevice(
         bindingKeyType: input.keyType,
         expiresAt: new Date(parsed.expiresAt),
         linkedConsensusTs: submitted.consensusTimestamp,
-        inboxTopic: parsed.inboxTopic,
+        inboxTopic: resolvedInboxTopic,
         deviceLabel,
       },
     });
   runtime.hub.publishDir({ type: "dir", account: parsed.account });
-  return { sequence: submitted.lastSeq, consensusTimestamp: submitted.consensusTimestamp };
+  return {
+    sequence: submitted.lastSeq,
+    consensusTimestamp: submitted.consensusTimestamp,
+    inboxTopic: resolvedInboxTopic,
+  };
 }
 
 export async function submitDirectoryEnvelope(
   db: Database,
   runtime: ApiRuntime,
   envelopeB64: string,
+  caller: { account: string; deviceId: string; devicePk: string },
   labelInput?: { deviceLabel?: string | null; headers?: DeviceLabelHeaders },
 ) {
   const bytes = decodeBase64Url(envelopeB64);
@@ -313,6 +323,10 @@ export async function submitDirectoryEnvelope(
   if (envelope.kind === EnvelopeKind.KEY_BINDING) {
     const body = decodeKeyBindingBody(envelope.body);
     if (!body) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "KEY_BINDING body is invalid");
+    const parsed = parseBindingText(body.text);
+    if (!parsed || parsed.account !== caller.account) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, "cannot submit directory binding for another account");
+    }
     return registerDevice(db, runtime, {
       text: body.text,
       sig: body.sig,
@@ -322,7 +336,7 @@ export async function submitDirectoryEnvelope(
     });
   }
   if (envelope.kind === EnvelopeKind.KEY_REVOKE) {
-    return revokeDevice(db, runtime, envelopeB64, null);
+    return revokeDevice(db, runtime, envelopeB64, caller);
   }
   throw new HttpError(400, ErrorCode.INVALID_REQUEST, "directory accepts KEY_BINDING or KEY_REVOKE only");
 }
@@ -356,15 +370,15 @@ export async function revokeDevice(
   if (!target[0] || target[0].status !== "active") {
     throw new HttpError(404, ErrorCode.NOT_FOUND, "device is not active");
   }
+  if (caller && caller.account !== parsed.account) {
+    throw new HttpError(403, ErrorCode.FORBIDDEN, "device revoke must come from the same account");
+  }
   if (body.by === "wallet") {
     const accountKey = await runtime.relay.getAccountKey(parsed.account);
     if (!verifyWalletSignature({ text: body.text, signatureMapB64url: body.sig, key: accountKey })) {
       throw new HttpError(401, ErrorCode.UNAUTHORIZED, "wallet signature verification failed");
     }
   } else {
-    if (caller && caller.account !== parsed.account) {
-      throw new HttpError(403, ErrorCode.FORBIDDEN, "device revoke must come from the same account");
-    }
     const signer = await db
       .select()
       .from(devices)

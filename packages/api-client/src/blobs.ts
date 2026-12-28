@@ -12,6 +12,7 @@ export const BlobsCreateRequestSchema = z
     size: BlobSizeSchema,
     sha256: Sha256B64UrlSchema,
     purpose: BlobPurposeSchema,
+    conversationId: z.string().min(1).max(128).optional(),
   })
   .strict()
   .superRefine((value, ctx) => {

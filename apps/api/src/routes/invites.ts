@@ -24,6 +24,7 @@ import {
   pendingMembers,
   setMemberRole,
 } from "../invites/service.js";
+import { rateLimiter } from "../rate-limit.js";
 
 export const inviteRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string }> = async (
   app,
@@ -38,13 +39,19 @@ export const inviteRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string 
       preHandler: guards.requireAccess,
       schema: { body: ServersCreateRequestSchema, response: { 200: ServerSchema } },
     },
-    async (request) => createServer(opts.db, request.device!.account, request.body),
+    async (request) => {
+      rateLimiter.hit(`server-create:${request.device!.account}`, 10, 60_000);
+      return createServer(opts.db, request.device!.account, request.body);
+    },
   );
 
   typed.get(
     "/v1/servers/:id",
     { preHandler: guards.requireAccess, schema: { params: ServerIdParamsSchema } },
-    async (request) => getServer(opts.db, request.params.id),
+    async (request) => {
+      rateLimiter.hit(`server-get:${request.device!.account}`, 60, 60_000);
+      return getServer(opts.db, request.params.id, request.device!.account);
+    },
   );
 
   typed.post(
@@ -53,7 +60,10 @@ export const inviteRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string 
       preHandler: guards.requireAccess,
       schema: { params: ServerIdParamsSchema, response: { 200: ServersInviteResponseSchema } },
     },
-    async (request) => createInvite(opts.db, request.device!.account, { serverId: request.params.id }),
+    async (request) => {
+      rateLimiter.hit(`invite-create:${request.device!.account}`, 20, 60_000);
+      return createInvite(opts.db, request.device!.account, { serverId: request.params.id });
+    },
   );
 
   typed.post(
@@ -65,13 +75,19 @@ export const inviteRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string 
         response: { 200: ServersInviteResponseSchema },
       },
     },
-    async (request) => createInvite(opts.db, request.device!.account, request.body),
+    async (request) => {
+      rateLimiter.hit(`invite-create:${request.device!.account}`, 20, 60_000);
+      return createInvite(opts.db, request.device!.account, request.body);
+    },
   );
 
   typed.get(
     "/v1/invites/:code",
     { schema: { params: InviteCodeParamsSchema, response: { 200: InviteGetResponseSchema } } },
-    async (request) => getInvite(opts.db, request.params.code),
+    async (request) => {
+      rateLimiter.hit(`invite-get:${request.ip}`, 30, 60_000);
+      return getInvite(opts.db, request.params.code);
+    },
   );
 
   typed.post(
@@ -80,13 +96,19 @@ export const inviteRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string 
       preHandler: guards.requireAccess,
       schema: { params: InviteCodeParamsSchema, response: { 200: InvitesRedeemResponseSchema } },
     },
-    async (request) => joinInvite(opts.db, request.device!.account, request.params.code),
+    async (request) => {
+      rateLimiter.hit(`invite-join:${request.device!.account}`, 20, 60_000);
+      return joinInvite(opts.db, request.device!.account, request.params.code);
+    },
   );
 
   typed.post(
     "/v1/invites/:code/redeem",
     { preHandler: guards.requireAccess, schema: { params: InviteCodeParamsSchema } },
-    async (request) => joinInvite(opts.db, request.device!.account, request.params.code),
+    async (request) => {
+      rateLimiter.hit(`invite-join:${request.device!.account}`, 20, 60_000);
+      return joinInvite(opts.db, request.device!.account, request.params.code);
+    },
   );
 
   typed.get(
