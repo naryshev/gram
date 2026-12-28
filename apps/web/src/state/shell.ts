@@ -1,16 +1,20 @@
 import { create } from "zustand";
 import { parseAccountId } from "../lib/account.js";
+import type { SmartSearchState } from "../lib/smart-search.js";
 
 export type ChatListFilter = "all" | "unread" | "friends" | "groups" | "requests";
 
 interface ShellState {
   search: string;
+  /** True while `search` is the untouched "0.0." inserted when the Chats search gains focus. */
+  searchAutoPrefix: boolean;
   inspectorOpen: boolean;
   threadQuery: string;
   listFilter: ChatListFilter;
   profileAccountId: string | null;
   paymentPeer: string | null;
   setSearch(search: string): void;
+  setSearchState(next: SmartSearchState): void;
   setInspectorOpen(open: boolean): void;
   toggleInspector(): void;
   setThreadQuery(query: string): void;
@@ -24,13 +28,17 @@ interface ShellState {
 
 export const useShell = create<ShellState>((set) => ({
   search: "",
+  searchAutoPrefix: false,
   inspectorOpen: false,
   threadQuery: "",
   listFilter: "all",
   profileAccountId: null,
   paymentPeer: null,
   setSearch(search) {
-    set({ search });
+    set({ search, searchAutoPrefix: false });
+  },
+  setSearchState(next) {
+    set({ search: next.value, searchAutoPrefix: next.autoPrefix });
   },
   setInspectorOpen(inspectorOpen) {
     set({ inspectorOpen });
@@ -63,6 +71,7 @@ export const useShell = create<ShellState>((set) => ({
   reset() {
     set({
       search: "",
+      searchAutoPrefix: false,
       inspectorOpen: false,
       threadQuery: "",
       listFilter: "all",

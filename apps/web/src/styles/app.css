@@ -3871,3 +3871,136 @@ select {
     opacity: 0.7;
   }
 }
+
+/* ── Unified search pill (Chats sidebar + Wallet discovery) ─────────────── */
+.sidebar-search {
+  display: flex;
+  min-width: 0;
+}
+
+.search-pill {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--ink);
+  transition:
+    border-color var(--dur-fast) var(--ease-out-expo),
+    box-shadow var(--dur-fast) var(--ease-out-expo);
+}
+
+.search-pill:hover {
+  border-color: var(--violet-soft);
+}
+
+.search-pill:focus-within {
+  border-color: var(--cta);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--cta) 28%, transparent);
+}
+
+.search-pill-icon {
+  flex: 0 0 auto;
+  margin-left: 14px;
+  color: var(--muted);
+}
+
+/* The outer pill owns the only border, background and focus ring. */
+.search-pill input.search-pill-input,
+.card .search-pill input.search-pill-input,
+.stack .search-pill input.search-pill-input,
+.stack form .search-pill input.search-pill-input,
+.sidebar-search .search-pill input.search-pill-input,
+:root[data-theme="dark"] .card .search-pill input.search-pill-input,
+:root[data-theme="dark"] .stack .search-pill input.search-pill-input {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 8px 0 10px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+  color: var(--ink);
+  font:
+    500 15px Figtree,
+    sans-serif;
+}
+
+.search-pill input.search-pill-input:focus,
+.search-pill input.search-pill-input:focus-visible,
+.search-pill input.search-pill-input:hover {
+  border: none;
+  background: transparent;
+  box-shadow: none;
+  outline: none;
+}
+
+.search-pill input.search-pill-input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+.search-pill-clear {
+  flex: 0 0 auto;
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin-right: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font-size: 22px;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease-out-expo),
+    color var(--dur-fast) var(--ease-out-expo),
+    transform var(--dur-fast) var(--ease-spring);
+}
+
+.search-pill-clear:hover {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.search-pill-clear:active {
+  transform: scale(0.92);
+}
+
+.search-pill-clear:focus-visible {
+  outline: 2px solid var(--cta);
+  outline-offset: 2px;
+}
+
+@media (max-width: 767px) {
+  .search-pill input.search-pill-input {
+    font-size: 16px;
+  }
+
+  .search-pill-clear {
+    width: 40px;
+    height: 40px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .search-pill,
+  .search-pill-clear {
+    transition: none;
+  }
+
+  .search-pill-clear:active {
+    transform: none;
+  }
+}

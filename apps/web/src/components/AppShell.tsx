@@ -10,6 +10,8 @@ import { NetworkPage } from "../pages/NetworkPage.js";
 import { groupThreadKey, useSession } from "../state/session.js";
 import { useShell, type ChatListFilter } from "../state/shell.js";
 import { ConversationSidebar, totalUnreadCount } from "./ConversationSidebar.js";
+import { SearchPill } from "./SearchPill.js";
+import { resolveSearchQuery } from "../lib/smart-search.js";
 import { ProfileCardHost } from "./ProfileCard.js";
 import { ProfileFooter } from "./ProfileFooter.js";
 import { useRuntime } from "./RuntimeProvider.js";
@@ -258,7 +260,8 @@ export function AppShell({ children }: { children: ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
   const search = useShell((state) => state.search);
-  const setSearch = useShell((state) => state.setSearch);
+  const searchAutoPrefix = useShell((state) => state.searchAutoPrefix);
+  const setSearchState = useShell((state) => state.setSearchState);
   const inspectorOpen = useShell((state) => state.inspectorOpen);
   const setInspectorOpen = useShell((state) => state.setInspectorOpen);
   const setThreadQuery = useShell((state) => state.setThreadQuery);
@@ -696,16 +699,15 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const chatListBody = (
     <>
-      <label className="sidebar-search">
-        <span className="sr-only">Search chats or 0.0.x</span>
-        <input
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-          aria-label="Search chats or 0.0.x"
+      <div className="sidebar-search" role="search">
+        <SearchPill
+          state={{ value: search, autoPrefix: searchAutoPrefix }}
+          onStateChange={setSearchState}
+          ariaLabel="Search chats or 0.0.x"
           placeholder="Search chats or 0.0.x"
         />
-      </label>
-      {showListFilters && !search.trim() ? (
+      </div>
+      {showListFilters && !resolveSearchQuery({ value: search, autoPrefix: searchAutoPrefix }) ? (
         <div className="filter-pills" role="group" aria-label="Chat filters">
           {FILTERS.map((item) => {
             const label =
