@@ -166,13 +166,39 @@ export interface WalletLookup {
   status: string;
 }
 
+export interface EnsureReadyOptions {
+  /**
+   * When false (passive Refresh), never open an interactive wallet signMessage prompt
+   * to link this device. If linking is still required, mark it pending and continue
+   * restoring local chats instead of waiting on HashPack.
+   */
+  interactiveDeviceLink?: boolean;
+}
+
+export const CONNECTION_INTERRUPTED_MESSAGE =
+  "Connection interrupted while returning from your wallet. Tap Refresh or try again.";
+
+export const DEVICE_LINK_REFRESH_NOTICE = "Tap to link this device in HashPack";
+
+/** iOS Safari reports a dropped fetch as TypeError "Load failed". */
+export function isTransientNetworkError(cause: unknown): boolean {
+  if (cause instanceof ApiError) return false;
+  if (cause instanceof TypeError) return true;
+  return (
+    cause instanceof Error &&
+    /load failed|failed to fetch|networkerror|network request failed/i.test(cause.message)
+  );
+}
+
 export interface ChatServiceOptions {
   apiUrl?: string | null;
   fetch?: typeof fetch;
 }
 
 export interface ChatService {
-  ensureReady(session: WalletSession): Promise<void>;
+  ensureReady(session: WalletSession, options?: EnsureReadyOptions): Promise<void>;
+  /** True when this browser's device still needs an interactive wallet signature to link. */
+  deviceLinkPending?(): boolean;
   openSelf(): Promise<{ topicId: string | null; status: string }>;
   openPeer(peer: AccountId): Promise<{ topicId: string | null; status: string }>;
   lookupWallet(raw: string): Promise<WalletLookup>;
@@ -314,7 +340,8 @@ export function createChatService(
   options: ChatServiceOptions = {},
 ): ChatService {
   const apiUrl = options.apiUrl === undefined ? gramApiUrl() : options.apiUrl;
-  const fetchImpl = options.fetch ?? fetch;
+  const baseFetch = options.fetch ?? fetch;
+  const fetchImpl: typeof fetch = (input, init) => retryTransientFetch(input, init);
   let apiSession: GramApiSession | null = apiUrl
     ? createGramApiSession({ baseUrl: apiUrl, fetch: fetchImpl })
     : null;
@@ -331,8 +358,53 @@ export function createChatService(
    * detected as stale and stopped before it mutates the current state.
    */
   let lifecycle = 0;
+
+  const TRANSIENT_RETRY_DELAY_MS = 500;
+
+  function requestUrl(input: RequestInfo | URL): string {
+    if (typeof input === "string") return input;
+    if (input instanceof URL) return input.href;
+    return input.url;
+  }
+
+  function cloneRequestInput(input: RequestInfo | URL): RequestInfo | URL {
+    if (typeof Request !== "undefined" && input instanceof Request) return input.clone();
+    return input;
+  }
+
+  /**
+   * Retry a Gram API fetch once after a short delay when the browser drops the
+   * request (iOS Safari "Load failed" right after returning from HashPack, or a
+   * brief relay restart). A logout / wallet switch during the delay cancels the retry.
+   */
+  async function retryTransientFetch(
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ): Promise<Response> {
+    const url = requestUrl(input);
+    const retryable = url.includes("/v1/");
+    const epoch = lifecycle;
+    const accountId = session?.accountId ?? null;
+    const stale = () => epoch !== lifecycle || (session?.accountId ?? null) !== accountId;
+    try {
+      return await baseFetch(cloneRequestInput(input), init);
+    } catch (cause) {
+      if (!retryable || !isTransientNetworkError(cause)) throw cause;
+      if (stale()) throw new Error(CONNECTION_INTERRUPTED_MESSAGE);
+      await new Promise((resolve) => setTimeout(resolve, TRANSIENT_RETRY_DELAY_MS));
+      if (stale()) throw new Error(CONNECTION_INTERRUPTED_MESSAGE);
+      try {
+        return await baseFetch(cloneRequestInput(input), init);
+      } catch (retryCause) {
+        if (isTransientNetworkError(retryCause)) throw new Error(CONNECTION_INTERRUPTED_MESSAGE);
+        throw retryCause;
+      }
+    }
+  }
   let authInFlight: { key: string; promise: Promise<void> } | null = null;
   let deviceBindRequired = false;
+  /** >0 while a passive Refresh is running, so auth recovery never opens signMessage. */
+  let passiveDeviceLinkDepth = 0;
 
   function isStale(epoch: number, accountId: string): boolean {
     return epoch !== lifecycle || session?.accountId !== accountId;
@@ -391,6 +463,10 @@ export function createChatService(
         // bindDeviceIfNeeded (bounded to 1 re-link attempt) instead of looping 401s.
         if (!isDeviceNotActiveError(cause)) throw cause;
         deviceBindRequired = true;
+        if (passiveDeviceLinkDepth > 0) {
+          // Passive refresh must not wait on an interactive HashPack signature.
+          throw new PassiveDeviceLinkRequired();
+        }
         activeDevice = await bindDeviceWithRevokeRecovery(current, epoch);
         if (isStale(epoch, accountId) || apiSession !== api) return;
         await api.authenticate(accountId, activeDevice);
@@ -968,9 +1044,17 @@ export function createChatService(
     topicSync.start(watchedTopics());
   }
 
+  class PassiveDeviceLinkRequired extends Error {
+    constructor() {
+      super(DEVICE_LINK_REFRESH_NOTICE);
+      this.name = "PassiveDeviceLinkRequired";
+    }
+  }
+
   async function bindDeviceIfNeeded(
     next: HederaWalletSession,
     device: StoredDevice,
+    interactive = true,
   ): Promise<void> {
     const api = requireApi();
     const own = await api.client.directoryGet(next.accountId);
@@ -984,6 +1068,11 @@ export function createChatService(
     }
     if (currentRow?.status === "revoked") {
       throw new Error("revoked-device");
+    }
+    if (!interactive) {
+      // Passive refresh must not open HashPack signMessage. Leave linking pending.
+      deviceBindRequired = true;
+      throw new PassiveDeviceLinkRequired();
     }
     const activeCount = own.devices.filter((item) => item.status === "active").length;
     if (wouldExceedDeviceCap(activeCount, false)) {
@@ -1020,6 +1109,7 @@ export function createChatService(
   async function bindDeviceWithRevokeRecovery(
     next: HederaWalletSession,
     epoch: number,
+    interactive = true,
   ): Promise<StoredDevice> {
     const deviceStore = keyStoreFor(`${next.accountId}:device`);
     let device = storedDevice;
@@ -1031,7 +1121,7 @@ export function createChatService(
       engine = await createMlsEngine(device);
     }
     try {
-      await bindDeviceIfNeeded(next, device);
+      await bindDeviceIfNeeded(next, device, interactive);
       return device;
     } catch (cause) {
       if (!(cause instanceof Error) || cause.message !== "revoked-device") throw cause;
@@ -1042,13 +1132,18 @@ export function createChatService(
       storedDevice = fresh;
       engine = await createMlsEngine(fresh);
       resetDirectoryState();
-      await bindDeviceIfNeeded(next, fresh);
+      await bindDeviceIfNeeded(next, fresh, interactive);
       return fresh;
     }
   }
 
   return {
-    async ensureReady(next) {
+    deviceLinkPending() {
+      return deviceBindRequired;
+    },
+
+    async ensureReady(next, readyOptions) {
+      const interactiveDeviceLink = readyOptions?.interactiveDeviceLink !== false;
       if (!isHederaWalletSession(next)) {
         throw new Error("Connected wallet cannot sign Hedera transactions.");
       }
@@ -1100,8 +1195,18 @@ export function createChatService(
       if (apiSession) {
         const api = apiSession;
         try {
-          storedDevice = await bindDeviceWithRevokeRecovery(next, epoch);
+          try {
+            storedDevice = await bindDeviceWithRevokeRecovery(next, epoch, interactiveDeviceLink);
+          } catch (cause) {
+            if (!(cause instanceof PassiveDeviceLinkRequired)) throw cause;
+            if (isStale(epoch, next.accountId) || apiSession !== api) return;
+            // Continue below so saved local chats still restore without a wallet prompt.
+            storedDevice = storedDevice ?? device;
+          }
           if (isStale(epoch, next.accountId) || apiSession !== api) return;
+          if (!interactiveDeviceLink && deviceBindRequired) {
+            // Skip API auth: it can route DEVICE_NOT_ACTIVE back into interactive signing.
+          } else {
           await api.authenticate(next.accountId, storedDevice);
           if (isStale(epoch, next.accountId) || apiSession !== api) return;
           if (!api.tokens?.access) throw new Error(AUTH_FAILURE_MESSAGE);
@@ -1122,9 +1227,17 @@ export function createChatService(
           // Pull groups created on other devices before restoring saved groups below.
           await syncServerGroups(epoch, next.accountId, api);
           if (isStale(epoch, next.accountId) || apiSession !== api) return;
+          }
         } catch (cause) {
           if (isStale(epoch, next.accountId)) return;
+          if (cause instanceof PassiveDeviceLinkRequired) {
+            // Local restore continues.
+          } else {
+            if (isTransientNetworkError(cause)) {
+            throw new Error(CONNECTION_INTERRUPTED_MESSAGE);
+          }
           throw new Error(apiErrorMessage(cause, "Could not reach the Gram relay API."));
+          }
         }
       } else {
         inboxTopic = localStorage.getItem(accountStorageKey(INBOX_KEY, next.accountId));
@@ -2147,6 +2260,8 @@ export function createChatService(
     },
 
     async refreshAll() {
+      passiveDeviceLinkDepth += 1;
+      try {
       const current = session;
       if (!current) return;
       const epoch = lifecycle;
@@ -2174,8 +2289,13 @@ export function createChatService(
       }
       const api = apiSession;
       if (api) {
-        await ensureApiAuthenticated();
+        if (deviceBindRequired && !api.tokens?.access) {
+          // Passive refresh: do not prompt HashPack to link this device.
+        } else {
+          await ensureApiAuthenticated();
+        }
         if (isStale(epoch, accountId) || apiSession !== api) return;
+        if (!(deviceBindRequired && !api.tokens?.access)) {
         await syncDirectory();
         if (isStale(epoch, accountId) || apiSession !== api) return;
         await this.pollInbox();
@@ -2187,12 +2307,15 @@ export function createChatService(
         }
         if (isStale(epoch, accountId) || apiSession !== api) return;
         topicSync?.update(watchedTopics());
+        }
       }
       if (isStale(epoch, accountId)) return;
       emitGroups();
       notifyRealtime();
+      } finally {
+        passiveDeviceLinkDepth = Math.max(0, passiveDeviceLinkDepth - 1);
+      }
     },
-
     getFriendRequests() {
       return friendRequestsState;
     },
