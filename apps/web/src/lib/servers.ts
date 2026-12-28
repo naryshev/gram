@@ -24,6 +24,7 @@ export interface ServerRecord {
 export interface InviteRecord {
   code: string;
   serverId: string;
+  conversationId?: string;
   createdBy: AccountId;
   createdAt: string;
   expiresAt: string;
@@ -151,7 +152,10 @@ export function lookupInvite(code: string): InviteRecord | null {
 export function redeemInviteRecord(
   code: string,
   account: AccountId,
-): { status: "pending" | "member" | "unknown" | "expired" | "invalid"; server: ServerRecord | null } {
+): {
+  status: "pending" | "member" | "unknown" | "expired" | "invalid";
+  server: ServerRecord | null;
+} {
   const parsedAccount = parseAccountId(account);
   if (!parsedAccount.ok) {
     return { status: "invalid", server: null };
@@ -175,7 +179,11 @@ export function redeemInviteRecord(
   return { status: "pending", server };
 }
 
-export function approvePendingMember(serverId: string, account: AccountId, actor: AccountId): ServerRecord {
+export function approvePendingMember(
+  serverId: string,
+  account: AccountId,
+  actor: AccountId,
+): ServerRecord {
   const parsed = parseAccountId(account);
   if (!parsed.ok) throw new Error(parsed.message);
   const server = getServer(serverId);

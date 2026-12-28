@@ -63,6 +63,12 @@ import {
   type GroupRecord,
 } from "./groups.js";
 import {
+  createGroupInviteRecord,
+  GROUP_INVITE_TTL_MS,
+  isInviteExpired,
+  redeemGroupInviteRecord,
+} from "./group-invites.js";
+import {
   addChannelRecord,
   approvePendingMember,
   createInviteRecord,
@@ -183,11 +189,13 @@ export interface ChatService {
   createServer(name: string): Promise<ServerRecord>;
   createChannel(serverId: string, name: string): Promise<ServerRecord>;
   createInvite(serverId: string): Promise<{ invite: InviteRecord; url: string }>;
+  createGroupInvite(groupId: string): Promise<{ invite: InviteRecord; url: string }>;
   lookupInvite(code: string): InviteRecord | null;
   lookupInviteRemote(code: string): Promise<InviteRecord | null>;
   redeemInvite(code: string): Promise<{
     status: "pending" | "member" | "unknown" | "expired" | "invalid";
     server: ServerRecord | null;
+    groupId?: string | null;
   }>;
   approvePending(serverId: string, account: string): Promise<ServerRecord>;
   disconnect(): void;
@@ -390,7 +398,9 @@ export function createChatService(
     if (!engine) return;
     if (!activeDirectoryTopic) {
       for (const device of directory.devices) {
-        rememberDirectoryTopic(parseBindingText(device.binding.text)?.dirTopic ?? device.hcs.topicId);
+        rememberDirectoryTopic(
+          parseBindingText(device.binding.text)?.dirTopic ?? device.hcs.topicId,
+        );
         if (activeDirectoryTopic) break;
       }
     }
@@ -442,7 +452,9 @@ export function createChatService(
       return;
     }
     if (!activeDirectoryTopic) return;
-    const messages = await mirror.getMessages(activeDirectoryTopic, { afterSequence: directoryCursor });
+    const messages = await mirror.getMessages(activeDirectoryTopic, {
+      afterSequence: directoryCursor,
+    });
     for (const message of messages) {
       const binding = await applyDirectoryMessage({
         directory: engine.directory,
@@ -512,10 +524,7 @@ export function createChatService(
     };
   }
 
-  async function readTopic(
-    topicId: string,
-    afterSequence: number,
-  ): Promise<LedgerMessage[]> {
+  async function readTopic(topicId: string, afterSequence: number): Promise<LedgerMessage[]> {
     if (!isRemoteTopicId(topicId)) return [];
     if (apiSession) {
       const result = await apiSession.client.topicsMessagesGet(topicId, {
@@ -610,7 +619,10 @@ export function createChatService(
     topicSync.start(watchedTopics());
   }
 
-  async function bindDeviceIfNeeded(next: HederaWalletSession, device: StoredDevice): Promise<void> {
+  async function bindDeviceIfNeeded(
+    next: HederaWalletSession,
+    device: StoredDevice,
+  ): Promise<void> {
     const api = requireApi();
     const own = await api.client.directoryGet(next.accountId);
     const currentRow = own.devices.find((item) => item.deviceId === device.material.deviceId);
@@ -796,7 +808,10 @@ export function createChatService(
       if (apiSession) {
         try {
           watchedAccounts.add(parsed.accountId);
-          await ingestDirectory(parsed.accountId, await apiSession.client.directoryGet(parsed.accountId));
+          await ingestDirectory(
+            parsed.accountId,
+            await apiSession.client.directoryGet(parsed.accountId),
+          );
           const binding = latestBinding(
             bindings.filter((item) => !revoked.has(`${item.account}/${item.deviceId}`)),
             parsed.accountId,
@@ -882,7 +897,11 @@ export function createChatService(
       const stored = readAccountJson<Record<string, string>>(THREAD_KEY, current.accountId, {});
       stored[parsed.accountId] = dm.topicId;
       writeAccountJson(THREAD_KEY, current.accountId, stored);
-      const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, current.accountId, {});
+      const starts = readAccountJson<Record<string, string>>(
+        THREAD_START_KEY,
+        current.accountId,
+        {},
+      );
       starts[dm.topicId] = thread.startedAt;
       writeAccountJson(THREAD_START_KEY, current.accountId, starts);
       topicSync?.update(watchedTopics());
@@ -1022,7 +1041,8 @@ export function createChatService(
       }
       const account = await mirror.getAccount(current.accountId);
       if (!account) throw new Error("Could not read the connected account balance.");
-      if (tinybars > account.tinybars) throw new Error("That amount is more than the wallet balance.");
+      if (tinybars > account.tinybars)
+        throw new Error("That amount is more than the wallet balance.");
       const sent = await transferHbar(current, peer, tinybars);
       let receipt = await mirror.getTransaction(sent.transactionId);
       for (let attempt = 0; attempt < 8 && !receipt; attempt++) {
@@ -1030,12 +1050,17 @@ export function createChatService(
         receipt = await mirror.getTransaction(sent.transactionId);
       }
       if (!receipt || !paymentMatchesTransfer(receipt, current.accountId, peer, tinybars)) {
-        throw new Error("The HBAR transfer was submitted, but the mirror node has not confirmed it yet.");
+        throw new Error(
+          "The HBAR transfer was submitted, but the mirror node has not confirmed it yet.",
+        );
       }
       if (receipt.consensusTimestamp) {
         rememberPayment(
           current.accountId,
-          paymentRedemptionKey(receipt.transactionId || sent.transactionId, receipt.consensusTimestamp),
+          paymentRedemptionKey(
+            receipt.transactionId || sent.transactionId,
+            receipt.consensusTimestamp,
+          ),
         );
       }
       await this.announcePayment(peer, sent.transactionId, tinybars);
@@ -1110,7 +1135,11 @@ export function createChatService(
             if (!peer) continue;
             threads.set(peer, thread);
             await persistThread(peer, thread);
-            const stored = readAccountJson<Record<string, string>>(THREAD_KEY, current.accountId, {});
+            const stored = readAccountJson<Record<string, string>>(
+              THREAD_KEY,
+              current.accountId,
+              {},
+            );
             stored[peer] = topicId;
             writeAccountJson(THREAD_KEY, current.accountId, stored);
             opened.push(peer);
@@ -1142,7 +1171,25 @@ export function createChatService(
     async listDevices() {
       const current = requireSession();
       await syncDirectory();
-      return deviceRows(bindings, revoked, current.accountId, engine?.device.deviceId ?? null);
+      const rows = deviceRows(
+        bindings,
+        revoked,
+        current.accountId,
+        engine?.device.deviceId ?? null,
+      );
+      if (!apiSession) return rows;
+      try {
+        const listed = await apiSession.client.devicesList();
+        const labels = new Map(
+          listed.flatMap((item) => (item.label ? [[item.deviceId, item.label] as const] : [])),
+        );
+        return rows.map((row) => {
+          const deviceLabel = labels.get(row.deviceId);
+          return deviceLabel ? { ...row, deviceLabel } : row;
+        });
+      } catch {
+        return rows;
+      }
     },
 
     currentDeviceId() {
@@ -1211,7 +1258,8 @@ export function createChatService(
       await syncDirectory();
       const peers = await collectPeerDevices(parsed.members);
       const mls = requireEngine();
-      const created = await apiSession.client.groupsCreate({ members: parsed.members });
+      const membersForApi = [...new Set([current.accountId, ...parsed.members])];
+      const created = await apiSession.client.groupsCreate({ members: membersForApi });
       const opened = await mls.createGroup(peers.devices);
       if (opened.commitEnvelope.byteLength > 0) {
         await submitEnvelope(created.topicId, opened.commitEnvelope);
@@ -1238,7 +1286,11 @@ export function createChatService(
       };
       threads.set(`group:${group.id}`, thread);
       await persistThread(`group:${group.id}`, thread);
-      const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, current.accountId, {});
+      const starts = readAccountJson<Record<string, string>>(
+        THREAD_START_KEY,
+        current.accountId,
+        {},
+      );
       starts[created.topicId] = thread.startedAt;
       writeAccountJson(THREAD_START_KEY, current.accountId, starts);
       topicSync?.update(watchedTopics());
@@ -1249,14 +1301,20 @@ export function createChatService(
       const current = requireSession();
       const group = groups.get(groupId);
       if (!group) throw new Error("That group was not found on this device.");
-      if (group.owner !== current.accountId) throw new Error("Only the group owner can add members.");
+      if (group.owner !== current.accountId)
+        throw new Error("Only the group owner can add members.");
       const parsed = parseMemberAccounts(members, current.accountId);
       if (!parsed.ok) throw new Error(parsed.message);
       const adding = parsed.members.filter((account) => !group.members.includes(account));
       if (!canAddMembers(group.members.length, adding.length)) throw new Error(GROUP_CAP_MESSAGE);
       if (adding.length === 0) return group;
       if (!apiSession) throw new Error(MISSING_API_NOTICE);
-      for (const member of adding) watchedAccounts.add(member);
+      for (const member of adding) {
+        const parsedMember = parseAccountId(member);
+        if (!parsedMember.ok) throw new Error(parsedMember.message);
+        watchedAccounts.add(parsedMember.accountId);
+        await ensureVerifiedMemberBinding(parsedMember.accountId);
+      }
       await syncDirectory();
       const peers = await collectPeerDevices(adding);
       const thread = threads.get(`group:${groupId}`);
@@ -1282,7 +1340,8 @@ export function createChatService(
       if (!parsed.ok) throw new Error(parsed.message);
       const group = groups.get(groupId);
       if (!group) throw new Error("That group was not found on this device.");
-      if (group.owner !== current.accountId) throw new Error("Only the group owner can remove members.");
+      if (group.owner !== current.accountId)
+        throw new Error("Only the group owner can remove members.");
       if (parsed.accountId === current.accountId) {
         throw new Error("Leave the group instead of removing yourself.");
       }
@@ -1352,9 +1411,13 @@ export function createChatService(
       const bytes = new Uint8Array(await file.arrayBuffer());
       const encrypted = encryptAttachmentBytes(bytes);
       onProgress?.(0.15);
-      const uploaded = await liveBlobs.uploadAttachment(encrypted.ciphertext, encrypted.ctSha256, (ratio) => {
-        onProgress?.(0.15 + ratio * 0.7);
-      });
+      const uploaded = await liveBlobs.uploadAttachment(
+        encrypted.ciphertext,
+        encrypted.ctSha256,
+        (ratio) => {
+          onProgress?.(0.15 + ratio * 0.7);
+        },
+      );
       const desc = attachmentDescriptor({
         blobId: uploaded.blobId,
         encrypted,
@@ -1460,6 +1523,38 @@ export function createChatService(
       return { invite, url: inviteUrl(invite.code) };
     },
 
+    async createGroupInvite(groupId) {
+      const current = requireSession();
+      const group = groups.get(groupId);
+      if (!group) throw new Error("That group was not found on this device.");
+      if (group.owner !== current.accountId) {
+        throw new Error("Only the group owner can create an invite link.");
+      }
+      const expiresAt = new Date(Date.now() + GROUP_INVITE_TTL_MS).toISOString();
+      if (apiSession) {
+        try {
+          const created = await apiSession.client.invitesCreate({
+            conversationId: group.id,
+            expiresAt,
+          });
+          const invite: InviteRecord = {
+            code: created.code,
+            serverId: "",
+            conversationId: group.id,
+            createdBy: current.accountId,
+            createdAt: new Date().toISOString(),
+            expiresAt: created.expires || expiresAt,
+          };
+          saveInvites([...listInvites().filter((item) => item.code !== invite.code), invite]);
+          return { invite, url: inviteUrl(invite.code) };
+        } catch {
+          // Fall through to a local 3-day invite when the relay is unreachable.
+        }
+      }
+      const invite = createGroupInviteRecord(group.id, current.accountId, { expiresAt });
+      return { invite, url: inviteUrl(invite.code) };
+    },
+
     lookupInvite(code) {
       return lookupInvite(code);
     },
@@ -1471,6 +1566,7 @@ export function createChatService(
         return {
           code: invite.code,
           serverId: invite.serverId ?? "",
+          conversationId: invite.conversationId ?? undefined,
           createdBy: session?.accountId ?? "0.0.0",
           createdAt: new Date().toISOString(),
           expiresAt: invite.expires,
@@ -1482,19 +1578,49 @@ export function createChatService(
 
     async redeemInvite(code) {
       const current = requireSession();
+      const local = lookupInvite(code);
+      if (local && isInviteExpired(local.expiresAt)) {
+        return {
+          status: "expired" as const,
+          server: local.serverId ? getServer(local.serverId) : null,
+          groupId: local.conversationId ?? null,
+        };
+      }
       if (apiSession) {
         try {
           const redeemed = await apiSession.client.invitesJoin(code);
+          const groupId = redeemed.conversationId ?? local?.conversationId ?? null;
+          if (groupId && redeemed.status !== "member") {
+            const group = groups.get(groupId);
+            if (group?.members.includes(current.accountId)) {
+              return { status: "member" as const, server: null, groupId };
+            }
+          }
           return {
             status: redeemed.status,
             server: redeemed.serverId ? getServer(redeemed.serverId) : null,
+            groupId,
           };
         } catch (cause) {
           if (cause instanceof ApiError && cause.code === "INVITE_EXPIRED") {
-            return { status: "expired", server: null };
+            return { status: "expired", server: null, groupId: local?.conversationId ?? null };
           }
-          return { status: "unknown", server: null };
+          if (!local?.conversationId) return { status: "unknown", server: null };
         }
+      }
+      if (local?.conversationId) {
+        const redeemed = redeemGroupInviteRecord(code, current.accountId);
+        const group = groups.get(local.conversationId);
+        if (redeemed.status === "expired") {
+          return { status: "expired", server: null, groupId: local.conversationId };
+        }
+        if (group?.members.includes(current.accountId)) {
+          return { status: "member", server: null, groupId: local.conversationId };
+        }
+        if (group && group.owner === current.accountId) {
+          return { status: "member", server: null, groupId: local.conversationId };
+        }
+        return { status: redeemed.status, server: null, groupId: local.conversationId };
       }
       return redeemInviteRecord(code, current.accountId);
     },
@@ -1535,7 +1661,9 @@ export function createChatService(
       for (const channel of server.channels) {
         const group = groups.get(channel.groupId);
         if (!group) {
-          throw new Error(`Channel #${channel.name} is missing its MLS group record on this device.`);
+          throw new Error(
+            `Channel #${channel.name} is missing its MLS group record on this device.`,
+          );
         }
         await this.addGroupMembers(group.id, [parsed.accountId]);
       }
@@ -1543,6 +1671,20 @@ export function createChatService(
       return getServer(serverId) ?? approved;
     },
   };
+
+  async function ensureVerifiedMemberBinding(account: AccountId): Promise<void> {
+    if (apiSession) {
+      await ingestDirectory(account, await apiSession.client.directoryGet(account));
+    } else {
+      await syncDirectory();
+    }
+    const verified = activeBindingsForAccount(bindings, revoked, account);
+    if (verified.length === 0) {
+      throw new Error(
+        `${account} has not published a verified Gram device binding yet. Ask them to connect on app.usegram.app.`,
+      );
+    }
+  }
 
   async function collectPeerDevices(accounts: AccountId[]): Promise<{
     devices: DeviceMaterial[];
