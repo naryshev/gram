@@ -84,21 +84,22 @@ describe("Settings overhaul", () => {
     expect(within(account).getByRole("status")).toHaveTextContent("logged out");
   });
 
-  it("keeps the session and shows an inline error when logout fails", async () => {
+  it("still logs out cleanly when the wallet disconnect throws", async () => {
     const user = userEvent.setup();
     const session = createMemorySession({ accountId: "0.0.1234" });
     vi.spyOn(session, "disconnect").mockRejectedValue(new Error("Wallet refused to disconnect."));
+    const runtime = composerRuntime();
+    const chatDisconnect = vi.spyOn(runtime.chat, "disconnect");
     useSession.getState().setSession(session);
-    renderApp("/settings");
+    renderApp("/settings", runtime);
 
     await user.click(screen.getByRole("button", { name: "Log out" }));
 
+    await waitFor(() => expect(useSession.getState().session).toBeNull());
+    expect(chatDisconnect).toHaveBeenCalledTimes(1);
     const account = cardByHeading("Account");
-    expect(await within(account).findByRole("alert")).toHaveTextContent(
-      "Wallet refused to disconnect.",
-    );
-    expect(useSession.getState().session?.accountId).toBe("0.0.1234");
-    expect(within(account).getByRole("button", { name: "Log out" })).toBeEnabled();
+    expect(await within(account).findByRole("button", { name: "Log in" })).toBeInTheDocument();
+    expect(within(account).getByRole("status")).toHaveTextContent("logged out");
   });
 
   it("logs in from Settings through the WalletConnect connector", async () => {

@@ -286,7 +286,134 @@ export function createChatService(
     ? createGramApiSession({ baseUrl: apiUrl, fetch: fetchImpl })
     : null;
   let liveBlobs = blobStore;
-  if (apiSession && !liveBlobs.configured) {
+
+  const AUTH_FAILURE_MESSAGE =
+    "Could not authenticate your session with Gram. Please reconnect your wallet and try again.";
+
+  /**
+   * Incremented on disconnect() and on every account switch so an ensureReady()
+   * or authenticate() started for a previous account / logged-out session can be
+   * detected as stale and stopped before it mutates the current state.
+   */
+  let lifecycle = 0;
+  let authInFlight: { key: string; promise: Promise<void> } | null = null;
+
+  function isStale(epoch: number, accountId: string): boolean {
+    return epoch !== lifecycle || session?.accountId !== accountId;
+  }
+
+  function isAuthFailure(cause: unknown): boolean {
+    if (cause instanceof ApiError) {
+      if (cause.status === 401) return true;
+      if (cause.code === "UNAUTHORIZED") return true;
+    }
+    return cause instanceof Error && /missing (bearer|access) token/i.test(cause.message);
+  }
+
+  /** Single-flight challenge/verify for the currently connected account. */
+  async function authenticateApi(): Promise<void> {
+    const api = apiSession;
+    const current = session;
+    const device = storedDevice;
+    if (!api) return;
+    if (!current || !device) throw new Error(AUTH_FAILURE_MESSAGE);
+    const epoch = lifecycle;
+    const accountId = current.accountId;
+    const key = `${epoch}:${accountId}`;
+    if (authInFlight && authInFlight.key === key) return authInFlight.promise;
+    const promise = (async () => {
+      await api.authenticate(accountId, device);
+      if (isStale(epoch, accountId) || apiSession !== api) return;
+      if (!api.tokens?.access) throw new Error(AUTH_FAILURE_MESSAGE);
+    })();
+    const entry = { key, promise };
+    authInFlight = entry;
+    try {
+      await promise;
+    } finally {
+      if (authInFlight === entry) authInFlight = null;
+    }
+  }
+
+  async function ensureApiAuthenticated(): Promise<void> {
+    if (!apiSession || !session) return;
+    if (apiSession.tokens?.access) return;
+    try {
+      await authenticateApi();
+    } catch {
+      throw new Error(AUTH_FAILURE_MESSAGE);
+    }
+  }
+
+  /**
+   * Run an authenticated /v1 call. Authenticates first when the bearer token is
+   * missing, and on HTTP 401 / UNAUTHORIZED re-authenticates once and retries.
+   */
+  async function withApiAuth<T>(run: () => Promise<T>): Promise<T> {
+    if (!apiSession || !session) return run();
+    await ensureApiAuthenticated();
+    try {
+      return await run();
+    } catch (cause) {
+      if (!isAuthFailure(cause)) throw cause;
+      try {
+        await authenticateApi();
+      } catch {
+        throw new Error(AUTH_FAILURE_MESSAGE);
+      }
+      try {
+        return await run();
+      } catch (retryCause) {
+        if (isAuthFailure(retryCause)) throw new Error(AUTH_FAILURE_MESSAGE);
+        throw retryCause;
+      }
+    }
+  }
+
+  const PUBLIC_CLIENT_METHODS = new Set<string>([
+    "authChallenge",
+    "authToken",
+    "authRefresh",
+    "authLogout",
+    "devicesPrepare",
+    "devicesRegister",
+    // Optional bearer: a wallet-signed KEY_REVOKE is accepted without a token, and
+    // revoking this device clears the tokens before later revocations are published.
+    "devicesRevoke",
+    "directoryGet",
+    "directoryBatch",
+    "invitesGet",
+    "blobsGetUrl",
+    "wsUrl",
+    "exploreWallets",
+    "exploreWallet",
+    "exploreServers",
+  ]);
+  const guardedClients = new WeakSet<object>();
+
+  /** Wrap every bearer-protected client method with withApiAuth (in place). */
+  function guardApiSession(api: GramApiSession | null): void {
+    if (!api || guardedClients.has(api.client)) return;
+    guardedClients.add(api.client);
+    const client = api.client as unknown as Record<string, unknown>;
+    for (const name of Object.keys(client)) {
+      const original = client[name];
+      if (typeof original !== "function" || PUBLIC_CLIENT_METHODS.has(name)) continue;
+      const fn = original as (...args: unknown[]) => Promise<unknown>;
+      client[name] = (...args: unknown[]) => withApiAuth(() => fn.apply(client, args));
+    }
+  }
+
+  function freshApiSession(): void {
+    apiSession = apiUrl ? createGramApiSession({ baseUrl: apiUrl, fetch: fetchImpl }) : null;
+    guardApiSession(apiSession);
+    if (apiSession && !blobStore.configured) {
+      liveBlobs = createApiBlobStore(apiSession.client, fetchImpl);
+    }
+  }
+
+  guardApiSession(apiSession);
+  if (apiSession && !blobStore.configured) {
     liveBlobs = createApiBlobStore(apiSession.client, fetchImpl);
   }
 
@@ -664,55 +791,74 @@ export function createChatService(
       if (!isHederaWalletSession(next)) {
         throw new Error("Connected wallet cannot sign Hedera transactions.");
       }
-      const switchingAccount = session !== null && session.accountId !== next.accountId;
+      const previousAccount = session?.accountId ?? null;
+      const switchingAccount = previousAccount !== null && previousAccount !== next.accountId;
+      if (switchingAccount) {
+        // Invalidate any ensureReady()/authenticate() still running for the previous account.
+        lifecycle += 1;
+        authInFlight = null;
+      }
+      const epoch = lifecycle;
       session = next;
       if (switchingAccount || !engine) {
         threads.clear();
         groups.clear();
         resetDirectoryState();
         topicSync?.stop();
+        topicSync = null;
         apiSession?.clear();
-        if (apiUrl) apiSession = createGramApiSession({ baseUrl: apiUrl, fetch: fetchImpl });
-        if (apiSession && !blobStore.configured) {
-          liveBlobs = createApiBlobStore(apiSession.client, fetchImpl);
-        }
+        freshApiSession();
         activeDirectoryTopic = directoryTopic;
+        inboxTopic = null;
       }
       const deviceStore = keyStoreFor(`${next.accountId}:device`);
-      storedDevice = await loadDevice(deviceStore, next.accountId);
-      if (!storedDevice) {
-        storedDevice = await createDevice(next.accountId);
-        await saveDevice(deviceStore, storedDevice);
+      let device = await loadDevice(deviceStore, next.accountId);
+      if (!device) {
+        device = await createDevice(next.accountId);
+        await saveDevice(deviceStore, device);
       }
-      engine = await createMlsEngine(storedDevice);
+      if (isStale(epoch, next.accountId)) return;
+      storedDevice = device;
+      const nextEngine = await createMlsEngine(device);
+      if (isStale(epoch, next.accountId)) return;
+      engine = nextEngine;
       watchedAccounts.add(next.accountId);
       restoreDirectoryTopic(next.accountId);
 
       if (apiSession) {
+        const api = apiSession;
         try {
           try {
             await bindDeviceIfNeeded(next, storedDevice);
           } catch (cause) {
             if (!(cause instanceof Error) || cause.message !== "revoked-device") throw cause;
+            if (isStale(epoch, next.accountId)) return;
             storedDevice = await createDevice(next.accountId);
             await saveDevice(deviceStore, storedDevice);
             engine = await createMlsEngine(storedDevice);
             resetDirectoryState();
             await bindDeviceIfNeeded(next, storedDevice);
           }
-          await apiSession.authenticate(next.accountId, storedDevice);
-          const listed = await apiSession.client.devicesList();
+          if (isStale(epoch, next.accountId) || apiSession !== api) return;
+          await api.authenticate(next.accountId, storedDevice);
+          if (isStale(epoch, next.accountId) || apiSession !== api) return;
+          if (!api.tokens?.access) throw new Error(AUTH_FAILURE_MESSAGE);
+          const listed = await api.client.devicesList();
+          if (isStale(epoch, next.accountId) || apiSession !== api) return;
           const mine = listed.find((item) => item.deviceId === storedDevice!.material.deviceId);
           if (mine) inboxTopic = mine.inboxTopic;
           await uploadKeyPackages();
           await syncDirectory();
+          if (isStale(epoch, next.accountId) || apiSession !== api) return;
           startRealtime();
         } catch (cause) {
+          if (isStale(epoch, next.accountId)) return;
           throw new Error(apiErrorMessage(cause, "Could not reach the Gram relay API."));
         }
       } else {
         inboxTopic = localStorage.getItem(accountStorageKey(INBOX_KEY, next.accountId));
       }
+      if (isStale(epoch, next.accountId)) return;
 
       if (inboxTopic) {
         localStorage.setItem(accountStorageKey(INBOX_KEY, next.accountId), inboxTopic);
@@ -723,6 +869,9 @@ export function createChatService(
       const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, next.accountId, {});
       for (const [peer, topicId] of Object.entries(storedThreads)) {
         const mls = await restoreThread(topicId);
+        // A logout / account switch while restoring must not write this account's
+        // topics into the shared maps now owned by the next account.
+        if (isStale(epoch, next.accountId)) return;
         threads.set(peer, {
           topicId,
           mls,
@@ -731,8 +880,10 @@ export function createChatService(
         });
       }
       for (const group of readAccountJson<GroupRecord[]>(GROUP_KEY, next.accountId, [])) {
+        if (isStale(epoch, next.accountId)) return;
         groups.set(group.id, group);
         const mls = await restoreThread(group.topicId);
+        if (isStale(epoch, next.accountId)) return;
         threads.set(`group:${group.id}`, {
           topicId: group.topicId,
           mls,
@@ -740,6 +891,7 @@ export function createChatService(
           startedAt: starts[group.topicId] ?? nowConsensusTimestamp(),
         });
       }
+      if (isStale(epoch, next.accountId)) return;
       topicSync?.update(watchedTopics());
     },
 
@@ -1635,6 +1787,8 @@ export function createChatService(
     },
 
     disconnect() {
+      lifecycle += 1;
+      authInFlight = null;
       topicSync?.stop();
       topicSync = null;
       apiSession?.clear();

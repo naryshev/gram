@@ -20,6 +20,14 @@ export interface GramApiSession {
   clear(): void;
 }
 
+/** Thrown when an auth response arrives after logout or an account switch. */
+export class StaleAuthError extends Error {
+  constructor() {
+    super("Gram session changed while authenticating.");
+    this.name = "StaleAuthError";
+  }
+}
+
 function tokenKey(account: string): string {
   return `gram-api-tokens:${account}`;
 }
@@ -53,6 +61,10 @@ export function createGramApiSession(options: {
   let account: string | null = null;
   let tokens: TokenPair | null = null;
   let refreshInFlight: Promise<string> | null = null;
+  // Bumped by clear() and whenever authenticate() targets a different account, so
+  // an authenticate()/refresh() that was in flight for a previous account or a
+  // logged-out session can never write its tokens back afterwards.
+  let epoch = 0;
 
   const clientOptions: ApiClientOptions = {
     baseUrl: options.baseUrl,
@@ -112,16 +124,26 @@ export function createGramApiSession(options: {
       return tokens;
     },
     async authenticate(nextAccount, device) {
+      if (account !== null && account !== nextAccount) {
+        // Switching accounts: drop the previous account's in-memory tokens first.
+        epoch += 1;
+        tokens = null;
+        refreshInFlight = null;
+      }
+      const started = epoch;
+      const stale = () => started !== epoch;
       account = nextAccount;
       const stored = readStoredTokens(nextAccount);
       if (stored) {
         tokens = stored;
         try {
           const refreshed = await raw.authRefresh();
+          if (stale()) throw new StaleAuthError();
           tokens = { access: refreshed.access, refresh: refreshed.refresh ?? stored.refresh };
           writeStoredTokens(nextAccount, tokens);
           return tokens;
-        } catch {
+        } catch (cause) {
+          if (cause instanceof StaleAuthError || stale()) throw new StaleAuthError();
           tokens = null;
           writeStoredTokens(nextAccount, null);
         }
@@ -135,24 +157,29 @@ export function createGramApiSession(options: {
         nonce: challenge.nonce,
         sig,
       });
+      if (stale()) throw new StaleAuthError();
       tokens = { access: issued.access, refresh: issued.refresh };
       writeStoredTokens(nextAccount, tokens);
       return tokens;
     },
     async refresh() {
       if (refreshInFlight) return refreshInFlight;
-      refreshInFlight = (async () => {
+      const started = epoch;
+      const pending: Promise<string> = (async () => {
         if (!tokens?.refresh) throw new Error("No refresh token is available.");
         const refreshed = await raw.authRefresh();
+        if (started !== epoch || !tokens) throw new StaleAuthError();
         tokens = { access: refreshed.access, refresh: refreshed.refresh ?? tokens.refresh };
         if (account) writeStoredTokens(account, tokens);
         return tokens.access;
       })().finally(() => {
-        refreshInFlight = null;
+        if (refreshInFlight === pending) refreshInFlight = null;
       });
+      refreshInFlight = pending;
       return refreshInFlight;
     },
     clear() {
+      epoch += 1;
       const refreshToken = tokens?.refresh;
       if (account) writeStoredTokens(account, null);
       tokens = null;
