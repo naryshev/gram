@@ -33,11 +33,18 @@ export const AuthTokenResponseSchema = z
 
 /**
  * Refresh is authenticated with the refresh JWT (`Authorization: Bearer`).
- * Spec §10.1 names the response only as a new access token.
+ * Rotates the refresh token on every call and returns the new access (and rotated refresh) token.
  */
 export const AuthRefreshResponseSchema = z
   .object({
     access: z.string().min(1),
+    refresh: z.string().min(1).optional(),
+  })
+  .strict();
+
+export const AuthLogoutResponseSchema = z
+  .object({
+    ok: z.literal(true),
   })
   .strict();
 
@@ -46,3 +53,4 @@ export type AuthChallengeResponse = z.infer<typeof AuthChallengeResponseSchema>;
 export type AuthTokenRequest = z.infer<typeof AuthTokenRequestSchema>;
 export type AuthTokenResponse = z.infer<typeof AuthTokenResponseSchema>;
 export type AuthRefreshResponse = z.infer<typeof AuthRefreshResponseSchema>;
+export type AuthLogoutResponse = z.infer<typeof AuthLogoutResponseSchema>;

@@ -156,10 +156,10 @@ describe("Postgres relay upgrade from 0000..0005", () => {
     ]);
     await applyMigrations(UPGRADE_DATABASE_URL, beforeRelay);
     await seedLegacyState(UPGRADE_DATABASE_URL);
-    await applyMigrations(UPGRADE_DATABASE_URL, [
-      "0006_postgres_relay.sql",
-      "0007_device_label.sql",
-    ]);
+    await applyMigrations(
+      UPGRADE_DATABASE_URL,
+      migrationFiles.filter((name) => name >= "0006_postgres_relay.sql"),
+    );
 
     const { db, sql } = createDb(UPGRADE_DATABASE_URL);
     const backfilled = await db.select().from(relayTopics);

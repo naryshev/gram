@@ -25,15 +25,21 @@ export class S3BlobStore implements BlobStore {
       Bucket: this.bucket,
       Key: blobId,
       ContentLength: size,
+      ContentType: "application/octet-stream",
       Metadata: { sha256 },
     });
-    return getSignedUrl(this.client, command, { expiresIn: 600 });
+    return getSignedUrl(this.client, command, {
+      expiresIn: 600,
+      signableHeaders: new Set(["content-type"]),
+    });
   }
 
   async presignDownload(blobId: string): Promise<string> {
     const command = new GetObjectCommand({
       Bucket: this.bucket,
       Key: blobId,
+      ResponseContentType: "application/octet-stream",
+      ResponseContentDisposition: "attachment",
     });
     return getSignedUrl(this.client, command, { expiresIn: 600 });
   }

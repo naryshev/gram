@@ -21,7 +21,10 @@ import type { Database } from "../db/client.js";
 import type { ApiRuntime } from "../runtime.js";
 import { createAuthGuards } from "../auth/middleware.js";
 import { rateLimiter } from "../rate-limit.js";
+import { ErrorCode } from "@gram/api-client";
+import { HttpError } from "../errors.js";
 import {
+  IDEMPOTENCY_KEY_PATTERN,
   createDm,
   createGroup,
   createSponsoredTopic,
@@ -121,7 +124,13 @@ export const topicRoutes: FastifyPluginAsync<{
     },
     async (request) => {
       const header = request.headers["idempotency-key"];
+      if (Array.isArray(header)) {
+        throw new HttpError(400, ErrorCode.INVALID_REQUEST, "invalid Idempotency-Key header");
+      }
       const key = typeof header === "string" ? header : undefined;
+      if (key !== undefined && !IDEMPOTENCY_KEY_PATTERN.test(key)) {
+        throw new HttpError(400, ErrorCode.INVALID_REQUEST, "invalid Idempotency-Key header");
+      }
       return submitTopicMessage(
         opts.db,
         opts.runtime,

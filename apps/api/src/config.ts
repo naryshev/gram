@@ -5,6 +5,8 @@ const MIN_JWT_SECRET_BYTES = 32;
 const DEFAULT_BODY_LIMIT = 1_048_576;
 const DEFAULT_BLOB_QUOTA = 50 * 1024 * 1024;
 
+export type TrustProxySetting = boolean | number | string | string[];
+
 export interface ApiConfig {
   host: string;
   port: number;
@@ -12,6 +14,9 @@ export interface ApiConfig {
   jwtSecret: string;
   logLevel: string;
   bodyLimit: number;
+  trustProxy: TrustProxySetting;
+  openApiEnabled: boolean;
+  cleanupIntervalMs: number;
   corsOrigins: string[];
   directoryTopic: string | null;
   blobDailyQuotaBytes: number;
@@ -74,6 +79,26 @@ function parseHcsLiveFlag(value: string | undefined): boolean {
   if (normalized === "1" || normalized === "true") return true;
   if (normalized === "0" || normalized === "false") return false;
   throw new Error('HCS_LIVE must be unset, "", "0", "false", "1", or "true"');
+}
+
+function parseTrustProxy(value: string | undefined): TrustProxySetting {
+  if (value === undefined) return 1;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return 1;
+  const lower = trimmed.toLowerCase();
+  if (lower === "false" || lower === "0" || lower === "no") return false;
+  if (lower === "true") return true;
+  if (/^[1-9][0-9]*$/.test(trimmed)) {
+    const hops = Number(trimmed);
+    if (Number.isSafeInteger(hops) && hops > 0) return hops;
+  }
+  if (trimmed.includes(",")) {
+    return trimmed
+      .split(",")
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+  }
+  return trimmed;
 }
 
 function parseOrigins(env: NodeJS.ProcessEnv, allowDevFallbacks: boolean): string[] {
@@ -160,6 +185,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     jwtSecret,
     logLevel: env.LOG_LEVEL ?? "info",
     bodyLimit: Number(env.BODY_LIMIT ?? String(DEFAULT_BODY_LIMIT)),
+    trustProxy: parseTrustProxy(env.TRUST_PROXY),
+    openApiEnabled: parseBooleanFlag(env.OPENAPI_ENABLED) ?? allowDevFallbacks,
+    cleanupIntervalMs: parsePositiveInt(env, "CLEANUP_INTERVAL_MS", String(15 * 60 * 1000)),
     corsOrigins: parseOrigins(env, allowDevFallbacks),
     directoryTopic: env.GRAM_DIRECTORY_TOPIC?.trim() || null,
     blobDailyQuotaBytes: Number(env.BLOB_DAILY_QUOTA_BYTES ?? String(DEFAULT_BLOB_QUOTA)),
