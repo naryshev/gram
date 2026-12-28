@@ -492,6 +492,12 @@ export function AppShell({ children }: { children: ReactNode }) {
           await runtime.chat.ensureReady(current);
           if (!stillCurrent()) stale = true;
         }
+        if (!stale) {
+          // Also pull server-synced groups (GET /v1/conversations), friend requests,
+          // and directory updates for this account.
+          await runtime.chat.refreshAll();
+          if (!stillCurrent()) stale = true;
+        }
         let opened: string[] = [];
         if (!stale) {
           opened = await runtime.chat.pollInbox();
