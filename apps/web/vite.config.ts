@@ -27,6 +27,40 @@ function nobleCurvesDir(): string {
   return packageRoot("@noble/curves", [cryptographyRoot]);
 }
 
+function manualChunks(id: string): string | undefined {
+  if (!id.includes("node_modules") && !id.includes("/packages/crypto/")) {
+    return undefined;
+  }
+  if (
+    id.includes("/node_modules/react/") ||
+    id.includes("/node_modules/react-dom/") ||
+    id.includes("/node_modules/react-router/") ||
+    id.includes("/node_modules/zustand/") ||
+    id.includes("/node_modules/@tanstack/")
+  ) {
+    return "react-vendor";
+  }
+  if (
+    id.includes("/node_modules/@reown/") ||
+    id.includes("/node_modules/@walletconnect/") ||
+    id.includes("/node_modules/@hashgraph/hedera-wallet-connect/") ||
+    id.includes("/node_modules/ethers/")
+  ) {
+    return "walletconnect";
+  }
+  if (id.includes("/node_modules/@hiero-ledger/")) {
+    return "hedera-sdk";
+  }
+  if (
+    id.includes("/node_modules/@noble/") ||
+    id.includes("/node_modules/ts-mls/") ||
+    id.includes("/packages/crypto/")
+  ) {
+    return "crypto";
+  }
+  return undefined;
+}
+
 export default defineConfig({
   plugins: [react()],
   resolve: {
@@ -43,7 +77,12 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
-    sourcemap: true,
+    sourcemap: "hidden",
+    rollupOptions: {
+      output: {
+        manualChunks,
+      },
+    },
   },
   server: {
     port: 5173,

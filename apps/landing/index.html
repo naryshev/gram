@@ -4,12 +4,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Gram</title>
-<meta name="claude:search" content="Landing page for Gram, a wallet-to-wallet crypto chat for Hedera wallets. Visitors read how it works and try a two-sided demo chat that sends messages and sample HBAR between two wallets. Bright yellow illustrated poster look with two wallets joined by a telegraph wire. Also: product website, web3 messenger, launch page.">
 <meta name="description" content="Message any Hedera account from your wallet and send HBAR in the same thread.">
+<meta name="theme-color" content="#2b1238">
 <link rel="canonical" href="https://usegram.app/">
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Gram">
 <meta property="og:url" content="https://usegram.app/">
 <meta property="og:title" content="Gram: chat from one Hedera wallet to another">
 <meta property="og:description" content="Message any Hedera account from your wallet and send HBAR in the same thread.">
+<meta property="og:image" content="https://usegram.app/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Gram — Chat from one Hedera wallet to another">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Gram: chat from one Hedera wallet to another">
+<meta name="twitter:description" content="Message any Hedera account from your wallet and send HBAR in the same thread.">
+<meta name="twitter:image" content="https://usegram.app/og-image.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gabarito:wght@600;800&family=Figtree:wght@400;600&display=swap">
 <style>
 /* Telegraph wire at sunrise joins two wallets. Yellow leads, aubergine supports, coral accents. */
@@ -43,8 +60,7 @@ nav a:not(.logo){display:inline-flex;align-items:center;min-height:44px;font-wei
 <header class="hero">
 <h1>Chat from one Hedera wallet to another</h1>
 <p>Gram turns your wallet into your chat handle. Message any Hedera account and send HBAR in the same thread.</p>
-<a class="btn" data-app href="#demo">Try the demo</a>
-<p class="soon" id="soon">The app is in development. The demo works today.</p>
+<a class="btn" href="https://app.usegram.app">Open Gram</a>
 </header>
 <svg class="scene" viewBox="0 0 1440 520" preserveAspectRatio="xMidYMax slice" role="img" aria-label="Two wallets with Hedera account IDs hanging from a telegraph wire, with a message and a 25 HBAR payment between them">
 <circle cx="720" cy="330" r="235" fill="var(--sun)"/>
@@ -140,15 +156,11 @@ footer{display:flex;flex-wrap:wrap;align-items:center;gap:4px 24px;padding:16px 
 <details><summary>Can I undo a payment?</summary><p>No. Transfers on Hedera are final, so check the account ID and the amount before you approve.</p></details>
 <details><summary>Someone I don’t know messaged me. Is it safe?</summary><p>An account ID shows which wallet is writing, not who is behind it. Don’t open links or approve requests you weren’t expecting.</p></details>
 </div></div></section>
-<section class="band end"><div class="in"><h2>Someone’s wallet is waiting to hear from you</h2><a class="btn" data-app href="#demo">Try the demo</a></div></section>
-<footer><a class="logo" href="#top">Gram</a><span>usegram.app</span><a href="#how">How it works</a><a href="#why">Uses</a><a href="#questions">Questions</a></footer>
+<section class="band end"><div class="in"><h2>Someone’s wallet is waiting to hear from you</h2><a class="btn" href="https://app.usegram.app">Open Gram</a></div></section>
+<footer><a class="logo" href="#top">Gram</a><span>usegram.app</span><a href="https://app.usegram.app">Open Gram</a><a href="#how">How it works</a><a href="#why">Uses</a><a href="#questions">Questions</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></footer>
 
 <script>
 {
-// When the app is ready, put its address here, e.g. 'https://app.usegram.app'.
-// Both main buttons then become "Open Gram" and the "in development" line goes away.
-const APP='https://app.usegram.app';
-if(APP){document.querySelectorAll('[data-app]').forEach(a=>{a.href=APP;a.textContent='Open Gram'});document.getElementById('soon').remove()}
 const $=i=>document.getElementById(i);
 const who=[{n:'Maya',id:'0.0.99120481',c:'#ff8f84',w:'#fff'},{n:'Theo',id:'0.0.99347715',c:'#c4a6f5',w:'#fff'}];
 const first=()=>({b:[340,125],m:[{f:0,t:'Lunch was great. What do I owe you?'},{f:1,t:'25 covers it'},{f:0,a:25},{f:1,t:'Got it, thanks!'}]});
@@ -171,10 +183,7 @@ const draw=()=>who.forEach((p,i)=>{
 $('panes').addEventListener('submit',e=>{e.preventDefault();const i=+e.target.dataset.i,x=$('msg'+i),t=x.value.trim();if(!t)return;s.m.push({f:i,t});x.value='';draw()});
 $('panes').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;const i=+b.closest('form').dataset.i,a=+b.dataset.a;if(a>s.b[i])return;s.b[i]-=a;s.b[1-i]+=a;s.m.push({f:i,a});draw()});
 $('reset').onclick=()=>{s=first();who.forEach((_,i)=>$('msg'+i).value='');draw()};
-const start=d=>{if(d?.s){s=d.s;d.t.forEach((v,i)=>$('msg'+i).value=v)}draw()};
-const hot=window.claude?.hot;
-hot?.snapshot?.(()=>({s,t:who.map((_,i)=>$('msg'+i).value)}));
-hot?.ready?hot.ready(start):start(hot?.data);
+draw();
 }
 </script>
 </body>
