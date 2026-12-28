@@ -1580,14 +1580,33 @@ export function createChatService(
             opened.push(peer);
             continue;
           }
-          const group: GroupRecord = {
-            id: newConversationId(),
-            name: `Group with ${others.join(", ")}`,
-            topicId,
-            owner: others[0] ?? current.accountId,
-            members,
-            kind: "group",
-          };
+          const welcomeName = `Group with ${others.join(", ")}`;
+          // The server sync (GET /v1/conversations) may already have added this group
+          // under the server conversation id before its Welcome was processed. Reuse
+          // that record (by topicId) instead of creating a duplicate UUID group.
+          const findExisting = (records: GroupRecord[]) =>
+            records.find((item) => item.topicId === topicId);
+          const existing =
+            findExisting([...groups.values()]) ??
+            findExisting(readAccountJson<GroupRecord[]>(GROUP_KEY, current.accountId, []));
+          const group: GroupRecord = existing
+            ? {
+                ...existing,
+                // Upgrade the server-sync placeholder name; keep any real local name.
+                name:
+                  !existing.name.trim() || existing.name === `Group ${topicId}`
+                    ? welcomeName
+                    : existing.name,
+                members: [...new Set([...existing.members, ...members])],
+              }
+            : {
+                id: newConversationId(),
+                name: welcomeName,
+                topicId,
+                owner: others[0] ?? current.accountId,
+                members,
+                kind: "group",
+              };
           if (stale()) {
             // Keep the joined group for this account's next login, without touching
             // the shared maps now owned by another account (or cleared by logout).

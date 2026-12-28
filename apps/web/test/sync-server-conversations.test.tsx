@@ -358,3 +358,118 @@ describe("AppShell Refresh button", () => {
     );
   });
 });
+
+describe("PR #40 review B1: server sync before the MLS Welcome must not duplicate the group", () => {
+  it("syncServerGroups() then pollInbox() Welcome leaves exactly one group for the topic, with joined MLS state", async () => {
+    const { createMemoryBlobStore } = await import("../src/adapters/blob-store.js");
+    const fake = createFakeV1();
+    localStorage.clear();
+    const A = "0.0.8100";
+    const B = "0.0.8200";
+    const C = "0.0.8300";
+    const [sa, sb, sc] = [await walletSession(A), await walletSession(B), await walletSession(C)];
+    let bobList: unknown[] = [];
+    const bobFetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      if (req.method === "GET" && new URL(req.url).pathname === "/v1/conversations") {
+        return jsonResponse({ conversations: bobList });
+      }
+      return fake.fetch(req);
+    };
+    const blobs = createMemoryBlobStore();
+    const alice = createChatService(mirror(), null, sharedStores(), blobs, apiChatOptions(fake));
+    const bobStores = sharedStores();
+    let bob = createChatService(mirror(), null, bobStores, blobs, {
+      ...apiChatOptions(fake),
+      fetch: bobFetch,
+    });
+    const carol = createChatService(mirror(), null, sharedStores(), blobs, apiChatOptions(fake));
+    await alice.ensureReady(sa);
+    await bob.ensureReady(sb);
+    await carol.ensureReady(sc);
+    const g = await alice.createGroup("Crew", [B, C]);
+    await alice.sendGroupText(g.id, "hello crew");
+
+    // Bob is on the server ACL, but his Welcome is still unread in his inbox.
+    bobList = [serverGroup(g.id, g.topicId, [A, B, C], { role: "member" })];
+    // Bob reloads (same browser) before ever polling his inbox.
+    bob.disconnect();
+    bob = createChatService(mirror(), null, bobStores, blobs, {
+      ...apiChatOptions(fake),
+      fetch: bobFetch,
+    });
+    await bob.ensureReady(sb);
+    const synced = bob.listGroups().filter((x) => x.topicId === g.topicId);
+    expect(synced).toHaveLength(1);
+    expect(synced[0]).toMatchObject({ id: g.id, name: `Group ${g.topicId}` });
+
+    const opened = await bob.pollInbox();
+    expect(opened).toContain(g.id);
+
+    const inMemory = bob.listGroups().filter((x) => x.topicId === g.topicId);
+    expect(inMemory).toHaveLength(1);
+    expect(inMemory[0]!.id).toBe(g.id);
+    // Placeholder name upgraded to the Welcome-derived name.
+    expect(inMemory[0]!.name.startsWith("Group with ")).toBe(true);
+    expect(inMemory[0]!.name).toContain(A);
+    expect(inMemory[0]!.name).toContain(C);
+    expect(inMemory[0]!.name).not.toBe(`Group ${g.topicId}`);
+    expect([...inMemory[0]!.members].sort()).toEqual([A, B, C].sort());
+    const saved = storedGroups(B).filter((x) => x.topicId === g.topicId);
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.id).toBe(g.id);
+
+    // The joined MLS state is attached to the existing record: decrypt + send work.
+    const loaded = await bob.loadGroupThread(g.id);
+    expect(loaded.map((b) => b.text)).toContain("hello crew");
+    await bob.sendGroupText(g.id, "hi from bob");
+    await alice.pollInbox().catch(() => undefined);
+    const aliceView = await alice.loadGroupThread(g.id);
+    expect(aliceView.map((b) => b.text)).toContain("hi from bob");
+
+    // Later refreshes (sync + poll) keep it at one group.
+    await bob.refreshAll();
+    expect(bob.listGroups().filter((x) => x.topicId === g.topicId)).toHaveLength(1);
+    expect(storedGroups(B).filter((x) => x.topicId === g.topicId)).toHaveLength(1);
+  });
+
+  it("refreshAll() alone (server sync then inbox poll) for an invited member keeps one group", async () => {
+    const { createMemoryBlobStore } = await import("../src/adapters/blob-store.js");
+    const fake = createFakeV1();
+    localStorage.clear();
+    const A = "0.0.8700";
+    const B = "0.0.8800";
+    const C = "0.0.8900";
+    const [sa, sb, sc] = [await walletSession(A), await walletSession(B), await walletSession(C)];
+    let bobList: unknown[] = [];
+    const bobFetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      if (req.method === "GET" && new URL(req.url).pathname === "/v1/conversations") {
+        return jsonResponse({ conversations: bobList });
+      }
+      return fake.fetch(req);
+    };
+    const blobs = createMemoryBlobStore();
+    const alice = createChatService(mirror(), null, sharedStores(), blobs, apiChatOptions(fake));
+    const bob = createChatService(mirror(), null, sharedStores(), blobs, {
+      ...apiChatOptions(fake),
+      fetch: bobFetch,
+    });
+    const carol = createChatService(mirror(), null, sharedStores(), blobs, apiChatOptions(fake));
+    await alice.ensureReady(sa);
+    await bob.ensureReady(sb);
+    await carol.ensureReady(sc);
+    const g = await alice.createGroup("Crew", [B, C]);
+    await alice.sendGroupText(g.id, "hello crew");
+    bobList = [serverGroup(g.id, g.topicId, [A, B, C], { role: "member" })];
+
+    await bob.refreshAll();
+    await bob.refreshAll();
+    const matches = bob.listGroups().filter((x) => x.topicId === g.topicId);
+    expect(matches).toHaveLength(1);
+    expect(matches[0]!.id).toBe(g.id);
+    expect(storedGroups(B).filter((x) => x.topicId === g.topicId)).toHaveLength(1);
+    const loaded = await bob.loadGroupThread(g.id);
+    expect(loaded.map((b) => b.text)).toContain("hello crew");
+  });
+});
