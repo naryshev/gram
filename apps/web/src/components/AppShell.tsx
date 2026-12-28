@@ -449,73 +449,119 @@ export function AppShell({ children }: { children: ReactNode }) {
       refreshStatusTimerRef.current = null;
     }
     let ok = true;
+    // B1: the account can log out, switch wallets, or log in while a refresh is
+    // awaiting the network. Re-check the live session after every await and
+    // before every store write so a stale refresh never writes the previous
+    // account's data (or session) back.
+    let stale = false;
+    const startSession = useSession.getState().session;
     try {
-      let current = useSession.getState().session;
+      let current = startSession;
       if (!current) {
         const restored = await runtime.connector.restore().catch(() => null);
-        if (restored) {
+        // Signed-out path: only adopt the restored wallet if nobody logged in meanwhile.
+        if (useSession.getState().session !== null) {
+          stale = true;
+        } else if (restored) {
           try {
             current = assertMainnetSession(restored);
-            setSession(current);
-            const accountId = current.accountId;
-            void resolveWalletProfile(accountId, runtime.profileProviders)
-              .then((profile) => setProfile(accountId, profile))
-              .catch(() => {});
+            if (useSession.getState().session !== null) {
+              stale = true;
+              current = null;
+            } else {
+              setSession(current);
+              const accountId = current.accountId;
+              void resolveWalletProfile(accountId, runtime.profileProviders)
+                .then((profile) => {
+                  if (useSession.getState().session?.accountId !== accountId) return;
+                  setProfile(accountId, profile);
+                })
+                .catch(() => {});
+            }
           } catch {
             current = null;
           }
         }
       }
-      if (current) {
+      if (!stale && current) {
+        // Signed-in path (or freshly restored): every step must still belong to this account.
         const self = current.accountId;
-        await runtime.chat.ensureReady(current);
-        const opened = await runtime.chat.pollInbox();
-        const requests = await runtime.chat.refreshFriendRequests().catch(() => null);
-        if (requests) setFriendRequests(requests);
+        const stillCurrent = () => useSession.getState().session?.accountId === self;
+        if (!stillCurrent()) stale = true;
+        if (!stale) {
+          await runtime.chat.ensureReady(current);
+          if (!stillCurrent()) stale = true;
+        }
+        let opened: string[] = [];
+        if (!stale) {
+          opened = await runtime.chat.pollInbox();
+          if (!stillCurrent()) stale = true;
+        }
+        if (!stale) {
+          const requests = await runtime.chat.refreshFriendRequests().catch(() => null);
+          if (!stillCurrent()) stale = true;
+          else if (requests) setFriendRequests(requests);
+        }
 
-        const store = useSession.getState();
-        const dmPeers = new Set<string>([self]);
-        for (const id of Object.keys(store.threads)) {
-          if (!id.startsWith("group:")) dmPeers.add(id);
-        }
-        const groups = runtime.chat.listGroups().filter((group) => group.kind === "group");
-        const groupIds = new Set(groups.map((group) => group.id));
-        for (const id of opened) {
-          if (!groupIds.has(id) && !id.startsWith("group:")) dmPeers.add(id);
-        }
-        await Promise.all([
-          ...[...dmPeers].map(async (peer) => {
-            try {
-              const loaded = await runtime.chat.loadThread(peer);
-              const state = useSession.getState();
-              if (peer === self || !state.threads[peer]) state.setThread(peer, loaded);
-              else if (loaded.length > 0) state.mergeThread(peer, loaded);
-            } catch {
-              // Keep the cached thread if one peer fails to load.
-            }
-          }),
-          ...groups.map(async (group) => {
-            try {
-              const loaded = await runtime.chat.loadGroupThread(group.id);
-              if (loaded.length > 0) {
-                useSession.getState().mergeThread(groupThreadKey(group.id), loaded);
+        if (!stale) {
+          const store = useSession.getState();
+          const dmPeers = new Set<string>([self]);
+          for (const id of Object.keys(store.threads)) {
+            if (!id.startsWith("group:")) dmPeers.add(id);
+          }
+          const groups = runtime.chat.listGroups().filter((group) => group.kind === "group");
+          const groupIds = new Set(groups.map((group) => group.id));
+          for (const id of opened) {
+            if (!groupIds.has(id) && !id.startsWith("group:")) dmPeers.add(id);
+          }
+          await Promise.all([
+            ...[...dmPeers].map(async (peer) => {
+              try {
+                const loaded = await runtime.chat.loadThread(peer);
+                if (!stillCurrent()) {
+                  stale = true;
+                  return;
+                }
+                const state = useSession.getState();
+                if (peer === self || !state.threads[peer]) state.setThread(peer, loaded);
+                else if (loaded.length > 0) state.mergeThread(peer, loaded);
+              } catch {
+                // Keep the cached thread if one peer fails to load.
               }
-            } catch {
-              // Keep the cached group thread if it fails to load.
-            }
-          }),
-        ]);
+            }),
+            ...groups.map(async (group) => {
+              try {
+                const loaded = await runtime.chat.loadGroupThread(group.id);
+                if (!stillCurrent()) {
+                  stale = true;
+                  return;
+                }
+                if (loaded.length > 0) {
+                  useSession.getState().mergeThread(groupThreadKey(group.id), loaded);
+                }
+              } catch {
+                // Keep the cached group thread if it fails to load.
+              }
+            }),
+          ]);
+          if (!stillCurrent()) stale = true;
+        }
       }
     } catch {
       ok = false;
     } finally {
       refreshingRef.current = false;
       setRefreshing(false);
-      setRefreshStatus(ok ? "Chats refreshed" : "Couldn't refresh chats. Try again.");
-      refreshStatusTimerRef.current = window.setTimeout(() => {
+      if (stale) {
+        // The session changed mid-refresh: don't announce a result for the old account.
         setRefreshStatus("");
-        refreshStatusTimerRef.current = null;
-      }, 3000);
+      } else {
+        setRefreshStatus(ok ? "Chats refreshed" : "Couldn't refresh chats. Try again.");
+        refreshStatusTimerRef.current = window.setTimeout(() => {
+          setRefreshStatus("");
+          refreshStatusTimerRef.current = null;
+        }, 3000);
+      }
     }
   };
 

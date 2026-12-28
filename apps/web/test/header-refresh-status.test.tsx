@@ -203,3 +203,159 @@ describe("header signed-in / signed-out status", () => {
     expect(screen.queryByTestId("signed-out-chats")).toBeNull();
   });
 });
+
+function defer<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
+
+const bubble = (from: string, text: string) =>
+  ({ id: `m-${from}-${text}`, from, text, sentAt: "2026-12-28T00:00:00Z" }) as never;
+
+const requestsFor = (id: string, account: string) =>
+  ({
+    friends: [],
+    incoming: [{ id, fromAccount: "0.0.9999", toAccount: account, introMessage: `${id} intro` }],
+    outgoing: [],
+  }) as never;
+
+const threadTexts = () =>
+  Object.fromEntries(
+    Object.entries(useSession.getState().threads).map(([k, v]) => [k, v.map((m) => m.text)]),
+  );
+
+const settle = () =>
+  act(async () => {
+    await new Promise((r) => setTimeout(r, 30));
+  });
+
+// Mobile list view: desktop /chats redirects into the self thread, whose own
+// ChatsPage polling writes threads independently of the header Refresh button.
+describe("refresh does not write stale state after the session changes (B1)", () => {
+  beforeEach(() => {
+    useSession.getState().reset();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("null", { status: 404 })),
+    );
+    stubViewport(true);
+  });
+
+  it("logout mid-refresh does not write the logged-out account's threads, Saved Notes, or friend requests back", async () => {
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1111" }));
+    const runtime = composerRuntime();
+    const gate = defer<void>();
+    vi.spyOn(runtime.chat, "pollInbox").mockImplementation(async () => {
+      await gate.promise;
+      return [];
+    });
+    vi.spyOn(runtime.chat, "loadThread").mockImplementation(async (peer: string) => [
+      bubble(peer, `A-secret from ${peer}`),
+    ]);
+    vi.spyOn(runtime.chat, "refreshFriendRequests").mockResolvedValue(
+      requestsFor("fr-A", "0.0.1111"),
+    );
+    renderApp("/chats", runtime);
+    const user = userEvent.setup();
+    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    await user.click(refresh);
+    await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "true"));
+
+    await act(async () => {
+      runtime.chat.disconnect();
+      useSession.getState().reset();
+    });
+
+    await act(async () => {
+      gate.resolve();
+    });
+    await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "false"));
+    await settle();
+
+    const state = useSession.getState();
+    expect(state.session).toBeNull();
+    expect(state.threads).toEqual({});
+    expect(state.friendRequests.incoming).toEqual([]);
+  });
+
+  it("wallet A to B switch mid-refresh does not add A's Saved Notes/threads to B or overwrite B's friend requests", async () => {
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1111" }));
+    const runtime = composerRuntime();
+    const gate = defer<void>();
+    vi.spyOn(runtime.chat, "pollInbox").mockImplementation(async () => {
+      await gate.promise;
+      return [];
+    });
+    vi.spyOn(runtime.chat, "loadThread").mockImplementation(async (peer: string) => [
+      bubble(peer, `msg ${peer}`),
+    ]);
+    vi.spyOn(runtime.chat, "refreshFriendRequests").mockResolvedValue(
+      requestsFor("fr-A", "0.0.1111"),
+    );
+    renderApp("/chats", runtime);
+    const user = userEvent.setup();
+    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    await user.click(refresh);
+    await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "true"));
+
+    await act(async () => {
+      useSession.getState().reset();
+      useSession.getState().setSession(createMemorySession({ accountId: "0.0.2222" }));
+      useSession.getState().setThread("0.0.3333", [bubble("0.0.3333", "B dm")]);
+      useSession.getState().setFriendRequests(requestsFor("fr-B", "0.0.2222"));
+    });
+
+    await act(async () => {
+      gate.resolve();
+    });
+    await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "false"));
+    await settle();
+
+    const state = useSession.getState();
+    expect(state.session?.accountId).toBe("0.0.2222");
+    expect(state.threads["0.0.1111"]).toBeUndefined();
+    expect(threadTexts()["0.0.3333"]).toEqual(["B dm"]);
+    expect(state.friendRequests.incoming.map((r) => r.id)).toEqual(["fr-B"]);
+  });
+
+  it("login during a signed-out restore refresh does not overwrite the newly logged-in session", async () => {
+    const runtime = composerRuntime();
+    const gate = defer<ReturnType<typeof createMemorySession> | null>();
+    let holdRestore = false;
+    // App's own mount-time restore resolves immediately; only the Refresh restore is held.
+    vi.spyOn(runtime.connector, "restore").mockImplementation(() =>
+      holdRestore ? gate.promise : Promise.resolve(null),
+    );
+    const ensure = vi.spyOn(runtime.chat, "ensureReady");
+    renderApp("/chats", runtime);
+    const user = userEvent.setup();
+    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    await settle();
+    holdRestore = true;
+    await user.click(refresh);
+    await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "true"));
+
+    await act(async () => {
+      useSession.getState().setSession(createMemorySession({ accountId: "0.0.2222" }));
+      useSession.getState().setThread("0.0.3333", [bubble("0.0.3333", "B dm")]);
+    });
+    ensure.mockClear();
+
+    await act(async () => {
+      gate.resolve(createMemorySession({ accountId: "0.0.1111" }));
+    });
+    await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "false"));
+    await settle();
+
+    const state = useSession.getState();
+    expect(state.session?.accountId).toBe("0.0.2222");
+    expect(state.threads["0.0.1111"]).toBeUndefined();
+    expect(threadTexts()["0.0.3333"]).toEqual(["B dm"]);
+    expect(ensure).not.toHaveBeenCalledWith(
+      expect.objectContaining({ accountId: "0.0.1111" }),
+    );
+  });
+});
