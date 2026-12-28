@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { Navigate, Route, Routes } from "react-router";
+import { Route, Routes } from "react-router";
 import type { AppRuntime } from "./adapters/runtime.js";
 import { assertMainnetSession } from "./adapters/chain-wallet.js";
 import { AppShell } from "./components/AppShell.js";
@@ -11,7 +11,10 @@ import { GroupsPage } from "./pages/GroupsPage.js";
 import { InvitePage } from "./pages/InvitePage.js";
 import { NetworkPage } from "./pages/NetworkPage.js";
 import { ServersPage } from "./pages/ServersPage.js";
+import { NotFoundPage } from "./pages/NotFoundPage.js";
+import { PrivacyPage } from "./pages/PrivacyPage.js";
 import { SettingsPage } from "./pages/SettingsPage.js";
+import { TermsPage } from "./pages/TermsPage.js";
 import { resolveWalletProfile } from "./lib/profile.js";
 import { useSession } from "./state/session.js";
 
@@ -56,7 +59,9 @@ export function App({ runtime }: { runtime: AppRuntime }) {
           <Route path="/i/:code" element={<InvitePage />} />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/devices" element={<DevicesPage />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route path="/privacy" element={<PrivacyPage />} />
+          <Route path="/terms" element={<TermsPage />} />
+          <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </AppShell>
     </RuntimeProvider>

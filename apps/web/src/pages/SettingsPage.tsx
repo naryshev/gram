@@ -13,6 +13,7 @@ import {
 import { clearGramLocalData } from "../lib/keystore-idb.js";
 import { resolveWalletProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
+import "../styles/static-pages.css";
 
 function BackChevron() {
   return (
@@ -260,6 +261,19 @@ export function SettingsPage() {
           <p className="note">Directory topic {runtime.directoryTopic}</p>
         ) : null}
       </section>
+      <footer className="card stack settings-card" aria-label="Legal">
+        <p className="note">
+          Gram is beta, unaudited software. Zero cookies, zero trackers, and non-custodial Hedera
+          mainnet wallet connections.
+        </p>
+        <div className="static-legal-links">
+          <Link to="/privacy">Privacy Policy</Link>
+          <Link to="/terms">Terms &amp; Conditions</Link>
+          <a href="https://usegram.app" target="_blank" rel="noopener noreferrer">
+            usegram.app
+          </a>
+        </div>
+      </footer>
     </div>
   );
 }

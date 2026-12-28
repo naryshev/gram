@@ -1,40 +1,195 @@
 {
   "installCommand": "cd .. && pnpm install --frozen-lockfile",
   "buildCommand": "cd .. && pnpm turbo run build --filter=@gram/web...",
-  "rewrites": [
+  "headers": [
     {
-      "source": "/theme-boot.js",
-      "has": [{ "type": "host", "value": "app.usegram.app" }],
-      "destination": "/web/dist/theme-boot.js"
+      "source": "/(.*)",
+      "headers": [
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=63072000; includeSubDomains; preload"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
+        }
+      ]
     },
     {
-      "source": "/theme-boot.js",
-      "has": [{ "type": "host", "value": "www.app.usegram.app" }],
-      "destination": "/web/dist/theme-boot.js"
+      "source": "/(.*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "app.usegram.app"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=63072000; includeSubDomains; preload"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; connect-src 'self' https://gram-api-production.up.railway.app wss://gram-api-production.up.railway.app https://mainnet-public.mirrornode.hedera.com https://*.mirrornode.hedera.com https://api.hashpack.app https://labs.kabila.app https://ipfs.io https://*.walletconnect.com https://*.walletconnect.org wss://*.walletconnect.com wss://*.walletconnect.org https://*.reown.com wss://*.reown.com https://*.web3modal.org https://*.web3modal.com https://*.amazonaws.com https://*.r2.cloudflarestorage.com; frame-src https://*.walletconnect.com https://*.walletconnect.org https://*.reown.com; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
+        }
+      ]
+    },
+    {
+      "source": "/(.*)",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.app.usegram.app"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=63072000; includeSubDomains; preload"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "X-Frame-Options",
+          "value": "DENY"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "strict-origin-when-cross-origin"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; connect-src 'self' https://gram-api-production.up.railway.app wss://gram-api-production.up.railway.app https://mainnet-public.mirrornode.hedera.com https://*.mirrornode.hedera.com https://api.hashpack.app https://labs.kabila.app https://ipfs.io https://*.walletconnect.com https://*.walletconnect.org wss://*.walletconnect.com wss://*.walletconnect.org https://*.reown.com wss://*.reown.com https://*.web3modal.org https://*.web3modal.com https://*.amazonaws.com https://*.r2.cloudflarestorage.com; frame-src https://*.walletconnect.com https://*.walletconnect.org https://*.reown.com; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
+        }
+      ]
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/:file(theme-boot\\.js|favicon\\.svg|favicon\\.ico|favicon-32x32\\.png|apple-touch-icon\\.png|icon-192\\.png|icon-512\\.png|og-image\\.png|site\\.webmanifest|robots\\.txt|sitemap\\.xml)",
+      "has": [
+        {
+          "type": "host",
+          "value": "app.usegram.app"
+        }
+      ],
+      "destination": "/web/dist/:file"
+    },
+    {
+      "source": "/:file(theme-boot\\.js|favicon\\.svg|favicon\\.ico|favicon-32x32\\.png|apple-touch-icon\\.png|icon-192\\.png|icon-512\\.png|og-image\\.png|site\\.webmanifest|robots\\.txt|sitemap\\.xml)",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.app.usegram.app"
+        }
+      ],
+      "destination": "/web/dist/:file"
     },
     {
       "source": "/assets/:path*",
-      "has": [{ "type": "host", "value": "app.usegram.app" }],
+      "has": [
+        {
+          "type": "host",
+          "value": "app.usegram.app"
+        }
+      ],
       "destination": "/web/dist/assets/:path*"
     },
     {
       "source": "/assets/:path*",
-      "has": [{ "type": "host", "value": "www.app.usegram.app" }],
+      "has": [
+        {
+          "type": "host",
+          "value": "www.app.usegram.app"
+        }
+      ],
       "destination": "/web/dist/assets/:path*"
     },
     {
       "source": "/(.*)",
-      "has": [{ "type": "host", "value": "app.usegram.app" }],
+      "has": [
+        {
+          "type": "host",
+          "value": "app.usegram.app"
+        }
+      ],
       "destination": "/web/dist/index.html"
     },
     {
       "source": "/(.*)",
-      "has": [{ "type": "host", "value": "www.app.usegram.app" }],
+      "has": [
+        {
+          "type": "host",
+          "value": "www.app.usegram.app"
+        }
+      ],
       "destination": "/web/dist/index.html"
     },
     {
       "source": "/",
       "destination": "/landing/index.html"
+    },
+    {
+      "source": "/privacy",
+      "destination": "/landing/privacy/index.html"
+    },
+    {
+      "source": "/privacy/",
+      "destination": "/landing/privacy/index.html"
+    },
+    {
+      "source": "/terms",
+      "destination": "/landing/terms/index.html"
+    },
+    {
+      "source": "/terms/",
+      "destination": "/landing/terms/index.html"
+    },
+    {
+      "source": "/404.html",
+      "destination": "/landing/404.html"
+    },
+    {
+      "source": "/:file(favicon\\.svg|favicon\\.ico|favicon-32x32\\.png|apple-touch-icon\\.png|icon-192\\.png|icon-512\\.png|og-image\\.png|site\\.webmanifest|robots\\.txt|sitemap\\.xml)",
+      "destination": "/landing/:file"
     }
   ]
 }
