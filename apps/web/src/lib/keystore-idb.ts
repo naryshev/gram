@@ -161,16 +161,42 @@ export function clearGramApiTokens(): void {
 }
 
 export async function clearGramLocalData(options?: { blockedTimeoutMs?: number }): Promise<void> {
-  if (typeof localStorage !== "undefined") localStorage.clear();
-  clearGramApiTokens();
-  if (typeof indexedDB === "undefined") return;
-  const blockedTimeoutMs = options?.blockedTimeoutMs ?? DEFAULT_DELETE_BLOCKED_TIMEOUT_MS;
+  // Every cleanup step is attempted even if an earlier one throws; the first
+  // error is rethrown only after all stores and the database deletion ran.
+  let firstError: { error: unknown } | null = null;
+  const record = (error: unknown) => {
+    if (firstError === null) firstError = { error };
+  };
   try {
-    await clearObjectStores();
-  } finally {
-    closeAllHandles();
+    if (typeof localStorage !== "undefined") localStorage.clear();
+  } catch (error) {
+    record(error);
   }
-  await new Promise<void>((resolve, reject) => {
+  try {
+    clearGramApiTokens();
+  } catch (error) {
+    record(error);
+  }
+  if (typeof indexedDB !== "undefined") {
+    const blockedTimeoutMs = options?.blockedTimeoutMs ?? DEFAULT_DELETE_BLOCKED_TIMEOUT_MS;
+    try {
+      await clearObjectStores();
+    } catch (error) {
+      record(error);
+    } finally {
+      closeAllHandles();
+    }
+    try {
+      await deleteKeystoreDatabase(blockedTimeoutMs);
+    } catch (error) {
+      record(error);
+    }
+  }
+  if (firstError !== null) throw (firstError as { error: unknown }).error;
+}
+
+function deleteKeystoreDatabase(blockedTimeoutMs: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
     let settled = false;
     let blockedTimer: ReturnType<typeof setTimeout> | null = null;
     const finish = (fn: () => void) => {
@@ -182,7 +208,13 @@ export async function clearGramLocalData(options?: { blockedTimeoutMs?: number }
       }
       fn();
     };
-    const request = indexedDB.deleteDatabase(DB_NAME);
+    let request: IDBOpenDBRequest;
+    try {
+      request = indexedDB.deleteDatabase(DB_NAME);
+    } catch (error) {
+      reject(error);
+      return;
+    }
     request.onsuccess = () => finish(resolve);
     request.onerror = () =>
       finish(() => reject(request.error ?? new Error("Could not clear local Gram data")));

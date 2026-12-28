@@ -10,7 +10,12 @@ import {
   encodeKeyBindingBody,
   encodeKeyRevokeBody,
 } from "@gram/protocol";
-import { applyDirectoryMessage, verifyDirectoryBinding } from "../src/lib/directory.js";
+import {
+  applyDirectoryMessage,
+  applyDirectorySnapshot,
+  verifyDirectoryBinding,
+  type DirectorySnapshotDevice,
+} from "../src/lib/directory.js";
 import { LiveDirectory } from "../src/lib/live-directory.js";
 import type { MirrorClient } from "../src/lib/mirror.js";
 
@@ -493,5 +498,186 @@ describe("directory binding verification", () => {
     expect(revoked.has(`0.0.200/${targetId}`)).toBe(true);
     const remaining = await directory.activeDevices("0.0.200", directory.head());
     expect(remaining.map((d) => d.deviceId)).toEqual([siblingId]);
+  });
+
+  it("replays out-of-order sequential device-signed revocations [C, A, B] in causal order", async () => {
+    const wallet = await ed25519Account();
+    const devB = await ed25519Account();
+    const devA = await ed25519Account();
+    const devC = await ed25519Account();
+    const rawB = devB.privateKey.publicKey.toBytesRaw();
+    const rawA = devA.privateKey.publicKey.toBytesRaw();
+    const rawC = devC.privateKey.publicKey.toBytesRaw();
+    const idB = deriveDeviceId(rawB);
+    const idA = deriveDeviceId(rawA);
+    const idC = deriveDeviceId(rawC);
+    const account = "0.0.100100";
+    const issued = new Date();
+    const expires = new Date(issued.getTime() + 24 * 60 * 60 * 1000);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const ts = (n: number) => `${nowSec}.${String(n).padStart(9, "0")}`;
+
+    const bindingEntry = (
+      raw: Uint8Array,
+      deviceId: string,
+      sequence: number,
+      inbox: string,
+    ): DirectorySnapshotDevice => {
+      const text = buildBindingText({
+        network: "mainnet",
+        account,
+        deviceId,
+        deviceSigningKeyHex: hexOf(raw),
+        inboxTopic: inbox,
+        dirTopic: "0.0.77",
+        issuedAt: stamp(issued),
+        expiresAt: stamp(expires),
+        nonce: String(sequence).repeat(32).slice(0, 32),
+      });
+      return {
+        deviceId,
+        binding: { text, sig: signWallet(wallet.privateKey, text), keyType: "ed25519" },
+        hcs: { topicId: "0.0.77", sequence, consensusTimestamp: ts(sequence) },
+        status: "active",
+      };
+    };
+    const revokeBy = (
+      signer: Awaited<ReturnType<typeof ed25519Account>>,
+      signerId: string,
+      targetRaw: Uint8Array,
+      targetId: string,
+      sequence: number,
+    ) => {
+      const text = buildRevocationText({
+        network: "mainnet",
+        account,
+        deviceId: targetId,
+        deviceSigningKeyHex: hexOf(targetRaw),
+        dirTopic: "0.0.77",
+        issuedAt: stamp(new Date()),
+        nonce: String(sequence).repeat(32).slice(0, 32),
+      });
+      const body = new Uint8Array(
+        encodeKeyRevokeBody({
+          v: 1,
+          by: "device",
+          signerDeviceId: signerId,
+          text,
+          sig: encodeBase64Url(signer.privateKey.sign(deviceRevokeSigningBytes(text))),
+        }),
+      );
+      return {
+        envelope: encodeBase64Url(
+          encodeEnvelope({ ver: 1, kind: EnvelopeKind.KEY_REVOKE, offchain: false, body }),
+        ),
+        hcs: { topicId: "0.0.77", sequence, consensusTimestamp: ts(sequence) },
+      };
+    };
+
+    const entryB = bindingEntry(rawB, idB, 1, "0.0.81");
+    const entryA = bindingEntry(rawA, idA, 2, "0.0.82");
+    const entryC = bindingEntry(rawC, idC, 3, "0.0.83");
+    const revokedB: DirectorySnapshotDevice = {
+      ...entryB,
+      status: "revoked",
+      revocation: revokeBy(devA, idA, rawB, idB, 10),
+    };
+    const revokedA: DirectorySnapshotDevice = {
+      ...entryA,
+      status: "revoked",
+      revocation: revokeBy(devC, idC, rawA, idA, 20),
+    };
+    const mirror = mirrorFor(wallet.keyHex);
+
+    // Fresh client that never saw A, B, or C while active.
+    {
+      const directory = new LiveDirectory();
+      const activeDevices = new Map<string, Set<string>>();
+      const revoked = new Set<string>();
+      const verified = await applyDirectorySnapshot({
+        directory,
+        mirror,
+        directoryTopic: "0.0.77",
+        account,
+        devices: [entryC, revokedA, revokedB],
+        activeDevices,
+        revoked,
+      });
+      expect(verified.map((b) => b.deviceId)).toEqual([idC]);
+      expect(revoked.has(`${account}/${idA}`)).toBe(true);
+      expect(revoked.has(`${account}/${idB}`)).toBe(true);
+      expect(revoked.has(`${account}/${idC}`)).toBe(false);
+      const active = await directory.activeDevices(account, directory.head());
+      expect(active.map((d) => d.deviceId)).toEqual([idC]);
+    }
+
+    // Client that had A, B, and C active before going offline.
+    {
+      const directory = new LiveDirectory();
+      const activeDevices = new Map<string, Set<string>>();
+      const revoked = new Set<string>();
+      await applyDirectorySnapshot({
+        directory,
+        mirror,
+        directoryTopic: "0.0.77",
+        account,
+        devices: [entryB, entryA, entryC],
+        activeDevices,
+        revoked,
+      });
+      expect(activeDevices.get(account)?.size).toBe(3);
+      await applyDirectorySnapshot({
+        directory,
+        mirror,
+        directoryTopic: "0.0.77",
+        account,
+        devices: [entryC, revokedA, revokedB],
+        activeDevices,
+        revoked,
+      });
+      expect(revoked.has(`${account}/${idA}`)).toBe(true);
+      expect(revoked.has(`${account}/${idB}`)).toBe(true);
+      expect([...(activeDevices.get(account) ?? [])]).toEqual([idC]);
+      const active = await directory.activeDevices(account, directory.head());
+      expect(active.map((d) => d.deviceId)).toEqual([idC]);
+
+      // Re-ingesting the same snapshot is idempotent.
+      await applyDirectorySnapshot({
+        directory,
+        mirror,
+        directoryTopic: "0.0.77",
+        account,
+        devices: [revokedB, entryC, revokedA],
+        activeDevices,
+        revoked,
+      });
+      expect([...(activeDevices.get(account) ?? [])]).toEqual([idC]);
+    }
+
+    // A forged revocation of A (signed by an unrelated key) must not let B stay
+    // revoked-by-A? No: B's revocation by A is valid regardless, but A itself
+    // must stay active when its own revocation is forged.
+    {
+      const directory = new LiveDirectory();
+      const activeDevices = new Map<string, Set<string>>();
+      const revoked = new Set<string>();
+      const attacker = await ed25519Account();
+      const forgedA: DirectorySnapshotDevice = {
+        ...entryA,
+        status: "revoked",
+        revocation: revokeBy(attacker, idC, rawA, idA, 20),
+      };
+      await applyDirectorySnapshot({
+        directory,
+        mirror,
+        directoryTopic: "0.0.77",
+        account,
+        devices: [entryC, forgedA, revokedB],
+        activeDevices,
+        revoked,
+      });
+      expect(revoked.has(`${account}/${idB}`)).toBe(true);
+      expect(revoked.has(`${account}/${idA}`)).toBe(false);
+    }
   });
 });

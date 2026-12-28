@@ -89,7 +89,7 @@ import {
 import {
   applyDirectoryMessage,
   latestBinding,
-  verifyDirectoryBinding,
+  applyDirectorySnapshot,
   type VerifiedBinding,
 } from "./directory.js";
 import { formatTinybars } from "./hbar.js";
@@ -409,29 +409,20 @@ export function createChatService(
     }
     if (!activeDirectoryTopic) return;
     watchedAccounts.add(account);
-    const orderedDevices = [
-      ...directory.devices.filter((device) => device.status === "active"),
-      ...directory.devices.filter((device) => device.status !== "active"),
-    ];
-    for (const device of orderedDevices) {
-      const verified = await verifyDirectoryBinding({
-        directory: engine.directory,
-        mirror,
-        directoryTopic: activeDirectoryTopic,
-        account,
-        deviceId: device.deviceId,
-        text: device.binding.text,
-        sig: device.binding.sig,
-        keyType: device.binding.keyType,
-        topicId: device.hcs.topicId,
-        sequence: device.hcs.sequence,
-        consensusTimestamp: device.hcs.consensusTimestamp,
-        status: device.status,
-        revocation: device.revocation,
-        activeDevices,
-        revoked,
-      });
-      rememberBinding(verified);
+    // Replay in causal HCS order: bindings first, then signed revocations by
+    // revocation sequence, so sequential device-signed revocations verify
+    // regardless of the order the API returned the rows in.
+    const verifiedBindings = await applyDirectorySnapshot({
+      directory: engine.directory,
+      mirror,
+      directoryTopic: activeDirectoryTopic,
+      account,
+      devices: directory.devices,
+      activeDevices,
+      revoked,
+    });
+    for (const verified of verifiedBindings) rememberBinding(verified);
+    for (const device of directory.devices) {
       const deviceLabel = readServerDeviceLabel(device);
       if (deviceLabel) deviceLabels.set(device.deviceId, deviceLabel);
     }

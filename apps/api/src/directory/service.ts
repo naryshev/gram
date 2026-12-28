@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { ErrorCode } from "@gram/api-client";
 import {
   EnvelopeKind,
@@ -54,7 +54,11 @@ function randomBindingNonce(): string {
 }
 
 async function activeDeviceCount(db: Database, account: string): Promise<number> {
-  const rows = await db.select().from(devices).where(eq(devices.account, account));
+  const rows = await db
+    .select()
+    .from(devices)
+    .where(eq(devices.account, account))
+    .orderBy(asc(devices.linkedSeq), asc(devices.deviceId));
   return rows.filter((row) => row.status === "active").length;
 }
 

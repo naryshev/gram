@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearGramLocalData, indexedDbKeyStore } from "../src/lib/keystore-idb.js";
 
 interface MockHandle {
@@ -278,5 +278,68 @@ describe("IndexedDB key store", () => {
     await expect(clearGramLocalData({ blockedTimeoutMs: 500 })).resolves.toBeUndefined();
     expect(mock.deleted).toBe(true);
     expect(mock.handles.every((h) => h.closed)).toBe(true);
+  });
+
+  it("still clears session tokens, wipes stores, and deletes the database when localStorage.clear throws", async () => {
+    const mock = installMockIndexedDb();
+    const store = indexedDbKeyStore("ns-ls-throws");
+    await store.put("secret", new Uint8Array([1]));
+    sessionStorage.setItem("gram-api-tokens:acct", "token");
+    localStorage.setItem("gram-pref", "1");
+    const failure = new Error("localStorage SecurityError");
+    const spy = vi.spyOn(Storage.prototype, "clear").mockImplementation(function (this: Storage) {
+      if (this === localStorage) throw failure;
+    });
+    try {
+      await expect(clearGramLocalData()).rejects.toBe(failure);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(sessionStorage.getItem("gram-api-tokens:acct")).toBeNull();
+    expect(mock.deleteCalls).toBe(1);
+    expect(mock.deleted).toBe(true);
+    expect(mock.handles.every((h) => h.closed)).toBe(true);
+  });
+
+  it("still deletes the database and rethrows the first error when clearing object stores fails", async () => {
+    const mock = installMockIndexedDb();
+    const store = indexedDbKeyStore("ns-open-fails");
+    await store.put("secret", new Uint8Array([2]));
+    localStorage.setItem("gram-pref", "1");
+    sessionStorage.setItem("gram-api-tokens:acct", "token");
+    // Force the tracked handle closed and make the next open fail.
+    for (const h of mock.handles) h.onversionchange?.(new Event("versionchange"));
+    const failure = new Error("IndexedDB open failed");
+    const realOpen = indexedDB.open.bind(indexedDB);
+    const openSpy = vi.spyOn(indexedDB, "open").mockImplementation(() => {
+      throw failure;
+    });
+    try {
+      await expect(clearGramLocalData()).rejects.toBe(failure);
+    } finally {
+      openSpy.mockRestore();
+      void realOpen;
+    }
+    expect(localStorage.getItem("gram-pref")).toBeNull();
+    expect(sessionStorage.getItem("gram-api-tokens:acct")).toBeNull();
+    expect(mock.deleteCalls).toBe(1);
+    expect(mock.deleted).toBe(true);
+  });
+
+  it("rethrows the first error when several cleanup steps fail", async () => {
+    const mock = installMockIndexedDb({ deleteMode: "permanently-blocked" });
+    const store = indexedDbKeyStore("ns-multi");
+    await store.put("secret", new Uint8Array([3]));
+    const first = new Error("localStorage first failure");
+    const spy = vi.spyOn(Storage.prototype, "clear").mockImplementation(function (this: Storage) {
+      if (this === localStorage) throw first;
+    });
+    try {
+      await expect(clearGramLocalData({ blockedTimeoutMs: 20 })).rejects.toBe(first);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(mock.deleteCalls).toBe(1);
+    expect(mock.stores.get("bytes")?.size).toBe(0);
   });
 });
