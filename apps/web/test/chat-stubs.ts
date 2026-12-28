@@ -1,4 +1,5 @@
 import type { ChatService } from "../src/lib/chat-service.js";
+import { EMPTY_FRIEND_REQUESTS } from "../src/lib/friends.js";
 
 export function chatMethodStubs(): Pick<
   ChatService,
@@ -10,6 +11,14 @@ export function chatMethodStubs(): Pick<
   | "disconnect"
   | "onRealtime"
   | "watchedTopics"
+  | "getFriendRequests"
+  | "onFriendRequests"
+  | "listFriendRequests"
+  | "refreshFriendRequests"
+  | "sendFriendRequest"
+  | "acceptFriendRequest"
+  | "declineFriendRequest"
+  | "removeFriend"
 > {
   return {
     async openSelf() {
@@ -43,5 +52,27 @@ export function chatMethodStubs(): Pick<
     watchedTopics() {
       return [];
     },
+    getFriendRequests() {
+      return EMPTY_FRIEND_REQUESTS;
+    },
+    onFriendRequests() {
+      return () => {};
+    },
+    async listFriendRequests() {
+      return EMPTY_FRIEND_REQUESTS;
+    },
+    async refreshFriendRequests() {
+      return EMPTY_FRIEND_REQUESTS;
+    },
+    async sendFriendRequest() {
+      throw new Error("Gram API not configured in test stub.");
+    },
+    async acceptFriendRequest() {
+      throw new Error("Gram API not configured in test stub.");
+    },
+    async declineFriendRequest() {
+      throw new Error("Gram API not configured in test stub.");
+    },
+    async removeFriend() {},
   };
 }

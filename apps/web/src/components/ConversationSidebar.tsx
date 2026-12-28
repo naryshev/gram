@@ -1,6 +1,7 @@
 import { NavLink, useLocation, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
-import { isFriend } from "../lib/friends.js";
+import type { FriendRequest, FriendRequestsListResponse } from "@gram/api-client";
+import { isFriendWithState } from "../lib/friends.js";
 import { resolveGroupDisplay } from "../lib/group-settings.js";
 import { formatHandle } from "../lib/handles.js";
 import { viewProfile } from "../lib/profile.js";
@@ -176,6 +177,7 @@ function filterAllows(
   if (filter === "all") return true;
   if (filter === "unread") return unread > 0;
   if (filter === "friends") return kind === "dm" && friend;
+  if (filter === "requests") return false;
   return kind === "group";
 }
 
@@ -322,6 +324,49 @@ function SidebarRowMenu({
   );
 }
 
+function PendingRequestRow({
+  request,
+  query,
+}: {
+  request: FriendRequest;
+  query: string;
+}) {
+  const profile = useWalletProfile(request.fromAccount);
+  const view = viewProfile(request.fromAccount, profile.data ?? null);
+  const handle = formatHandle(view.displayName);
+  const location = useLocation();
+  const active = location.pathname === `/chats/request/${request.id}`;
+  const verified = useGramVerified(request.fromAccount);
+  const preview = request.introMessage?.trim() || "Sent you a message request";
+  if (!matchesQuery(query, handle, request.fromAccount, preview)) return null;
+  return (
+    <div className={`thread-row-item pending-request-row${active ? " is-active" : ""}`}>
+      <NavLink
+        className="thread-row"
+        to={`/chats/request/${request.id}`}
+        aria-label={`Message request from ${handle}`}
+      >
+        <ThreadAvatar accountId={request.fromAccount} label={handle} />
+        <span className="thread-row-copy">
+          <span className="thread-row-top">
+            <span className="thread-row-title">
+              <b>{handle}</b>
+              {verified ? <VerifiedMark tone="gold" /> : null}
+            </span>
+            {request.createdAt ? (
+              <time className="thread-row-stamp">{formatThreadStamp(request.createdAt)}</time>
+            ) : null}
+          </span>
+          <span className="thread-row-bottom">
+            <small>{preview}</small>
+            <span className="request-row-badge">Request</span>
+          </span>
+        </span>
+      </NavLink>
+    </div>
+  );
+}
+
 function DmRow({
   accountId,
   selfId,
@@ -329,6 +374,7 @@ function DmRow({
   filter,
   threads,
   threadPrefs,
+  friendRequests,
 }: {
   accountId: string;
   selfId: string;
@@ -336,6 +382,7 @@ function DmRow({
   filter: ChatListFilter;
   threads: Record<string, ChatBubble[]>;
   threadPrefs: ThreadPrefsStore;
+  friendRequests: FriendRequestsListResponse;
 }) {
   const profile = useWalletProfile(accountId);
   const setThreadMarkedUnread = useSession((state) => state.setThreadMarkedUnread);
@@ -346,7 +393,7 @@ function DmRow({
   const { preview, stamp } = previewFor(accountId, selfId, threads);
   const unread = unreadCount(accountId, selfId, active, threads, threadPrefs);
   const muted = isThreadMuted(selfId, accountId, threadPrefs);
-  const friend = isFriend(selfId, accountId);
+  const friend = isFriendWithState(selfId, accountId, friendRequests);
   const verified = useGramVerified(accountId);
   if (isThreadDeleted(selfId, accountId, threadPrefs)) return null;
   if (!filterAllows(filter, "dm", unread, friend)) return null;
@@ -395,6 +442,8 @@ export function ConversationSidebar() {
   const profiles = useSession((state) => state.profiles);
   const threadPrefs = useSession((state) => state.threadPrefs);
   const groupSettings = useSession((state) => state.groupSettings);
+  const friendRequests = useSession((state) => state.friendRequests);
+  const [requestsExpanded, setRequestsExpanded] = useState(true);
   const setThreadMarkedUnread = useSession((state) => state.setThreadMarkedUnread);
   const search = useShell((state) => state.search);
   const filter = useShell((state) => state.listFilter);
@@ -508,14 +557,54 @@ export function ConversationSidebar() {
     const { preview } = previewFor(id, session.accountId, threads);
     const handle = formatHandle(viewProfile(id, profiles[id] ?? null).displayName);
     return (
-      filterAllows(filter, "dm", unread, isFriend(session.accountId, id)) &&
+      filterAllows(filter, "dm", unread, isFriendWithState(session.accountId, id, friendRequests)) &&
       matchesQuery(search, handle, id, preview)
     );
   });
 
+  const incomingRequests = friendRequests.incoming.filter((req) => req.status === "pending");
+
+  if (filter === "requests") {
+    return (
+      <div className="sidebar-scroll">
+        <nav className="conversation-list" aria-label="Message requests">
+          {incomingRequests.length === 0 ? (
+            <p className="note">No pending message requests.</p>
+          ) : (
+            incomingRequests.map((req) => (
+              <PendingRequestRow key={req.id} request={req} query={search} />
+            ))
+          )}
+        </nav>
+      </div>
+    );
+  }
+
   return (
     <div className="sidebar-scroll">
       <nav className="conversation-list" aria-label="Conversations">
+        {filter === "all" && incomingRequests.length > 0 ? (
+          <section className="pending-requests-section" aria-label="Message requests">
+            <button
+              className="pending-requests-toggle"
+              type="button"
+              aria-expanded={requestsExpanded}
+              onClick={() => setRequestsExpanded((prev) => !prev)}
+            >
+              <span>Requests ({incomingRequests.length})</span>
+              <span className="pending-requests-chevron" aria-hidden="true">
+                {requestsExpanded ? "▾" : "▸"}
+              </span>
+            </button>
+            {requestsExpanded ? (
+              <div className="pending-requests-list">
+                {incomingRequests.map((req) => (
+                  <PendingRequestRow key={req.id} request={req} query={search} />
+                ))}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
         {savedVisible ? (
           <div className={`thread-row-item${savedActive ? " is-active" : ""}`}>
             <NavLink
@@ -615,9 +704,10 @@ export function ConversationSidebar() {
             filter={filter}
             threads={threads}
             threadPrefs={threadPrefs}
+            friendRequests={friendRequests}
           />
         ))}
-        {!savedVisible && visibleGroups.length === 0 && visibleDms.length === 0 ? (
+        {!savedVisible && visibleGroups.length === 0 && visibleDms.length === 0 && !(filter === "all" && incomingRequests.length > 0) ? (
           <p className="note">No conversations match this filter.</p>
         ) : null}
       </nav>

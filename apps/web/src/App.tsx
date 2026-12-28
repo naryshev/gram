@@ -21,6 +21,13 @@ import { useSession } from "./state/session.js";
 export function App({ runtime }: { runtime: AppRuntime }) {
   const setSession = useSession((state) => state.setSession);
   const setProfile = useSession((state) => state.setProfile);
+  const setFriendRequests = useSession((state) => state.setFriendRequests);
+
+  useEffect(() => {
+    return runtime.chat.onFriendRequests((next) => {
+      setFriendRequests(next);
+    });
+  }, [runtime, setFriendRequests]);
 
   useEffect(() => {
     let cancelled = false;
@@ -50,6 +57,7 @@ export function App({ runtime }: { runtime: AppRuntime }) {
           <Route path="/connect" element={<ConnectPage />} />
           <Route path="/network" element={<NetworkPage />} />
           <Route path="/chats" element={<ChatsPage />} />
+          <Route path="/chats/request/:requestId" element={<ChatsPage />} />
           <Route path="/chats/:accountId" element={<ChatsPage />} />
           <Route path="/groups" element={<GroupsPage />} />
           <Route path="/groups/:groupId" element={<GroupsPage />} />

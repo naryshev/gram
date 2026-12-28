@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
+import { FriendRequestInlineForm } from "../components/FriendRequestInlineForm.js";
 import { NewGroupChatCard } from "../components/NewGroupChatCard.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { VerifiedMark } from "../components/VerifiedMark.js";
@@ -16,8 +17,8 @@ import {
 } from "../lib/explore.js";
 import {
   bookmarkFriend,
-  isFriend,
-  listFriends,
+  mergedFriendsList,
+  relationshipForAccount,
   unbookmarkFriend,
   type FriendBookmark,
 } from "../lib/friends.js";
@@ -74,10 +75,12 @@ function WalletCard({
   const runtime = useRuntime();
   const navigate = useNavigate();
   const openProfileCard = useShell((state) => state.openProfileCard);
+  const friendRequests = useSession((state) => state.friendRequests);
   const profile = useWalletProfile(wallet.account);
   const [status, setStatus] = useState("");
   const [copied, setCopied] = useState(false);
-  const friend = isFriend(ownerAccountId, wallet.account);
+  const [composingRequest, setComposingRequest] = useState(false);
+  const relationship = relationshipForAccount(ownerAccountId, wallet.account, friendRequests);
   const own = wallet.account === ownerAccountId;
   const view = viewProfile(
     wallet.account,
@@ -126,10 +129,80 @@ function WalletCard({
     }
   }
 
-  function toggleFriend() {
-    if (friend) unbookmarkFriend(ownerAccountId, wallet.account);
-    else bookmarkFriend(ownerAccountId, wallet.account);
+  async function handleRemoveFriend() {
+    onBusy(true);
+    setStatus("");
+    try {
+      if (runtime.chat.apiConfigured()) {
+        await runtime.chat.removeFriend(wallet.account);
+      } else {
+        unbookmarkFriend(ownerAccountId, wallet.account);
+      }
+      onFriendsChanged();
+    } catch (cause) {
+      setStatus(cause instanceof Error ? cause.message : "Could not remove friend.");
+    } finally {
+      onBusy(false);
+    }
+  }
+
+  function handleAddFriendClick() {
+    if (runtime.chat.apiConfigured()) {
+      setStatus("");
+      setComposingRequest(true);
+      return;
+    }
+    bookmarkFriend(ownerAccountId, wallet.account);
     onFriendsChanged();
+  }
+
+  async function handleSendRequest(introMessage: string) {
+    onBusy(true);
+    setStatus("");
+    try {
+      await runtime.chat.sendFriendRequest(wallet.account, introMessage);
+      setComposingRequest(false);
+      setStatus("Request sent.");
+      onFriendsChanged();
+    } catch (cause) {
+      setStatus(cause instanceof Error ? cause.message : "Could not send friend request.");
+    } finally {
+      onBusy(false);
+    }
+  }
+
+  async function handleAcceptIncoming(requestId: string) {
+    onBusy(true);
+    setStatus("");
+    try {
+      const accepted = await runtime.chat.acceptFriendRequest(requestId);
+      onFriendsChanged();
+      navigate(`/chats/${accepted.peer}`);
+    } catch (cause) {
+      setStatus(cause instanceof Error ? cause.message : "Could not accept request.");
+    } finally {
+      onBusy(false);
+    }
+  }
+
+  async function handleDeclineOrCancel(requestId: string, canceled: boolean) {
+    onBusy(true);
+    setStatus("");
+    try {
+      await runtime.chat.declineFriendRequest(requestId);
+      setStatus(canceled ? "Request canceled." : "Request declined.");
+      onFriendsChanged();
+    } catch (cause) {
+      setStatus(
+        cause instanceof Error
+          ? cause.message
+          : canceled
+            ? "Could not cancel request."
+            : "Could not decline request.",
+      );
+    } finally {
+      onBusy(false);
+    }
   }
 
   return (
@@ -152,31 +225,94 @@ function WalletCard({
       </button>
       {own ? null : (
         <div className="wallet-row-actions">
-          {wallet.onGram ? (
-            <button
-              className="btn compact"
-              type="button"
-              disabled={busy}
-              onClick={() => void messageWallet()}
-            >
-              Message
-            </button>
+          {relationship.kind === "incoming" ? (
+            <>
+              <button
+                className="btn compact"
+                type="button"
+                disabled={busy}
+                onClick={() => void handleAcceptIncoming(relationship.request.id)}
+              >
+                Accept
+              </button>
+              <button
+                className="ghost compact"
+                type="button"
+                disabled={busy}
+                onClick={() => void handleDeclineOrCancel(relationship.request.id, false)}
+              >
+                Decline
+              </button>
+              <Link
+                className="ghost compact"
+                to={`/chats/request/${relationship.request.id}`}
+              >
+                View request
+              </Link>
+            </>
+          ) : relationship.kind === "outgoing" ? (
+            <>
+              <span className="request-status-pill">Request sent</span>
+              <button
+                className="ghost compact"
+                type="button"
+                disabled={busy}
+                onClick={() => void handleDeclineOrCancel(relationship.request.id, true)}
+              >
+                Cancel request
+              </button>
+            </>
           ) : (
-            <button className="btn compact" type="button" onClick={() => void copyInvite()}>
-              Invite
-            </button>
+            <>
+              {wallet.onGram ? (
+                <button
+                  className="btn compact"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void messageWallet()}
+                >
+                  Message
+                </button>
+              ) : (
+                <button className="btn compact" type="button" onClick={() => void copyInvite()}>
+                  Invite
+                </button>
+              )}
+              {relationship.kind === "friends" ? (
+                <button
+                  className="ghost compact"
+                  type="button"
+                  disabled={busy}
+                  aria-pressed={true}
+                  aria-label={`Remove ${label} from friends`}
+                  onClick={() => void handleRemoveFriend()}
+                >
+                  Remove friend
+                </button>
+              ) : (
+                <button
+                  className="ghost compact"
+                  type="button"
+                  disabled={busy}
+                  aria-pressed={false}
+                  aria-label={`Add ${label} as friend`}
+                  onClick={handleAddFriendClick}
+                >
+                  Add Friend
+                </button>
+              )}
+            </>
           )}
-          <button
-            className="ghost compact"
-            type="button"
-            aria-pressed={friend}
-            aria-label={friend ? `Remove ${label} from friends` : `Add ${label} as friend`}
-            onClick={toggleFriend}
-          >
-            {friend ? "Friends" : "Add Friend"}
-          </button>
         </div>
       )}
+      {!own && composingRequest && relationship.kind === "none" ? (
+        <FriendRequestInlineForm
+          targetLabel={label}
+          busy={busy}
+          onSubmit={handleSendRequest}
+          onCancel={() => setComposingRequest(false)}
+        />
+      ) : null}
       {copied ? (
         <p className="hint" role="status">
           Copied
@@ -259,6 +395,7 @@ function matchesQuery(wallet: ExploreWalletView, raw: string): boolean {
 export function NetworkPage() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
+  const friendRequests = useSession((state) => state.friendRequests);
   const [query, setQuery] = useState("");
   const [suggestions, setSuggestions] = useState<ExploreWalletView[]>([]);
   const [searched, setSearched] = useState(false);
@@ -266,17 +403,14 @@ export function NetworkPage() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [friends, setFriends] = useState<FriendBookmark[]>([]);
   const [friendTick, setFriendTick] = useState(0);
   const searchAbort = useRef<AbortController | null>(null);
   const searchSeq = useRef(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const navigate = useNavigate();
 
-  useEffect(() => {
-    if (!session) return;
-    setFriends(listFriends(session.accountId));
-  }, [session, friendTick]);
+  const friends = session ? mergedFriendsList(session.accountId, friendRequests.friends) : [];
+  void friendTick;
 
   const apiUrl = runtime.apiUrl;
 
@@ -427,6 +561,11 @@ export function NetworkPage() {
   }, [query, apiUrl, session]);
 
   useEffect(() => {
+    if (!session || !runtime.chat.apiConfigured()) return;
+    void runtime.chat.refreshFriendRequests().catch(() => {});
+  }, [runtime.chat, session]);
+
+  useEffect(() => {
     return () => {
       searchAbort.current?.abort();
     };
@@ -490,8 +629,22 @@ export function NetworkPage() {
             key={friend.accountId}
             friend={friend}
             onRemove={() => {
-              unbookmarkFriend(current.accountId, friend.accountId);
-              refreshFriends();
+              void (async () => {
+                setBusy(true);
+                try {
+                  if (runtime.chat.apiConfigured()) {
+                    await runtime.chat.removeFriend(friend.accountId);
+                  } else {
+                    unbookmarkFriend(current.accountId, friend.accountId);
+                  }
+                  refreshFriends();
+                } catch (cause) {
+                  setError(true);
+                  setMessage(cause instanceof Error ? cause.message : "Could not remove friend.");
+                } finally {
+                  setBusy(false);
+                }
+              })();
             }}
             onMessage={() => void messageFriend(friend.accountId)}
           />

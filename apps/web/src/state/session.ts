@@ -1,5 +1,7 @@
 import { create } from "zustand";
+import type { FriendRequestsListResponse } from "@gram/api-client";
 import type { AccountId } from "@gram/protocol";
+import { EMPTY_FRIEND_REQUESTS } from "../lib/friends.js";
 import type { WalletProfile } from "../lib/profile.js";
 import type { WalletSession } from "../adapters/interfaces.js";
 import type { ChatBubble } from "../lib/chat-service.js";
@@ -42,7 +44,9 @@ interface SessionState {
   threads: Record<string, ChatBubble[]>;
   threadPrefs: ThreadPrefsStore;
   groupSettings: GroupSettingsStore;
+  friendRequests: FriendRequestsListResponse;
   setSession(session: WalletSession | null): void;
+  setFriendRequests(friendRequests: FriendRequestsListResponse): void;
   setProfile(accountId: string, profile: WalletProfile | null): void;
   openThread(peer: AccountId): void;
   setThread(peer: AccountId, messages: ChatBubble[]): void;
@@ -82,12 +86,19 @@ export const useSession = create<SessionState>((set, get) => ({
   threads: {},
   threadPrefs: {},
   groupSettings: {},
+  friendRequests: EMPTY_FRIEND_REQUESTS,
   setSession(session) {
+    const prevAccount = get().session?.accountId ?? null;
+    const nextAccount = session?.accountId ?? null;
     set({
       session,
       threadPrefs: session ? readThreadPrefs(session.accountId) : {},
       groupSettings: session ? readGroupSettings(session.accountId) : {},
+      ...(prevAccount !== nextAccount ? { friendRequests: EMPTY_FRIEND_REQUESTS } : {}),
     });
+  },
+  setFriendRequests(friendRequests) {
+    set({ friendRequests });
   },
   setProfile(accountId, profile) {
     set((state) => ({ profiles: { ...state.profiles, [accountId]: profile } }));
@@ -226,6 +237,13 @@ export const useSession = create<SessionState>((set, get) => ({
     }));
   },
   reset() {
-    set({ session: null, profiles: {}, threads: {}, threadPrefs: {}, groupSettings: {} });
+    set({
+      session: null,
+      profiles: {},
+      threads: {},
+      threadPrefs: {},
+      groupSettings: {},
+      friendRequests: EMPTY_FRIEND_REQUESTS,
+    });
   },
 }));

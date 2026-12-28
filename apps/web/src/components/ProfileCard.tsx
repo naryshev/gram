@@ -3,13 +3,14 @@ import { Link, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
 import { APP_ORIGIN } from "../lib/config.js";
-import { bookmarkFriend, isFriend, unbookmarkFriend } from "../lib/friends.js";
+import { bookmarkFriend, relationshipForAccount, unbookmarkFriend } from "../lib/friends.js";
 import { formatHandle } from "../lib/handles.js";
 import { formatTinybars } from "../lib/hbar.js";
 import { viewProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
 import { useShell } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
+import { FriendRequestInlineForm } from "./FriendRequestInlineForm.js";
 import { VerifiedMark } from "./VerifiedMark.js";
 
 export function ProfileCardHost() {
@@ -22,6 +23,7 @@ export function ProfileCardHost() {
 function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () => void }) {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
+  const friendRequests = useSession((state) => state.friendRequests);
   const profile = useWalletProfile(accountId);
   const requestPayment = useShell((state) => state.requestPayment);
   const navigate = useNavigate();
@@ -35,7 +37,8 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
   const [inviteCopied, setInviteCopied] = useState(false);
   const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(false);
-  const [friend, setFriend] = useState(false);
+  const [friendTick, setFriendTick] = useState(0);
+  const [composingRequest, setComposingRequest] = useState(false);
   const parsed = parseAccountId(accountId);
   const view = parsed.ok ? viewProfile(parsed.accountId, profile.data ?? null) : null;
   const own = Boolean(session && parsed.ok && session.accountId === parsed.accountId);
@@ -101,6 +104,7 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
     setCopied(false);
     setInviteCopied(false);
     setStatus("");
+    setComposingRequest(false);
   }, [accountId, view?.avatarUrl]);
 
   useEffect(() => {
@@ -128,10 +132,11 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
     };
   }, [own, parsed.ok, parsed.ok ? parsed.accountId : "", runtime.chat, runtime.mirror]);
 
-  useEffect(() => {
-    if (!session || !parsed.ok) return;
-    setFriend(isFriend(session.accountId, parsed.accountId));
-  }, [parsed.ok, parsed.ok ? parsed.accountId : "", session]);
+  const relationship =
+    session && parsed.ok
+      ? relationshipForAccount(session.accountId, parsed.accountId, friendRequests)
+      : { kind: "none" as const };
+  void friendTick;
 
   if (!parsed.ok || !view || !session) return null;
 
@@ -182,11 +187,82 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
     }
   }
 
-  function toggleFriend() {
+  async function handleRemoveFriend() {
     if (!session || !parsed.ok) return;
-    if (friend) unbookmarkFriend(session.accountId, parsed.accountId);
-    else bookmarkFriend(session.accountId, parsed.accountId);
-    setFriend(!friend);
+    setBusy(true);
+    setStatus("");
+    try {
+      if (runtime.chat.apiConfigured()) {
+        await runtime.chat.removeFriend(parsed.accountId);
+      } else {
+        unbookmarkFriend(session.accountId, parsed.accountId);
+      }
+      setFriendTick((t) => t + 1);
+    } catch (cause) {
+      setStatus(cause instanceof Error ? cause.message : "Could not remove friend.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function handleAddFriendClick() {
+    if (!session || !parsed.ok) return;
+    if (runtime.chat.apiConfigured()) {
+      setStatus("");
+      setComposingRequest(true);
+      return;
+    }
+    bookmarkFriend(session.accountId, parsed.accountId);
+    setFriendTick((t) => t + 1);
+  }
+
+  async function handleSendRequest(introMessage: string) {
+    if (!parsed.ok) return;
+    setBusy(true);
+    setStatus("");
+    try {
+      await runtime.chat.sendFriendRequest(parsed.accountId, introMessage);
+      setComposingRequest(false);
+      setStatus("Request sent.");
+    } catch (cause) {
+      setStatus(cause instanceof Error ? cause.message : "Could not send friend request.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleAcceptIncoming(requestId: string) {
+    if (!parsed.ok) return;
+    setBusy(true);
+    setStatus("");
+    try {
+      const accepted = await runtime.chat.acceptFriendRequest(requestId);
+      onClose();
+      navigate(`/chats/${accepted.peer}`);
+    } catch (cause) {
+      setStatus(cause instanceof Error ? cause.message : "Could not accept request.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeclineOrCancel(requestId: string, canceled: boolean) {
+    setBusy(true);
+    setStatus("");
+    try {
+      await runtime.chat.declineFriendRequest(requestId);
+      setStatus(canceled ? "Request canceled." : "Request declined.");
+    } catch (cause) {
+      setStatus(
+        cause instanceof Error
+          ? cause.message
+          : canceled
+            ? "Could not cancel request."
+            : "Could not decline request.",
+      );
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -256,41 +332,114 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
               </button>
             </div>
           ) : (
-            <div className="profile-card-actions">
-              {verified ? (
-                <button
-                  className="btn compact"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void openVerifiedDm(false)}
-                >
-                  Message
-                </button>
-              ) : (
-                <button className="btn compact" type="button" onClick={() => void copyInvite()}>
-                  Invite
-                </button>
-              )}
-              {verified ? (
-                <button
-                  className="ghost compact"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void openVerifiedDm(true)}
-                >
-                  Send HBAR
-                </button>
+            <>
+              <div className="profile-card-actions">
+                {relationship.kind === "incoming" ? (
+                  <>
+                    <button
+                      className="btn compact"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleAcceptIncoming(relationship.request.id)}
+                    >
+                      Accept
+                    </button>
+                    <button
+                      className="ghost compact"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeclineOrCancel(relationship.request.id, false)}
+                    >
+                      Decline
+                    </button>
+                    <Link
+                      className="ghost compact"
+                      to={`/chats/request/${relationship.request.id}`}
+                      onClick={onClose}
+                    >
+                      View request
+                    </Link>
+                  </>
+                ) : relationship.kind === "outgoing" ? (
+                  <>
+                    <span className="request-status-pill">Request sent</span>
+                    <button
+                      className="ghost compact"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleDeclineOrCancel(relationship.request.id, true)}
+                    >
+                      Cancel request
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    {verified ? (
+                      <button
+                        className="btn compact"
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void openVerifiedDm(false)}
+                      >
+                        Message
+                      </button>
+                    ) : (
+                      <button
+                        className="btn compact"
+                        type="button"
+                        onClick={() => void copyInvite()}
+                      >
+                        Invite
+                      </button>
+                    )}
+                    {verified ? (
+                      <button
+                        className="ghost compact"
+                        type="button"
+                        disabled={busy}
+                        onClick={() => void openVerifiedDm(true)}
+                      >
+                        Send HBAR
+                      </button>
+                    ) : null}
+                    {relationship.kind === "friends" ? (
+                      <>
+                        <span className="request-status-pill is-friend">Friends</span>
+                        <button
+                          className="ghost compact"
+                          type="button"
+                          disabled={busy}
+                          aria-pressed={true}
+                          aria-label={`Remove ${label} from friends`}
+                          onClick={() => void handleRemoveFriend()}
+                        >
+                          Remove friend
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        className="ghost compact"
+                        type="button"
+                        disabled={busy}
+                        aria-pressed={false}
+                        aria-label={`Add ${label} as friend`}
+                        onClick={handleAddFriendClick}
+                      >
+                        Add Friend
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+              {composingRequest && relationship.kind === "none" ? (
+                <FriendRequestInlineForm
+                  targetLabel={label}
+                  busy={busy}
+                  onSubmit={handleSendRequest}
+                  onCancel={() => setComposingRequest(false)}
+                />
               ) : null}
-              <button
-                className="ghost compact"
-                type="button"
-                aria-pressed={friend}
-                aria-label={friend ? `Remove ${label} from friends` : `Add ${label} as friend`}
-                onClick={toggleFriend}
-              >
-                {friend ? "Friends" : "Add Friend"}
-              </button>
-            </div>
+            </>
           )}
           {inviteCopied ? (
             <p className="hint" role="status">

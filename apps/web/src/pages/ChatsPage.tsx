@@ -13,15 +13,152 @@ import { mergeChatBubbles } from "../lib/bubbles.js";
 import { formatHandle } from "../lib/handles.js";
 import { formatTinybars, parseHbarToTinybars } from "../lib/hbar.js";
 import { viewProfile } from "../lib/profile.js";
+import type { FriendRequest } from "@gram/api-client";
+import { VerifiedMark } from "../components/VerifiedMark.js";
 import { useSession } from "../state/session.js";
 import { useShell } from "../state/shell.js";
 
+
+function PendingRequestPane({ request }: { request: FriendRequest }) {
+  const runtime = useRuntime();
+  const navigate = useNavigate();
+  const openThread = useSession((state) => state.openThread);
+  const profile = useWalletProfile(request.fromAccount);
+  const view = viewProfile(request.fromAccount, profile.data ?? null);
+  const handle = formatHandle(view.displayName);
+  const [verified, setVerified] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState("");
+  const [imageFailed, setImageFailed] = useState(false);
+
+  useEffect(() => {
+    setImageFailed(false);
+    setStatus("");
+    let cancelled = false;
+    void runtime.chat
+      .lookupWallet(request.fromAccount)
+      .then((lookup) => {
+        if (!cancelled) setVerified(Boolean(lookup.gramDeviceActive));
+      })
+      .catch(() => {
+        if (!cancelled) setVerified(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [request.fromAccount, runtime.chat]);
+
+  const showImage = Boolean(view.avatarUrl) && !imageFailed;
+
+  async function handleAccept() {
+    setBusy(true);
+    setStatus("");
+    try {
+      const accepted = await runtime.chat.acceptFriendRequest(request.id);
+      openThread(accepted.peer);
+      navigate(`/chats/${accepted.peer}`, { replace: true });
+    } catch (cause) {
+      setStatus(cause instanceof Error ? cause.message : "Could not accept request.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDecline() {
+    setBusy(true);
+    setStatus("");
+    try {
+      await runtime.chat.declineFriendRequest(request.id);
+      navigate("/chats", { replace: true });
+    } catch (cause) {
+      setStatus(cause instanceof Error ? cause.message : "Could not decline request.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="stage-stack chat-stage">
+      <section className="pane pending-request-pane" aria-label={`Message request from ${handle}`}>
+        <ThreadHeader
+          avatar={<ThreadAvatar accountId={request.fromAccount} label={handle} />}
+          title={handle}
+          subtitle={request.fromAccount}
+          verified={verified}
+          profileAccountId={request.fromAccount}
+          profileLabel={handle}
+        />
+        <div className="log pending-request-body" role="region" aria-label="Pending message request">
+          <div className="pending-request-hero">
+            {showImage ? (
+              <img
+                className="avatar pending-request-avatar"
+                src={view.avatarUrl ?? undefined}
+                alt=""
+                onError={() => setImageFailed(true)}
+              />
+            ) : (
+              <div className="avatar pending-request-avatar" aria-hidden="true">
+                {handle.slice(0, 1).toUpperCase()}
+              </div>
+            )}
+            <div className="pending-request-identity">
+              <span className="pending-request-handle">
+                <b>{handle}</b>
+                {verified ? <VerifiedMark tone="gold" /> : null}
+              </span>
+              <small>{request.fromAccount}</small>
+            </div>
+          </div>
+
+          {request.introMessage ? (
+            <div className="pending-intro-wrap">
+              <span className="pending-intro-label">Intro message</span>
+              <div className="bubble pending-intro-bubble">{request.introMessage}</div>
+            </div>
+          ) : null}
+
+          <p className="encrypt-pill pending-request-note">
+            Accept this request to start an end-to-end encrypted chat
+          </p>
+
+          {status ? (
+            <p className="hint err" role="alert">
+              {status}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="pending-request-actions" role="group" aria-label="Request actions">
+          <button
+            className="ghost"
+            type="button"
+            disabled={busy}
+            onClick={() => void handleDecline()}
+          >
+            Decline
+          </button>
+          <button
+            className="btn"
+            type="button"
+            disabled={busy}
+            onClick={() => void handleAccept()}
+          >
+            Accept
+          </button>
+        </div>
+      </section>
+    </div>
+  );
+}
+
 export function ChatsPage() {
-  const { accountId: routeAccount } = useParams();
+  const { accountId: routeAccount, requestId } = useParams();
   const navigate = useNavigate();
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
+  const friendRequests = useSession((state) => state.friendRequests);
   const openThread = useSession((state) => state.openThread);
   const appendMessage = useSession((state) => state.appendMessage);
   const setThread = useSession((state) => state.setThread);
@@ -29,11 +166,13 @@ export function ChatsPage() {
   const threadQuery = useShell((state) => state.threadQuery);
 
   const routeParse = routeAccount ? parseAccountId(routeAccount) : null;
-  const peerId = routeAccount
-    ? routeParse?.ok
-      ? routeParse.accountId
-      : ""
-    : (session?.accountId ?? "");
+  const peerId = requestId
+    ? ""
+    : routeAccount
+      ? routeParse?.ok
+        ? routeParse.accountId
+        : ""
+      : (session?.accountId ?? "");
   const peerProfile = useWalletProfile(session && peerId ? peerId : undefined);
   const peerView = peerId ? viewProfile(peerId, peerProfile.data ?? null) : null;
   const messages = peerId ? (threads[peerId] ?? []) : [];
@@ -67,12 +206,12 @@ export function ChatsPage() {
       openThread(session.accountId);
       const mobile =
         typeof window.matchMedia === "function" && window.matchMedia("(max-width: 767px)").matches;
-      if (!routeAccount && !mobile) navigate(`/chats/${session.accountId}`, { replace: true });
+      if (!routeAccount && !requestId && !mobile) navigate(`/chats/${session.accountId}`, { replace: true });
     });
     return () => {
       cancelled = true;
     };
-  }, [navigate, openThread, routeAccount, runtime.chat, session]);
+  }, [navigate, openThread, requestId, routeAccount, runtime.chat, session]);
 
   useEffect(() => {
     if (!session || !peerId) return;
@@ -101,6 +240,35 @@ export function ChatsPage() {
       unsubscribe();
     };
   }, [peerId, runtime.chat, session, setThread]);
+
+  if (requestId) {
+    if (!session) {
+      return (
+        <section className="card stack">
+          <h2>Connect a wallet</h2>
+          <p>Sign in with a Hedera wallet to view message requests.</p>
+          <Link className="btn" to="/connect">
+            Connect a wallet
+          </Link>
+        </section>
+      );
+    }
+    const pending = friendRequests.incoming.find(
+      (item) => item.id === requestId && item.status === "pending",
+    );
+    if (!pending) {
+      return (
+        <section className="card stack">
+          <h2>Request unavailable</h2>
+          <p className="note">This message request is no longer pending.</p>
+          <Link className="ghost compact" to="/chats">
+            Back to chats
+          </Link>
+        </section>
+      );
+    }
+    return <PendingRequestPane request={pending} />;
+  }
 
   if (routeAccount && routeParse && !routeParse.ok) {
     return (

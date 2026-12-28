@@ -66,6 +66,18 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
   let nextTopic = 8000;
   let nextSeq = 1;
   let nextServer = 1;
+  let nextFriendReq = 1;
+  interface FakeFriendReq {
+    id: string;
+    fromAccount: string;
+    toAccount: string;
+    introMessage: string | null;
+    status: "pending" | "accepted" | "declined";
+    conversationId: string | null;
+    createdAt: string;
+    updatedAt: string;
+  }
+  const friendRequests: FakeFriendReq[] = [];
 
   function topicMessages(topicId: string): TopicMessage[] {
     const existing = topics.get(topicId);
@@ -498,6 +510,111 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
       const id = `server-${nextServer++}`;
       servers.add(id);
       return json({ id, name: body.name, owner: device.account });
+    }
+
+    if (method === "GET" && path === "/v1/friend-requests") {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const incoming = friendRequests.filter(
+        (r) => r.toAccount === device.account && r.status === "pending",
+      );
+      const outgoing = friendRequests.filter(
+        (r) => r.fromAccount === device.account && r.status === "pending",
+      );
+      const friends = friendRequests.filter(
+        (r) =>
+          (r.fromAccount === device.account || r.toAccount === device.account) &&
+          r.status === "accepted",
+      );
+      return json({ incoming, outgoing, friends });
+    }
+
+    if (method === "POST" && path === "/v1/friend-requests") {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const toAccount = String(body.toAccount ?? "");
+      const introMessage =
+        typeof body.introMessage === "string" && body.introMessage.trim()
+          ? body.introMessage.trim().slice(0, 500)
+          : null;
+      const now = new Date().toISOString();
+      const reverse = friendRequests.find(
+        (r) =>
+          r.fromAccount === toAccount &&
+          r.toAccount === device.account &&
+          r.status === "pending",
+      );
+      if (reverse) {
+        reverse.status = "accepted";
+        reverse.conversationId = reverse.conversationId ?? `conv-${reverse.id}`;
+        reverse.updatedAt = now;
+        return json({ request: reverse, conversationId: reverse.conversationId }, 200);
+      }
+      const existing = friendRequests.find(
+        (r) =>
+          ((r.fromAccount === device.account && r.toAccount === toAccount) ||
+            (r.fromAccount === toAccount && r.toAccount === device.account)) &&
+          r.status !== "declined",
+      );
+      if (existing) {
+        return json({ request: existing, conversationId: existing.conversationId }, 200);
+      }
+      const created: FakeFriendReq = {
+        id: `fr-${nextFriendReq++}`,
+        fromAccount: device.account,
+        toAccount,
+        introMessage,
+        status: "pending",
+        conversationId: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      friendRequests.push(created);
+      return json({ request: created, conversationId: null }, 201);
+    }
+
+    const frAccept = path.match(/^\/v1\/friend-requests\/([^/]+)\/accept$/);
+    if (method === "POST" && frAccept) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const req = friendRequests.find((r) => r.id === frAccept[1]);
+      if (!req || req.toAccount !== device.account || req.status !== "pending") {
+        return error(404, "NOT_FOUND", "friend request not found");
+      }
+      req.status = "accepted";
+      req.conversationId = `conv-${req.id}`;
+      req.updatedAt = new Date().toISOString();
+      return json({ request: req, conversationId: req.conversationId });
+    }
+
+    const frDecline = path.match(/^\/v1\/friend-requests\/([^/]+)\/decline$/);
+    if (method === "POST" && frDecline) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const req = friendRequests.find((r) => r.id === frDecline[1]);
+      if (
+        !req ||
+        (req.toAccount !== device.account && req.fromAccount !== device.account) ||
+        req.status !== "pending"
+      ) {
+        return error(404, "NOT_FOUND", "friend request not found");
+      }
+      req.status = "declined";
+      req.updatedAt = new Date().toISOString();
+      return json({ request: req });
+    }
+
+    const frRemove = path.match(/^\/v1\/friends\/([^/]+)$/);
+    if (method === "DELETE" && frRemove) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const target = decodeURIComponent(frRemove[1]!);
+      for (let i = friendRequests.length - 1; i >= 0; i--) {
+        const r = friendRequests[i]!;
+        if (
+          r.status === "accepted" &&
+          ((r.fromAccount === device.account && r.toAccount === target) ||
+            (r.fromAccount === target && r.toAccount === device.account))
+        ) {
+          friendRequests.splice(i, 1);
+        }
+      }
+      return json({ removed: true });
     }
 
     return error(404, "NOT_FOUND", `no fake route for ${method} ${path}`);

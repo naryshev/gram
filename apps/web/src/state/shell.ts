@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { parseAccountId } from "../lib/account.js";
 
-export type ChatListFilter = "all" | "unread" | "friends" | "groups";
+export type ChatListFilter = "all" | "unread" | "friends" | "groups" | "requests";
 
 interface ShellState {
   search: string;

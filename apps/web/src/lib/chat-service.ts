@@ -16,7 +16,15 @@ import {
   type DeviceMaterial,
   type KeyStore,
 } from "@gram/crypto";
-import { ApiError, type DirectoryResponse } from "@gram/api-client";
+import {
+  ApiError,
+  FRIEND_REQUEST_INTRO_MAX,
+  type DirectoryResponse,
+  type FriendRequest,
+  type FriendRequestsCreateResponse,
+  type FriendRequestsDeclineResponse,
+  type FriendRequestsListResponse,
+} from "@gram/api-client";
 import type { ClientState } from "ts-mls";
 import type { HederaWalletSession } from "../adapters/hedera-session.js";
 import { isHederaWalletSession } from "../adapters/hedera-session.js";
@@ -92,6 +100,11 @@ import {
   applyDirectorySnapshot,
   type VerifiedBinding,
 } from "./directory.js";
+import {
+  EMPTY_FRIEND_REQUESTS,
+  friendAccountFromRequest,
+  unbookmarkFriend,
+} from "./friends.js";
 import { formatTinybars } from "./hbar.js";
 import {
   createDevice,
@@ -199,6 +212,23 @@ export interface ChatService {
     groupId?: string | null;
   }>;
   approvePending(serverId: string, account: string): Promise<ServerRecord>;
+  getFriendRequests(): FriendRequestsListResponse;
+  onFriendRequests(listener: (state: FriendRequestsListResponse) => void): () => void;
+  listFriendRequests(): Promise<FriendRequestsListResponse>;
+  refreshFriendRequests(): Promise<FriendRequestsListResponse>;
+  sendFriendRequest(
+    account: AccountId,
+    introMessage?: string | null,
+  ): Promise<FriendRequestsCreateResponse>;
+  acceptFriendRequest(id: string): Promise<{
+    request: FriendRequest;
+    conversationId: string;
+    peer: AccountId;
+    topicId: string | null;
+    status: string;
+  }>;
+  declineFriendRequest(id: string): Promise<FriendRequestsDeclineResponse>;
+  removeFriend(account: AccountId): Promise<void>;
   disconnect(): void;
   onRealtime(listener: () => void): () => void;
   watchedTopics(): string[];
@@ -445,6 +475,33 @@ export function createChatService(
   let topicSync: TopicSync | null = null;
   const watchedAccounts = new Set<string>();
   const realtimeListeners = new Set<() => void>();
+  const friendRequestListeners = new Set<(state: FriendRequestsListResponse) => void>();
+  let friendRequestsState: FriendRequestsListResponse = EMPTY_FRIEND_REQUESTS;
+
+  function emitFriendRequests(next: FriendRequestsListResponse): void {
+    friendRequestsState = next;
+    for (const listener of friendRequestListeners) {
+      try {
+        listener(next);
+      } catch {
+        // Listener errors must not break chat service state updates.
+      }
+    }
+  }
+
+  async function refreshFriendRequestsForEpoch(
+    epoch: number,
+    accountId: string,
+    api: GramApiSession | null,
+  ): Promise<FriendRequestsListResponse> {
+    if (!api) return EMPTY_FRIEND_REQUESTS;
+    const listed = await api.client.friendRequestsList();
+    if (isStale(epoch, accountId) || apiSession !== api) {
+      return EMPTY_FRIEND_REQUESTS;
+    }
+    emitFriendRequests(listed);
+    return listed;
+  }
   let openingSelf: Promise<{ topicId: string | null; status: string }> | null = null;
 
   function directoryStorageKey(accountId: string): string {
@@ -851,6 +908,11 @@ export function createChatService(
           await syncDirectory();
           if (isStale(epoch, next.accountId) || apiSession !== api) return;
           startRealtime();
+          try {
+            await refreshFriendRequestsForEpoch(epoch, next.accountId, api);
+          } catch {
+            // Do not block wallet login if friend-requests endpoint is unavailable.
+          }
         } catch (cause) {
           if (isStale(epoch, next.accountId)) return;
           throw new Error(apiErrorMessage(cause, "Could not reach the Gram relay API."));
@@ -1798,6 +1860,7 @@ export function createChatService(
       threads.clear();
       groups.clear();
       resetDirectoryState();
+      emitFriendRequests(EMPTY_FRIEND_REQUESTS);
     },
 
     onRealtime(listener) {
@@ -1805,6 +1868,181 @@ export function createChatService(
       return () => {
         realtimeListeners.delete(listener);
       };
+    },
+
+    getFriendRequests() {
+      return friendRequestsState;
+    },
+
+    onFriendRequests(listener) {
+      friendRequestListeners.add(listener);
+      return () => {
+        friendRequestListeners.delete(listener);
+      };
+    },
+
+    async listFriendRequests() {
+      return this.refreshFriendRequests();
+    },
+
+    async refreshFriendRequests() {
+      const current = session;
+      const api = apiSession;
+      if (!current || !api) return EMPTY_FRIEND_REQUESTS;
+      const epoch = lifecycle;
+      return refreshFriendRequestsForEpoch(epoch, current.accountId, api);
+    },
+
+    async sendFriendRequest(account, introMessage) {
+      const current = requireSession();
+      const parsed = parseAccountId(account);
+      if (!parsed.ok) throw new Error(parsed.message);
+      if (parsed.accountId === current.accountId) {
+        throw new Error("You cannot send a friend request to your own wallet.");
+      }
+      const api = apiSession;
+      if (!api) throw new Error(MISSING_API_NOTICE);
+      const epoch = lifecycle;
+      const trimmed = introMessage?.trim() ?? "";
+      if (trimmed.length > FRIEND_REQUEST_INTRO_MAX) {
+        throw new Error(`Intro message must be ${FRIEND_REQUEST_INTRO_MAX} characters or fewer.`);
+      }
+      const created = await api.client.friendRequestsCreate({
+        toAccount: parsed.accountId,
+        introMessage: trimmed ? trimmed : null,
+      });
+      if (!isStale(epoch, current.accountId) && apiSession === api) {
+        try {
+          await refreshFriendRequestsForEpoch(epoch, current.accountId, api);
+        } catch {
+          // Keep optimistic state if the follow-up list refresh fails.
+          if (!isStale(epoch, current.accountId)) {
+            const nextState: FriendRequestsListResponse =
+              created.request.status === "accepted"
+                ? {
+                    incoming: friendRequestsState.incoming.filter(
+                      (r) => r.id !== created.request.id,
+                    ),
+                    outgoing: friendRequestsState.outgoing.filter(
+                      (r) => r.id !== created.request.id,
+                    ),
+                    friends: [
+                      ...friendRequestsState.friends.filter((r) => r.id !== created.request.id),
+                      created.request,
+                    ],
+                  }
+                : {
+                    ...friendRequestsState,
+                    outgoing: [
+                      ...friendRequestsState.outgoing.filter((r) => r.id !== created.request.id),
+                      created.request,
+                    ],
+                  };
+            emitFriendRequests(nextState);
+          }
+        }
+      }
+      return created;
+    },
+
+    async acceptFriendRequest(id) {
+      const current = requireSession();
+      const api = apiSession;
+      if (!api) throw new Error(MISSING_API_NOTICE);
+      const epoch = lifecycle;
+      const accepted = await api.client.friendRequestsAccept(id);
+      const peer = friendAccountFromRequest(current.accountId, accepted.request);
+      if (isStale(epoch, current.accountId) || apiSession !== api) {
+        return {
+          ...accepted,
+          peer,
+          topicId: null,
+          status: "",
+        };
+      }
+      try {
+        await refreshFriendRequestsForEpoch(epoch, current.accountId, api);
+      } catch {
+        if (!isStale(epoch, current.accountId)) {
+          emitFriendRequests({
+            incoming: friendRequestsState.incoming.filter((r) => r.id !== accepted.request.id),
+            outgoing: friendRequestsState.outgoing.filter((r) => r.id !== accepted.request.id),
+            friends: [
+              ...friendRequestsState.friends.filter((r) => r.id !== accepted.request.id),
+              accepted.request,
+            ],
+          });
+        }
+      }
+      if (isStale(epoch, current.accountId)) {
+        return { ...accepted, peer, topicId: null, status: "" };
+      }
+      let topicId: string | null = null;
+      let status = "";
+      try {
+        const opened = await this.openPeer(peer);
+        topicId = opened.topicId;
+        status = opened.status;
+      } catch (cause) {
+        status = cause instanceof Error ? cause.message : "Could not open encrypted DM.";
+      }
+      return {
+        ...accepted,
+        peer,
+        topicId,
+        status,
+      };
+    },
+
+    async declineFriendRequest(id) {
+      const current = requireSession();
+      const api = apiSession;
+      if (!api) throw new Error(MISSING_API_NOTICE);
+      const epoch = lifecycle;
+      const declined = await api.client.friendRequestsDecline(id);
+      if (!isStale(epoch, current.accountId) && apiSession === api) {
+        try {
+          await refreshFriendRequestsForEpoch(epoch, current.accountId, api);
+        } catch {
+          if (!isStale(epoch, current.accountId)) {
+            emitFriendRequests({
+              incoming: friendRequestsState.incoming.filter((r) => r.id !== id),
+              outgoing: friendRequestsState.outgoing.filter((r) => r.id !== id),
+              friends: friendRequestsState.friends,
+            });
+          }
+        }
+      }
+      return declined;
+    },
+
+    async removeFriend(account) {
+      const current = requireSession();
+      const parsed = parseAccountId(account);
+      if (!parsed.ok) throw new Error(parsed.message);
+      try {
+        unbookmarkFriend(current.accountId, parsed.accountId);
+      } catch {
+        // Local bookmark may not exist.
+      }
+      const api = apiSession;
+      if (!api) return;
+      const epoch = lifecycle;
+      await api.client.friendsRemove(parsed.accountId);
+      if (!isStale(epoch, current.accountId) && apiSession === api) {
+        try {
+          await refreshFriendRequestsForEpoch(epoch, current.accountId, api);
+        } catch {
+          if (!isStale(epoch, current.accountId)) {
+            emitFriendRequests({
+              ...friendRequestsState,
+              friends: friendRequestsState.friends.filter(
+                (r) => friendAccountFromRequest(current.accountId, r) !== parsed.accountId,
+              ),
+            });
+          }
+        }
+      }
     },
 
     watchedTopics,
