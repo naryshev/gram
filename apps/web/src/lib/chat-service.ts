@@ -858,6 +858,7 @@ export function createChatService(
       } else {
         inboxTopic = localStorage.getItem(accountStorageKey(INBOX_KEY, next.accountId));
       }
+      if (isStale(epoch, next.accountId)) return;
 
       if (inboxTopic) {
         localStorage.setItem(accountStorageKey(INBOX_KEY, next.accountId), inboxTopic);
@@ -868,6 +869,9 @@ export function createChatService(
       const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, next.accountId, {});
       for (const [peer, topicId] of Object.entries(storedThreads)) {
         const mls = await restoreThread(topicId);
+        // A logout / account switch while restoring must not write this account's
+        // topics into the shared maps now owned by the next account.
+        if (isStale(epoch, next.accountId)) return;
         threads.set(peer, {
           topicId,
           mls,
@@ -876,8 +880,10 @@ export function createChatService(
         });
       }
       for (const group of readAccountJson<GroupRecord[]>(GROUP_KEY, next.accountId, [])) {
+        if (isStale(epoch, next.accountId)) return;
         groups.set(group.id, group);
         const mls = await restoreThread(group.topicId);
+        if (isStale(epoch, next.accountId)) return;
         threads.set(`group:${group.id}`, {
           topicId: group.topicId,
           mls,
@@ -885,6 +891,7 @@ export function createChatService(
           startedAt: starts[group.topicId] ?? nowConsensusTimestamp(),
         });
       }
+      if (isStale(epoch, next.accountId)) return;
       topicSync?.update(watchedTopics());
     },
 

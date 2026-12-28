@@ -32,6 +32,7 @@ type SignClientLike = {
   };
   session?: {
     getAll?: () => SessionRecord[];
+    delete?: (topic: string, reason: { code: number; message: string }) => Promise<void>;
   };
 };
 
@@ -361,6 +362,11 @@ async function disconnectWalletConnect(connector: ConnectorHandle): Promise<void
   connectGeneration += 1;
   inFlightConnect = null;
   forceFreshPairing = true;
+  // Retire this connector instance: a disconnectAll() that outlives its timeout keeps
+  // running and ends with `this.signers = []` on *its own* instance. Dropping the cached
+  // reference makes the next connect()/restore() build a fresh DAppConnector, so that
+  // late completion can never wipe the next login's signers.
+  connectorPromise = null;
   closeModalQuietly(connector);
   try {
     await withTimeout(
@@ -414,6 +420,35 @@ async function dropAllPairings(connector: ConnectorHandle): Promise<void> {
   }
 }
 
+/**
+ * Remove WalletConnect sessions left in local storage without a relay round trip, so a
+ * fresh connector does not restore a logged-out account. Best-effort and bounded.
+ */
+async function dropStoredSessions(connector: ConnectorHandle): Promise<void> {
+  try {
+    const store = connector.walletConnectClient?.session as
+      | { getAll?: () => SessionRecord[]; delete?: (topic: string, reason: { code: number; message: string }) => Promise<void> }
+      | undefined;
+    if (!store?.getAll || !store.delete) return;
+    const sessions = store.getAll().filter((item) => Boolean(item?.topic));
+    await withTimeout(
+      Promise.all(
+        sessions.map((item) =>
+          withTimeout(
+            Promise.resolve()
+              .then(() => store.delete?.(item.topic, { code: 6000, message: "User disconnected." }))
+              .catch(() => undefined),
+            PER_PAIRING_CLEANUP_MS,
+          ),
+        ),
+      ),
+      STALE_CLEANUP_BUDGET_MS,
+    );
+  } catch {
+    // Never block pairing on cleanup errors.
+  }
+}
+
 function existingSession(connector: ConnectorHandle): HederaWalletSession | null {
   const signer = connector.signers?.[0];
   if (!signer) return null;
@@ -433,14 +468,11 @@ async function connectFresh(
   if (forceFreshPairing) {
     // Logged out since the last session: never reuse a leftover session/signer.
     forceFreshPairing = false;
-    try {
-      await withTimeout(
-        Promise.resolve().then(() => connector.disconnectAll()),
-        DISCONNECT_BUDGET_MS,
-      );
-    } catch {
-      // ignore
-    }
+    // Never call disconnectAll() here: it cannot be cancelled, and if it settles late it
+    // clears `signers` on this very instance, which is about to hold the new session.
+    // Clear leftover local state directly instead (sessions restored from storage by a
+    // fresh instance, plus every pairing).
+    await dropStoredSessions(connector);
     try {
       if ((connector.signers?.length ?? 0) > 0) connector.signers = [];
     } catch {
@@ -472,7 +504,15 @@ async function connectFresh(
   }
 
   if (generation !== connectGeneration) {
-    // Logged out while this pairing was pending: discard the late approval.
+    // Logged out while this pairing was pending: discard the late approval and the
+    // signer it installed so restore() cannot bring the logged-out account back.
+    try {
+      if ((connector.signers?.length ?? 0) > 0) connector.signers = [];
+    } catch {
+      // ignore
+    }
+    await dropStoredSessions(connector);
+    await dropAllPairings(connector);
     throw new Error("Wallet connection was cancelled by logging out. Tap Connect wallet to try again.");
   }
   const signer = connector.signers?.[0];

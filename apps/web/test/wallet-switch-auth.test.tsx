@@ -318,3 +318,64 @@ describe("logout survives wallet disconnect failures", () => {
     expect(within(document.body).getByRole("button", { name: "Log in" })).toBeInTheDocument();
   });
 });
+
+describe("stale ensureReady restore loop", () => {
+  it("a slow Account A ensureReady blocked in restoreThread cannot overwrite Account B's threads or groups", async () => {
+    const fake = createFakeV1();
+    const stores = sharedStores();
+    let holdRestores = false;
+    let held = 0;
+    const releases: Array<() => void> = [];
+    const gatedStores = (name: string): KeyStore => {
+      const inner = stores(name);
+      if (!name.startsWith("0.0.100:") || name.endsWith(":device")) return inner;
+      return {
+        ...inner,
+        async getKey(key: string) {
+          if (holdRestores) {
+            held += 1;
+            await new Promise<void>((resolve) => releases.push(resolve));
+          }
+          return inner.getKey(key);
+        },
+      } as KeyStore;
+    };
+    const chat = createChatService(mirror(), "0.0.77", gatedStores, undefined, apiChatOptions(fake));
+    const a = await walletSession("0.0.100");
+    const b = await walletSession("0.0.200");
+    const peer = await walletSession("0.0.300");
+    const peerChat = createChatService(mirror(), "0.0.77", sharedStores(), undefined, apiChatOptions(fake));
+    await peerChat.ensureReady(peer);
+
+    // Account A has a DM with 0.0.300 and a group, both persisted.
+    await chat.ensureReady(a);
+    const aDm = await chat.openPeer("0.0.300");
+    const aGroup = await chat.createGroup("A group", []);
+    expect(aDm.topicId).toBeTruthy();
+
+    // A restore-style ensureReady(A) blocks inside restoreThread.
+    holdRestores = true;
+    const stale = chat.ensureReady(a);
+    await vi.waitFor(() => expect(held).toBeGreaterThan(0));
+    chat.disconnect();
+    await a.disconnect();
+
+    holdRestores = false;
+    await chat.ensureReady(b);
+    const bDm = await chat.openPeer("0.0.300");
+    const bGroup = await chat.createGroup("B group", []);
+    expect(bDm.topicId).toBeTruthy();
+    expect(bDm.topicId).not.toBe(aDm.topicId);
+
+    for (const release of releases.splice(0)) release();
+    await stale;
+
+    const bAgain = await chat.openPeer("0.0.300");
+    expect(bAgain.topicId).toBe(bDm.topicId);
+    expect(bAgain.topicId).not.toBe(aDm.topicId);
+    const groupIds = chat.listGroups().map((group) => group.id);
+    expect(groupIds).toContain(bGroup.id);
+    expect(groupIds).not.toContain(aGroup.id);
+    expect(chat.listGroups().map((group) => group.name)).not.toContain("A group");
+  });
+});

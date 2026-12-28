@@ -22,6 +22,8 @@ const h = vi.hoisted(() => {
     disconnectAllCalls: 0,
     disconnectAllHangs: false,
     disconnectAllThrows: false,
+    deferDisconnectAll: false,
+    pendingDisconnectAll: [] as Array<() => void>,
   };
   return state;
 });
@@ -88,6 +90,12 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
     }
     async disconnectAll() {
       h.disconnectAllCalls += 1;
+      if (h.deferDisconnectAll) {
+        // Slow relay: completes later and clears signers on this instance, like the library.
+        await new Promise<void>((resolve) => h.pendingDisconnectAll.push(resolve));
+        this.signers = [];
+        return;
+      }
       if (h.disconnectAllHangs) await new Promise(() => undefined);
       if (h.disconnectAllThrows) throw new Error("relay down");
       this.signers = [];
@@ -142,6 +150,8 @@ beforeEach(() => {
   h.disconnectAllCalls = 0;
   h.disconnectAllHangs = false;
   h.disconnectAllThrows = false;
+  h.deferDisconnectAll = false;
+  h.pendingDisconnectAll = [];
   setVisibility("visible");
 });
 
@@ -411,3 +421,34 @@ describe("WalletConnect logout then second login", () => {
     expect(h.openModalCalls).toBe(2);
   });
 });
+
+  it("a disconnectAll that outlives its timeout cannot wipe the next login's session", async () => {
+    vi.useFakeTimers();
+    const connector = createWalletConnectConnector("project");
+    const first = await connector.connect();
+    expect(first.accountId).toBe("0.0.1234");
+
+    h.deferDisconnectAll = true;
+    const logout = first.disconnect();
+    await vi.advanceTimersByTimeAsync(7_000); // logout returns after its budget
+    await expect(logout).resolves.toBeUndefined();
+    expect(h.pendingDisconnectAll.length).toBeGreaterThan(0);
+
+    h.account = "0.0.4321";
+    const secondPending = connector.connect();
+    await vi.advanceTimersByTimeAsync(7_000);
+    const second = await secondPending;
+    expect(second.accountId).toBe("0.0.4321");
+    type Instance = { signers: Array<{ getAccountId(): { toString(): string } }> };
+    const active = h.instances.at(-1) as Instance;
+    expect(active.signers.map((signer) => signer.getAccountId().toString())).toEqual(["0.0.4321"]);
+
+    // The old logout's disconnectAll finally settles and clears its own instance.
+    for (const resolve of h.pendingDisconnectAll.splice(0)) resolve();
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(active.signers.map((signer) => signer.getAccountId().toString())).toEqual(["0.0.4321"]);
+    const old = h.instances[0] as Instance;
+    expect(old).not.toBe(active);
+    expect(old.signers).toEqual([]);
+  });
