@@ -3,6 +3,7 @@ import { Link } from "react-router";
 import { parseAccountId } from "../lib/account.js";
 import { useShell } from "../state/shell.js";
 import { VerifiedMark } from "./VerifiedMark.js";
+import { useMobileThreadBack } from "./MobileThreadContext.js";
 
 export function ThreadHeader({
   avatar,
@@ -26,13 +27,30 @@ export function ThreadHeader({
   const threadQuery = useShell((state) => state.threadQuery);
   const setThreadQuery = useShell((state) => state.setThreadQuery);
   const openProfileCard = useShell((state) => state.openProfileCard);
+  const mobileThreadBack = useMobileThreadBack();
   const [searchOpen, setSearchOpen] = useState(false);
   const parsedProfile = profileAccountId ? parseAccountId(profileAccountId) : null;
   const canOpenProfile = Boolean(parsedProfile?.ok);
 
   return (
     <header className="thread-header">
-      <Link className="icon-btn thread-back" to="/chats" aria-label="Back to chats">
+      <Link
+        className="icon-btn thread-back"
+        to="/chats"
+        aria-label="Back to chats"
+        onClick={(event) => {
+          if (
+            event.metaKey ||
+            event.ctrlKey ||
+            event.shiftKey ||
+            event.altKey ||
+            event.button !== 0
+          ) {
+            return;
+          }
+          mobileThreadBack?.(event);
+        }}
+      >
         <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
           <path fill="currentColor" d="M14.7 6.3 9 12l5.7 5.7-1.4 1.4L6.2 12l7.1-7.1 1.4 1.4Z" />
         </svg>

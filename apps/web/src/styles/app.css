@@ -839,7 +839,7 @@ select {
 
 .card input,
 .stack > input,
-.stack form input:not(.composer-input):not(.composer-file):not(.pay-amount-input) {
+.stack form input:not(.composer-input):not(.composer-file):not(.pay-amount-input):not(.search-pill-input) {
   height: 46px;
   min-height: 46px;
   padding: 0 16px;
@@ -4002,5 +4002,155 @@ select {
 
   .search-pill-clear:active {
     transform: none;
+  }
+}
+
+/* ==========================================================================
+   Mobile iOS-style chat thread push/pop transitions & interactive swipe-back
+   - GPU-composited transform/opacity only (no layout thrash).
+   - Keeps Chats list mounted underneath (z-index: 1) with -24% iOS parallax
+     and a gentle scrim (z-index: 2) while the active thread overlays at z-index: 3.
+   - Respects touch-action: pan-y so vertical .log scrolling stays native.
+   ========================================================================== */
+@media (max-width: 767px) {
+  .split-shell.thread-open {
+    overscroll-behavior-x: none;
+  }
+
+  .split-shell.mobile-detail.thread-open .chat-list-pane.mobile-thread-underlay {
+    display: flex;
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
+    padding-top: max(8px, env(safe-area-inset-top));
+    pointer-events: none;
+    user-select: none;
+    transform: translate3d(-24%, 0, 0);
+    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: auto;
+  }
+
+  .split-shell.thread-open .mobile-thread-scrim {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    background: rgba(11, 15, 30, 0.22);
+    opacity: 1;
+    pointer-events: none;
+    transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: auto;
+  }
+
+  :root[data-theme="dark"] .split-shell.thread-open .mobile-thread-scrim {
+    background: rgba(0, 0, 0, 0.44);
+  }
+
+  .split-shell.thread-open .center-stage.mobile-thread-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 3;
+    width: 100%;
+    height: 100%;
+    background: var(--canvas);
+    box-shadow: -8px 0 28px rgba(11, 15, 30, 0.16);
+    touch-action: pan-y;
+    overscroll-behavior-x: none;
+    transform: translate3d(0, 0, 0);
+    transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
+    will-change: auto;
+  }
+
+  :root[data-theme="dark"] .split-shell.thread-open .center-stage.mobile-thread-overlay {
+    box-shadow: -10px 0 32px rgba(0, 0, 0, 0.48);
+  }
+
+  /* Push-in initial frame (off-screen right, Chats list at rest, scrim transparent). */
+  .split-shell.thread-open.thread-phase-entering .center-stage.mobile-thread-overlay {
+    transform: translate3d(100%, 0, 0);
+    transition: none;
+  }
+
+  .split-shell.thread-open.thread-phase-entering .chat-list-pane.mobile-thread-underlay {
+    transform: translate3d(0, 0, 0);
+    transition: none;
+  }
+
+  .split-shell.thread-open.thread-phase-entering .mobile-thread-scrim {
+    opacity: 0;
+    transition: none;
+  }
+
+  /* Interactive finger-following drag: disable transitions so inline transform tracks 1:1. */
+  .split-shell.thread-open.thread-phase-dragging .center-stage.mobile-thread-overlay,
+  .split-shell.thread-open.thread-phase-dragging .chat-list-pane.mobile-thread-underlay,
+  .split-shell.thread-open.thread-phase-dragging .mobile-thread-scrim {
+    transition: none;
+  }
+
+  /* Pop-out slide back to Chats. */
+  .split-shell.thread-open.thread-phase-exiting .center-stage.mobile-thread-overlay {
+    transform: translate3d(100%, 0, 0);
+    pointer-events: none;
+  }
+
+  .split-shell.thread-open.thread-phase-exiting .chat-list-pane.mobile-thread-underlay {
+    transform: translate3d(0, 0, 0);
+  }
+
+  .split-shell.thread-open.thread-phase-exiting .mobile-thread-scrim {
+    opacity: 0;
+  }
+}
+
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
+  .split-shell.mobile-detail.thread-open .chat-list-pane.mobile-thread-underlay,
+  .split-shell.thread-open .mobile-thread-scrim,
+  .split-shell.thread-open .center-stage.mobile-thread-overlay {
+    transition: none;
+    will-change: auto;
+  }
+
+  .split-shell.mobile-detail.thread-open .chat-list-pane.mobile-thread-underlay {
+    transform: none;
+  }
+
+  .split-shell.thread-open.thread-phase-entering .center-stage.mobile-thread-overlay,
+  .split-shell.thread-open.thread-phase-exiting .center-stage.mobile-thread-overlay {
+    transform: none;
+  }
+}
+
+/* ==========================================================================
+   Search pill and mobile form control cascade fixes
+   Generic form rules such as .stack form input:not(...) outrank the earlier
+   search pill rules. These final overrides keep the inner search input bare
+   and prevent iOS auto-zoom on mobile form controls in both themes.
+   ========================================================================== */
+.search-pill input,
+.search-pill input:focus,
+.search-pill input:focus-visible,
+.search-pill input:hover {
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  outline: none !important;
+  border-radius: 0 !important;
+  color: var(--ink) !important;
+  flex: 1 1 auto !important;
+  width: auto !important;
+  min-width: 0 !important;
+  height: 44px !important;
+  min-height: 44px !important;
+  padding: 0 8px 0 10px !important;
+}
+
+@media (max-width: 767px) {
+  input,
+  textarea,
+  select,
+  .search-pill input {
+    font-size: 16px !important;
   }
 }

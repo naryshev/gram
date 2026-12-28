@@ -6,6 +6,7 @@ import { MessageComposer } from "../components/MessageComposer.js";
 import { MessageRow } from "../components/MessageRow.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
+import { useMobileThreadBack } from "../components/MobileThreadContext.js";
 import { paymentReceiptCopy } from "../components/ThreadInspector.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
@@ -163,6 +164,7 @@ function PendingRequestPane({ request }: { request: FriendRequest }) {
 export function ChatsPage() {
   const { accountId: routeAccount, requestId } = useParams();
   const navigate = useNavigate();
+  const mobileThreadBack = useMobileThreadBack();
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
@@ -269,7 +271,22 @@ export function ChatsPage() {
         <section className="card stack">
           <h2>Request unavailable</h2>
           <p className="note">This message request is no longer pending.</p>
-          <Link className="ghost compact" to="/chats">
+          <Link
+            className="ghost compact"
+            to="/chats"
+            onClick={(event) => {
+              if (
+                event.metaKey ||
+                event.ctrlKey ||
+                event.shiftKey ||
+                event.altKey ||
+                event.button !== 0
+              ) {
+                return;
+              }
+              mobileThreadBack?.(event);
+            }}
+          >
             Back to chats
           </Link>
         </section>
