@@ -409,7 +409,11 @@ export function createChatService(
     }
     if (!activeDirectoryTopic) return;
     watchedAccounts.add(account);
-    for (const device of directory.devices) {
+    const orderedDevices = [
+      ...directory.devices.filter((device) => device.status === "active"),
+      ...directory.devices.filter((device) => device.status !== "active"),
+    ];
+    for (const device of orderedDevices) {
       const verified = await verifyDirectoryBinding({
         directory: engine.directory,
         mirror,
@@ -423,6 +427,7 @@ export function createChatService(
         sequence: device.hcs.sequence,
         consensusTimestamp: device.hcs.consensusTimestamp,
         status: device.status,
+        revocation: device.revocation,
         activeDevices,
         revoked,
       });

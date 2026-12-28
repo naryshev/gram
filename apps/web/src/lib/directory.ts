@@ -1,5 +1,6 @@
 import {
   EnvelopeKind,
+  decodeBase64Url,
   decodeEnvelope,
   decodeKeyBindingBody,
   decodeKeyRevokeBody,
@@ -14,6 +15,7 @@ import {
   parseRevocationText,
   deviceRevokeSigningBytes,
   type AccountId,
+  type KeyRevokeBody,
   type LedgerMessage,
 } from "@gram/protocol";
 import type { HederaWalletSession } from "../adapters/hedera-session.js";
@@ -37,6 +39,15 @@ export interface DirectoryScan {
   cursor: number;
 }
 
+export interface DirectoryRevocationInput {
+  envelope: string;
+  hcs: {
+    topicId: string;
+    sequence: number;
+    consensusTimestamp: string;
+  };
+}
+
 function hexToBytes(hex: string): Uint8Array | null {
   if (!/^[0-9a-f]+$/.test(hex) || hex.length % 2 !== 0) return null;
   const out = new Uint8Array(hex.length / 2);
@@ -44,11 +55,28 @@ function hexToBytes(hex: string): Uint8Array | null {
   return out;
 }
 
+function parseConsensusTimestamp(ts: string): { seconds: number; nanos: number } | null {
+  const match = /^(\d+)\.(\d{9})$/.exec(ts);
+  if (!match) return null;
+  const seconds = Number(match[1]);
+  const nanos = Number(match[2]);
+  if (!Number.isSafeInteger(seconds) || seconds <= 0 || !Number.isSafeInteger(nanos)) return null;
+  return { seconds, nanos };
+}
+
+function compareConsensusTimestamps(
+  a: { seconds: number; nanos: number },
+  b: { seconds: number; nanos: number },
+): number {
+  if (a.seconds !== b.seconds) return a.seconds - b.seconds;
+  return a.nanos - b.nanos;
+}
+
 function issuedAtOk(issuedAt: string, consensusTimestamp: string): boolean {
   const issued = Date.parse(issuedAt);
-  const seconds = Number(consensusTimestamp.split(".")[0]);
-  if (!Number.isFinite(issued) || !Number.isFinite(seconds)) return false;
-  return issued <= seconds * 1000 + 5 * 60 * 1000;
+  const parsed = parseConsensusTimestamp(consensusTimestamp);
+  if (!Number.isFinite(issued) || !parsed) return false;
+  return issued <= parsed.seconds * 1000 + 5 * 60 * 1000;
 }
 
 function notExpired(expiresAt: string, now = Date.now()): boolean {
@@ -62,6 +90,40 @@ async function accountKey(mirror: MirrorClient, account: string) {
     return null;
   }
   return { type: row.keyType, keyHex: row.keyHex };
+}
+
+async function verifyKeyRevokeSignature(input: {
+  body: KeyRevokeBody;
+  account: AccountId;
+  targetDeviceId: string;
+  targetSigningPublicKey?: Uint8Array;
+  mirror: MirrorClient;
+  directory: LiveDirectory;
+  resolvedAccountKey?: { type: "ED25519" | "ECDSA_SECP256K1"; keyHex: string } | null;
+}): Promise<boolean> {
+  const { body } = input;
+  if (body.by === "wallet") {
+    const key = input.resolvedAccountKey ?? (await accountKey(input.mirror, input.account));
+    if (!key) return false;
+    if ((key.type === "ED25519" ? "ed25519" : "ecdsa") !== body.kt) return false;
+    return verifyWalletSignature({ text: body.text, signatureMapB64url: body.sig, key });
+  }
+  const signerDeviceId = body.signerDeviceId;
+  const rawSig = decodeSignatureBase64Url(body.sig);
+  if (!rawSig || rawSig.length !== 64) return false;
+  let signerPublicKey: Uint8Array | undefined;
+  const devices = await input.directory.activeDevices(input.account, input.directory.head());
+  const signer = devices.find((device) => device.deviceId === signerDeviceId);
+  if (signer) {
+    signerPublicKey = signer.signaturePublicKey;
+  } else if (signerDeviceId === input.targetDeviceId && input.targetSigningPublicKey) {
+    signerPublicKey = input.targetSigningPublicKey;
+  }
+  if (!signerPublicKey) return false;
+  await import("../polyfills.js");
+  const { PublicKey } = await import("@hiero-ledger/sdk");
+  const publicKey = PublicKey.fromBytesED25519(signerPublicKey);
+  return publicKey.verify(deviceRevokeSigningBytes(body.text), rawSig);
 }
 
 function utcStamp(date: Date): string {
@@ -82,6 +144,7 @@ export async function applyDirectoryMessage(input: {
   activeDevices: Map<string, Set<string>>;
   revoked: Set<string>;
 }): Promise<VerifiedBinding | null> {
+  if (input.message.topicId !== input.directoryTopic) return null;
   const envelope = decodeEnvelope(input.message.payload);
   if (!envelope || envelope.offchain) return null;
   if (envelope.kind === EnvelopeKind.KEY_BINDING) {
@@ -131,23 +194,15 @@ export async function applyDirectoryMessage(input: {
   if (!revocation || revocation.network !== "mainnet" || revocation.dirTopic !== input.directoryTopic) {
     return null;
   }
-  if (body.by === "wallet") {
-    const key = await accountKey(input.mirror, revocation.account);
-    if (!key) return null;
-    if ((key.type === "ED25519" ? "ed25519" : "ecdsa") !== body.kt) return null;
-    const ok = await verifyWalletSignature({ text: body.text, signatureMapB64url: body.sig, key });
-    if (!ok) return null;
-  } else {
-    const raw = decodeSignatureBase64Url(body.sig);
-    if (!raw || raw.length !== 64) return null;
-    const devices = await input.directory.activeDevices(revocation.account, input.directory.head());
-    const signer = devices.find((device) => device.deviceId === body.signerDeviceId);
-    if (!signer) return null;
-    await import("../polyfills.js");
-    const { PublicKey } = await import("@hiero-ledger/sdk");
-    const publicKey = PublicKey.fromBytesED25519(signer.signaturePublicKey);
-    if (!publicKey.verify(deviceRevokeSigningBytes(body.text), raw)) return null;
-  }
+  if (!issuedAtOk(revocation.issuedAt, input.message.consensusTimestamp)) return null;
+  const verified = await verifyKeyRevokeSignature({
+    body,
+    account: revocation.account,
+    targetDeviceId: revocation.deviceId,
+    mirror: input.mirror,
+    directory: input.directory,
+  });
+  if (!verified) return null;
   try {
     const seq = input.directory.revoke({
       network: "mainnet",
@@ -254,9 +309,14 @@ export async function verifyDirectoryBinding(input: {
   sequence: number;
   consensusTimestamp: string;
   status: "active" | "revoked";
+  revocation?: DirectoryRevocationInput;
   activeDevices: Map<string, Set<string>>;
   revoked: Set<string>;
 }): Promise<VerifiedBinding | null> {
+  if (input.topicId !== input.directoryTopic) return null;
+  if (!Number.isSafeInteger(input.sequence) || input.sequence <= 0) return null;
+  const bindingTs = parseConsensusTimestamp(input.consensusTimestamp);
+  if (!bindingTs) return null;
   const binding = parseBindingText(input.text);
   if (!binding || binding.network !== "mainnet" || binding.dirTopic !== input.directoryTopic) return null;
   if (binding.account !== input.account || binding.deviceId !== input.deviceId) return null;
@@ -271,14 +331,53 @@ export async function verifyDirectoryBinding(input: {
   if (!raw || deriveDeviceId(raw) !== binding.deviceId) return null;
   const id = `${binding.account}/${binding.deviceId}`;
   if (input.status === "revoked") {
+    if (!input.revocation) return null;
+    if (input.revocation.hcs.topicId !== input.directoryTopic) return null;
+    if (
+      !Number.isSafeInteger(input.revocation.hcs.sequence) ||
+      input.revocation.hcs.sequence <= input.sequence
+    ) {
+      return null;
+    }
+    const revokeTs = parseConsensusTimestamp(input.revocation.hcs.consensusTimestamp);
+    if (!revokeTs || compareConsensusTimestamps(revokeTs, bindingTs) < 0) return null;
+    const envelopeBytes = decodeBase64Url(input.revocation.envelope);
+    if (!envelopeBytes) return null;
+    const envelope = decodeEnvelope(envelopeBytes);
+    if (!envelope || envelope.offchain || envelope.kind !== EnvelopeKind.KEY_REVOKE) return null;
+    const body = decodeKeyRevokeBody(envelope.body);
+    if (!body) return null;
+    const revocation = parseRevocationText(body.text);
+    if (
+      !revocation ||
+      revocation.network !== "mainnet" ||
+      revocation.dirTopic !== input.directoryTopic ||
+      revocation.account !== binding.account ||
+      revocation.deviceId !== binding.deviceId ||
+      revocation.deviceSigningKeyHex !== binding.deviceSigningKeyHex
+    ) {
+      return null;
+    }
+    if (!issuedAtOk(revocation.issuedAt, input.revocation.hcs.consensusTimestamp)) return null;
+    const revokeVerified = await verifyKeyRevokeSignature({
+      body,
+      account: binding.account,
+      targetDeviceId: binding.deviceId,
+      targetSigningPublicKey: raw,
+      mirror: input.mirror,
+      directory: input.directory,
+      resolvedAccountKey: key,
+    });
+    if (!revokeVerified) return null;
     try {
-      input.directory.revoke({
+      const seq = input.directory.revoke({
         network: "mainnet",
         account: binding.account,
         deviceId: binding.deviceId,
       });
+      input.directory.note(seq, input.revocation.hcs.consensusTimestamp);
     } catch {
-      // Already revoked locally.
+      // Not previously bound or already revoked locally.
     }
     input.revoked.add(id);
     input.activeDevices.get(binding.account)?.delete(binding.deviceId);

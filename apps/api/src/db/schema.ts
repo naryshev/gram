@@ -51,6 +51,8 @@ export const devices = pgTable(
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     expiresAt: timestamp("expires_at", { withTimezone: true }),
     linkedConsensusTs: text("linked_consensus_ts"),
+    revokeEnvelope: text("revoke_envelope"),
+    revokedConsensusTs: text("revoked_consensus_ts"),
     dirTopic: text("dir_topic"),
   },
   (table) => [
