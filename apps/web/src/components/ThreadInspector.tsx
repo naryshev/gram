@@ -20,6 +20,7 @@ import { isThreadMuted } from "../lib/thread-prefs.js";
 import { groupThreadKey, useSession, type GroupSettingsEventInput } from "../state/session.js";
 import { useShell } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
+import { GroupInvitePanel } from "./GroupInvitePanel.js";
 import { VerifiedMark } from "./VerifiedMark.js";
 
 const URL_RE = /https?:\/\/[^\s]+/gi;
@@ -215,7 +216,6 @@ export function ThreadInspector() {
   const [tab, setTab] = useState("media");
   const [friend, setFriend] = useState(false);
   const [copied, setCopied] = useState(false);
-  const [addDraft, setAddDraft] = useState("");
   const [groupStatus, setGroupStatus] = useState("");
   const [groupError, setGroupError] = useState(false);
 
@@ -441,41 +441,7 @@ export function ThreadInspector() {
           {target.kind === "group" && activeGroup ? (
             <div className="stack">
               {admin ? (
-                <form
-                  className="row"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const parsed = parseAccountId(addDraft);
-                    if (!parsed.ok) {
-                      setGroupError(true);
-                      setGroupStatus(parsed.message);
-                      return;
-                    }
-                    void runtime.chat
-                      .addGroupMembers(activeGroup.id, [parsed.accountId])
-                      .then(() => {
-                        setAddDraft("");
-                        setGroupError(false);
-                        setGroupStatus(`Added ${parsed.accountId}.`);
-                      })
-                      .catch((cause) => {
-                        setGroupError(true);
-                        setGroupStatus(
-                          cause instanceof Error ? cause.message : "Could not add that member.",
-                        );
-                      });
-                  }}
-                >
-                  <input
-                    value={addDraft}
-                    onChange={(event) => setAddDraft(event.target.value)}
-                    aria-label="Add group member account ID"
-                    placeholder="0.0.12345"
-                  />
-                  <button className="btn compact" type="submit">
-                    Add member
-                  </button>
-                </form>
+                <GroupInvitePanel group={activeGroup} accountId={session.accountId} compact />
               ) : null}
               <button
                 className="ghost"
@@ -568,9 +534,7 @@ export function ThreadInspector() {
           {tab === "members" ? (
             <div className="stack" aria-label="Member list">
               {target.members.map((member) => {
-                const canRemove = Boolean(
-                  activeGroup && admin && member !== session.accountId,
-                );
+                const canRemove = Boolean(activeGroup && admin && member !== session.accountId);
                 return (
                   <div key={member} className="row">
                     <MemberLine
@@ -736,20 +700,12 @@ export function ThreadInspector() {
                 <div className="inspector-media-preview" role="region" aria-label="Media preview">
                   <div className="inspector-media-preview-head">
                     <strong>{previewItem.name}</strong>
-                    <button
-                      className="ghost"
-                      type="button"
-                      onClick={() => setPreviewItem(null)}
-                    >
+                    <button className="ghost" type="button" onClick={() => setPreviewItem(null)}>
                       Close preview
                     </button>
                   </div>
                   {previewUrl && previewItem.mime.startsWith("image/") ? (
-                    <img
-                      className="inspector-media-img"
-                      src={previewUrl}
-                      alt={previewItem.name}
-                    />
+                    <img className="inspector-media-img" src={previewUrl} alt={previewItem.name} />
                   ) : null}
                   {previewUrl && previewItem.mime.startsWith("video/") ? (
                     <video className="inspector-media-img" src={previewUrl} controls />

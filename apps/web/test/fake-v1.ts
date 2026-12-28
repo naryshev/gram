@@ -46,13 +46,20 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
   const devices: DeviceRow[] = [];
   const prepares = new Map<string, { inboxTopic: string; template: string; deviceId: string }>();
   const challenges = new Map<string, { account: string; devicePk: string; text: string }>();
-  const tokens = new Map<string, { account: string; devicePk: string; kind: "access" | "refresh" }>();
+  const tokens = new Map<
+    string,
+    { account: string; devicePk: string; kind: "access" | "refresh" }
+  >();
   const topics = new Map<string, TopicMessage[]>();
   const conversations = new Map<string, { topicId: string; members: string[] }>();
   const dms = new Map<string, { conversationId: string; topicId: string }>();
   const packages = new Map<string, string[]>();
   const lastResort = new Map<string, string>();
   const servers = new Set<string>();
+  const invites = new Map<
+    string,
+    { serverId: string | null; conversationId: string | null; expires: string }
+  >();
   let nextTopic = 8000;
   let nextSeq = 1;
   let nextServer = 1;
@@ -83,7 +90,9 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
     return (
       devices.find(
         (item) =>
-          item.account === token.account && item.devicePk === token.devicePk && item.status === "active",
+          item.account === token.account &&
+          item.devicePk === token.devicePk &&
+          item.status === "active",
       ) ?? null
     );
   }
@@ -112,7 +121,8 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method.toUpperCase();
-    const body = method === "GET" || method === "DELETE" ? null : await request.json().catch(() => ({}));
+    const body =
+      method === "GET" || method === "DELETE" ? null : await request.json().catch(() => ({}));
 
     if (method === "POST" && path === "/v1/devices/prepare") {
       const account = String(body.account ?? "");
@@ -151,7 +161,9 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
         account: parsed.account,
         deviceId: parsed.deviceId,
         devicePk: encodeBase64Url(
-          Uint8Array.from(parsed.deviceSigningKeyHex.match(/.{2}/g)!.map((h) => Number.parseInt(h, 16))),
+          Uint8Array.from(
+            parsed.deviceSigningKeyHex.match(/.{2}/g)!.map((h) => Number.parseInt(h, 16)),
+          ),
         ),
         inboxTopic: parsed.inboxTopic,
         text: String(body.text),
@@ -179,7 +191,11 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
     if (method === "POST" && path === "/v1/auth/challenge") {
       const nonce = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
       const text = `gram auth v1\nnonce:${nonce}\nexp:2099-01-01T00:00:00Z`;
-      challenges.set(nonce, { account: String(body.account), devicePk: String(body.devicePk), text });
+      challenges.set(nonce, {
+        account: String(body.account),
+        devicePk: String(body.devicePk),
+        text,
+      });
       return json({ nonce, text });
     }
 
@@ -188,9 +204,12 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
       if (!challenge) return error(401, "CHALLENGE_INVALID", "challenge is invalid");
       const device = devices.find(
         (item) =>
-          item.account === body.account && item.devicePk === body.devicePk && item.status === "active",
+          item.account === body.account &&
+          item.devicePk === body.devicePk &&
+          item.status === "active",
       );
-      if (!device) return error(401, "DEVICE_NOT_ACTIVE", "device is not an active device of this account");
+      if (!device)
+        return error(401, "DEVICE_NOT_ACTIVE", "device is not an active device of this account");
       const access = encodeBase64Url(crypto.getRandomValues(new Uint8Array(18)));
       const refresh = encodeBase64Url(crypto.getRandomValues(new Uint8Array(18)));
       tokens.set(access, { account: device.account, devicePk: device.devicePk, kind: "access" });
@@ -201,12 +220,16 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
     if (method === "POST" && path === "/v1/auth/refresh") {
       const header = request.headers.get("authorization");
       const token = header?.startsWith("Bearer ") ? tokens.get(header.slice(7)) : null;
-      if (!token || token.kind !== "refresh") return error(401, "UNAUTHORIZED", "refresh token is invalid");
+      if (!token || token.kind !== "refresh")
+        return error(401, "UNAUTHORIZED", "refresh token is invalid");
       const active = devices.find(
         (item) =>
-          item.account === token.account && item.devicePk === token.devicePk && item.status === "active",
+          item.account === token.account &&
+          item.devicePk === token.devicePk &&
+          item.status === "active",
       );
-      if (!active) return error(401, "DEVICE_NOT_ACTIVE", "device is not an active device of this account");
+      if (!active)
+        return error(401, "DEVICE_NOT_ACTIVE", "device is not an active device of this account");
       const access = encodeBase64Url(crypto.getRandomValues(new Uint8Array(18)));
       tokens.set(access, { ...token, kind: "access" });
       return json({ access });
@@ -231,7 +254,8 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
     if (method === "POST" && path === "/v1/devices/revoke") {
       const envelope = decodeBase64Url(String(body.envelope ?? ""));
       if (!envelope) return error(400, "INVALID_REQUEST", "envelope invalid");
-      const { decodeEnvelope, decodeKeyRevokeBody, parseRevocationText } = await import("@gram/protocol");
+      const { decodeEnvelope, decodeKeyRevokeBody, parseRevocationText } =
+        await import("@gram/protocol");
       const decoded = decodeEnvelope(envelope);
       const revoke = decoded ? decodeKeyRevokeBody(decoded.body) : null;
       const parsed = revoke ? parseRevocationText(revoke.text) : null;
@@ -287,7 +311,9 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
       if (!device) return error(401, "UNAUTHORIZED", "missing access token");
       const results = [];
       for (const account of body.accounts as string[]) {
-        const active = devices.filter((item) => item.account === account && item.status === "active");
+        const active = devices.filter(
+          (item) => item.account === account && item.status === "active",
+        );
         if (active.length === 0) {
           results.push({ account, deviceId: "0000000000000000", status: "inactive" });
           continue;
@@ -301,7 +327,11 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
             account: item.account,
             deviceId: item.deviceId,
             ...(claimed ? { keyPackage: claimed } : {}),
-            status: claimed ? (list.length === 0 && lastResort.get(key) === claimed ? "last-resort" : "ok") : "none",
+            status: claimed
+              ? list.length === 0 && lastResort.get(key) === claimed
+                ? "last-resort"
+                : "ok"
+              : "none",
           });
         }
       }
@@ -334,11 +364,15 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
 
     if (method === "POST" && path === "/v1/groups") {
       if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const members = Array.isArray(body.members) ? (body.members as string[]) : [];
+      if (members.length < 1) {
+        return error(400, "INVALID_REQUEST", "Too small: expected array to have >=1 items");
+      }
       const topicId = mintTopic();
       const conversationId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
       conversations.set(conversationId, {
         topicId,
-        members: [device.account, ...((body.members as string[]) ?? [])],
+        members: [device.account, ...members],
       });
       return json({ conversationId, topicId });
     }
@@ -389,21 +423,30 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
       if (typeof body.serverId === "string" && !servers.has(body.serverId)) {
         return error(404, "NOT_FOUND", "server not found");
       }
-      return json({
-        code: encodeBase64Url(crypto.getRandomValues(new Uint8Array(16))),
-        expires: new Date(Date.now() + 86400000).toISOString(),
+      const code = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+      const expires =
+        typeof body.expiresAt === "string" && body.expiresAt.length > 0
+          ? body.expiresAt
+          : new Date(Date.now() + 86400000).toISOString();
+      invites.set(code, {
+        serverId: typeof body.serverId === "string" ? body.serverId : null,
+        conversationId: typeof body.conversationId === "string" ? body.conversationId : null,
+        expires,
       });
+      return json({ code, expires });
     }
 
     const inviteGet = path.match(/^\/v1\/invites\/([^/]+)$/);
     if (method === "GET" && inviteGet) {
+      const stored = invites.get(inviteGet[1]!);
+      const expires = stored?.expires ?? new Date(Date.now() + 86400000).toISOString();
       return json({
         code: inviteGet[1],
-        serverId: null,
-        conversationId: null,
-        expires: new Date(Date.now() + 86400000).toISOString(),
+        serverId: stored?.serverId ?? null,
+        conversationId: stored?.conversationId ?? null,
+        expires,
         revoked: false,
-        expired: false,
+        expired: Date.parse(expires) <= Date.now(),
         uses: 0,
         maxUses: null,
       });
@@ -412,7 +455,15 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
     const inviteJoin = path.match(/^\/v1\/invites\/([^/]+)\/(join|redeem)$/);
     if (method === "POST" && inviteJoin) {
       if (!device) return error(401, "UNAUTHORIZED", "missing access token");
-      return json({ serverId: null, conversationId: null, status: "pending" });
+      const stored = invites.get(inviteJoin[1]!);
+      if (stored && Date.parse(stored.expires) <= Date.now()) {
+        return error(410, "INVITE_EXPIRED", "invite has expired");
+      }
+      return json({
+        serverId: stored?.serverId ?? null,
+        conversationId: stored?.conversationId ?? null,
+        status: "pending",
+      });
     }
 
     if (method === "POST" && path === "/v1/ws/ticket") {
