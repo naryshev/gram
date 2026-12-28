@@ -77,6 +77,7 @@ export const conversations = pgTable("conversations", {
   serverId: text("server_id"),
   channelId: text("channel_id"),
   createdBy: text("created_by").notNull(),
+  dmPairKey: text("dm_pair_key"),
 });
 
 export const acl = pgTable(
@@ -211,6 +212,7 @@ export const blobs = pgTable("blobs", {
   size: integer("size").notNull(),
   sha256: text("sha256").notNull(),
   purpose: text("purpose").notNull(),
+  conversationId: text("conversation_id").references(() => conversations.id),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -274,6 +276,8 @@ export const refreshTokens = pgTable("refresh_tokens", {
   account: text("account").notNull(),
   deviceId: text("device_id").notNull(),
   tokenHash: text("token_hash").notNull().unique(),
+  familyId: text("family_id"),
+  replacedBy: text("replaced_by"),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

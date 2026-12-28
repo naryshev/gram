@@ -156,8 +156,10 @@ describe("Postgres relay upgrade from 0000..0005", () => {
     ]);
     await applyMigrations(UPGRADE_DATABASE_URL, beforeRelay);
     await seedLegacyState(UPGRADE_DATABASE_URL);
-    const afterRelay = migrationFiles.filter((name) => name >= "0006_postgres_relay.sql");
-    await applyMigrations(UPGRADE_DATABASE_URL, afterRelay);
+    await applyMigrations(
+      UPGRADE_DATABASE_URL,
+      migrationFiles.filter((name) => name >= "0006_postgres_relay.sql"),
+    );
 
     const { db, sql } = createDb(UPGRADE_DATABASE_URL);
     const backfilled = await db.select().from(relayTopics);
@@ -258,6 +260,138 @@ describe("Postgres relay upgrade from 0000..0005", () => {
     expect(created.statusCode).toBe(200);
     const newTopicId = (created.json() as { topicId: string }).topicId;
     expect(Number(newTopicId.slice(4))).toBeGreaterThan(1_500_000);
+
+    await app.close();
+    await runtime.relay.close();
+    await sql.end({ timeout: 5 });
+  });
+
+  it("B3: backfills legacy DM pair keys so POST /v1/dms reuses the existing DM", async () => {
+    await recreateUpgradeDatabase();
+    const migrationFiles = (await readdir(migrationsDir))
+      .filter((name) => name.endsWith(".sql"))
+      .sort();
+    await applyMigrations(
+      UPGRADE_DATABASE_URL,
+      migrationFiles.filter((name) => name < "0008_security_hardening.sql"),
+    );
+
+    const seed = postgres(UPGRADE_DATABASE_URL, { max: 1, onnotice: () => undefined });
+    try {
+      await seed`INSERT INTO accounts (account, network) VALUES ('0.0.8101', 'mainnet'), ('0.0.8102', 'mainnet')`;
+      await seed`
+        INSERT INTO conversations (id, topic_id, kind, created_by)
+        VALUES
+          ('legacy-dm', '0.0.88101', 'dm', '0.0.8101'),
+          ('legacy-dm-dup', '0.0.88102', 'dm', '0.0.8102')
+      `;
+      await seed`
+        INSERT INTO acl (conversation_id, account, role)
+        VALUES
+          ('legacy-dm', '0.0.8101', 'owner'),
+          ('legacy-dm', '0.0.8102', 'member'),
+          ('legacy-dm-dup', '0.0.8102', 'owner'),
+          ('legacy-dm-dup', '0.0.8101', 'member')
+      `;
+    } finally {
+      await seed.end({ timeout: 5 });
+    }
+
+    const later = migrationFiles.filter((name) => name >= "0008_security_hardening.sql");
+    await applyMigrations(UPGRADE_DATABASE_URL, later);
+    // Idempotent rerun of the backfill statements.
+    const rerun = postgres(UPGRADE_DATABASE_URL, { max: 1, onnotice: () => undefined });
+    try {
+      const body = await readFile(path.join(migrationsDir, "0008_security_hardening.sql"), "utf8");
+      await rerun.unsafe(body);
+      const keyed = await rerun`
+        SELECT id, dm_pair_key
+        FROM conversations
+        WHERE kind = 'dm'
+        ORDER BY id
+      `;
+      const byId = new Map(keyed.map((row) => [row.id as string, row.dm_pair_key as string | null]));
+      expect(byId.get("legacy-dm")).toBe("0.0.8101:0.0.8102");
+      expect(byId.get("legacy-dm-dup")).toBeNull();
+    } finally {
+      await rerun.end({ timeout: 5 });
+    }
+
+    const { db, sql } = createDb(UPGRADE_DATABASE_URL);
+    process.env.LOG_LEVEL = "silent";
+    rateLimiter.reset();
+    const config = loadConfig({
+      NODE_ENV: "production",
+      DATABASE_URL: UPGRADE_DATABASE_URL,
+      JWT_SECRET: "production-secret-value-32bytes!!",
+      S3_ENDPOINT: "https://s3.example",
+      S3_BUCKET: "gram-prod",
+      S3_ACCESS_KEY: "prod-access",
+      S3_SECRET_KEY: "prod-secret-value",
+      LOG_LEVEL: "silent",
+      EXPLORE_INDEXER_ENABLED: "false",
+    });
+    const runtime = await createRuntime(config, db, {
+      mirror: new MemoryMirrorFetcher(),
+      lookupAccountKey: async (account) => accountKeys.get(account) ?? { type: "UNSUPPORTED" },
+    });
+    const app = await buildServer(config, db, runtime);
+    await app.ready();
+
+    const account = "0.0.8101";
+    const wallet = generateAccountKey();
+    accountKeys.set(account, { type: "ED25519", keyHex: wallet.keyHex });
+    const device = generateDevice();
+    const prepared = await app.inject({
+      method: "POST",
+      url: "/v1/devices/prepare",
+      payload: { account, devicePk: device.devicePk },
+    });
+    expect(prepared.statusCode).toBe(200);
+    const prep = prepared.json() as { template: string };
+    const registered = await app.inject({
+      method: "POST",
+      url: "/v1/devices/register",
+      payload: {
+        text: prep.template,
+        sig: signWalletText(wallet.secretKey, prep.template),
+        keyType: "ed25519",
+      },
+    });
+    expect(registered.statusCode).toBe(200);
+    const challenge = await app.inject({
+      method: "POST",
+      url: "/v1/auth/challenge",
+      payload: { account, devicePk: device.devicePk },
+    });
+    const issued = challenge.json() as { nonce: string; text: string };
+    const token = await app.inject({
+      method: "POST",
+      url: "/v1/auth/token",
+      payload: {
+        account,
+        devicePk: device.devicePk,
+        nonce: issued.nonce,
+        sig: signAuthText(device.secretKey, issued.text),
+      },
+    });
+    expect(token.statusCode).toBe(200);
+    const access = (token.json() as { access: string }).access;
+
+    const dm = await app.inject({
+      method: "POST",
+      url: "/v1/dms",
+      headers: { authorization: `Bearer ${access}` },
+      payload: { peer: "0.0.8102" },
+    });
+    expect(dm.statusCode).toBe(200);
+    const body = dm.json() as { conversationId: string; topicId: string; created: boolean };
+    expect(body.created).toBe(false);
+    expect(body.conversationId).toBe("legacy-dm");
+    expect(body.topicId).toBe("0.0.88101");
+
+    const rows = await sql`SELECT id FROM conversations WHERE kind = 'dm'`;
+    expect(rows).toHaveLength(2);
 
     await app.close();
     await runtime.relay.close();

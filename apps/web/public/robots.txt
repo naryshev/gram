@@ -1,0 +1,8 @@
+User-agent: *
+Allow: /
+Disallow: /chats/
+Disallow: /groups/
+Disallow: /servers/
+Disallow: /i/
+
+Sitemap: https://app.usegram.app/sitemap.xml

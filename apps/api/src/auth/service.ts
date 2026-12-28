@@ -1,4 +1,4 @@
-import { and, eq, gt, isNull } from "drizzle-orm";
+import { and, eq, gt, isNull, or } from "drizzle-orm";
 import { ErrorCode } from "@gram/api-client";
 import type { Database } from "../db/client.js";
 import { authChallenges, devices, refreshTokens } from "../db/schema.js";
@@ -16,6 +16,7 @@ import {
   REFRESH_TTL_SECONDS,
   signAccessToken,
   signRefreshToken,
+  verifyAccessToken,
   verifyRefreshToken,
 } from "./jwt.js";
 
@@ -109,8 +110,10 @@ export async function issueTokens(
   account: string,
   devicePk: string,
   deviceId: string,
+  familyId?: string,
 ) {
   const jti = randomNonce();
+  const resolvedFamilyId = familyId ?? jti;
   const access = await signAccessToken(jwtSecret, { account, deviceId, devicePk });
   const refresh = await signRefreshToken(jwtSecret, { account, deviceId, devicePk, jti });
   await db.insert(refreshTokens).values({
@@ -118,9 +121,10 @@ export async function issueTokens(
     account,
     deviceId,
     tokenHash: hashToken(refresh),
+    familyId: resolvedFamilyId,
     expiresAt: new Date(Date.now() + REFRESH_TTL_SECONDS * 1000),
   });
-  return { access, refresh, expiresIn: ACCESS_TTL_SECONDS };
+  return { access, refresh, expiresIn: ACCESS_TTL_SECONDS, jti, familyId: resolvedFamilyId };
 }
 
 export async function exchangeToken(
@@ -135,6 +139,31 @@ export async function exchangeToken(
   const device = await requireActiveDevice(db, input.account, input.devicePk);
   const deviceId = device.deviceId || deviceIdFromPk(input.devicePk);
   return issueTokens(db, jwtSecret, input.account, input.devicePk, deviceId);
+}
+
+async function revokeTokenFamily(
+  db: Database,
+  account: string,
+  deviceId: string,
+  familyId: string | null | undefined,
+) {
+  const now = new Date();
+  if (familyId) {
+    await db
+      .update(refreshTokens)
+      .set({ revokedAt: now })
+      .where(
+        and(
+          isNull(refreshTokens.revokedAt),
+          or(
+            eq(refreshTokens.familyId, familyId),
+            and(eq(refreshTokens.account, account), eq(refreshTokens.deviceId, deviceId)),
+          ),
+        ),
+      );
+    return;
+  }
+  await revokeDeviceTokens(db, account, deviceId);
 }
 
 export async function refreshAccessToken(db: Database, jwtSecret: string, refreshToken: string) {
@@ -152,21 +181,108 @@ export async function refreshAccessToken(db: Database, jwtSecret: string, refres
   const stored = rows[0];
   if (
     !stored ||
-    stored.revokedAt !== null ||
-    stored.expiresAt.getTime() <= Date.now() ||
     stored.tokenHash !== hashToken(refreshToken) ||
     stored.account !== claims.account ||
     stored.deviceId !== claims.deviceId
   ) {
     throw new HttpError(401, ErrorCode.UNAUTHORIZED, "refresh token is invalid");
   }
+
+  // Reuse detection: if an already-rotated token is presented again, revoke the entire token family/device session.
+  if (stored.replacedBy !== null) {
+    await revokeTokenFamily(db, stored.account, stored.deviceId, stored.familyId ?? stored.id);
+    throw new HttpError(401, ErrorCode.UNAUTHORIZED, "refresh token reuse detected");
+  }
+
+  if (stored.revokedAt !== null || stored.expiresAt.getTime() <= Date.now()) {
+    throw new HttpError(401, ErrorCode.UNAUTHORIZED, "refresh token is invalid");
+  }
+
   await requireActiveDevice(db, claims.account, claims.devicePk);
+
+  const newJti = randomNonce();
+  const familyId = stored.familyId ?? stored.id;
+  const now = new Date();
+  const rotated = await db
+    .update(refreshTokens)
+    .set({ revokedAt: now, replacedBy: newJti })
+    .where(
+      and(
+        eq(refreshTokens.id, stored.id),
+        isNull(refreshTokens.revokedAt),
+        isNull(refreshTokens.replacedBy),
+        gt(refreshTokens.expiresAt, now),
+      ),
+    )
+    .returning();
+
+  if (rotated.length === 0) {
+    await revokeTokenFamily(db, stored.account, stored.deviceId, familyId);
+    throw new HttpError(401, ErrorCode.UNAUTHORIZED, "refresh token reuse detected");
+  }
+
   const access = await signAccessToken(jwtSecret, {
     account: claims.account,
     deviceId: claims.deviceId,
     devicePk: claims.devicePk,
   });
-  return { access };
+  const refresh = await signRefreshToken(jwtSecret, {
+    account: claims.account,
+    deviceId: claims.deviceId,
+    devicePk: claims.devicePk,
+    jti: newJti,
+  });
+  await db.insert(refreshTokens).values({
+    id: newJti,
+    account: claims.account,
+    deviceId: claims.deviceId,
+    tokenHash: hashToken(refresh),
+    familyId,
+    expiresAt: new Date(Date.now() + REFRESH_TTL_SECONDS * 1000),
+  });
+
+  return { access, refresh };
+}
+
+export async function logoutSession(db: Database, jwtSecret: string, bearerToken: string) {
+  try {
+    const refreshClaims = await verifyRefreshToken(jwtSecret, bearerToken);
+    const rows = await db
+      .select()
+      .from(refreshTokens)
+      .where(eq(refreshTokens.id, refreshClaims.jti))
+      .limit(1);
+    const stored = rows[0];
+    if (
+      !stored ||
+      stored.tokenHash !== hashToken(bearerToken) ||
+      stored.account !== refreshClaims.account ||
+      stored.deviceId !== refreshClaims.deviceId
+    ) {
+      throw new HttpError(401, ErrorCode.UNAUTHORIZED, "refresh token is invalid");
+    }
+    const familyId = stored.familyId ?? stored.id;
+    await db
+      .update(refreshTokens)
+      .set({ revokedAt: new Date() })
+      .where(
+        and(
+          isNull(refreshTokens.revokedAt),
+          or(eq(refreshTokens.id, stored.id), eq(refreshTokens.familyId, familyId)),
+        ),
+      );
+    return { ok: true as const };
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+  }
+
+  try {
+    const accessClaims = await verifyAccessToken(jwtSecret, bearerToken);
+    await revokeDeviceTokens(db, accessClaims.account, accessClaims.deviceId);
+    return { ok: true as const };
+  } catch {
+    throw new HttpError(401, ErrorCode.UNAUTHORIZED, "invalid authentication token");
+  }
 }
 
 export async function revokeDeviceTokens(db: Database, account: string, deviceId: string) {

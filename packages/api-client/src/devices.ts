@@ -47,6 +47,7 @@ export const DevicesRegisterResponseSchema = z
   .object({
     sequence: SequenceSchema,
     consensusTimestamp: ConsensusTimestampSchema,
+    inboxTopic: TopicIdSchema.optional(),
   })
   .strict();
 

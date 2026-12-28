@@ -3,12 +3,14 @@ import { ErrorBodySchema } from "./errors.js";
 import type {
   AuthChallengeRequest,
   AuthChallengeResponse,
+  AuthLogoutResponse,
   AuthRefreshResponse,
   AuthTokenRequest,
   AuthTokenResponse,
 } from "./auth.js";
 import {
   AuthChallengeResponseSchema,
+  AuthLogoutResponseSchema,
   AuthRefreshResponseSchema,
   AuthTokenResponseSchema,
 } from "./auth.js";
@@ -134,6 +136,7 @@ export interface ApiClient {
   authChallenge(body: AuthChallengeRequest): Promise<AuthChallengeResponse>;
   authToken(body: AuthTokenRequest): Promise<AuthTokenResponse>;
   authRefresh(): Promise<AuthRefreshResponse>;
+  authLogout(): Promise<AuthLogoutResponse>;
   devicesPrepare(body: DevicesPrepareRequest): Promise<DevicesPrepareResponse>;
   devicesRegister(body: DevicesRegisterRequest): Promise<DevicesRegisterResponse>;
   devicesRevoke(body: DevicesRevokeRequest): Promise<DevicesRevokeResponse>;
@@ -252,6 +255,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       request("POST", "/v1/auth/token", { body, auth: "none", schema: AuthTokenResponseSchema }),
     authRefresh: () =>
       request("POST", "/v1/auth/refresh", { auth: "refresh", schema: AuthRefreshResponseSchema }),
+    authLogout: () =>
+      request("POST", "/v1/auth/logout", { auth: "refresh", schema: AuthLogoutResponseSchema }),
     devicesPrepare: (body) =>
       request("POST", "/v1/devices/prepare", {
         body,

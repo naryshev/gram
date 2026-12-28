@@ -24,7 +24,12 @@ export const blobRoutes: FastifyPluginAsync<{
 
   const create = async (request: {
     device?: { account: string };
-    body: { size: number; sha256: string; purpose: "body" | "mls" | "attachment" };
+    body: {
+      size: number;
+      sha256: string;
+      purpose: "body" | "mls" | "attachment";
+      conversationId?: string;
+    };
   }) => {
     rateLimiter.hit(`blob:${request.device!.account}`, 30, 60_000);
     return presignUpload(opts.db, opts.runtime.blobs, opts.config, request.device!.account, request.body);
@@ -61,7 +66,13 @@ export const blobRoutes: FastifyPluginAsync<{
       schema: { params: BlobIdParamsSchema },
     },
     async (request, reply) => {
-      const url = await presignDownload(opts.db, opts.runtime.blobs, request.params.blobId);
+      rateLimiter.hit(`blob-download:${request.device!.account}`, 60, 60_000);
+      const url = await presignDownload(
+        opts.db,
+        opts.runtime.blobs,
+        request.params.blobId,
+        request.device!.account,
+      );
       return reply.redirect(url);
     },
   );
@@ -73,7 +84,13 @@ export const blobRoutes: FastifyPluginAsync<{
       schema: { params: BlobIdParamsSchema },
     },
     async (request) => {
-      const downloadUrl = await presignDownload(opts.db, opts.runtime.blobs, request.params.blobId);
+      rateLimiter.hit(`blob-download:${request.device!.account}`, 60, 60_000);
+      const downloadUrl = await presignDownload(
+        opts.db,
+        opts.runtime.blobs,
+        request.params.blobId,
+        request.device!.account,
+      );
       return { blobId: request.params.blobId, downloadUrl };
     },
   );

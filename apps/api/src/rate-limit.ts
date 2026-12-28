@@ -6,24 +6,57 @@ interface Bucket {
   resetAt: number;
 }
 
+export interface RateLimiterOptions {
+  maxEntries?: number;
+  sweepIntervalMs?: number;
+}
+
+const DEFAULT_MAX_ENTRIES = 10_000;
+const DEFAULT_SWEEP_INTERVAL_MS = 60_000;
+
 export class RateLimiter {
   private readonly buckets = new Map<string, Bucket>();
+  private readonly maxEntries: number;
+  private readonly sweepIntervalMs: number;
+  private lastSweepAt = 0;
 
-  hit(key: string, limit: number, windowMs: number): void {
-    const now = Date.now();
-    this.prune(now);
+  constructor(options?: RateLimiterOptions) {
+    this.maxEntries = options?.maxEntries ?? DEFAULT_MAX_ENTRIES;
+    this.sweepIntervalMs = options?.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS;
+  }
+
+  hit(key: string, limit: number, windowMs: number, now = Date.now()): void {
+    if (now - this.lastSweepAt >= this.sweepIntervalMs) {
+      this.prune(now);
+    }
+
     const existing = this.buckets.get(key);
-    if (!existing || existing.resetAt <= now) {
-      this.buckets.set(key, { count: 1, resetAt: now + windowMs });
+    if (existing && existing.resetAt > now) {
+      if (existing.count >= limit) {
+        throw new HttpError(429, ErrorCode.RATE_LIMITED, "rate limit exceeded");
+      }
+      existing.count += 1;
       return;
     }
-    if (existing.count >= limit) {
-      throw new HttpError(429, ErrorCode.RATE_LIMITED, "rate limit exceeded");
+
+    if (existing) {
+      this.buckets.delete(key);
     }
-    existing.count += 1;
+
+    if (this.buckets.size >= this.maxEntries) {
+      this.prune(now);
+      while (this.buckets.size >= this.maxEntries) {
+        const oldestKey = this.buckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.buckets.delete(oldestKey);
+      }
+    }
+
+    this.buckets.set(key, { count: 1, resetAt: now + windowMs });
   }
 
   prune(now = Date.now()): void {
+    this.lastSweepAt = now;
     for (const [key, bucket] of this.buckets) {
       if (bucket.resetAt <= now) this.buckets.delete(key);
     }
@@ -34,8 +67,13 @@ export class RateLimiter {
     return this.buckets.size;
   }
 
+  rawSize(): number {
+    return this.buckets.size;
+  }
+
   reset(): void {
     this.buckets.clear();
+    this.lastSweepAt = 0;
   }
 }
 

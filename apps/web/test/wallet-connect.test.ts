@@ -1,0 +1,360 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+
+const h = vi.hoisted(() => {
+  const state = {
+    instances: [] as unknown[],
+    pairings: [] as { topic: string; expiry: number; active: boolean }[],
+    sessions: [] as { topic: string; pairingTopic?: string }[],
+    deletedPairings: [] as string[],
+    disconnectedPairings: [] as string[],
+    pairingDisconnectHangs: false,
+    transportOpenCalls: 0,
+    restartTransportCalls: 0,
+    connected: true,
+    openModalCalls: 0,
+    closeModalCalls: 0,
+    initFails: false,
+    /** Per openModal call behaviour. */
+    nextApproval: null as null | (() => Promise<string | null>),
+    pendingRejects: [] as ((reason: Error) => void)[],
+    account: "0.0.1234" as string,
+  };
+  return state;
+});
+
+vi.mock("@hiero-ledger/sdk", () => ({ LedgerId: { MAINNET: "mainnet" } }));
+
+vi.mock("@hashgraph/hedera-wallet-connect", () => {
+  class DAppConnector {
+    signers: Array<{ getAccountId(): { toString(): string } }> = [];
+    walletConnectClient: unknown;
+    walletConnectModal = {
+      closeModal: () => {
+        h.closeModalCalls += 1;
+      },
+    };
+    constructor() {
+      h.instances.push(this);
+    }
+    async init() {
+      if (h.initFails) return; // library swallows init errors and leaves client undefined
+      this.walletConnectClient = {
+        session: { getAll: () => h.sessions },
+        core: {
+          pairing: {
+            getPairings: () => h.pairings,
+            disconnect: async ({ topic }: { topic: string }) => {
+              h.disconnectedPairings.push(topic);
+              if (h.pairingDisconnectHangs) await new Promise(() => undefined);
+              h.pairings = h.pairings.filter((p) => p.topic !== topic);
+            },
+            pairings: {
+              delete: async (topic: string) => {
+                h.deletedPairings.push(topic);
+                h.pairings = h.pairings.filter((p) => p.topic !== topic);
+              },
+            },
+          },
+          relayer: {
+            get connected() {
+              return h.connected;
+            },
+            transportOpen: async () => {
+              h.transportOpenCalls += 1;
+              h.connected = true;
+            },
+            restartTransport: async () => {
+              h.restartTransportCalls += 1;
+              h.connected = true;
+            },
+          },
+        },
+      };
+    }
+    async openModal(_topic?: string, throwErrorOnReject = false) {
+      h.openModalCalls += 1;
+      // Each new modal creates a fresh wc: pairing proposal.
+      h.pairings = [...h.pairings, { topic: "proposal-" + h.openModalCalls, expiry: Math.floor(Date.now() / 1000) + 300, active: false }];
+      const behaviour = h.nextApproval;
+      const account = behaviour ? await behaviour() : h.account;
+      if (throwErrorOnReject && account === null) throw new Error("User rejected pairing");
+      if (account === null) return undefined;
+      this.signers = [{ getAccountId: () => ({ toString: () => account }) }];
+      return { topic: "session" };
+    }
+    async disconnectAll() {
+      this.signers = [];
+    }
+    async signMessage() {
+      return "AQID";
+    }
+    async signAndExecuteTransaction() {
+      return { transactionId: "0.0.1@1.2" };
+    }
+  }
+  return {
+    DAppConnector,
+    HederaChainId: { Mainnet: "hedera:mainnet" },
+    HederaJsonRpcMethod: { SignMessage: "hedera_signMessage" },
+    HederaSessionEvent: { ChainChanged: "chain_changed", AccountsChanged: "accounts_changed" },
+  };
+});
+
+import {
+  WALLET_CONNECT_TIMEOUT_MESSAGE,
+  cleanupStalePairings,
+  createWalletConnectConnector,
+  resetWalletConnectStateForTests,
+} from "../src/adapters/wallet-connect.js";
+import { EVM_ACCOUNT_MESSAGE } from "../src/lib/account.js";
+
+function setVisibility(state: "visible" | "hidden") {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  document.dispatchEvent(new Event("visibilitychange"));
+}
+
+const never = () => new Promise<string | null>(() => undefined);
+
+beforeEach(() => {
+  resetWalletConnectStateForTests();
+  h.instances = [];
+  h.pairings = [];
+  h.sessions = [];
+  h.deletedPairings = [];
+  h.disconnectedPairings = [];
+  h.pairingDisconnectHangs = false;
+  h.transportOpenCalls = 0;
+  h.restartTransportCalls = 0;
+  h.connected = true;
+  h.openModalCalls = 0;
+  h.closeModalCalls = 0;
+  h.initFails = false;
+  h.nextApproval = null;
+  h.account = "0.0.1234";
+  setVisibility("visible");
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  resetWalletConnectStateForTests();
+});
+
+describe("WalletConnect stale pairing cleanup", () => {
+  it("removes stale, inactive, and expired pairings before opening a new pairing, keeping live-session pairings", async () => {
+    const now = Math.floor(Date.now() / 1000);
+    h.pairings = [
+      { topic: "stale-inactive", expiry: now + 200, active: false },
+      { topic: "expired", expiry: now - 10, active: true },
+      { topic: "abandoned-active", expiry: now + 1000, active: true },
+      { topic: "live-session", expiry: now + 1000, active: true },
+    ];
+    h.sessions = [{ topic: "s1", pairingTopic: "live-session" }];
+    let pairingsAtModalOpen: string[] = [];
+    h.nextApproval = async () => {
+      pairingsAtModalOpen = h.pairings.map((p) => p.topic).filter((t) => !t.startsWith("proposal-"));
+      return "0.0.1234";
+    };
+    const session = await createWalletConnectConnector("project").connect();
+    expect(session.accountId).toBe("0.0.1234");
+    expect(h.disconnectedPairings.sort()).toEqual(["abandoned-active", "expired", "stale-inactive"]);
+    expect(pairingsAtModalOpen).toEqual(["live-session"]);
+  });
+
+  it("falls back to local deletion when the relay disconnect hangs, and still opens the pairing", async () => {
+    vi.useFakeTimers();
+    h.pairings = [{ topic: "stuck", expiry: Math.floor(Date.now() / 1000) + 100, active: false }];
+    h.pairingDisconnectHangs = true;
+    const pending = createWalletConnectConnector("project").connect();
+    await vi.advanceTimersByTimeAsync(2_000);
+    const session = await pending;
+    expect(session.accountId).toBe("0.0.1234");
+    expect(h.deletedPairings).toContain("stuck");
+    expect(h.openModalCalls).toBe(1);
+  });
+
+  it("does not throw when pairing cleanup itself throws", async () => {
+    const connector = {
+      signers: [],
+      walletConnectClient: {
+        core: {
+          pairing: {
+            getPairings: () => {
+              throw new Error("store unavailable");
+            },
+          },
+        },
+      },
+    };
+    await expect(cleanupStalePairings(connector as never)).resolves.toEqual([]);
+  });
+});
+
+describe("WalletConnect timeout, failure, and cancel reset", () => {
+  it("times out with an actionable message, closes the modal, and retries with a fresh pairing", async () => {
+    vi.useFakeTimers();
+    h.nextApproval = never;
+    const connector = createWalletConnectConnector("project", { timeoutMs: 120_000 });
+    const first = connector.connect();
+    const firstResult = expect(first).rejects.toThrow(WALLET_CONNECT_TIMEOUT_MESSAGE);
+    await vi.advanceTimersByTimeAsync(119_000);
+    expect(h.closeModalCalls).toBe(0);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await firstResult;
+    expect(h.closeModalCalls).toBeGreaterThan(0);
+    expect(h.openModalCalls).toBe(1);
+
+    h.nextApproval = null;
+    const session = await connector.connect();
+    expect(session.accountId).toBe("0.0.1234");
+    expect(h.openModalCalls).toBe(2);
+  });
+
+  it("resets after the user cancels the modal so the next attempt opens a fresh pairing", async () => {
+    h.nextApproval = async () => null;
+    const connector = createWalletConnectConnector("project");
+    await expect(connector.connect()).rejects.toThrow(/rejected/i);
+    h.nextApproval = null;
+    const session = await connector.connect();
+    expect(session.accountId).toBe("0.0.1234");
+    expect(h.openModalCalls).toBe(2);
+  });
+
+  it("does not cache a failed initialization; retry re-creates the connector", async () => {
+    h.initFails = true;
+    const connector = createWalletConnectConnector("project");
+    await expect(connector.connect()).rejects.toThrow(/initialize/i);
+    expect(h.instances).toHaveLength(1);
+    h.initFails = false;
+    const session = await connector.connect();
+    expect(session.accountId).toBe("0.0.1234");
+    expect(h.instances).toHaveLength(2);
+  });
+
+  it("shares one pairing between concurrent connect taps", async () => {
+    const connector = createWalletConnectConnector("project");
+    const [a, b] = await Promise.all([connector.connect(), connector.connect()]);
+    expect(a.accountId).toBe("0.0.1234");
+    expect(b.accountId).toBe("0.0.1234");
+    expect(h.openModalCalls).toBe(1);
+  });
+
+  it("reuses a session approved after the timeout instead of starting another pairing", async () => {
+    vi.useFakeTimers();
+    let approveLate: (v: string) => void = () => undefined;
+    h.nextApproval = () => new Promise<string | null>((resolve) => (approveLate = resolve));
+    const connector = createWalletConnectConnector("project", { timeoutMs: 1_000 });
+    const first = expect(connector.connect()).rejects.toThrow(WALLET_CONNECT_TIMEOUT_MESSAGE);
+    await vi.advanceTimersByTimeAsync(1_100);
+    await first;
+    approveLate("0.0.5555");
+    await vi.advanceTimersByTimeAsync(10);
+    h.nextApproval = null;
+    const session = await connector.connect();
+    expect(session.accountId).toBe("0.0.5555");
+    expect(h.openModalCalls).toBe(1);
+  });
+});
+
+describe("WalletConnect account guardrails", () => {
+  it("still rejects a 0x EVM address returned by the wallet", async () => {
+    h.account = "0x52908400098527886E0F7030069857D2E4169EE7";
+    await expect(createWalletConnectConnector("project").connect()).rejects.toThrow(EVM_ACCOUNT_MESSAGE);
+  });
+
+  it("still rejects a HIP-30 0x EVM account and non-mainnet sessions", async () => {
+    h.account = "hedera:mainnet:0x52908400098527886E0F7030069857D2E4169EE7";
+    await expect(createWalletConnectConnector("project").connect()).rejects.toThrow(EVM_ACCOUNT_MESSAGE);
+    resetWalletConnectStateForTests();
+    h.account = "hedera:testnet:0.0.1234";
+    await expect(createWalletConnectConnector("project").connect()).rejects.toThrow(/mainnet/);
+  });
+});
+
+describe("WalletConnect iOS background/foreground relay nudge", () => {
+  it("reopens the relay transport on visibilitychange and pageshow during an in-flight connect", async () => {
+    h.nextApproval = never;
+    const connector = createWalletConnectConnector("project", { timeoutMs: 120_000 });
+    const pending = connector.connect();
+    pending.catch(() => undefined);
+    await vi.waitFor(() => expect(h.openModalCalls).toBe(1));
+    const before = h.transportOpenCalls;
+
+    setVisibility("hidden");
+    h.connected = false; // iOS suspended the relay websocket
+    expect(h.transportOpenCalls).toBe(before);
+
+    setVisibility("visible");
+    await vi.waitFor(() => expect(h.transportOpenCalls).toBe(before + 1));
+
+    h.connected = false;
+    window.dispatchEvent(new Event("pageshow"));
+    await vi.waitFor(() => expect(h.transportOpenCalls).toBe(before + 2));
+  });
+
+  it("does not touch the relay when it is still connected", async () => {
+    h.nextApproval = never;
+    const pending = createWalletConnectConnector("project").connect();
+    pending.catch(() => undefined);
+    await vi.waitFor(() => expect(h.openModalCalls).toBe(1));
+    setVisibility("hidden");
+    setVisibility("visible");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(h.transportOpenCalls).toBe(0);
+  });
+
+  it("removes visibility listeners after the connect settles", async () => {
+    const addDoc = vi.spyOn(document, "addEventListener");
+    const removeDoc = vi.spyOn(document, "removeEventListener");
+    const addWin = vi.spyOn(window, "addEventListener");
+    const removeWin = vi.spyOn(window, "removeEventListener");
+    await createWalletConnectConnector("project").connect();
+    expect(addDoc.mock.calls.filter(([type]) => type === "visibilitychange")).toHaveLength(1);
+    expect(removeDoc.mock.calls.filter(([type]) => type === "visibilitychange")).toHaveLength(1);
+    expect(addWin.mock.calls.filter(([type]) => type === "pageshow")).toHaveLength(1);
+    expect(removeWin.mock.calls.filter(([type]) => type === "pageshow")).toHaveLength(1);
+    vi.restoreAllMocks();
+  });
+
+  it("gives the reopened relay a grace period after returning from HashPack before timing out", async () => {
+    vi.useFakeTimers();
+    let approve: (v: string) => void = () => undefined;
+    h.nextApproval = () => new Promise<string | null>((resolve) => (approve = resolve));
+    const connector = createWalletConnectConnector("project", { timeoutMs: 120_000, returnGraceMs: 8_000 });
+    const pending = connector.connect();
+    let outcome = "pending";
+    pending.then(
+      () => (outcome = "resolved"),
+      () => (outcome = "rejected"),
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    setVisibility("hidden");
+    await vi.advanceTimersByTimeAsync(130_000); // deadline passes while user is in HashPack
+    expect(outcome).toBe("pending");
+    h.connected = false;
+    setVisibility("visible");
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(outcome).toBe("pending");
+    expect(h.transportOpenCalls).toBeGreaterThan(0);
+    approve("0.0.1234"); // relay delivers the approval during the grace window
+    await vi.advanceTimersByTimeAsync(10);
+    expect(outcome).toBe("resolved");
+    await expect(pending).resolves.toMatchObject({ accountId: "0.0.1234" });
+  });
+
+  it("still times out after the grace period if no approval arrives", async () => {
+    vi.useFakeTimers();
+    h.nextApproval = never;
+    const connector = createWalletConnectConnector("project", { timeoutMs: 120_000, returnGraceMs: 8_000 });
+    const pending = connector.connect();
+    const result = expect(pending).rejects.toThrow(WALLET_CONNECT_TIMEOUT_MESSAGE);
+    await vi.advanceTimersByTimeAsync(10);
+    setVisibility("hidden");
+    await vi.advanceTimersByTimeAsync(130_000);
+    setVisibility("visible");
+    await vi.advanceTimersByTimeAsync(7_000);
+    await vi.advanceTimersByTimeAsync(1_500);
+    await result;
+  });
+});
+

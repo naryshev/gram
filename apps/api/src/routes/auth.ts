@@ -3,6 +3,7 @@ import type { ZodTypeProvider } from "@fastify/type-provider-zod";
 import {
   AuthChallengeRequestSchema,
   AuthChallengeResponseSchema,
+  AuthLogoutResponseSchema,
   AuthRefreshResponseSchema,
   AuthTokenRequestSchema,
   AuthTokenResponseSchema,
@@ -10,7 +11,12 @@ import {
 } from "@gram/api-client";
 import type { Database } from "../db/client.js";
 import { createAuthGuards } from "../auth/middleware.js";
-import { exchangeToken, issueChallenge, refreshAccessToken } from "../auth/service.js";
+import {
+  exchangeToken,
+  issueChallenge,
+  logoutSession,
+  refreshAccessToken,
+} from "../auth/service.js";
 import { rateLimiter } from "../rate-limit.js";
 
 export const authRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string }> = async (
@@ -37,6 +43,9 @@ export const authRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string }>
   typed.post(
     "/v1/auth/token",
     {
+      preHandler: async (request) => {
+        rateLimiter.hit(`auth-token:${request.ip}`, 20, 60_000);
+      },
       schema: {
         body: AuthTokenRequestSchema,
         response: { 200: AuthTokenResponseSchema, 400: ErrorBodySchema, 401: ErrorBodySchema },
@@ -56,8 +65,23 @@ export const authRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string }>
       },
     },
     async (request) => {
+      rateLimiter.hit(`auth-refresh:${request.ip}`, 30, 60_000);
       const refresh = guards.readRefreshToken(request);
       return refreshAccessToken(opts.db, opts.jwtSecret, refresh);
+    },
+  );
+
+  typed.post(
+    "/v1/auth/logout",
+    {
+      schema: {
+        response: { 200: AuthLogoutResponseSchema, 401: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      rateLimiter.hit(`auth-logout:${request.ip}`, 30, 60_000);
+      const token = guards.readRefreshToken(request);
+      return logoutSession(opts.db, opts.jwtSecret, token);
     },
   );
 };

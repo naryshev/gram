@@ -105,7 +105,7 @@ export const deviceRoutes: FastifyPluginAsync<{
     async (request) => {
       const body = DirectorySubmitRequestSchema.parse(request.body);
       if (body.envelope) {
-        return submitDirectoryEnvelope(opts.db, opts.runtime, body.envelope, {
+        return submitDirectoryEnvelope(opts.db, opts.runtime, body.envelope, request.device!, {
           deviceLabel: body.deviceLabel,
           headers: request.headers,
         });
@@ -187,6 +187,7 @@ export const deviceRoutes: FastifyPluginAsync<{
       },
     },
     async (request) => {
+      rateLimiter.hit(`directory-read:${request.ip}`, 120, 60_000);
       const accounts = request.query.accounts.split(",").map((item) => item.trim());
       if (accounts.length === 0 || accounts.length > DIRECTORY_BATCH_MAX) {
         throw new HttpError(400, ErrorCode.INVALID_REQUEST, "accounts batch must contain 1 to 50 ids");
@@ -216,6 +217,7 @@ export const deviceRoutes: FastifyPluginAsync<{
     "/v1/directory/batch",
     { preHandler: guards.optionalAccess },
     async (request) => {
+      rateLimiter.hit(`directory-read:${request.ip}`, 120, 60_000);
       const body = DirectoryBatchBodySchema.parse(request.body);
       for (const account of body.accounts) {
         if (!isAccountId(account)) {

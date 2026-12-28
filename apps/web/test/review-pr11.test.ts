@@ -58,10 +58,11 @@ async function wallet(accountId: string) {
 }
 
 describe("PR #11 review blockers", () => {
-  it("B1: CSP connect-src allows wss: for production /v1/ws", () => {
+  it("B1: CSP connect-src allows production Railway WSS for /v1/ws without bare wss:", () => {
     const html = readFileSync(join(webRoot, "index.html"), "utf8");
     const csp = html.match(/connect-src[^;"]+/);
-    expect(csp?.[0]).toMatch(/(?:^|\s)wss:(?:\s|$)/);
+    expect(csp?.[0]).toContain("wss://gram-api-production.up.railway.app");
+    expect(csp?.[0]).not.toMatch(/(?:^|\s)wss:(?:\s|$)/);
   });
 
   it("B2: reload with directoryTopic unset still verifies directory and opens a DM", async () => {

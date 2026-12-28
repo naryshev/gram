@@ -5,7 +5,11 @@ import type { Database } from "../db/client.js";
 import type { ApiRuntime } from "../runtime.js";
 import { createAuthGuards } from "../auth/middleware.js";
 import { consumeWsTicket, issueWsTicket } from "../auth/tickets.js";
+import { HttpError } from "../errors.js";
+import { rateLimiter } from "../rate-limit.js";
 import { authorizeTopicAccess } from "../relay/service.js";
+
+export const MAX_PENDING_WS_FRAMES = 8;
 
 export const wsRoutes: FastifyPluginAsync<{
   db: Database;
@@ -21,15 +25,27 @@ export const wsRoutes: FastifyPluginAsync<{
       preHandler: guards.requireAccess,
       schema: { response: { 200: WsTicketResponseSchema } },
     },
-    async (request) => issueWsTicket(opts.db, request.device!),
+    async (request) => {
+      rateLimiter.hit(`ws-ticket:${request.device!.account}`, 30, 60_000);
+      rateLimiter.hit(`ws-ticket-ip:${request.ip}`, 60, 60_000);
+      return issueWsTicket(opts.db, request.device!);
+    },
   );
 
   app.get("/v1/ws", { websocket: true }, (socket, request) => {
     const pending: string[] = [];
     let client: ReturnType<ApiRuntime["hub"]["add"]> | null = null;
+    let closed = false;
 
     const handle = (raw: string) => {
+      if (closed) return;
       if (!client) {
+        if (pending.length >= MAX_PENDING_WS_FRAMES) {
+          closed = true;
+          pending.length = 0;
+          socket.close(4429, "too many pre-auth messages");
+          return;
+        }
         pending.push(raw);
         return;
       }
@@ -41,7 +57,11 @@ export const wsRoutes: FastifyPluginAsync<{
           }
           opts.runtime.hub.subscribe(client!, parsed.sub);
           socket.send(JSON.stringify({ type: "sub", topics: parsed.sub }));
-        } catch {
+        } catch (err) {
+          if (err instanceof HttpError && err.code === "RATE_LIMITED") {
+            socket.send(JSON.stringify({ error: { code: "RATE_LIMITED", message: err.message } }));
+            return;
+          }
           socket.send(JSON.stringify({ error: { code: "FORBIDDEN", message: "unauthorized topic" } }));
         }
       })();
@@ -51,15 +71,26 @@ export const wsRoutes: FastifyPluginAsync<{
       handle(String(raw));
     });
 
+    socket.on("close", () => {
+      closed = true;
+      pending.length = 0;
+    });
+
     void (async () => {
       try {
         const query = request.query as { ticket?: string };
         if (!query.ticket) throw new Error("missing ticket");
         const claims = await consumeWsTicket(opts.db, query.ticket);
+        if (closed) return;
         client = opts.runtime.hub.add(socket, claims.account, claims.deviceId);
         for (const raw of pending) handle(raw);
         pending.length = 0;
-      } catch {
+      } catch (err) {
+        closed = true;
+        if (err instanceof HttpError && err.status === 429) {
+          socket.close(4429, "too many connections");
+          return;
+        }
         socket.close(4401, "unauthorized");
       }
     })();
