@@ -47,7 +47,7 @@ export function ConnectPage() {
     <section className="card stack">
       <h2>Connect a Hedera wallet</h2>
       <p>
-        Connect HashPack, Kabila, Blade, or another standard Hedera wallet through WalletConnect.
+        Connect HashPack, Blade, or another standard Hedera wallet through WalletConnect.
         Gram accepts native <strong>0.0.x</strong> accounts on mainnet only. A <strong>0x</strong>{" "}
         EVM address is rejected and is not converted.
       </p>

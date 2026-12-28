@@ -22,7 +22,7 @@ Done:
 
 - CL-1 scaffold in `apps/web`: React + Vite + TypeScript, §14.3.1 theme, routing, Beta banner.
 - Mainnet Beta: WalletConnect via `@hashgraph/hedera-wallet-connect`, live mirror balances and account checks, wallet-signed HBAR transfers, and serverless HCS messaging with `@gram/protocol` envelopes and `@gram/crypto` MLS.
-- Native `0.0.x` validation and display-only wallet profile metadata for HashPack, Kabila, and other wallets.
+- Native `0.0.x` validation and display-only wallet profile metadata for HashPack and other wallets.
 
 - Groups (≤ 500 accounts), servers/channels, `/i/:code` invite pending + admin approval, Devices screen with wallet-signed `KEY_REVOKE`, and the encrypted attachment UI seam (8 MB cap; honest notice when `VITE_GRAM_BLOB_ENDPOINT` is unset).
 

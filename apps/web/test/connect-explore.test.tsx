@@ -10,7 +10,7 @@ import { renderApp } from "./render-app.js";
 const walletRow = {
   account: "0.0.5678",
   onGram: true,
-  handle: "kabila-user",
+  handle: "peer-user",
   avatarUrl: "https://cdn.example/pfp.png",
   hbarBalanceTinybar: "250000000",
   nftTokenIds: ["0.0.42"],
@@ -54,8 +54,8 @@ describe("Connect networking hub", () => {
     expect(
       screen.queryByRole("heading", { name: /connect a hedera wallet/i }),
     ).not.toBeInTheDocument();
-    await userEvent.setup().type(screen.getByLabelText("Search wallets"), "kabila");
-    expect(await screen.findByText("kabila-user")).toBeInTheDocument();
+    await userEvent.setup().type(screen.getByLabelText("Search wallets"), "peer");
+    expect(await screen.findByText("peer-user")).toBeInTheDocument();
     expect(
       screen.getByLabelText("Wallet 0.0.5678").querySelector(".verified-mark.gold"),
     ).not.toBeNull();
@@ -83,8 +83,8 @@ describe("Connect networking hub", () => {
     renderApp("/network", exploreRuntime());
     expect(await screen.findByRole("heading", { name: "Wallet discovery" })).toBeInTheDocument();
     expect(screen.queryByLabelText("Wallet 0.0.5678")).not.toBeInTheDocument();
-    await userEvent.setup().type(screen.getByLabelText("Search wallets"), "kabila");
-    expect(await screen.findByText("kabila-user")).toBeInTheDocument();
+    await userEvent.setup().type(screen.getByLabelText("Search wallets"), "peer");
+    expect(await screen.findByText("peer-user")).toBeInTheDocument();
     const directory = screen.getByRole("heading", { name: "Wallet discovery" }).closest("section");
     expect(directory).not.toBeNull();
     expect(within(directory!).queryByRole("button", { name: "All" })).not.toBeInTheDocument();
@@ -204,11 +204,11 @@ describe("Connect networking hub", () => {
 
     const onGramCard = screen.getByLabelText("Wallet 0.0.5678");
     expect(onGramCard.querySelector(".verified-mark.gold")).not.toBeNull();
-    await user.click(screen.getByRole("button", { name: "Add kabila-user as friend" }));
+    await user.click(screen.getByRole("button", { name: "Add peer-user as friend" }));
     expect(await screen.findByRole("heading", { name: "Friends" })).toBeInTheDocument();
     expect(screen.getAllByText("0.0.5678").length).toBeGreaterThan(0);
     expect(
-      screen.getAllByRole("button", { name: "Remove kabila-user from friends" }).length,
+      screen.getAllByRole("button", { name: "Remove peer-user from friends" }).length,
     ).toBeGreaterThan(0);
 
     await user.click(screen.getByRole("button", { name: /^invite$/i }));
@@ -242,7 +242,7 @@ describe("Connect networking hub", () => {
     );
     const view = renderApp("/network", exploreRuntime());
     expect(await screen.findByRole("heading", { name: /wallet discovery/i })).toBeInTheDocument();
-    await userEvent.setup().type(screen.getByLabelText("Search wallets"), "kabila");
+    await userEvent.setup().type(screen.getByLabelText("Search wallets"), "peer");
     await waitFor(() => {
       expect(signals.length).toBeGreaterThan(0);
     });
