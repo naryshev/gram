@@ -1,9 +1,13 @@
 import { Link, useLocation, useNavigate } from "react-router";
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
+import { useWalletProfile } from "../hooks/useWalletProfile.js";
+import { assertMainnetSession } from "../adapters/chain-wallet.js";
+import { formatHandle } from "../lib/handles.js";
+import { resolveWalletProfile, viewProfile } from "../lib/profile.js";
 import { ConnectPage } from "../pages/ConnectPage.js";
 import { NetworkPage } from "../pages/NetworkPage.js";
-import { useSession } from "../state/session.js";
+import { groupThreadKey, useSession } from "../state/session.js";
 import { useShell, type ChatListFilter } from "../state/shell.js";
 import { ConversationSidebar, totalUnreadCount } from "./ConversationSidebar.js";
 import { ProfileCardHost } from "./ProfileCard.js";
@@ -83,6 +87,120 @@ function PlusIcon() {
   );
 }
 
+function RefreshIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="21" height="21" aria-hidden="true" focusable="false">
+      <path
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4.5h-4.5"
+      />
+    </svg>
+  );
+}
+
+function RefreshButton({
+  refreshing,
+  onRefresh,
+}: {
+  refreshing: boolean;
+  onRefresh: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={`icon-btn refresh-btn${refreshing ? " is-refreshing" : ""}`}
+      aria-label="Refresh chats"
+      aria-busy={refreshing}
+      disabled={refreshing}
+      title="Refresh chats"
+      onClick={onRefresh}
+    >
+      <span className="refresh-btn-icon">
+        <RefreshIcon />
+      </span>
+    </button>
+  );
+}
+
+function HeaderAuthStatus() {
+  const session = useSession((state) => state.session);
+  const profile = useWalletProfile(session?.accountId);
+  const [imageFailed, setImageFailed] = useState(false);
+  const view = session ? viewProfile(session.accountId, profile.data ?? null) : null;
+  const avatarUrl = view?.avatarUrl ?? null;
+
+  useEffect(() => {
+    setImageFailed(false);
+  }, [avatarUrl]);
+
+  if (!session || !view) {
+    return (
+      <Link
+        to="/connect"
+        className="auth-status auth-status-out"
+        data-testid="header-auth-status"
+        data-auth="signed-out"
+        aria-label="Signed out. Connect wallet"
+      >
+        <span className="auth-status-dot" aria-hidden="true" />
+        <span className="auth-status-label">Signed out</span>
+        <span className="auth-status-label-short" aria-hidden="true">
+          Connect
+        </span>
+      </Link>
+    );
+  }
+
+  const handle = formatHandle(view.displayName);
+  const showImage = Boolean(avatarUrl) && !imageFailed;
+  return (
+    <span
+      className="auth-status auth-status-in"
+      data-testid="header-auth-status"
+      data-auth="signed-in"
+      role="status"
+      aria-label={`Signed in as ${handle} (${session.accountId})`}
+      title={`Signed in as ${handle} · ${session.accountId}`}
+    >
+      <span className="auth-status-avatar" aria-hidden="true">
+        {showImage ? (
+          <img src={avatarUrl ?? undefined} alt="" onError={() => setImageFailed(true)} />
+        ) : (
+          handle.slice(0, 1).toUpperCase()
+        )}
+        <span className="auth-status-dot" />
+      </span>
+      <span className="auth-status-label" aria-hidden="true">
+        {handle}
+      </span>
+    </span>
+  );
+}
+
+function SignedOutChatsEmpty() {
+  return (
+    <div className="sidebar-scroll">
+      <div className="signed-out-empty" data-testid="signed-out-chats">
+        <span className="signed-out-empty-badge">
+          <span className="auth-status-dot" aria-hidden="true" />
+          Signed out
+        </span>
+        <h2 className="signed-out-empty-title">You&apos;re signed out</h2>
+        <p className="note">
+          Connect your Hedera wallet to see your chats, groups, and friend requests.
+        </p>
+        <Link className="btn signed-out-empty-cta" to="/connect">
+          Connect wallet
+        </Link>
+      </div>
+    </div>
+  );
+}
+
 function isChatCanvas(pathname: string): boolean {
   return (
     /^\/chats\/[^/]+$/.test(pathname) ||
@@ -134,6 +252,13 @@ export function AppShell({ children }: { children: ReactNode }) {
   const canInspect = inspectorAvailable(location.pathname);
   const [mobile, setMobile] = useState(false);
   const [pendingPane, setPendingPane] = useState<MobilePane | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshStatus, setRefreshStatus] = useState("");
+  const refreshingRef = useRef(false);
+  const refreshStatusTimerRef = useRef<number | null>(null);
+  const setSession = useSession((state) => state.setSession);
+  const setProfile = useSession((state) => state.setProfile);
+  const setFriendRequests = useSession((state) => state.setFriendRequests);
   const swipeTrackRef = useRef<HTMLDivElement | null>(null);
   const swipeInitializedRef = useRef(false);
   const programmaticScrollRef = useRef(false);
@@ -312,6 +437,146 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  // Manual refresh: re-check the wallet session, then pull inbox (new DMs/groups),
+  // friend requests, and the latest messages for known threads.
+  const refreshAll = async () => {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
+    setRefreshing(true);
+    setRefreshStatus("Refreshing chats");
+    if (refreshStatusTimerRef.current !== null) {
+      window.clearTimeout(refreshStatusTimerRef.current);
+      refreshStatusTimerRef.current = null;
+    }
+    let ok = true;
+    // B1: the account can log out, switch wallets, or log in while a refresh is
+    // awaiting the network. Re-check the live session after every await and
+    // before every store write so a stale refresh never writes the previous
+    // account's data (or session) back.
+    let stale = false;
+    const startSession = useSession.getState().session;
+    try {
+      let current = startSession;
+      if (!current) {
+        const restored = await runtime.connector.restore().catch(() => null);
+        // Signed-out path: only adopt the restored wallet if nobody logged in meanwhile.
+        if (useSession.getState().session !== null) {
+          stale = true;
+        } else if (restored) {
+          try {
+            current = assertMainnetSession(restored);
+            if (useSession.getState().session !== null) {
+              stale = true;
+              current = null;
+            } else {
+              setSession(current);
+              const accountId = current.accountId;
+              void resolveWalletProfile(accountId, runtime.profileProviders)
+                .then((profile) => {
+                  if (useSession.getState().session?.accountId !== accountId) return;
+                  setProfile(accountId, profile);
+                })
+                .catch(() => {});
+            }
+          } catch {
+            current = null;
+          }
+        }
+      }
+      if (!stale && current) {
+        // Signed-in path (or freshly restored): every step must still belong to this account.
+        const self = current.accountId;
+        const stillCurrent = () => useSession.getState().session?.accountId === self;
+        if (!stillCurrent()) stale = true;
+        if (!stale) {
+          await runtime.chat.ensureReady(current);
+          if (!stillCurrent()) stale = true;
+        }
+        let opened: string[] = [];
+        if (!stale) {
+          opened = await runtime.chat.pollInbox();
+          if (!stillCurrent()) stale = true;
+        }
+        if (!stale) {
+          const requests = await runtime.chat.refreshFriendRequests().catch(() => null);
+          if (!stillCurrent()) stale = true;
+          else if (requests) setFriendRequests(requests);
+        }
+
+        if (!stale) {
+          const store = useSession.getState();
+          const dmPeers = new Set<string>([self]);
+          for (const id of Object.keys(store.threads)) {
+            if (!id.startsWith("group:")) dmPeers.add(id);
+          }
+          const groups = runtime.chat.listGroups().filter((group) => group.kind === "group");
+          const groupIds = new Set(groups.map((group) => group.id));
+          for (const id of opened) {
+            if (!groupIds.has(id) && !id.startsWith("group:")) dmPeers.add(id);
+          }
+          await Promise.all([
+            ...[...dmPeers].map(async (peer) => {
+              try {
+                const loaded = await runtime.chat.loadThread(peer);
+                if (!stillCurrent()) {
+                  stale = true;
+                  return;
+                }
+                const state = useSession.getState();
+                if (peer === self || !state.threads[peer]) state.setThread(peer, loaded);
+                else if (loaded.length > 0) state.mergeThread(peer, loaded);
+              } catch {
+                // Keep the cached thread if one peer fails to load.
+              }
+            }),
+            ...groups.map(async (group) => {
+              try {
+                const loaded = await runtime.chat.loadGroupThread(group.id);
+                if (!stillCurrent()) {
+                  stale = true;
+                  return;
+                }
+                if (loaded.length > 0) {
+                  useSession.getState().mergeThread(groupThreadKey(group.id), loaded);
+                }
+              } catch {
+                // Keep the cached group thread if it fails to load.
+              }
+            }),
+          ]);
+          if (!stillCurrent()) stale = true;
+        }
+      }
+    } catch {
+      ok = false;
+    } finally {
+      refreshingRef.current = false;
+      setRefreshing(false);
+      if (stale) {
+        // The session changed mid-refresh: don't announce a result for the old account.
+        setRefreshStatus("");
+      } else {
+        setRefreshStatus(ok ? "Chats refreshed" : "Couldn't refresh chats. Try again.");
+        refreshStatusTimerRef.current = window.setTimeout(() => {
+          setRefreshStatus("");
+          refreshStatusTimerRef.current = null;
+        }, 3000);
+      }
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      if (refreshStatusTimerRef.current !== null) {
+        window.clearTimeout(refreshStatusTimerRef.current);
+      }
+    };
+  }, []);
+
+  const onRefresh = () => {
+    void refreshAll();
+  };
+
   const chatListBody = (
     <>
       <label className="sidebar-search">
@@ -344,7 +609,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           })}
         </div>
       ) : null}
-      <ConversationSidebar />
+      {session ? <ConversationSidebar /> : <SignedOutChatsEmpty />}
     </>
   );
 
@@ -378,6 +643,9 @@ export function AppShell({ children }: { children: ReactNode }) {
               Connect
             </Link>
           </nav>
+          <div className="mobile-header-actions">
+            <HeaderAuthStatus />
+            <RefreshButton refreshing={refreshing} onRefresh={onRefresh} />
           <Link
             to="/settings"
             className={`icon-btn mobile-settings-btn${settingsActive ? " active" : ""}`}
@@ -386,6 +654,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           >
             <SettingsIcon />
           </Link>
+          </div>
         </header>
       ) : null}
       <div
@@ -462,9 +731,13 @@ export function AppShell({ children }: { children: ReactNode }) {
               {!mobile ? (
                 <div className="chat-list-header">
                   <h1 className="chat-list-title">Chats</h1>
-                  <Link className="icon-btn" to={connectTo} aria-label="New chat">
-                    <ComposeIcon />
-                  </Link>
+                  <div className="chat-list-header-actions">
+                    <HeaderAuthStatus />
+                    <RefreshButton refreshing={refreshing} onRefresh={onRefresh} />
+                    <Link className="icon-btn" to={connectTo} aria-label="New chat">
+                      <ComposeIcon />
+                    </Link>
+                  </div>
                 </div>
               ) : null}
               {chatListBody}
@@ -476,6 +749,9 @@ export function AppShell({ children }: { children: ReactNode }) {
         )}
         {canInspect && inspectorOpen ? <ThreadInspector /> : null}
       </div>
+      <p className="sr-only refresh-live" role="status" aria-live="polite">
+        {refreshStatus}
+      </p>
       <ProfileCardHost />
       {showMobileFab ? (
         <Link to={connectTo} className="mobile-fab" aria-label="New chat">
