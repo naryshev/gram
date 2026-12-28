@@ -473,6 +473,10 @@ select {
   gap: 14px;
 }
 
+.inspector-scroll > * {
+  flex-shrink: 0;
+}
+
 .inspector-close {
   position: absolute;
   top: 12px;
@@ -498,6 +502,7 @@ select {
   display: flex;
   gap: 14px;
   border-bottom: 1px solid var(--line);
+  flex-shrink: 0;
 }
 
 .inspector-tab {
@@ -1943,7 +1948,6 @@ select {
   width: 100%;
 }
 
-
 /* ==========================================================================
    Modern Web Guidance 1.0 — Gram Landing Theme Refresh, Accessibility & Motion
    ========================================================================== */
@@ -3037,4 +3041,64 @@ dialog.profile-card-dialog .profile-card {
   .mobile-fab:active {
     transform: none;
   }
+}
+
+.device-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+
+.device-name {
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.device-id-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--card-border);
+  background: var(--elevated);
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.device-linked {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.group-invite-panel {
+  padding: 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 14px;
+  background: var(--elevated);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.group-invite-panel h3 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.group-invite-panel .invite-copy {
+  align-items: flex-start;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.group-invite-panel .invite-copy code {
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
 }

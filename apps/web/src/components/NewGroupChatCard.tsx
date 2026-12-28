@@ -46,8 +46,8 @@ export function NewGroupChatCard() {
     <section className="card stack">
       <h2>New group chat</h2>
       <p>
-        Groups hold up to {MAX_GROUP_ACCOUNTS} accounts. Member IDs must be native{" "}
-        <strong>0.0.x</strong> accounts.
+        Groups hold up to {MAX_GROUP_ACCOUNTS} accounts. Member IDs are optional and must be native{" "}
+        <strong>0.0.x</strong> accounts. You can invite people after the group is created.
       </p>
       <form className="stack" onSubmit={(event) => void createGroup(event)}>
         <input
@@ -60,7 +60,7 @@ export function NewGroupChatCard() {
           value={memberDraft}
           onChange={(event) => setMemberDraft(event.target.value)}
           aria-label="Group member account IDs"
-          placeholder="0.0.12345 0.0.67890"
+          placeholder="Optional: 0.0.12345 0.0.67890 (or invite later)"
         />
         <button className="btn" type="submit" disabled={busy}>
           Create group

@@ -7,6 +7,7 @@ import { MessageComposer } from "../components/MessageComposer.js";
 import { MessageRow } from "../components/MessageRow.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
+import { GroupInvitePanel } from "../components/GroupInvitePanel.js";
 import { resolveGroupDisplay } from "../lib/group-settings.js";
 import { parseMemberAccounts } from "../lib/groups.js";
 import { groupThreadKey, useSession } from "../state/session.js";
@@ -116,6 +117,9 @@ export function GroupsPage() {
           />
           <div className="log" role="log" tabIndex={0} aria-label="Group messages">
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>
+            {group.members.length <= 1 && group.owner === current.accountId ? (
+              <GroupInvitePanel group={group} accountId={current.accountId} />
+            ) : null}
             {visibleBubbles.map((bubble, index) => (
               <MessageRow
                 key={bubble.id ?? `${bubble.from}-${index}`}
@@ -166,8 +170,9 @@ export function GroupsPage() {
       <section className="card stack">
         <h2>Create a group</h2>
         <p>
-          Groups hold up to {MAX_GROUP_ACCOUNTS} accounts. Member IDs must be native{" "}
-          <strong>0.0.x</strong> accounts. Wallet names stay display-only beside the verified ID.
+          Groups hold up to {MAX_GROUP_ACCOUNTS} accounts. Member IDs are optional and must be
+          native <strong>0.0.x</strong> accounts. Wallet names stay display-only beside the verified
+          ID. You can invite people after the group is created.
         </p>
         <form className="stack" onSubmit={(event) => void create(event)}>
           <input
@@ -180,7 +185,7 @@ export function GroupsPage() {
             value={memberDraft}
             onChange={(event) => setMemberDraft(event.target.value)}
             aria-label="Group member account IDs"
-            placeholder="0.0.12345 0.0.67890"
+            placeholder="Optional: 0.0.12345 0.0.67890 (or invite later)"
           />
           <button className="btn" type="submit" disabled={busy}>
             Create group

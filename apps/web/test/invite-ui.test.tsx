@@ -207,7 +207,7 @@ describe("invite landing and device UI", () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/settings", runtime);
     expect(await screen.findByText("This device")).toBeInTheDocument();
-    expect(screen.getByText("Other bound device")).toBeInTheDocument();
+    expect(screen.getByText("Linked device")).toBeInTheDocument();
     expect(screen.getByText(/2 active/)).toBeInTheDocument();
   });
 

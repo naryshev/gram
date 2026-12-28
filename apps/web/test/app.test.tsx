@@ -159,6 +159,19 @@ function mockRuntime(overrides: Partial<AppRuntime> = {}): AppRuntime {
           url: "https://app.usegram.app/i/abcdefghijklmnopqrstuv",
         };
       },
+      async createGroupInvite() {
+        return {
+          invite: {
+            code: "abcdefghijklmnopqrstuv",
+            serverId: "",
+            conversationId: "group-1",
+            createdBy: "0.0.1234",
+            createdAt: new Date().toISOString(),
+            expiresAt: new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString(),
+          },
+          url: "https://app.usegram.app/i/abcdefghijklmnopqrstuv",
+        };
+      },
       lookupInvite() {
         return null;
       },

@@ -56,8 +56,10 @@ export type {
 } from "./auth.js";
 
 export {
+  DEVICE_LABEL_MAX,
   DIRECTORY_BATCH_MAX,
   DeviceIdParamsSchema,
+  DeviceLabelSchema,
   DevicesLabelRequestSchema,
   DevicesLabelResponseSchema,
   DevicesListResponseSchema,
@@ -162,6 +164,8 @@ export {
 export type { PushPayload, PushSubscribeRequest, PushSubscribeResponse } from "./push.js";
 
 export {
+  INVITE_DEFAULT_TTL_SECONDS,
+  INVITE_MAX_TTL_SECONDS,
   InviteCodeParamsSchema,
   InviteGetResponseSchema,
   InvitesCreateRequestSchema,

@@ -13,10 +13,15 @@ import {
   WalletSignatureSchema,
 } from "./primitives.js";
 
+export const DEVICE_LABEL_MAX = 80;
+
+export const DeviceLabelSchema = z.string().max(DEVICE_LABEL_MAX).nullable();
+
 export const DevicesPrepareRequestSchema = z
   .object({
     account: AccountIdSchema,
     devicePk: DevicePkSchema,
+    deviceLabel: DeviceLabelSchema.optional(),
   })
   .strict();
 
@@ -34,6 +39,7 @@ export const DevicesRegisterRequestSchema = z
     text: z.string().min(1),
     sig: WalletSignatureSchema,
     keyType: AccountKeyTypeSchema,
+    deviceLabel: DeviceLabelSchema.optional(),
   })
   .strict();
 
@@ -115,6 +121,7 @@ export const DirectoryDeviceSchema = z
     binding: DirectoryBindingSchema,
     hcs: DirectoryHcsSchema,
     status: DeviceStatusSchema,
+    deviceLabel: DeviceLabelSchema.optional(),
   })
   .strict();
 
@@ -150,6 +157,7 @@ export const DirectorySubmitRequestSchema = z
     text: z.string().min(1).optional(),
     sig: WalletSignatureSchema.optional(),
     keyType: AccountKeyTypeSchema.optional(),
+    deviceLabel: DeviceLabelSchema.optional(),
   })
   .strict();
 

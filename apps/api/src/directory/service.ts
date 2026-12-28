@@ -1,4 +1,4 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { ErrorCode } from "@gram/api-client";
 import {
   EnvelopeKind,
@@ -27,6 +27,10 @@ import { persistSubmit } from "../relay/cache.js";
 import type { ApiRuntime } from "../runtime.js";
 import { keyTypeFromMirror, verifyWalletSignature } from "../crypto/wallet.js";
 import type { WsHub } from "../ws/hub.js";
+import {
+  resolveDeviceLabel,
+  type DeviceLabelHeaders,
+} from "./device-label.js";
 
 const PREPARE_TTL_MS = 30 * 60 * 1000;
 const BINDING_SKEW_MS = 5 * 60 * 1000;
@@ -59,6 +63,7 @@ export async function prepareDevice(
   runtime: ApiRuntime,
   account: string,
   devicePk: string,
+  labelInput?: { deviceLabel?: string | null; headers?: DeviceLabelHeaders },
 ) {
   const key = await runtime.relay.getAccountKey(account);
   if (key.type === "UNSUPPORTED") {
@@ -86,6 +91,10 @@ export async function prepareDevice(
     });
   }
   const expiresAt = new Date(Date.now() + PREPARE_TTL_MS);
+  const deviceLabel = resolveDeviceLabel({
+    clientLabel: labelInput?.deviceLabel,
+    headers: labelInput?.headers,
+  });
   await db
     .insert(devicePrepares)
     .values({
@@ -93,11 +102,17 @@ export async function prepareDevice(
       devicePk,
       deviceId,
       inboxTopic,
+      deviceLabel,
       expiresAt,
     })
     .onConflictDoUpdate({
       target: [devicePrepares.account, devicePrepares.devicePk],
-      set: { inboxTopic, expiresAt, deviceId },
+      set: {
+        inboxTopic,
+        expiresAt,
+        deviceId,
+        deviceLabel: sql`coalesce(${devicePrepares.deviceLabel}, excluded.device_label)`,
+      },
     });
   const issuedAt = isoNow();
   const bindingExpires = isoNow(new Date(Date.now() + 180 * 24 * 60 * 60 * 1000));
@@ -178,7 +193,13 @@ async function assertBindingPolicy(
 export async function registerDevice(
   db: Database,
   runtime: ApiRuntime,
-  input: { text: string; sig: string; keyType: "ed25519" | "ecdsa" },
+  input: {
+    text: string;
+    sig: string;
+    keyType: "ed25519" | "ecdsa";
+    deviceLabel?: string | null;
+    headers?: DeviceLabelHeaders;
+  },
 ) {
   const { parsed, devicePk } = await assertBindingPolicy(db, runtime, input.text);
   const prepare = await db
@@ -202,6 +223,11 @@ export async function registerDevice(
     .from(devices)
     .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, parsed.deviceId)))
     .limit(1);
+  const deviceLabel = resolveDeviceLabel({
+    clientLabel: input.deviceLabel,
+    storedLabel: prepare[0].deviceLabel,
+    headers: input.headers,
+  });
   if (existing[0]?.status === "active" && existing[0].linkedSeq && existing[0].linkedConsensusTs) {
     const existingIssued = existing[0].bindingText
       ? Date.parse(parseBindingText(existing[0].bindingText)?.issuedAt ?? "")
@@ -252,6 +278,7 @@ export async function registerDevice(
       expiresAt: new Date(parsed.expiresAt),
       linkedConsensusTs: submitted.consensusTimestamp,
       dirTopic: runtime.directoryTopic,
+      deviceLabel,
     })
     .onConflictDoUpdate({
       target: [devices.account, devices.deviceId],
@@ -264,6 +291,7 @@ export async function registerDevice(
         expiresAt: new Date(parsed.expiresAt),
         linkedConsensusTs: submitted.consensusTimestamp,
         inboxTopic: parsed.inboxTopic,
+        deviceLabel,
       },
     });
   runtime.hub.publishDir({ type: "dir", account: parsed.account });
@@ -274,6 +302,7 @@ export async function submitDirectoryEnvelope(
   db: Database,
   runtime: ApiRuntime,
   envelopeB64: string,
+  labelInput?: { deviceLabel?: string | null; headers?: DeviceLabelHeaders },
 ) {
   const bytes = decodeBase64Url(envelopeB64);
   if (!bytes) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "envelope must be unpadded base64url");
@@ -284,7 +313,13 @@ export async function submitDirectoryEnvelope(
   if (envelope.kind === EnvelopeKind.KEY_BINDING) {
     const body = decodeKeyBindingBody(envelope.body);
     if (!body) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "KEY_BINDING body is invalid");
-    return registerDevice(db, runtime, { text: body.text, sig: body.sig, keyType: body.kt });
+    return registerDevice(db, runtime, {
+      text: body.text,
+      sig: body.sig,
+      keyType: body.kt,
+      deviceLabel: labelInput?.deviceLabel,
+      headers: labelInput?.headers,
+    });
   }
   if (envelope.kind === EnvelopeKind.KEY_REVOKE) {
     return revokeDevice(db, runtime, envelopeB64, null);
@@ -371,7 +406,13 @@ export async function revokeDevice(
   return { sequence: submitted.lastSeq };
 }
 
-export async function directoryForAccount(db: Database, runtime: ApiRuntime, account: string) {
+export async function directoryForAccount(
+  db: Database,
+  runtime: ApiRuntime,
+  account: string,
+  viewerAccount?: string | null,
+) {
+  const includeDeviceLabel = viewerAccount === account;
   const rows = await db.select().from(devices).where(eq(devices.account, account));
   const inboxTopics: Record<string, string> = {};
   const list = [];
@@ -391,6 +432,7 @@ export async function directoryForAccount(db: Database, runtime: ApiRuntime, acc
         consensusTimestamp: row.linkedConsensusTs ?? "0.000000000",
       },
       status: row.status as "active" | "revoked",
+      deviceLabel: includeDeviceLabel ? (row.deviceLabel ?? null) : null,
     });
   }
   return { devices: list, inboxTopics };

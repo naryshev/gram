@@ -34,7 +34,7 @@ const TopicsCreateRequestSchema = z
   .object({
     kind: z.enum(["inbox", "conversation", "dm", "group", "channel"]).default("conversation"),
     peer: AccountIdSchema.optional(),
-    members: z.array(AccountIdSchema).optional(),
+    members: z.array(AccountIdSchema).max(500).optional(),
   })
   .strict();
 
@@ -83,7 +83,7 @@ export const topicRoutes: FastifyPluginAsync<{
         opts.db,
         opts.runtime,
         request.device!.account,
-        request.body.members,
+        request.body.members ?? [],
         request.body.serverId,
         request.body.channelId,
       );
