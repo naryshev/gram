@@ -1,4 +1,4 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { ErrorCode } from "@gram/api-client";
 import {
   EnvelopeKind,
@@ -54,7 +54,11 @@ function randomBindingNonce(): string {
 }
 
 async function activeDeviceCount(db: Database, account: string): Promise<number> {
-  const rows = await db.select().from(devices).where(eq(devices.account, account));
+  const rows = await db
+    .select()
+    .from(devices)
+    .where(eq(devices.account, account))
+    .orderBy(asc(devices.linkedSeq), asc(devices.deviceId));
   return rows.filter((row) => row.status === "active").length;
 }
 
@@ -409,6 +413,8 @@ export async function revokeDevice(
       status: "revoked",
       revokedSeq: submitted.lastSeq,
       revokedAt: new Date(),
+      revokeEnvelope: envelopeB64,
+      revokedConsensusTs: submitted.consensusTimestamp,
     })
     .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, parsed.deviceId)));
   await revokeDeviceTokens(db, parsed.account, parsed.deviceId);
@@ -446,6 +452,18 @@ export async function directoryForAccount(
         consensusTimestamp: row.linkedConsensusTs ?? "0.000000000",
       },
       status: row.status as "active" | "revoked",
+      ...(row.status === "revoked" && row.revokeEnvelope && row.revokedSeq
+        ? {
+            revocation: {
+              envelope: row.revokeEnvelope,
+              hcs: {
+                topicId: row.dirTopic ?? runtime.directoryTopic,
+                sequence: row.revokedSeq,
+                consensusTimestamp: row.revokedConsensusTs ?? "0.000000000",
+              },
+            },
+          }
+        : {}),
       deviceLabel: includeDeviceLabel ? (row.deviceLabel ?? null) : null,
     });
   }

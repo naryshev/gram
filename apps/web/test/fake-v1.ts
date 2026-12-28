@@ -16,6 +16,9 @@ interface DeviceRow {
   status: "active" | "revoked";
   sequence: number;
   consensusTimestamp: string;
+  revokeEnvelope?: string;
+  revokedSequence?: number;
+  revokedConsensusTimestamp?: string;
 }
 
 interface TopicMessage {
@@ -111,6 +114,18 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
           consensusTimestamp: row.consensusTimestamp,
         },
         status: row.status,
+        ...(row.status === "revoked" && row.revokeEnvelope && row.revokedSequence
+          ? {
+              revocation: {
+                envelope: row.revokeEnvelope,
+                hcs: {
+                  topicId: directoryTopic,
+                  sequence: row.revokedSequence,
+                  consensusTimestamp: row.revokedConsensusTimestamp ?? row.consensusTimestamp,
+                },
+              },
+            }
+          : {}),
       })),
       inboxTopics,
     };
@@ -263,8 +278,15 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
       const row = devices.find(
         (item) => item.account === parsed.account && item.deviceId === parsed.deviceId,
       );
-      if (row) row.status = "revoked";
-      return json({ sequence: nextSeq++ });
+      const revokedSequence = nextSeq++;
+      const revokedConsensusTimestamp = stamp();
+      if (row) {
+        row.status = "revoked";
+        row.revokeEnvelope = String(body.envelope ?? "");
+        row.revokedSequence = revokedSequence;
+        row.revokedConsensusTimestamp = revokedConsensusTimestamp;
+      }
+      return json({ sequence: revokedSequence });
     }
 
     if (method === "PUT" && path === "/v1/keypackages") {

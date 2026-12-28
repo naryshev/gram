@@ -3,18 +3,82 @@ import { memoryKeyStore, type KeyStore } from "@gram/crypto";
 const DB_NAME = "gram-keystore";
 const BYTE_STORE = "bytes";
 const KEY_STORE = "keys";
+const DEFAULT_DELETE_BLOCKED_TIMEOUT_MS = 1500;
+
+let dbPromise: Promise<IDBDatabase> | null = null;
+let openGeneration = 0;
+const openHandles = new Set<IDBDatabase>();
+
+function dropHandle(db: IDBDatabase, promiseRef: Promise<IDBDatabase> | null): void {
+  openHandles.delete(db);
+  if (promiseRef && dbPromise === promiseRef) {
+    dbPromise = null;
+  }
+}
+
+function trackHandle(db: IDBDatabase, promiseRef: Promise<IDBDatabase>): IDBDatabase {
+  openHandles.add(db);
+  db.onversionchange = () => {
+    try {
+      db.close();
+    } catch {
+      // Already closed.
+    }
+    dropHandle(db, promiseRef);
+  };
+  db.onclose = () => {
+    dropHandle(db, promiseRef);
+  };
+  return db;
+}
+
+function closeAllHandles(): void {
+  openGeneration += 1;
+  dbPromise = null;
+  for (const db of openHandles) {
+    try {
+      db.close();
+    } catch {
+      // Already closed.
+    }
+  }
+  openHandles.clear();
+}
 
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (dbPromise) return dbPromise;
+  const generation = openGeneration;
+  const pending: Promise<IDBDatabase> = new Promise((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, 1);
     request.onupgradeneeded = () => {
       const db = request.result;
       if (!db.objectStoreNames.contains(BYTE_STORE)) db.createObjectStore(BYTE_STORE);
       if (!db.objectStoreNames.contains(KEY_STORE)) db.createObjectStore(KEY_STORE);
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("IndexedDB open failed"));
+    request.onsuccess = () => {
+      const db = request.result;
+      if (generation !== openGeneration) {
+        try {
+          db.close();
+        } catch {
+          // Already closed.
+        }
+        reject(new Error("IndexedDB connection was closed while opening"));
+        return;
+      }
+      resolve(trackHandle(db, pending));
+    };
+    request.onerror = () => {
+      if (dbPromise === pending) dbPromise = null;
+      reject(request.error ?? new Error("IndexedDB open failed"));
+    };
+    request.onblocked = () => {
+      if (dbPromise === pending) dbPromise = null;
+      reject(new Error("IndexedDB open blocked"));
+    };
   });
+  dbPromise = pending;
+  return pending;
 }
 
 function requestOf<T>(request: IDBRequest<T>): Promise<T> {
@@ -22,6 +86,24 @@ function requestOf<T>(request: IDBRequest<T>): Promise<T> {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error ?? new Error("IndexedDB request failed"));
   });
+}
+
+function transactionDone(tx: IDBTransaction): Promise<void> {
+  return new Promise((resolve, reject) => {
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
+    tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+  });
+}
+
+async function clearObjectStores(): Promise<void> {
+  const db = await openDb();
+  const stores = [BYTE_STORE, KEY_STORE].filter((name) => db.objectStoreNames.contains(name));
+  if (stores.length === 0) return;
+  const tx = db.transaction(stores, "readwrite");
+  const done = transactionDone(tx);
+  await Promise.all(stores.map((name) => requestOf(tx.objectStore(name).clear())));
+  await done;
 }
 
 /** IndexedDB KeyStore. CryptoKeys stay non-extractable structured clones. */
@@ -78,14 +160,76 @@ export function clearGramApiTokens(): void {
   for (const key of keys) sessionStorage.removeItem(key);
 }
 
-export async function clearGramLocalData(): Promise<void> {
-  localStorage.clear();
-  clearGramApiTokens();
-  if (typeof indexedDB === "undefined") return;
-  await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.deleteDatabase(DB_NAME);
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error ?? new Error("Could not clear local Gram data"));
-    request.onblocked = () => resolve();
+export async function clearGramLocalData(options?: { blockedTimeoutMs?: number }): Promise<void> {
+  // Every cleanup step is attempted even if an earlier one throws; the first
+  // error is rethrown only after all stores and the database deletion ran.
+  let firstError: { error: unknown } | null = null;
+  const record = (error: unknown) => {
+    if (firstError === null) firstError = { error };
+  };
+  try {
+    if (typeof localStorage !== "undefined") localStorage.clear();
+  } catch (error) {
+    record(error);
+  }
+  try {
+    clearGramApiTokens();
+  } catch (error) {
+    record(error);
+  }
+  if (typeof indexedDB !== "undefined") {
+    const blockedTimeoutMs = options?.blockedTimeoutMs ?? DEFAULT_DELETE_BLOCKED_TIMEOUT_MS;
+    try {
+      await clearObjectStores();
+    } catch (error) {
+      record(error);
+    } finally {
+      closeAllHandles();
+    }
+    try {
+      await deleteKeystoreDatabase(blockedTimeoutMs);
+    } catch (error) {
+      record(error);
+    }
+  }
+  if (firstError !== null) throw (firstError as { error: unknown }).error;
+}
+
+function deleteKeystoreDatabase(blockedTimeoutMs: number): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    let settled = false;
+    let blockedTimer: ReturnType<typeof setTimeout> | null = null;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      if (blockedTimer !== null) {
+        clearTimeout(blockedTimer);
+        blockedTimer = null;
+      }
+      fn();
+    };
+    let request: IDBOpenDBRequest;
+    try {
+      request = indexedDB.deleteDatabase(DB_NAME);
+    } catch (error) {
+      reject(error);
+      return;
+    }
+    request.onsuccess = () => finish(resolve);
+    request.onerror = () =>
+      finish(() => reject(request.error ?? new Error("Could not clear local Gram data")));
+    request.onblocked = () => {
+      closeAllHandles();
+      if (blockedTimer !== null) return;
+      blockedTimer = setTimeout(() => {
+        finish(() =>
+          reject(
+            new Error(
+              "Could not delete local Gram keystore: database is blocked by another open connection",
+            ),
+          ),
+        );
+      }, blockedTimeoutMs);
+    };
   });
 }

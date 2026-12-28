@@ -116,12 +116,20 @@ export const DirectoryHcsSchema = z
   })
   .strict();
 
+export const DirectoryRevocationSchema = z
+  .object({
+    envelope: UnpaddedBase64UrlSchema,
+    hcs: DirectoryHcsSchema,
+  })
+  .strict();
+
 export const DirectoryDeviceSchema = z
   .object({
     deviceId: DeviceIdSchema,
     binding: DirectoryBindingSchema,
     hcs: DirectoryHcsSchema,
     status: DeviceStatusSchema,
+    revocation: DirectoryRevocationSchema.optional(),
     deviceLabel: DeviceLabelSchema.optional(),
   })
   .strict();
@@ -178,6 +186,8 @@ export type DevicesRevokeRequest = z.infer<typeof DevicesRevokeRequestSchema>;
 export type DevicesRevokeResponse = z.infer<typeof DevicesRevokeResponseSchema>;
 export type DevicesListResponse = z.infer<typeof DevicesListResponseSchema>;
 export type DevicesLabelRequest = z.infer<typeof DevicesLabelRequestSchema>;
+export type DirectoryRevocation = z.infer<typeof DirectoryRevocationSchema>;
+export type DirectoryDevice = z.infer<typeof DirectoryDeviceSchema>;
 export type DirectoryResponse = z.infer<typeof DirectoryResponseSchema>;
 export type DirectoryBatchResponse = z.infer<typeof DirectoryBatchResponseSchema>;
 export type DirectorySubmitRequest = z.infer<typeof DirectorySubmitRequestSchema>;
