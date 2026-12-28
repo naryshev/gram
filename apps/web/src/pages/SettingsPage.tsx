@@ -94,15 +94,15 @@ export function SettingsPage() {
   return (
     <div className="settings-page stage-stack">
       <header className="settings-header">
-        <Link className="icon-btn settings-back" to="/chats" aria-label="Back to chats">
-          <BackChevron />
-        </Link>
-        <div className="settings-header-copy">
+        <div className="settings-title-row">
+          <Link className="icon-btn settings-back" to="/chats" aria-label="Back to chats">
+            <BackChevron />
+          </Link>
           <h1>Settings</h1>
-          <p className="settings-lede">
-            Account, appearance, devices, and local data for Gram on Hedera mainnet.
-          </p>
         </div>
+        <p className="settings-lede">
+          Account, appearance, devices, and local data for Gram on Hedera mainnet.
+        </p>
       </header>
 
       <section className="card stack settings-card" aria-labelledby="settings-account-heading">

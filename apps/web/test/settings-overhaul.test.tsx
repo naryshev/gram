@@ -170,4 +170,21 @@ describe("Settings overhaul", () => {
     await user.click(back);
     await waitFor(() => expect(document.querySelector(".settings-page")).not.toBeInTheDocument());
   });
+  it("keeps a comfortable mobile horizontal gutter on .settings-page and aligns Back with the title", () => {
+    renderApp("/settings");
+    const page = settingsPage();
+    const titleRow = page.querySelector(".settings-title-row");
+    expect(titleRow).not.toBeNull();
+    expect(titleRow?.querySelector(".settings-back")).not.toBeNull();
+    expect(titleRow?.querySelector("h1")?.textContent).toBe("Settings");
+    expect(page.querySelector(".settings-header > .settings-lede")).not.toBeNull();
+    const mobile = appCss;
+    expect(mobile).toMatch(
+      /\.settings-page\s*\{[^}]*padding-inline-start:\s*max\(16px,\s*env\(safe-area-inset-left\)\);/,
+    );
+    expect(mobile).toMatch(
+      /\.settings-page\s*\{[^}]*padding-inline-end:\s*max\(16px,\s*env\(safe-area-inset-right\)\);/,
+    );
+    expect(mobile).toMatch(/\.settings-title-row\s*\{[^}]*align-items:\s*center;/);
+  });
 });
