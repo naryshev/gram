@@ -26,6 +26,12 @@ import { formatHandle } from "../lib/handles.js";
 import { viewProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
 import { useShell } from "../state/shell.js";
+import { SearchPill } from "../components/SearchPill.js";
+import {
+  EMPTY_SMART_SEARCH,
+  resolveSearchQuery,
+  type SmartSearchState,
+} from "../lib/smart-search.js";
 
 function WalletAvatar({
   accountId,
@@ -407,7 +413,9 @@ export function NetworkPage() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const friendRequests = useSession((state) => state.friendRequests);
-  const [query, setQuery] = useState("");
+  const [searchState, setSearchState] = useState<SmartSearchState>(EMPTY_SMART_SEARCH);
+  // Raw text in the box (may be the untouched auto "0.0." prefix).
+  const query = resolveSearchQuery(searchState);
   const [suggestions, setSuggestions] = useState<ExploreWalletView[]>([]);
   const [searched, setSearched] = useState(false);
   const [searching, setSearching] = useState(false);
@@ -600,12 +608,6 @@ export function NetworkPage() {
     setFriendTick((tick) => tick + 1);
   }
 
-  function clearSearch() {
-    searchAbort.current?.abort();
-    setQuery("");
-    inputRef.current?.focus();
-  }
-
   async function messageFriend(accountId: string) {
     setBusy(true);
     try {
@@ -669,52 +671,18 @@ export function NetworkPage() {
           role="search"
           onSubmit={(event) => {
             event.preventDefault();
-            void runSearch(query);
+            void runSearch(resolveSearchQuery(searchState));
           }}
         >
-          <div className="wallet-search-field">
-            <svg
-              className="wallet-search-icon"
-              viewBox="0 0 24 24"
-              width="18"
-              height="18"
-              aria-hidden="true"
-              focusable="false"
-            >
-              <circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" strokeWidth="2" />
-              <path d="m20 20-3.5-3.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-            </svg>
-            <input
-              ref={inputRef}
-              className="wallet-search-input"
-              type="text"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape" && query) {
-                  event.preventDefault();
-                  clearSearch();
-                }
-              }}
-              inputMode="text"
-              autoComplete="off"
-              spellCheck={false}
-              aria-label="Search wallets"
-              aria-controls={showSuggestions ? SUGGESTIONS_ID : undefined}
-              aria-busy={searching || undefined}
-              placeholder="Search wallets by 0.0.x or name.hbar…"
-            />
-            {query ? (
-              <button
-                className="wallet-search-clear"
-                type="button"
-                aria-label="Clear query"
-                onClick={clearSearch}
-              >
-                <span aria-hidden="true">×</span>
-              </button>
-            ) : null}
-          </div>
+          <SearchPill
+            state={searchState}
+            onStateChange={setSearchState}
+            inputRef={inputRef}
+            ariaLabel="Search wallets"
+            ariaControls={showSuggestions ? SUGGESTIONS_ID : undefined}
+            ariaBusy={searching}
+            placeholder="Search wallets by 0.0.x or name.hbar…"
+          />
         </form>
         {!trimmed ? (
           <p className="hint wallet-search-helper">

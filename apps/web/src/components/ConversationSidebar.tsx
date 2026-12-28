@@ -14,6 +14,7 @@ import { groupThreadKey, useSession } from "../state/session.js";
 import { useShell, type ChatListFilter } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { SidebarSearchResults } from "./SidebarSearchResults.js";
+import { resolveSearchQuery } from "../lib/smart-search.js";
 import { VerifiedMark } from "./VerifiedMark.js";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { ChatBubble } from "../lib/chat-service.js";
@@ -446,7 +447,10 @@ export function ConversationSidebar() {
   const friendRequests = useSession((state) => state.friendRequests);
   const [requestsExpanded, setRequestsExpanded] = useState(true);
   const setThreadMarkedUnread = useSession((state) => state.setThreadMarkedUnread);
-  const search = useShell((state) => state.search);
+  const searchRaw = useShell((state) => state.search);
+  const searchAutoPrefix = useShell((state) => state.searchAutoPrefix);
+  // An untouched auto-inserted "0.0." is not a query, so the normal list stays visible.
+  const search = resolveSearchQuery({ value: searchRaw, autoPrefix: searchAutoPrefix });
   const filter = useShell((state) => state.listFilter);
   const location = useLocation();
   if (!session) {
