@@ -1,14 +1,23 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
+import type { AttachDesc } from "../lib/attachments.js";
 import type { ChatBubble } from "../lib/chat-service.js";
+import { MISSING_BLOB_STORE_NOTICE } from "../lib/config.js";
 import { bookmarkFriend, isFriend, unbookmarkFriend } from "../lib/friends.js";
+import {
+  isGroupAdmin,
+  resizeImageToAvatarDataUrl,
+  resolveGroupDisplay,
+  type GroupSettingsStore,
+} from "../lib/group-settings.js";
+import type { GroupRecord } from "../lib/groups.js";
 import { formatHandle } from "../lib/handles.js";
-import { notificationsEnabled, setNotificationsEnabled } from "../lib/notifications.js";
 import { viewProfile } from "../lib/profile.js";
 import { inviteUrl, listInvites } from "../lib/servers.js";
-import { groupThreadKey, useSession } from "../state/session.js";
+import { isThreadMuted } from "../lib/thread-prefs.js";
+import { groupThreadKey, useSession, type GroupSettingsEventInput } from "../state/session.js";
 import { useShell } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { VerifiedMark } from "./VerifiedMark.js";
@@ -22,6 +31,9 @@ interface InspectorTarget {
   threadId: string;
   title: string;
   accountId?: string;
+  group?: GroupRecord;
+  avatarUrl?: string | null;
+  about?: string;
   members: string[];
   description?: string;
   invite?: string | null;
@@ -34,6 +46,7 @@ function trimUrlPunctuation(raw: string): string {
 function extractLinks(messages: ChatBubble[]): string[] {
   const found = new Set<string>();
   for (const message of messages) {
+    if (message.deleted || message.systemEvent) continue;
     const text = message.text ?? "";
     for (const match of text.match(URL_RE) ?? []) {
       const cleaned = trimUrlPunctuation(match);
@@ -59,7 +72,20 @@ function isMedia(mime: string | undefined): boolean {
   return Boolean(mime && /^(image|video|audio)\//.test(mime));
 }
 
-function MemberLine({ accountId }: { accountId: string }) {
+function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 1024) return `${Math.max(0, bytes)} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function mediaKindLabel(mime: string): string {
+  if (mime.startsWith("image/")) return "Photo";
+  if (mime.startsWith("video/")) return "Video";
+  if (mime.startsWith("audio/")) return "Audio";
+  return "Media";
+}
+
+function MemberLine({ accountId, isAdmin }: { accountId: string; isAdmin?: boolean }) {
   const profile = useWalletProfile(accountId);
   const openProfileCard = useShell((state) => state.openProfileCard);
   const view = viewProfile(accountId, profile.data ?? null);
@@ -74,6 +100,7 @@ function MemberLine({ accountId }: { accountId: string }) {
         <div className="profile-footer-handle">
           <b>{handle}</b>
           <VerifiedMark />
+          {isAdmin ? <span className="admin-pill">Admin</span> : null}
         </div>
         <small>{accountId}</small>
       </div>
@@ -108,6 +135,7 @@ function resolveTarget(
   selfId: string | undefined,
   groups: ReturnType<ReturnType<typeof useRuntime>["chat"]["listGroups"]>,
   servers: ReturnType<ReturnType<typeof useRuntime>["chat"]["listServers"]>,
+  groupSettings: GroupSettingsStore,
 ): InspectorTarget | null {
   if (!selfId) return null;
 
@@ -132,10 +160,14 @@ function resolveTarget(
   if (groupMatch) {
     const group = groups.find((item) => item.id === groupMatch[1]);
     if (!group) return null;
+    const display = resolveGroupDisplay(group, groupSettings[group.id]);
     return {
       kind: "group",
       threadId: groupThreadKey(group.id),
-      title: group.name,
+      title: display.name,
+      group,
+      avatarUrl: display.avatarDataUrl,
+      about: display.about,
       members: group.members,
       description: `${group.members.length} members`,
     };
@@ -165,6 +197,10 @@ export function ThreadInspector() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
+  const threadPrefs = useSession((state) => state.threadPrefs);
+  const groupSettings = useSession((state) => state.groupSettings);
+  const setThreadMuted = useSession((state) => state.setThreadMuted);
+  const updateGroupSettings = useSession((state) => state.updateGroupSettings);
   const setInspectorOpen = useShell((state) => state.setInspectorOpen);
   const location = useLocation();
   const target = resolveTarget(
@@ -172,23 +208,42 @@ export function ThreadInspector() {
     session?.accountId,
     runtime.chat.listGroups(),
     runtime.chat.listServers(),
+    groupSettings,
   );
   const peerProfile = useWalletProfile(target?.accountId);
   const navigate = useNavigate();
   const [tab, setTab] = useState("media");
   const [friend, setFriend] = useState(false);
-  const [notify, setNotify] = useState(true);
   const [copied, setCopied] = useState(false);
   const [addDraft, setAddDraft] = useState("");
   const [groupStatus, setGroupStatus] = useState("");
   const [groupError, setGroupError] = useState(false);
+
+  // Group settings form state
+  const [editName, setEditName] = useState("");
+  const [editAbout, setEditAbout] = useState("");
+  const [settingsStatus, setSettingsStatus] = useState("");
+  const [settingsError, setSettingsError] = useState(false);
+  const avatarInputRef = useRef<HTMLInputElement>(null);
+
+  // Media preview state
+  const [previewItem, setPreviewItem] = useState<AttachDesc | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewStatus, setPreviewStatus] = useState("");
+  const [previewError, setPreviewError] = useState(false);
+
   const messages = target ? (threads[target.threadId] ?? []) : [];
 
   useEffect(() => {
     setTab(target?.kind === "group" || target?.kind === "channel" ? "members" : "media");
     setCopied(false);
+    setSettingsStatus("");
+    setSettingsError(false);
+    setPreviewItem(null);
+    setPreviewUrl(null);
+    setPreviewStatus("");
+    setPreviewError(false);
     if (session && target) {
-      setNotify(notificationsEnabled(session.accountId, target.threadId));
       setFriend(
         target.kind === "dm" && target.accountId
           ? isFriend(session.accountId, target.accountId)
@@ -198,32 +253,145 @@ export function ThreadInspector() {
   }, [session, target?.accountId, target?.kind, target?.threadId]);
 
   useEffect(() => {
+    if (target?.kind === "group") {
+      setEditName(target.title);
+      setEditAbout(target.about ?? "");
+    }
+  }, [target?.about, target?.kind, target?.threadId, target?.title]);
+
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
+
+  useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape") setInspectorOpen(false);
+      if (event.key === "Escape") {
+        if (previewItem) {
+          setPreviewItem(null);
+          return;
+        }
+        setInspectorOpen(false);
+      }
     }
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [setInspectorOpen]);
+  }, [previewItem, setInspectorOpen]);
 
   const media = useMemo(
-    () => messages.filter((message) => message.attachment && isMedia(message.attachment.mime)),
+    () =>
+      messages.filter(
+        (message) => !message.deleted && message.attachment && isMedia(message.attachment.mime),
+      ),
     [messages],
   );
   const files = useMemo(
-    () => messages.filter((message) => message.attachment && !isMedia(message.attachment.mime)),
+    () =>
+      messages.filter(
+        (message) => !message.deleted && message.attachment && !isMedia(message.attachment.mime),
+      ),
     [messages],
   );
-  const payments = useMemo(() => messages.filter((message) => message.amount), [messages]);
+  const payments = useMemo(
+    () => messages.filter((message) => !message.deleted && message.amount),
+    [messages],
+  );
   const links = useMemo(() => extractLinks(messages), [messages]);
 
   if (!session || !target) return null;
 
   const view = target.accountId ? viewProfile(target.accountId, peerProfile.data ?? null) : null;
   const handle = view ? formatHandle(view.displayName) : target.title;
-  const groupLike = target.kind === "group" || target.kind === "channel";
-  const tabs = groupLike
-    ? (["members", "media", "files", "links"] as const)
-    : (["media", "files", "payments"] as const);
+  const notify = !isThreadMuted(session.accountId, target.threadId, threadPrefs);
+  const activeGroup = target.group;
+  const admin = Boolean(activeGroup && isGroupAdmin(activeGroup, session.accountId));
+  const tabs =
+    target.kind === "group"
+      ? (["members", "settings", "media", "files", "links"] as const)
+      : target.kind === "channel"
+        ? (["members", "media", "files", "links"] as const)
+        : (["media", "files", "payments"] as const);
+
+  async function handleAvatarChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file || !activeGroup || !admin) return;
+    setSettingsError(false);
+    setSettingsStatus("Updating group photo…");
+    try {
+      const dataUrl = await resizeImageToAvatarDataUrl(file);
+      updateGroupSettings(activeGroup.id, { avatarDataUrl: dataUrl }, [
+        { kind: "group-avatar-updated" },
+      ]);
+      setSettingsStatus("Group photo updated.");
+    } catch (cause) {
+      setSettingsError(true);
+      setSettingsStatus(cause instanceof Error ? cause.message : "Could not update group photo.");
+    }
+  }
+
+  function handleAvatarRemove() {
+    if (!activeGroup || !admin) return;
+    updateGroupSettings(activeGroup.id, { avatarDataUrl: null }, [
+      { kind: "group-avatar-removed" },
+    ]);
+    setSettingsError(false);
+    setSettingsStatus("Group photo removed.");
+  }
+
+  function handleSaveGroupSettings(event: FormEvent) {
+    event.preventDefault();
+    if (!activeGroup || !admin || !target) return;
+    const nextName = editName.trim();
+    const nextAbout = editAbout.trim();
+    if (!nextName) {
+      setSettingsError(true);
+      setSettingsStatus("Group name cannot be empty.");
+      return;
+    }
+    const events: GroupSettingsEventInput[] = [];
+    if (nextName !== target.title) {
+      events.push({ kind: "group-name", value: nextName });
+    }
+    if (nextAbout !== (target.about ?? "")) {
+      events.push({ kind: "group-about", value: nextAbout });
+    }
+    if (events.length === 0) {
+      setSettingsError(false);
+      setSettingsStatus("No changes to save.");
+      return;
+    }
+    updateGroupSettings(activeGroup.id, { name: nextName, about: nextAbout }, events);
+    setSettingsError(false);
+    setSettingsStatus("Group settings saved.");
+  }
+
+  async function openMediaPreview(attachment: AttachDesc) {
+    setPreviewItem(attachment);
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      setPreviewUrl(null);
+    }
+    setPreviewError(false);
+    if (!runtime.chat.blobStoreConfigured()) {
+      setPreviewStatus(MISSING_BLOB_STORE_NOTICE);
+      return;
+    }
+    try {
+      setPreviewStatus("Decrypting preview…");
+      const bytes = await runtime.chat.downloadAttachment(attachment);
+      const blob = new Blob(
+        [bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer],
+        { type: attachment.mime },
+      );
+      setPreviewUrl(URL.createObjectURL(blob));
+      setPreviewStatus("");
+    } catch (cause) {
+      setPreviewError(true);
+      setPreviewStatus(cause instanceof Error ? cause.message : "Preview could not be loaded.");
+    }
+  }
 
   return (
     <>
@@ -248,9 +416,13 @@ export function ThreadInspector() {
         </button>
         <div className="inspector-scroll">
           <div className="inspector-hero">
-            <div className="avatar inspector-avatar" aria-hidden="true">
-              {handle.slice(0, 1).toUpperCase()}
-            </div>
+            {target.avatarUrl ? (
+              <img className="avatar inspector-avatar" src={target.avatarUrl} alt="" />
+            ) : (
+              <div className="avatar inspector-avatar" aria-hidden="true">
+                {handle.slice(0, 1).toUpperCase()}
+              </div>
+            )}
             <div className="thread-header-title">
               <strong>{handle}</strong>
               {(target.kind === "dm" || target.kind === "self") &&
@@ -261,29 +433,26 @@ export function ThreadInspector() {
             </div>
             {target.accountId ? <small>{target.accountId}</small> : null}
             {target.description ? <p className="note">{target.description}</p> : null}
+            {target.kind === "group" && target.about ? (
+              <p className="inspector-about">{target.about}</p>
+            ) : null}
           </div>
 
-          {target.kind === "group" ? (
+          {target.kind === "group" && activeGroup ? (
             <div className="stack">
-              {runtime.chat.listGroups().find((item) => groupThreadKey(item.id) === target.threadId)
-                ?.owner === session.accountId ? (
+              {admin ? (
                 <form
                   className="row"
                   onSubmit={(event) => {
                     event.preventDefault();
                     const parsed = parseAccountId(addDraft);
-                    const group = runtime.chat
-                      .listGroups()
-                      .find((item) => groupThreadKey(item.id) === target.threadId);
-                    if (!parsed.ok || !group) {
+                    if (!parsed.ok) {
                       setGroupError(true);
-                      setGroupStatus(
-                        parsed.ok ? "That group is not on this device." : parsed.message,
-                      );
+                      setGroupStatus(parsed.message);
                       return;
                     }
                     void runtime.chat
-                      .addGroupMembers(group.id, [parsed.accountId])
+                      .addGroupMembers(activeGroup.id, [parsed.accountId])
                       .then(() => {
                         setAddDraft("");
                         setGroupError(false);
@@ -312,12 +481,8 @@ export function ThreadInspector() {
                 className="ghost"
                 type="button"
                 onClick={() => {
-                  const group = runtime.chat
-                    .listGroups()
-                    .find((item) => groupThreadKey(item.id) === target.threadId);
-                  if (!group) return;
                   void runtime.chat
-                    .leaveGroup(group.id)
+                    .leaveGroup(activeGroup.id)
                     .then(() => navigate("/groups"))
                     .catch((cause) => {
                       setGroupError(true);
@@ -350,50 +515,41 @@ export function ThreadInspector() {
                 setFriend(!friend);
               }}
             >
-              {friend ? "Unbookmark Friend" : "Bookmark Friend"}
+              {friend ? "Unbookmark friend" : "Bookmark friend"}
             </button>
           ) : null}
 
           {target.invite ? (
             <div className="invite-copy">
-              <code>{target.invite.replace(/^https:\/\//, "")}</code>
+              <code>{target.invite}</code>
               <button
                 className="ghost"
                 type="button"
-                aria-label="Copy invite"
                 onClick={() => {
-                  void navigator.clipboard
-                    .writeText(target.invite ?? "")
-                    .then(() => setCopied(true));
+                  void navigator.clipboard?.writeText(target.invite ?? "").catch(() => undefined);
+                  setCopied(true);
                 }}
               >
-                Copy
+                {copied ? "Copied" : "Copy invite"}
               </button>
-              {copied ? (
-                <p className="hint" role="status">
-                  Copied
-                </p>
-              ) : null}
             </div>
           ) : null}
 
-          <label className="notify-row">
+          <div className="notify-row">
             <span>Notifications</span>
             <button
-              className="switch"
+              className="ghost"
               type="button"
               role="switch"
-              aria-label="Notifications"
               aria-checked={notify}
-              onClick={() => {
-                const next = !notify;
-                setNotify(next);
-                setNotificationsEnabled(session.accountId, target.threadId, next);
-              }}
-            />
-          </label>
+              aria-label="Notifications"
+              onClick={() => setThreadMuted(target.threadId, notify)}
+            >
+              {notify ? "On" : "Muted"}
+            </button>
+          </div>
 
-          <div className="inspector-tabs" role="tablist" aria-label="Inspector">
+          <div className="inspector-tabs" role="tablist" aria-label="Conversation sections">
             {tabs.map((item) => (
               <button
                 key={item}
@@ -403,35 +559,34 @@ export function ThreadInspector() {
                 aria-selected={tab === item}
                 onClick={() => setTab(item)}
               >
-                {item[0]!.toUpperCase() + item.slice(1)}
+                {item[0]?.toUpperCase()}
+                {item.slice(1)}
               </button>
             ))}
           </div>
 
           {tab === "members" ? (
-            <div className="member-roster" aria-label="Member list">
-              {target.members.map((accountId) => {
-                const group =
-                  target.kind === "group"
-                    ? runtime.chat
-                        .listGroups()
-                        .find((item) => groupThreadKey(item.id) === target.threadId)
-                    : null;
+            <div className="stack" aria-label="Member list">
+              {target.members.map((member) => {
+                const canRemove = Boolean(
+                  activeGroup && admin && member !== session.accountId,
+                );
                 return (
-                  <div key={accountId} className="member-row">
-                    <MemberLine accountId={accountId} />
-                    {group &&
-                    group.owner === session.accountId &&
-                    accountId !== session.accountId ? (
+                  <div key={member} className="row">
+                    <MemberLine
+                      accountId={member}
+                      isAdmin={Boolean(activeGroup && activeGroup.owner === member)}
+                    />
+                    {canRemove && activeGroup ? (
                       <button
-                        className="ghost compact"
+                        className="ghost"
                         type="button"
                         onClick={() => {
                           void runtime.chat
-                            .removeGroupMember(group.id, accountId)
+                            .removeGroupMember(activeGroup.id, member)
                             .then(() => {
                               setGroupError(false);
-                              setGroupStatus(`Removed ${accountId}.`);
+                              setGroupStatus(`Removed ${member}.`);
                             })
                             .catch((cause) => {
                               setGroupError(true);
@@ -451,14 +606,170 @@ export function ThreadInspector() {
               })}
             </div>
           ) : null}
+
+          {tab === "settings" && target.kind === "group" && activeGroup ? (
+            <div className="stack group-settings-panel" aria-label="Group settings">
+              <div className="group-settings-role">
+                {admin ? (
+                  <span className="admin-pill">Admin</span>
+                ) : (
+                  <p className="note">Only the group admin can edit group settings.</p>
+                )}
+              </div>
+
+              {admin ? (
+                <>
+                  <div className="group-avatar-editor">
+                    {target.avatarUrl ? (
+                      <img className="avatar group-avatar-preview" src={target.avatarUrl} alt="" />
+                    ) : (
+                      <div className="avatar group-avatar-preview" aria-hidden="true">
+                        {handle.slice(0, 1).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="group-avatar-actions">
+                      <input
+                        ref={avatarInputRef}
+                        className="composer-file"
+                        type="file"
+                        accept="image/*"
+                        aria-label="Upload group photo"
+                        onChange={(event) => void handleAvatarChange(event)}
+                      />
+                      <button
+                        className="ghost"
+                        type="button"
+                        onClick={() => avatarInputRef.current?.click()}
+                      >
+                        Change photo
+                      </button>
+                      {target.avatarUrl ? (
+                        <button
+                          className="ghost"
+                          type="button"
+                          onClick={() => handleAvatarRemove()}
+                        >
+                          Remove photo
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <form className="stack" onSubmit={(event) => handleSaveGroupSettings(event)}>
+                    <label className="group-field">
+                      <span>Group name</span>
+                      <input
+                        value={editName}
+                        onChange={(event) => setEditName(event.target.value)}
+                        maxLength={64}
+                        aria-label="Edit group name"
+                        placeholder="Group name"
+                      />
+                    </label>
+                    <label className="group-field">
+                      <span>About</span>
+                      <textarea
+                        value={editAbout}
+                        onChange={(event) => setEditAbout(event.target.value)}
+                        maxLength={280}
+                        rows={3}
+                        aria-label="Group about"
+                        placeholder="Add a description for this group…"
+                      />
+                    </label>
+                    <button className="btn compact" type="submit">
+                      Save changes
+                    </button>
+                  </form>
+                </>
+              ) : (
+                <div className="stack group-readonly">
+                  <div className="group-readonly-field">
+                    <small>Group name</small>
+                    <strong>{target.title}</strong>
+                  </div>
+                  <div className="group-readonly-field">
+                    <small>About</small>
+                    <p>{target.about || "No description yet."}</p>
+                  </div>
+                  <div className="group-readonly-field">
+                    <small>Admin</small>
+                    <code>{activeGroup.owner}</code>
+                  </div>
+                </div>
+              )}
+
+              {settingsStatus ? (
+                <p
+                  className={settingsError ? "hint err" : "hint"}
+                  role={settingsError ? "alert" : "status"}
+                >
+                  {settingsStatus}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
+
           {tab === "media" ? (
             <div className="stack">
               {media.length === 0 ? <p className="note">No shared media yet.</p> : null}
-              {media.map((message, index) => (
-                <p key={`${message.from}-${index}`}>{message.attachment?.name}</p>
-              ))}
+              {media.length > 0 ? (
+                <div className="inspector-media-grid" aria-label="Shared media">
+                  {media.map((message, index) => {
+                    const desc = message.attachment!;
+                    return (
+                      <button
+                        key={desc.id || `${message.from}-${index}`}
+                        className="inspector-media-tile"
+                        type="button"
+                        onClick={() => void openMediaPreview(desc)}
+                      >
+                        <span className="inspector-media-kind">{mediaKindLabel(desc.mime)}</span>
+                        <strong className="inspector-media-name">{desc.name}</strong>
+                        <small>{formatByteSize(desc.size)}</small>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+              {previewItem ? (
+                <div className="inspector-media-preview" role="region" aria-label="Media preview">
+                  <div className="inspector-media-preview-head">
+                    <strong>{previewItem.name}</strong>
+                    <button
+                      className="ghost"
+                      type="button"
+                      onClick={() => setPreviewItem(null)}
+                    >
+                      Close preview
+                    </button>
+                  </div>
+                  {previewUrl && previewItem.mime.startsWith("image/") ? (
+                    <img
+                      className="inspector-media-img"
+                      src={previewUrl}
+                      alt={previewItem.name}
+                    />
+                  ) : null}
+                  {previewUrl && previewItem.mime.startsWith("video/") ? (
+                    <video className="inspector-media-img" src={previewUrl} controls />
+                  ) : null}
+                  {previewUrl && previewItem.mime.startsWith("audio/") ? (
+                    <audio src={previewUrl} controls />
+                  ) : null}
+                  {previewStatus ? (
+                    <p
+                      className={previewError ? "hint err" : "hint"}
+                      role={previewError ? "alert" : "status"}
+                    >
+                      {previewStatus}
+                    </p>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : null}
+
           {tab === "files" ? (
             <div className="stack">
               {media.length + files.length === 0 ? (
@@ -469,6 +780,7 @@ export function ThreadInspector() {
               ))}
             </div>
           ) : null}
+
           {tab === "payments" ? (
             <div className="stack">
               {payments.length === 0 ? <p className="note">No HBAR payments yet.</p> : null}
@@ -479,6 +791,7 @@ export function ThreadInspector() {
               ))}
             </div>
           ) : null}
+
           {tab === "links" ? (
             <div className="stack">
               {links.length === 0 ? <p className="note">No links shared yet.</p> : null}

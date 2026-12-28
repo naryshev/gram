@@ -224,6 +224,7 @@ export function ChatsPage() {
             inputAriaLabel="Message"
             disabled={!peerId}
             allowPayment={!selfChat}
+            paymentDisabledHint={selfChat ? "Open a DM to send HBAR" : undefined}
             balanceTinybars={balanceTinybars}
             onSendText={sendText}
             onSendAttachment={async (file, onProgress) => {
