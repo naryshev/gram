@@ -17,7 +17,10 @@
   --h2: light-dark(#ee8f2b, #371748);
   --h3: light-dark(#2b1238, #190820);
   --cta: light-dark(#2b1238, #ffd02e);
-  --btn: light-dark(#2b1238, #ffd02e);
+  --cream-logo: #fff1b0;
+  --cream-logo-hover: #f0e2a0;
+  --btn: light-dark(#2b1238, var(--cream-logo));
+  --btn-hover: light-dark(color-mix(in srgb, #2b1238 88%, var(--ink)), var(--cream-logo-hover));
   --btnt: light-dark(#fff3e6, #2b1238);
   --line: light-dark(#2b123826, rgba(255, 243, 230, 0.16));
   --incoming: light-dark(#ffffff, #361947);
