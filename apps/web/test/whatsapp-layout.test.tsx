@@ -220,6 +220,45 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     expect(unverified.querySelector(".verified-mark")).toBeNull();
   });
 
+  it.each(["active", "inactive", "error"] as const)(
+    "shows the same gold check on the You row only for an active self wallet (%s)",
+    async (mode) => {
+      const runtime = composerRuntime();
+      const original = runtime.chat.lookupWallet.bind(runtime.chat);
+      const lookedUp: string[] = [];
+      runtime.chat.lookupWallet = async (raw: string) => {
+        lookedUp.push(raw);
+        if (raw === "0.0.1234" && mode === "error") throw new Error("lookup failed");
+        const result = await original(raw);
+        return {
+          ...result,
+          accountId: raw,
+          gramDeviceActive: raw === "0.0.5678" || (raw === "0.0.1234" && mode === "active"),
+        };
+      };
+      useSession.getState().openThread("0.0.5678");
+      renderApp("/chats", runtime);
+
+      const list = await screen.findByRole("navigation", { name: "Conversations" });
+      const saved = within(list).getByRole("link", { name: "You" });
+      const peer = within(list).getByRole("link", { name: "0.0.5678" });
+      await waitFor(() => {
+        expect(peer.querySelector(".verified-mark.gold")).not.toBeNull();
+        expect(lookedUp).toContain("0.0.1234");
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      if (mode === "active") {
+        const check = saved.querySelector(".thread-row-title > b + .verified-mark.gold");
+        expect(check).not.toBeNull();
+        expect(check?.previousElementSibling).toHaveTextContent("You");
+      } else {
+        expect(saved.querySelector(".verified-mark")).toBeNull();
+      }
+    },
+  );
+
   it("shows No matching chats, channels, or wallets when an All search has zero hits", async () => {
     const user = userEvent.setup();
     useSession.getState().openThread("0.0.5678");
