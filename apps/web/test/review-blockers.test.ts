@@ -4,7 +4,7 @@ import { encodeBase64Url } from "@gram/protocol";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { createChatService } from "../src/lib/chat-service.js";
 import { apiChatOptions, createFakeV1 } from "./fake-v1.js";
-import { getServer, redeemInviteRecord } from "../src/lib/servers.js";
+import { getServer, redeemInviteRecord, setActiveServerAccount } from "../src/lib/servers.js";
 import type { MirrorClient } from "../src/lib/mirror.js";
 import type { HederaWalletSession } from "../src/adapters/hedera-session.js";
 
@@ -238,6 +238,9 @@ describe("PR7 review blockers", () => {
     await bobChat.ensureReady(bob);
     const server = await aliceChat.createServer("Hangout");
     const invite = await aliceChat.createInvite(server.id);
+    // Local invite records are namespaced per account: redeem against the invite
+    // owner's namespace (bob's session is the active one after bob logs in).
+    setActiveServerAccount("0.0.100");
     redeemInviteRecord(invite.invite.code, "0.0.200");
     localStorage.setItem("gram-groups", "[]");
     localStorage.setItem("gram-groups:0.0.100", "[]");

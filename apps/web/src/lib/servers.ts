@@ -35,12 +35,82 @@ const INVITE_KEY = "gram-invites";
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const INVITE_CODE = /^[A-Za-z0-9_-]{8,64}$/;
 
-function serverKey(): string {
-  return SERVER_KEY;
+let activeServerAccount: string | null = null;
+
+export function setActiveServerAccount(accountId: string | null): void {
+  activeServerAccount = accountId;
 }
 
-function inviteKey(): string {
-  return INVITE_KEY;
+function resolveAccount(accountId?: string | null): string | null {
+  return accountId ?? activeServerAccount;
+}
+
+function serverKey(accountId?: string | null): string {
+  const acct = resolveAccount(accountId);
+  return acct ? `${SERVER_KEY}:${acct}` : SERVER_KEY;
+}
+
+function inviteKey(accountId?: string | null): string {
+  const acct = resolveAccount(accountId);
+  return acct ? `${INVITE_KEY}:${acct}` : INVITE_KEY;
+}
+
+export function migrateLegacyServersForAccount(accountId: string): void {
+  const namespacedServers = serverKey(accountId);
+  const rawLegacyServers = localStorage.getItem(SERVER_KEY);
+  let migratedServerIds = new Set<string>();
+  if (rawLegacyServers !== null) {
+    if (localStorage.getItem(namespacedServers) === null) {
+      const legacy = readJson<ServerRecord[]>(SERVER_KEY, []);
+      if (Array.isArray(legacy)) {
+        const mine = legacy.filter(
+          (server) =>
+            server &&
+            (server.owner === accountId ||
+              (Array.isArray(server.members) && server.members.includes(accountId)) ||
+              (Array.isArray(server.admins) && server.admins.includes(accountId))),
+        );
+        migratedServerIds = new Set(mine.map((server) => server.id));
+        if (mine.length > 0) writeJson(namespacedServers, mine);
+      }
+    }
+    try {
+      localStorage.removeItem(SERVER_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  const namespacedInvites = inviteKey(accountId);
+  const rawLegacyInvites = localStorage.getItem(INVITE_KEY);
+  if (rawLegacyInvites !== null) {
+    if (localStorage.getItem(namespacedInvites) === null) {
+      const legacy = readJson<InviteRecord[]>(INVITE_KEY, []);
+      if (Array.isArray(legacy)) {
+        const mine = legacy.filter(
+          (invite) =>
+            invite &&
+            (invite.createdBy === accountId || migratedServerIds.has(invite.serverId)),
+        );
+        if (mine.length > 0) writeJson(namespacedInvites, mine);
+      }
+    }
+    try {
+      localStorage.removeItem(INVITE_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+}
+
+export function purgeLegacyServerKeys(): void {
+  for (const key of [SERVER_KEY, INVITE_KEY]) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
 }
 
 function readJson<T>(key: string, fallback: T): T {
@@ -67,22 +137,22 @@ export function parseInviteCode(raw: string): string | null {
   return value;
 }
 
-export function listServers(): ServerRecord[] {
-  return readJson<ServerRecord[]>(serverKey(), []);
+export function listServers(accountId?: string): ServerRecord[] {
+  return readJson<ServerRecord[]>(serverKey(accountId), []);
 }
 
-export function saveServers(servers: ServerRecord[]): void {
-  writeJson(serverKey(), servers);
+export function saveServers(servers: ServerRecord[], accountId?: string): void {
+  writeJson(serverKey(accountId), servers);
 }
 
-export function getServer(serverId: string): ServerRecord | null {
-  return listServers().find((server) => server.id === serverId) ?? null;
+export function getServer(serverId: string, accountId?: string): ServerRecord | null {
+  return listServers(accountId).find((server) => server.id === serverId) ?? null;
 }
 
-export function upsertServer(server: ServerRecord): ServerRecord {
-  const servers = listServers().filter((item) => item.id !== server.id);
+export function upsertServer(server: ServerRecord, accountId?: string): ServerRecord {
+  const servers = listServers(accountId).filter((item) => item.id !== server.id);
   servers.push(server);
-  saveServers(servers);
+  saveServers(servers, accountId);
   return server;
 }
 
@@ -101,11 +171,13 @@ export function createServerRecord(name: string, owner: AccountId, id?: string):
     pending: [],
     channels: [{ id: channelId, name: "general", groupId: newConversationId() }],
   };
-  return upsertServer(server);
+  const scope = activeServerAccount ? parsed.accountId : undefined;
+  return upsertServer(server, scope);
 }
 
 export function addChannelRecord(serverId: string, name: string, actor: AccountId): ServerRecord {
-  const server = getServer(serverId);
+  const scope = activeServerAccount ? actor : undefined;
+  const server = getServer(serverId, scope);
   if (!server) throw new Error("That server was not found on this device.");
   if (!server.admins.includes(actor) && server.owner !== actor) {
     throw new Error("Only a server admin can create a channel.");
@@ -113,19 +185,20 @@ export function addChannelRecord(serverId: string, name: string, actor: AccountI
   const trimmed = name.trim().replace(/^#/, "");
   if (trimmed.length === 0) throw new Error("Enter a channel name.");
   server.channels.push({ id: newConversationId(), name: trimmed, groupId: newConversationId() });
-  return upsertServer(server);
+  return upsertServer(server, scope);
 }
 
-export function listInvites(): InviteRecord[] {
-  return readJson<InviteRecord[]>(inviteKey(), []);
+export function listInvites(accountId?: string): InviteRecord[] {
+  return readJson<InviteRecord[]>(inviteKey(accountId), []);
 }
 
-export function saveInvites(invites: InviteRecord[]): void {
-  writeJson(inviteKey(), invites);
+export function saveInvites(invites: InviteRecord[], accountId?: string): void {
+  writeJson(inviteKey(accountId), invites);
 }
 
 export function createInviteRecord(serverId: string, createdBy: AccountId): InviteRecord {
-  const server = getServer(serverId);
+  const scope = activeServerAccount ? createdBy : undefined;
+  const server = getServer(serverId, scope);
   if (!server) throw new Error("That server was not found on this device.");
   if (!server.admins.includes(createdBy) && server.owner !== createdBy) {
     throw new Error("Only a server admin can create an invite.");
@@ -137,16 +210,16 @@ export function createInviteRecord(serverId: string, createdBy: AccountId): Invi
     createdAt: new Date().toISOString(),
     expiresAt: new Date(Date.now() + INVITE_TTL_MS).toISOString(),
   };
-  const invites = listInvites().filter((item) => item.code !== invite.code);
+  const invites = listInvites(scope).filter((item) => item.code !== invite.code);
   invites.push(invite);
-  saveInvites(invites);
+  saveInvites(invites, scope);
   return invite;
 }
 
-export function lookupInvite(code: string): InviteRecord | null {
+export function lookupInvite(code: string, accountId?: string): InviteRecord | null {
   const parsed = parseInviteCode(code);
   if (!parsed) return null;
-  return listInvites().find((invite) => invite.code === parsed) ?? null;
+  return listInvites(accountId).find((invite) => invite.code === parsed) ?? null;
 }
 
 export function redeemInviteRecord(
@@ -162,19 +235,22 @@ export function redeemInviteRecord(
   }
   const parsedCode = parseInviteCode(code);
   if (!parsedCode) return { status: "invalid", server: null };
+  // Only the current account's invite namespace (or the legacy un-namespaced key when
+  // no account is active). Never scan other accounts' gram-invites:<account> keys.
   const invite = lookupInvite(parsedCode);
+  const ownerScope: string | undefined = activeServerAccount ?? undefined;
   if (!invite) return { status: "unknown", server: null };
   if (Date.parse(invite.expiresAt) <= Date.now()) {
-    return { status: "expired", server: getServer(invite.serverId) };
+    return { status: "expired", server: getServer(invite.serverId, ownerScope) };
   }
-  const server = getServer(invite.serverId);
+  const server = getServer(invite.serverId, ownerScope);
   if (!server) return { status: "unknown", server: null };
   if (server.members.includes(parsedAccount.accountId)) {
     return { status: "member", server };
   }
   if (!server.pending.includes(parsedAccount.accountId)) {
     server.pending.push(parsedAccount.accountId);
-    upsertServer(server);
+    upsertServer(server, ownerScope);
   }
   return { status: "pending", server };
 }
@@ -186,14 +262,15 @@ export function approvePendingMember(
 ): ServerRecord {
   const parsed = parseAccountId(account);
   if (!parsed.ok) throw new Error(parsed.message);
-  const server = getServer(serverId);
+  const scope = activeServerAccount ? actor : undefined;
+  const server = getServer(serverId, scope);
   if (!server) throw new Error("That server was not found on this device.");
   if (!server.admins.includes(actor) && server.owner !== actor) {
     throw new Error("Only a server admin can approve a pending member.");
   }
   server.pending = server.pending.filter((item) => item !== parsed.accountId);
   if (!server.members.includes(parsed.accountId)) server.members.push(parsed.accountId);
-  return upsertServer(server);
+  return upsertServer(server, scope);
 }
 
 export function isServerAdmin(server: ServerRecord, account: AccountId): boolean {

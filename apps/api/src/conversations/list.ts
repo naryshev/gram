@@ -1,4 +1,4 @@
-import { asc, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import type { ConversationSummary, ConversationsListResponse } from "@gram/api-client";
 import type { Database } from "../db/client.js";
 import { acl, channels, conversations } from "../db/schema.js";
@@ -49,8 +49,8 @@ export async function listConversations(
       role: acl.role,
     })
     .from(acl)
-    .innerJoin(conversations, sql`${conversations.id} = ${acl.conversationId}`)
-    .where(sql`${acl.account} = ${account}`);
+    .innerJoin(conversations, eq(conversations.id, acl.conversationId))
+    .where(and(eq(acl.account, account), isNull(conversations.hiddenAt)));
 
   if (mine.length === 0) return { conversations: [] };
 
