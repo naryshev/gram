@@ -885,7 +885,7 @@ export function createChatService(
     writeAccountJson(PAYMENT_KEY, accountId, [...current]);
   }
 
-  let pendingChannelBinding: { serverId: string; channelId: string } | null = null;
+  let pendingChannelBinding: { serverId: string; channelId: string; verified?: boolean } | null = null;
   let engine: MlsEngine | null = null;
   let storedDevice: StoredDevice | null = null;
   let session: HederaWalletSession | null = null;
@@ -2677,10 +2677,55 @@ export function createChatService(
       if (stale()) throw changed();
       const mls = requireEngine();
       const membersForApi = [...new Set([current.accountId, ...parsed.members])];
-      const created = await explicitApiClient(apiSession).groupsCreate({
-        members: membersForApi,
-        ...(channelBinding ? { serverId: channelBinding.serverId, channelId: channelBinding.channelId } : {}),
-      });
+      const groupApi = explicitApiClient(apiSession);
+      // Many servers exist only in local storage (created before backend registration, or
+      // while offline). Only attach the server and channel ids when the backend confirms
+      // the server exists and this account administers it.
+      let attachBinding = false;
+      if (channelBinding?.verified) {
+        attachBinding = true;
+      } else if (channelBinding) {
+        try {
+          const lookup = apiSession;
+          const backendServer = await passiveClientCall<{ id: string; owner: string }>(
+            lookup,
+            "serversGet",
+            channelBinding.serverId,
+          );
+          if (isStale(epoch, current.accountId)) throw changed();
+          if (backendServer && backendServer.id === channelBinding.serverId) {
+            if (backendServer.owner === current.accountId) {
+              attachBinding = true;
+            } else {
+              // This endpoint is only available to backend owners and admins.
+              await passiveClientCall(lookup, "serversPending", channelBinding.serverId);
+              attachBinding = true;
+            }
+          }
+        } catch {
+          if (stale()) throw changed();
+          // Unknown, local-only, or unreachable server: keep the previous request shape.
+          attachBinding = false;
+        }
+      }
+      if (stale()) throw changed();
+      let created: { conversationId: string; topicId: string };
+      if (attachBinding && channelBinding) {
+        try {
+          created = await groupApi.groupsCreate({
+            members: membersForApi,
+            serverId: channelBinding.serverId,
+            channelId: channelBinding.channelId,
+          });
+        } catch (cause) {
+          if (!(cause instanceof ApiError) || (cause.status !== 403 && cause.status !== 404)) throw cause;
+          if (stale()) throw changed();
+          // The backend rejected the server binding before creating anything.
+          created = await groupApi.groupsCreate({ members: membersForApi });
+        }
+      } else {
+        created = await groupApi.groupsCreate({ members: membersForApi });
+      }
       if (stale()) throw changed();
       const opened = await mls.createGroup(peers.devices);
       if (stale()) throw changed();
@@ -2919,7 +2964,9 @@ export function createChatService(
       const server = createServerRecord(name, current.accountId, backendId);
       const channel = server.channels[0];
       if (channel) {
-        pendingChannelBinding = backendId ? { serverId: backendId, channelId: channel.id } : null;
+        pendingChannelBinding = backendId
+          ? { serverId: backendId, channelId: channel.id, verified: true }
+          : null;
         const group = await this.createGroup(`#${channel.name}`, []);
         group.kind = "channel";
         group.serverId = server.id;
