@@ -203,6 +203,11 @@ function useGramVerified(accountId: string): boolean {
   return verified;
 }
 
+function GramVerifiedMark({ accountId }: { accountId: string }) {
+  const verified = useGramVerified(accountId);
+  return verified ? <VerifiedMark tone="gold" /> : null;
+}
+
 function SidebarRowMenu({
   threadKey,
   label,
@@ -337,7 +342,6 @@ function PendingRequestRow({
   const handle = formatHandle(view.displayName);
   const location = useLocation();
   const active = location.pathname === `/chats/request/${request.id}`;
-  const verified = useGramVerified(request.fromAccount);
   const preview = request.introMessage?.trim() || "Sent you a message request";
   if (!matchesQuery(query, handle, request.fromAccount, preview)) return null;
   return (
@@ -352,7 +356,7 @@ function PendingRequestRow({
           <span className="thread-row-top">
             <span className="thread-row-title">
               <b>{handle}</b>
-              {verified ? <VerifiedMark tone="gold" /> : null}
+              <GramVerifiedMark accountId={request.fromAccount} />
             </span>
             {request.createdAt ? (
               <time className="thread-row-stamp">{formatThreadStamp(request.createdAt)}</time>
@@ -395,7 +399,6 @@ function DmRow({
   const unread = unreadCount(accountId, selfId, active, threads, threadPrefs);
   const muted = isThreadMuted(selfId, accountId, threadPrefs);
   const friend = isFriendWithState(selfId, accountId, friendRequests);
-  const verified = useGramVerified(accountId);
   if (isThreadDeleted(selfId, accountId, threadPrefs)) return null;
   if (!filterAllows(filter, "dm", unread, friend)) return null;
   if (!matchesQuery(query, handle, accountId, preview)) return null;
@@ -414,7 +417,7 @@ function DmRow({
           <span className="thread-row-top">
             <span className="thread-row-title">
               <b>{handle}</b>
-              {verified ? <VerifiedMark tone="gold" /> : null}
+              <GramVerifiedMark accountId={accountId} />
               {muted ? <MutedIcon /> : null}
             </span>
             {stamp ? <time className="thread-row-stamp">{formatThreadStamp(stamp)}</time> : null}
@@ -628,6 +631,7 @@ export function ConversationSidebar() {
                 <span className="thread-row-top">
                   <span className="thread-row-title">
                     <b>You</b>
+                    <GramVerifiedMark key={session.accountId} accountId={session.accountId} />
                     {savedMuted ? <MutedIcon /> : null}
                   </span>
                   {savedPreview.stamp ? (

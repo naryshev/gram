@@ -1544,6 +1544,15 @@ select {
   .stage-stack:not(.chat-stage) .pane {
     min-height: 420px;
   }
+
+  .filter-pills {
+    gap: 4px;
+  }
+
+  .filter-pill {
+    flex-grow: 1;
+    padding-inline: 6px;
+  }
 }
 
 @media (min-width: 768px) and (max-width: 1099px) {
