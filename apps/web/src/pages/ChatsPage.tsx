@@ -211,8 +211,9 @@ export function ChatsPage() {
   useEffect(() => {
     if (!session) return;
     let cancelled = false;
-    void runtime.chat.openSelf().then((opened) => {
-      if (cancelled || !opened.topicId) return;
+    // May run before ensureReady() created the engine; App retries after startup.
+    void runtime.chat.openSelf().catch(() => null).then((opened) => {
+      if (cancelled || !opened?.topicId) return;
       openThread(session.accountId);
       const mobile =
         typeof window.matchMedia === "function" && window.matchMedia("(max-width: 767px)").matches;

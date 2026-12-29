@@ -37,14 +37,43 @@ export function App({ runtime }: { runtime: AppRuntime }) {
   }, [runtime, setGroups]);
 
   useEffect(() => {
+    // Show locally cached DM conversations as soon as the chat service reports them,
+    // without waiting for device link, auth, or the network.
+    return runtime.chat.onThreadPeers((peers) => {
+      const accountId = useSession.getState().session?.accountId;
+      if (!accountId) return;
+      for (const peer of peers) {
+        // setThread (not openThread) so a thread the user deleted stays deleted.
+        const state = useSession.getState();
+        if (peer !== accountId && !state.threads[peer]) state.setThread(peer, []);
+      }
+      // Restore cached message history from before the reload (DMs and groups).
+      const cached = runtime.chat.cachedThreadBubbles();
+      for (const [key, bubbles] of Object.entries(cached)) {
+        const latest = useSession.getState();
+        if (latest.session?.accountId !== accountId) return;
+        if (bubbles.length > 0 && (latest.threads[key]?.length ?? 0) === 0) {
+          latest.setThread(key, bubbles);
+        }
+      }
+    });
+  }, [runtime]);
+
+  useEffect(() => {
     let cancelled = false;
     void runtime.connector.restore().then(async (restored) => {
       if (!restored || cancelled) return;
       try {
         const session = assertMainnetSession(restored);
         setSession(session);
-        const profile = await resolveWalletProfile(session.accountId, runtime.profileProviders);
-        if (!cancelled) setProfile(session.accountId, profile);
+        // Profile lookup (external HashPack API, no timeout) must not delay chat startup.
+        void resolveWalletProfile(session.accountId, runtime.profileProviders)
+          .then((profile) => {
+            if (!cancelled && useSession.getState().session?.accountId === session.accountId) {
+              setProfile(session.accountId, profile);
+            }
+          })
+          .catch(() => {});
         await runtime.chat.ensureReady(session);
         await runtime.chat.openSelf();
       } catch {
