@@ -48,51 +48,50 @@ describe("mobile header navigation, FAB, and swipe parallax", () => {
     }
   });
 
-  it("renders inline Chats | Connect header switcher and top-right Settings gear on mobile", async () => {
+  it("replaces the mobile header tabs and Settings gear with the ••• / + row, large title, and tab bar", async () => {
     const user = userEvent.setup();
     renderApp("/chats", composerRuntime());
 
-    const mobileNav = await screen.findByRole("navigation", { name: "Mobile navigation" });
-    const chatsTab = within(mobileNav).getByRole("link", { name: /Chats/i });
-    const connectTab = within(mobileNav).getByRole("link", { name: "Connect" });
-    expect(chatsTab).toHaveAttribute("aria-current", "page");
-    expect(connectTab).not.toHaveAttribute("aria-current");
+    const tabbar = await screen.findByRole("navigation", { name: "Mobile navigation" });
+    expect(tabbar).toHaveClass("mobile-tabbar");
+    expect(document.querySelector(".mobile-header")).toBeNull();
+    expect(document.querySelector(".mobile-header-tab")).toBeNull();
+    expect(document.querySelector(".mobile-settings-btn")).toBeNull();
 
-    const header = mobileNav.closest("header")!;
-    const settingsLink = within(header).getByRole("link", { name: "Settings" });
-    expect(settingsLink).toHaveAttribute("href", "/settings");
+    const more = screen.getByRole("button", { name: "More options" });
+    const plus = screen.getByRole("link", { name: "New chat" });
+    expect(plus).toHaveClass("mobile-new-chat-btn");
+    expect(plus).toHaveAttribute("href", "/network");
+    expect(more.compareDocumentPosition(plus) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("heading", { level: 1, name: "Chats" })).toHaveClass("mobile-chats-title");
 
-    await user.click(connectTab);
-    expect(within(mobileNav).getByRole("link", { name: "Connect" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
-    expect(within(mobileNav).getByRole("link", { name: /Chats/i })).not.toHaveAttribute(
-      "aria-current",
-    );
+    const contacts = within(tabbar).getByRole("link", { name: "Contacts" });
+    const chats = within(tabbar).getByRole("link", { name: /Chats/i });
+    const you = within(tabbar).getByRole("link", { name: "You" });
+    expect(chats).toHaveAttribute("aria-current", "page");
+    expect(contacts).not.toHaveAttribute("aria-current");
 
-    await user.click(settingsLink);
+    await user.click(contacts);
+    expect(within(tabbar).getByRole("link", { name: "Contacts" })).toHaveAttribute("aria-current", "page");
+    await user.click(within(tabbar).getByRole("link", { name: "You" }));
+    expect(within(tabbar).getByRole("link", { name: "You" })).toHaveAttribute("aria-current", "page");
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
-    expect(within(header).getByRole("link", { name: "Settings" })).toHaveAttribute(
-      "aria-current",
-      "page",
-    );
+    expect(you).toBeInTheDocument();
   });
 
-  it("shows the bottom-right + FAB on mobile list view and hides it inside threads and Settings", async () => {
+  it("removes the bottom-right + FAB and hides the tab bar inside threads", async () => {
     const user = userEvent.setup();
     const chats = renderApp("/chats", composerRuntime());
-    const fab = await screen.findByRole("link", { name: "New chat" });
-    expect(fab).toHaveClass("mobile-fab");
-    expect(fab).toHaveAttribute("href", "/network");
+    await screen.findByTestId("mobile-tabbar");
+    expect(document.querySelector(".mobile-fab")).toBeNull();
     // Desktop edit pencil header is not rendered on mobile
     expect(document.querySelector(".chat-list-header")).toBeNull();
-    await user.click(fab);
-    expect(
-      within(screen.getByRole("navigation", { name: "Mobile navigation" })).getByRole("link", {
-        name: "Connect",
-      }),
-    ).toHaveAttribute("aria-current", "page");
+    await user.click(screen.getByRole("link", { name: "New chat" }));
+    const tabbar = screen.getByRole("navigation", { name: "Mobile navigation" });
+    expect(within(tabbar).getByRole("link", { name: "Contacts" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
     chats.unmount();
 
     const dm = renderApp("/chats/0.0.5678", composerRuntime());
@@ -103,7 +102,7 @@ describe("mobile header navigation, FAB, and swipe parallax", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "New chat" })).not.toBeInTheDocument();
     expect(document.querySelector(".mobile-fab")).toBeNull();
-    expect(document.querySelector(".mobile-header")).toBeNull();
+    expect(document.querySelector(".mobile-tabbar")).toBeNull();
     expect(screen.queryByTestId("mobile-swipe-track")).not.toBeInTheDocument();
     dm.unmount();
 
@@ -114,6 +113,7 @@ describe("mobile header navigation, FAB, and swipe parallax", () => {
       ),
     ).toBeInTheDocument();
     expect(document.querySelector(".mobile-fab")).toBeNull();
+    expect(document.querySelector(".mobile-tabbar")).toBeNull();
     self.unmount();
 
     const group = renderApp("/groups/group-1", composerRuntime({ kind: "group" }));
@@ -128,21 +128,32 @@ describe("mobile header navigation, FAB, and swipe parallax", () => {
     renderApp("/settings", composerRuntime());
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
     expect(document.querySelector(".mobile-fab")).toBeNull();
+    const settingsBar = screen.getByTestId("mobile-tabbar");
+    expect(within(settingsBar).getByRole("link", { name: "You" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
   });
 
-  it("syncs Chats | Connect header and route on horizontal swipe (scrollsnapchange & scrollend fallback)", async () => {
+  it("syncs the tab bar and route on horizontal swipe across Contacts | Chats | You", async () => {
     renderApp("/chats", composerRuntime());
     const track = await screen.findByTestId("mobile-swipe-track");
     const connectPane = track.querySelector('[data-pane="connect"]')!;
     const chatsPane = track.querySelector('[data-pane="chats"]')!;
-    const mobileNav = screen.getByRole("navigation", { name: "Mobile navigation" });
+    const youPane = track.querySelector('[data-pane="you"]')!;
+    expect([...track.querySelectorAll(".mobile-swipe-pane")].map((p) => p.getAttribute("data-pane"))).toEqual([
+      "connect",
+      "chats",
+      "you",
+    ]);
+    const tabbar = screen.getByRole("navigation", { name: "Mobile navigation" });
 
     // Real-time pending highlight during drag without prematurely toggling aria-current
     const changingEvent = new Event("scrollsnapchanging");
     Object.defineProperty(changingEvent, "snapTargetInline", { value: connectPane });
     fireEvent(track, changingEvent);
-    expect(within(mobileNav).getByRole("link", { name: "Connect" })).toHaveClass("pending");
-    expect(within(mobileNav).getByRole("link", { name: /Chats/i })).toHaveAttribute(
+    expect(within(tabbar).getByRole("link", { name: "Contacts" })).toHaveClass("pending");
+    expect(within(tabbar).getByRole("link", { name: /Chats/i })).toHaveAttribute(
       "aria-current",
       "page",
     );
@@ -151,20 +162,38 @@ describe("mobile header navigation, FAB, and swipe parallax", () => {
     const changeEvent = new Event("scrollsnapchange");
     Object.defineProperty(changeEvent, "snapTargetInline", { value: connectPane });
     fireEvent(track, changeEvent);
-    expect(within(mobileNav).getByRole("link", { name: "Connect" })).toHaveAttribute(
+    expect(within(tabbar).getByRole("link", { name: "Contacts" })).toHaveAttribute(
       "aria-current",
       "page",
     );
 
-    // Scrollend geometric fallback back to Chats
+    const youChange = new Event("scrollsnapchange");
+    Object.defineProperty(youChange, "snapTargetInline", { value: youPane });
+    fireEvent(track, youChange);
+    expect(within(tabbar).getByRole("link", { name: "You" })).toHaveAttribute("aria-current", "page");
+
+    // Scrollend geometric fallback back to Chats (middle pane)
     Object.defineProperty(track, "clientWidth", { configurable: true, value: 390 });
-    Object.defineProperty(track, "scrollLeft", { configurable: true, value: 0 });
+    Object.defineProperty(track, "scrollLeft", { configurable: true, value: 390 });
     fireEvent(track, new Event("scrollend"));
-    expect(within(mobileNav).getByRole("link", { name: /Chats/i })).toHaveAttribute(
+    expect(within(tabbar).getByRole("link", { name: /Chats/i })).toHaveAttribute(
       "aria-current",
       "page",
     );
     expect(chatsPane).not.toHaveAttribute("aria-hidden", "true");
+  });
+
+  it("moves the tab indicator live with the swipe scroll position", async () => {
+    renderApp("/chats", composerRuntime());
+    const track = await screen.findByTestId("mobile-swipe-track");
+    const tabbar = screen.getByTestId("mobile-tabbar");
+    Object.defineProperty(track, "clientWidth", { configurable: true, value: 400 });
+    Object.defineProperty(track, "scrollLeft", { configurable: true, writable: true, value: 200 });
+    fireEvent.scroll(track);
+    expect(tabbar.style.getPropertyValue("--tab-progress")).toBe("0.5000");
+    Object.defineProperty(track, "scrollLeft", { configurable: true, writable: true, value: 600 });
+    fireEvent.scroll(track);
+    expect(tabbar.style.getPropertyValue("--tab-progress")).toBe("1.5000");
   });
 
   it("uses MWG 1.0 scroll-snap, inline view-timeline parallax, safe-area FAB, and reduced-motion safeguards", () => {

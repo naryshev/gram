@@ -1,6 +1,6 @@
 import { Link, useLocation, useNavigate } from "react-router";
-import type { ReactNode } from "react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { forwardRef, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { useMobileThreadTransition } from "../hooks/useMobileThreadTransition.js";
 import { MobileThreadContext } from "./MobileThreadContext.js";
@@ -8,6 +8,7 @@ import { assertMainnetSession } from "../adapters/chain-wallet.js";
 import { formatHandle } from "../lib/handles.js";
 import { resolveWalletProfile, viewProfile } from "../lib/profile.js";
 import { ConnectPage } from "../pages/ConnectPage.js";
+import { SettingsPage } from "../pages/SettingsPage.js";
 import { NetworkPage } from "../pages/NetworkPage.js";
 import { groupThreadKey, useSession } from "../state/session.js";
 import { useShell, type ChatListFilter } from "../state/shell.js";
@@ -28,7 +29,9 @@ const FILTERS: Array<{ id: ChatListFilter; label: string }> = [
   { id: "requests", label: "Requests" },
 ];
 
-type MobilePane = "chats" | "connect";
+type MobilePane = "connect" | "chats" | "you";
+
+const MOBILE_PANES: MobilePane[] = ["connect", "chats", "you"];
 
 interface SnapEvent extends Event {
   readonly snapTargetInline?: Element | null;
@@ -89,6 +92,101 @@ function PlusIcon() {
         d="M12 5v14M5 12h14"
       />
     </svg>
+  );
+}
+
+function MoreIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false">
+      <circle cx="5" cy="12" r="2.1" fill="currentColor" />
+      <circle cx="12" cy="12" r="2.1" fill="currentColor" />
+      <circle cx="19" cy="12" r="2.1" fill="currentColor" />
+    </svg>
+  );
+}
+
+function ContactsTabIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true" focusable="false">
+      <circle cx="9" cy="8.5" r="3.2" fill="none" stroke="currentColor" strokeWidth="1.9" />
+      <path
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.9"
+        strokeLinecap="round"
+        d="M3.5 19c0-2.9 2.5-5 5.5-5s5.5 2.1 5.5 5M15.5 5.6a3.1 3.1 0 0 1 0 5.8M17.2 14.4c2 .6 3.3 2.3 3.3 4.6"
+      />
+    </svg>
+  );
+}
+
+/** Mobile top-left ••• menu: holds Refresh and the signed-in/signed-out status. */
+function MobileMoreMenu({
+  refreshing,
+  onRefresh,
+}: {
+  refreshing: boolean;
+  onRefresh: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointer(event: PointerEvent) {
+      if (!wrapRef.current?.contains(event.target as Node)) setOpen(false);
+    }
+    function onKey(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    }
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div className="mobile-more-wrap" ref={wrapRef}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="icon-btn mobile-more-btn"
+        aria-label="More options"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <MoreIcon />
+      </button>
+      {open ? (
+        <div id={menuId} className="mobile-more-menu" role="dialog" aria-label="More options">
+          <div className="mobile-more-status">
+            <HeaderAuthStatus />
+          </div>
+          <button
+            type="button"
+            className={`mobile-more-item refresh-btn${refreshing ? " is-refreshing" : ""}`}
+            aria-label="Refresh chats"
+            aria-busy={refreshing}
+            disabled={refreshing}
+            onClick={onRefresh}
+          >
+            <span className="refresh-btn-icon">
+              <RefreshIcon />
+            </span>
+            <span>{refreshing ? "Refreshing…" : "Refresh"}</span>
+          </button>
+        </div>
+      ) : null}
+    </div>
   );
 }
 
@@ -250,8 +348,81 @@ function prefersReducedMotion(): boolean {
 
 function paneFromTarget(target: Element | null | undefined): MobilePane | null {
   const pane = target?.getAttribute("data-pane");
-  return pane === "chats" || pane === "connect" ? pane : null;
+  return pane === "chats" || pane === "connect" || pane === "you" ? pane : null;
 }
+
+const MobileTabBar = forwardRef<
+  HTMLElement,
+  {
+    activePane: MobilePane;
+    pendingPane: MobilePane | null;
+    hrefFor: (pane: MobilePane) => string;
+    unreadTotal: number;
+    initialProgress: number;
+  }
+>(function MobileTabBar({ activePane, pendingPane, hrefFor, unreadTotal, initialProgress }, ref) {
+  const session = useSession((state) => state.session);
+  const profile = useWalletProfile(session?.accountId);
+  const [imageFailed, setImageFailed] = useState(false);
+  const view = session ? viewProfile(session.accountId, profile.data ?? null) : null;
+  const avatarUrl = view?.avatarUrl ?? null;
+  useEffect(() => {
+    setImageFailed(false);
+  }, [avatarUrl]);
+  const showImage = Boolean(avatarUrl) && !imageFailed;
+  const initial = view ? formatHandle(view.displayName).slice(0, 1).toUpperCase() : "?";
+  const tabs: Array<{ pane: MobilePane; label: string }> = [
+    { pane: "connect", label: "Contacts" },
+    { pane: "chats", label: "Chats" },
+    { pane: "you", label: "You" },
+  ];
+  return (
+    <nav
+      ref={ref}
+      className="mobile-tabbar"
+      aria-label="Mobile navigation"
+      data-testid="mobile-tabbar"
+      style={{ "--tab-progress": initialProgress } as import("react").CSSProperties}
+    >
+      <span className="mobile-tabbar-indicator" aria-hidden="true" data-testid="mobile-tabbar-indicator" />
+      {tabs.map(({ pane, label }) => {
+        const active = activePane === pane;
+        return (
+          <Link
+            key={pane}
+            to={hrefFor(pane)}
+            className={`mobile-tabbar-tab${active ? " active" : ""}${
+              pendingPane === pane && !active ? " pending" : ""
+            }`}
+            aria-current={active ? "page" : undefined}
+            data-pane={pane}
+          >
+            <span className="mobile-tabbar-icon" aria-hidden="true">
+              {pane === "connect" ? (
+                <ContactsTabIcon />
+              ) : pane === "chats" ? (
+                <ChatsIcon />
+              ) : showImage ? (
+                <img
+                  className="mobile-tabbar-avatar"
+                  src={avatarUrl ?? undefined}
+                  alt=""
+                  onError={() => setImageFailed(true)}
+                />
+              ) : (
+                <span className="mobile-tabbar-avatar">{initial}</span>
+              )}
+              {pane === "chats" && unreadTotal > 0 ? (
+                <span className="unread-badge mobile-tabbar-unread">{unreadTotal}</span>
+              ) : null}
+            </span>
+            <span className="mobile-tabbar-label">{label}</span>
+          </Link>
+        );
+      })}
+    </nav>
+  );
+});
 
 export function AppShell({ children }: { children: ReactNode }) {
   const runtime = useRuntime();
@@ -310,9 +481,14 @@ export function AppShell({ children }: { children: ReactNode }) {
     : 0;
   const mobileDetail = mobile && !isListHome(location.pathname);
   const threadOpen = isOpenMobileThread(location.pathname);
-  const mobileSwipeMode = mobile && !threadOpen && (isListHome(location.pathname) || connectActive);
-  const showMobileHeader = mobile && !threadOpen;
-  const showMobileFab = mobile && isListHome(location.pathname);
+  const youActive = settingsActive;
+  const mobileSwipeMode =
+    mobile && !threadOpen && (isListHome(location.pathname) || connectActive || youActive);
+  const activePane: MobilePane = connectActive ? "connect" : youActive ? "you" : "chats";
+  const activePaneIndex = MOBILE_PANES.indexOf(activePane);
+  const tabbarRef = useRef<HTMLElement | null>(null);
+  const paneHref = (pane: MobilePane) =>
+    pane === "connect" ? connectTo : pane === "you" ? "/settings" : "/chats";
   const showListFilters =
     !location.pathname.startsWith("/servers") && !location.pathname.startsWith("/i/");
   const navigateBackToChats = useCallback(() => {
@@ -342,8 +518,15 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (!canInspect) setInspectorOpen(false);
   }, [canInspect, location.pathname, setInspectorOpen]);
 
+  const syncTabIndicator = useCallback((progress: number) => {
+    const bar = tabbarRef.current;
+    if (!bar) return;
+    const clamped = Math.min(MOBILE_PANES.length - 1, Math.max(0, progress));
+    bar.style.setProperty("--tab-progress", clamped.toFixed(4));
+  }, []);
+
   // Sync horizontal scroll-snap track position with the active route on mobile.
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!mobileSwipeMode) {
       swipeInitializedRef.current = false;
       setPendingPane(null);
@@ -353,16 +536,20 @@ export function AppShell({ children }: { children: ReactNode }) {
     if (!track) return;
     const width = track.clientWidth;
     if (width <= 0) return;
-    const targetLeft = connectActive ? width : 0;
+    const targetLeft = activePaneIndex * width;
     const alreadyAligned = Math.abs(track.scrollLeft - targetLeft) < 4;
     if (!swipeInitializedRef.current) {
       swipeInitializedRef.current = true;
       if (!alreadyAligned) {
         track.scrollLeft = targetLeft;
       }
+      syncTabIndicator(track.scrollLeft / width);
       return;
     }
-    if (alreadyAligned) return;
+    if (alreadyAligned) {
+      syncTabIndicator(track.scrollLeft / width);
+      return;
+    }
     programmaticScrollRef.current = true;
     if (programmaticTimerRef.current !== null) {
       window.clearTimeout(programmaticTimerRef.current);
@@ -375,30 +562,53 @@ export function AppShell({ children }: { children: ReactNode }) {
     } else {
       track.scrollLeft = targetLeft;
     }
+    syncTabIndicator(track.scrollLeft / width);
     programmaticTimerRef.current = window.setTimeout(() => {
       programmaticScrollRef.current = false;
       programmaticTimerRef.current = null;
     }, 360);
-  }, [mobileSwipeMode, connectActive]);
+  }, [mobileSwipeMode, activePaneIndex, syncTabIndicator]);
+
+  // Keep the panes aligned and the tab indicator in sync when the viewport resizes.
+  useEffect(() => {
+    if (!mobileSwipeMode) return;
+    const onResize = () => {
+      const track = swipeTrackRef.current;
+      if (!track || track.clientWidth <= 0) return;
+      track.scrollLeft = activePaneIndex * track.clientWidth;
+      syncTabIndicator(activePaneIndex);
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [mobileSwipeMode, activePaneIndex, syncTabIndicator]);
 
   // Scroll-snap state sync (native scrollsnapchanging / scrollsnapchange with rAF + scrollend fallback).
+  // The tab indicator follows the scroll position live, so it tracks the finger mid-swipe
+  // and settles (or returns, on a cancelled swipe) with the native snap animation.
   useEffect(() => {
     if (!mobileSwipeMode) return;
     const track = swipeTrackRef.current;
     if (!track) return;
 
-    const activePane: MobilePane = connectActive ? "connect" : "chats";
+    const progress = () => {
+      const width = track.clientWidth;
+      return width > 0 ? track.scrollLeft / width : activePaneIndex;
+    };
     const closestPane = (): MobilePane => {
       const width = track.clientWidth;
       if (width <= 0) return activePane;
-      return track.scrollLeft >= width / 2 ? "connect" : "chats";
+      const index = Math.round(track.scrollLeft / width);
+      return MOBILE_PANES[Math.min(MOBILE_PANES.length - 1, Math.max(0, index))] ?? activePane;
     };
 
     const commitPane = (pane: MobilePane) => {
       setPendingPane(null);
       if (programmaticScrollRef.current) return;
+      if (pane === activePane) return;
       if (pane === "connect" && !connectActive) {
         navigate(connectTo);
+      } else if (pane === "you") {
+        navigate("/settings");
       } else if (pane === "chats" && !chatsActive) {
         navigate("/chats");
       }
@@ -425,6 +635,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     let scrollTimer: number | null = null;
 
     const onScroll = () => {
+      syncTabIndicator(progress());
       if (supportsSnapEvents || programmaticScrollRef.current) return;
       if (rafId === null) {
         rafId = window.requestAnimationFrame(() => {
@@ -440,6 +651,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     };
 
     const onScrollEnd = () => {
+      syncTabIndicator(progress());
       if (supportsSnapEvents) return;
       if (scrollTimer !== null) {
         window.clearTimeout(scrollTimer);
@@ -448,6 +660,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       commitPane(closestPane());
     };
 
+    syncTabIndicator(progress());
     track.addEventListener("scroll", onScroll, { passive: true });
     track.addEventListener("scrollend", onScrollEnd);
 
@@ -459,7 +672,16 @@ export function AppShell({ children }: { children: ReactNode }) {
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       if (scrollTimer !== null) window.clearTimeout(scrollTimer);
     };
-  }, [mobileSwipeMode, connectActive, chatsActive, connectTo, navigate]);
+  }, [
+    mobileSwipeMode,
+    activePane,
+    activePaneIndex,
+    connectActive,
+    chatsActive,
+    connectTo,
+    navigate,
+    syncTabIndicator,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -743,50 +965,28 @@ export function AppShell({ children }: { children: ReactNode }) {
     </>
   );
 
+  const mobileChatsChrome = mobile ? (
+    <>
+      <div className="mobile-chats-topbar">
+        <MobileMoreMenu refreshing={refreshing} onRefresh={onRefresh} />
+        <Link
+          to={connectTo}
+          className="mobile-new-chat-btn"
+          aria-label="New chat"
+          title="New chat"
+        >
+          <PlusIcon />
+        </Link>
+      </div>
+      <h1 className="mobile-chats-title">Chats</h1>
+    </>
+  ) : null;
+
   return (
     <div className="app-frame">
       <a className="skip-link visually-hidden" href="#main-stage">
         Skip to main content
       </a>
-      {showMobileHeader ? (
-        <header className="mobile-header">
-          <nav className="mobile-header-nav" aria-label="Mobile navigation">
-            <Link
-              to="/chats"
-              className={`mobile-header-tab${chatsActive ? " active" : ""}${
-                pendingPane === "chats" ? " pending" : ""
-              }`}
-              aria-current={chatsActive ? "page" : undefined}
-            >
-              <span>Chats</span>
-              {unreadTotal > 0 ? (
-                <span className="unread-badge mobile-tab-unread">{unreadTotal}</span>
-              ) : null}
-            </Link>
-            <Link
-              to={connectTo}
-              className={`mobile-header-tab${connectActive ? " active" : ""}${
-                pendingPane === "connect" ? " pending" : ""
-              }`}
-              aria-current={connectActive ? "page" : undefined}
-            >
-              Connect
-            </Link>
-          </nav>
-          <div className="mobile-header-actions">
-            <HeaderAuthStatus />
-            <RefreshButton refreshing={refreshing} onRefresh={onRefresh} />
-          <Link
-            to="/settings"
-            className={`icon-btn mobile-settings-btn${settingsActive ? " active" : ""}`}
-            aria-label="Settings"
-            aria-current={settingsActive ? "page" : undefined}
-          >
-            <SettingsIcon />
-          </Link>
-          </div>
-        </header>
-      ) : null}
       <div
         className={`split-shell${canInspect && inspectorOpen ? " with-inspector" : ""}${
           mobileDetail ? " mobile-detail" : ""
@@ -839,21 +1039,37 @@ export function AppShell({ children }: { children: ReactNode }) {
               data-testid="mobile-swipe-track"
             >
               <section
-                className="mobile-swipe-pane mobile-chats-pane"
-                data-pane="chats"
-                aria-label="Chats"
-                aria-hidden={connectActive || undefined}
-              >
-                <div className="mobile-swipe-pane-inner chat-list-pane">{chatListBody}</div>
-              </section>
-              <section
                 className="mobile-swipe-pane mobile-connect-pane"
                 data-pane="connect"
-                aria-label="Connect"
-                aria-hidden={!connectActive || undefined}
+                aria-label="Contacts"
+                aria-hidden={activePane !== "connect" || undefined}
+                inert={activePane !== "connect" || undefined}
               >
                 <div className="mobile-swipe-pane-inner center-stage">
                   {connectActive ? children : session ? <NetworkPage /> : <ConnectPage />}
+                </div>
+              </section>
+              <section
+                className="mobile-swipe-pane mobile-chats-pane"
+                data-pane="chats"
+                aria-label="Chats"
+                aria-hidden={activePane !== "chats" || undefined}
+                inert={activePane !== "chats" || undefined}
+              >
+                <div className="mobile-swipe-pane-inner chat-list-pane">
+                  {mobileChatsChrome}
+                  {chatListBody}
+                </div>
+              </section>
+              <section
+                className="mobile-swipe-pane mobile-you-pane"
+                data-pane="you"
+                aria-label="You"
+                aria-hidden={activePane !== "you" || undefined}
+                inert={activePane !== "you" || undefined}
+              >
+                <div className="mobile-swipe-pane-inner center-stage">
+                  {youActive ? children : <SettingsPage />}
                 </div>
               </section>
             </div>
@@ -906,10 +1122,15 @@ export function AppShell({ children }: { children: ReactNode }) {
         {refreshStatus}
       </p>
       <ProfileCardHost />
-      {showMobileFab ? (
-        <Link to={connectTo} className="mobile-fab" aria-label="New chat">
-          <PlusIcon />
-        </Link>
+      {mobileSwipeMode ? (
+        <MobileTabBar
+          ref={tabbarRef}
+          activePane={activePane}
+          pendingPane={pendingPane}
+          hrefFor={paneHref}
+          unreadTotal={unreadTotal}
+          initialProgress={activePaneIndex}
+        />
       ) : null}
     </div>
   );

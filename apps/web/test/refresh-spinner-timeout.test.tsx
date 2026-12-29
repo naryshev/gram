@@ -34,11 +34,21 @@ const bubble = (from: string, text: string) =>
   ({ id: "m-" + from + "-" + text, from, text, sentAt: "2026-12-28T00:00:00Z" }) as never;
 
 async function waitForRefreshIdle() {
+  await openMobileMoreMenu();
   await waitFor(() => {
     const refresh = screen.getByRole("button", { name: "Refresh chats" });
     expect(refresh).toHaveAttribute("aria-busy", "false");
     expect(refresh).not.toBeDisabled();
   });
+}
+
+/** On mobile, Refresh and the auth status live in the top-left ••• menu; open it first. */
+async function openMobileMoreMenu() {
+  const more = document.querySelector<HTMLButtonElement>(".mobile-more-btn");
+  if (more && more.getAttribute("aria-expanded") !== "true") {
+    // fireEvent keeps this safe under fake timers.
+    fireEvent.click(more);
+  }
 }
 
 describe("refresh spinner hard timeout", () => {
@@ -66,7 +76,7 @@ describe("refresh spinner hard timeout", () => {
     });
     renderApp("/chats", runtime);
     const user = userEvent.setup();
-    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    const refresh = (await openMobileMoreMenu(), await screen.findByRole("button", { name: "Refresh chats" }));
     await user.click(refresh);
     await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "true"));
 
@@ -90,7 +100,7 @@ describe("refresh spinner hard timeout", () => {
     });
     renderApp("/chats", runtime);
     const user = userEvent.setup();
-    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    const refresh = (await openMobileMoreMenu(), await screen.findByRole("button", { name: "Refresh chats" }));
     await user.click(refresh);
     await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "true"));
     await waitForRefreshIdle();
@@ -112,7 +122,7 @@ describe("refresh spinner hard timeout", () => {
     });
     renderApp("/chats", runtime);
     const user = userEvent.setup();
-    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    const refresh = (await openMobileMoreMenu(), await screen.findByRole("button", { name: "Refresh chats" }));
     await act(async () => {
       await new Promise((r) => setTimeout(r, 20));
     });
@@ -142,7 +152,7 @@ describe("refresh spinner hard timeout", () => {
     ]);
     renderApp("/chats", runtime);
     const user = userEvent.setup();
-    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    const refresh = (await openMobileMoreMenu(), await screen.findByRole("button", { name: "Refresh chats" }));
     await user.click(refresh);
     await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "true"));
     await waitForRefreshIdle();
@@ -187,6 +197,7 @@ describe("refresh spinner hard timeout", () => {
         return [];
       });
       renderApp("/chats", runtime);
+      await openMobileMoreMenu();
       const refresh = screen.getByRole("button", { name: "Refresh chats" });
       await act(async () => {
         fireEvent.click(refresh);
@@ -231,7 +242,7 @@ describe("refresh spinner hard timeout", () => {
     vi.spyOn(runtime.chat, "ensureReady").mockImplementation(() => never());
     renderApp("/chats", runtime);
     const user = userEvent.setup();
-    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    const refresh = (await openMobileMoreMenu(), await screen.findByRole("button", { name: "Refresh chats" }));
     await user.click(refresh);
     await waitFor(() =>
       expect(document.querySelector(".refresh-live")).toHaveTextContent(/timed out/i),
@@ -248,7 +259,7 @@ describe("refresh spinner hard timeout", () => {
     const ensure = vi.spyOn(runtime.chat, "ensureReady");
     renderApp("/chats", runtime);
     const user = userEvent.setup();
-    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    const refresh = (await openMobileMoreMenu(), await screen.findByRole("button", { name: "Refresh chats" }));
     await user.click(refresh);
     await waitForRefreshIdle();
     expect(ensure).toHaveBeenCalledWith(
