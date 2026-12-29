@@ -266,6 +266,16 @@ export interface ChatService {
   disconnect(): void;
   onRealtime(listener: () => void): () => void;
   onGroups(listener: (groups: GroupRecord[]) => void): () => void;
+  /**
+   * Saved DM peers (from this account's local THREAD_KEY) so the chat list can show
+   * cached conversations before device link / auth / network finish.
+   */
+  onThreadPeers(listener: (peers: AccountId[]) => void): () => void;
+  /**
+   * Locally cached decrypted history (DM peers and `group:<id>` keys) for the active
+   * account, so messages from before a reload can be shown again.
+   */
+  cachedThreadBubbles(): Record<string, ChatBubble[]>;
   refreshAll(): Promise<void>;
   watchedTopics(): string[];
 }
@@ -291,6 +301,8 @@ const PAYMENT_KEY = "gram-payments";
 const GROUP_KEY = "gram-groups";
 const LOCAL_SELF_KEY = "gram-self-notes";
 const SELF_BUBBLE_KEY = "gram-self-bubbles";
+const BUBBLE_KEY = "gram-bubbles";
+const MAX_CACHED_BUBBLES = 500;
 const DIR_TOPIC_KEY = "gram-dir-topic";
 
 function nowConsensusTimestamp(): string {
@@ -583,8 +595,19 @@ export function createChatService(
         }
         if (!isStale(epoch, accountId) && apiSession === api) {
           // Device link finished through 401 DEVICE_NOT_ACTIVE recovery: load pending
-          // friend requests right away so Requests (N) updates without a manual reload.
+          // friend requests, server groups and the inbox right away so Requests (N),
+          // groups and new chats update without waiting for the next poll tick.
           void refreshFriendRequestsForEpoch(epoch, accountId, api, interactive).catch(() => {});
+          void syncServerGroups(epoch, accountId, api, interactive).catch(() => {});
+          void pollInboxInternal(interactive)
+            .then(() => {
+              if (isStale(epoch, accountId) || apiSession !== api) return;
+              topicSync?.update(watchedTopics());
+              emitThreadPeers(accountId);
+              notifyRealtime();
+            })
+            .catch(() => {});
+          if (!topicSync) startRealtime();
         }
       }
     })();
@@ -755,6 +778,8 @@ export function createChatService(
   const watchedAccounts = new Set<string>();
   const realtimeListeners = new Set<() => void>();
   const groupListeners = new Set<(groups: GroupRecord[]) => void>();
+  const threadPeerListeners = new Set<(peers: AccountId[]) => void>();
+  const RESTORE_CONCURRENCY = 4;
   const friendRequestListeners = new Set<(state: FriendRequestsListResponse) => void>();
   let friendRequestsState: FriendRequestsListResponse = EMPTY_FRIEND_REQUESTS;
 
@@ -767,6 +792,116 @@ export function createChatService(
         // Listener errors must not break chat service state updates.
       }
     }
+  }
+
+  /** Run `fn` over items with at most `limit` in flight at once. */
+  async function mapBounded<T>(
+    items: readonly T[],
+    limit: number,
+    fn: (item: T) => Promise<void>,
+  ): Promise<void> {
+    let next = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const index = next++;
+        await fn(items[index]!);
+      }
+    });
+    await Promise.all(workers);
+  }
+
+  function readCachedBubbles(accountId: string): Record<string, ChatBubble[]> {
+    const stored = readAccountJson<Record<string, ChatBubble[]>>(BUBBLE_KEY, accountId, {});
+    return stored && typeof stored === "object" && !Array.isArray(stored) ? stored : {};
+  }
+
+  function bubbleIdentity(bubble: ChatBubble): string {
+    return [
+      bubble.consensusTimestamp ?? "",
+      bubble.from,
+      bubble.text ?? "",
+      bubble.amount ?? "",
+      bubble.attachment?.ct_sha256 ?? bubble.attachment?.name ?? "",
+    ].join("|");
+  }
+
+  /** Append decrypted bubbles to this account's cached history (deduplicated). */
+  function rememberBubbles(accountId: string, key: string, bubbles: ChatBubble[]): void {
+    if (bubbles.length === 0 || key === accountId) return;
+    const stored = readCachedBubbles(accountId);
+    const list = [...(stored[key] ?? [])];
+    const seen = new Set(list.map(bubbleIdentity));
+    let changed = false;
+    for (const bubble of bubbles) {
+      const id = bubbleIdentity(bubble);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      list.push(bubble);
+      changed = true;
+    }
+    if (!changed) return;
+    stored[key] = list.slice(-MAX_CACHED_BUBBLES);
+    writeAccountJson(BUBBLE_KEY, accountId, stored);
+  }
+
+  function cachedBubblesFor(accountId: string, key: string): ChatBubble[] {
+    return readCachedBubbles(accountId)[key] ?? [];
+  }
+
+  function savedThreadPeers(accountId: string): AccountId[] {
+    return Object.keys(readAccountJson<Record<string, string>>(THREAD_KEY, accountId, {})).filter(
+      (peer) => peer !== accountId && !peer.startsWith("group:"),
+    );
+  }
+
+  function emitThreadPeers(accountId: string): void {
+    if (session?.accountId !== accountId) return;
+    const peers = new Set<AccountId>(savedThreadPeers(accountId));
+    for (const key of threads.keys()) {
+      if (key !== accountId && !key.startsWith("group:")) peers.add(key);
+    }
+    const snapshot = [...peers];
+    for (const listener of threadPeerListeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // Listener errors must not break chat service state updates.
+      }
+    }
+  }
+
+  /**
+   * Restore saved DM + group MLS state from local storage with bounded concurrency.
+   * Never overwrites a thread that is already in memory (e.g. one just joined from a
+   * Welcome), and never writes into shared maps once the account changed.
+   */
+  async function restoreSavedThreads(epoch: number, accountId: string): Promise<void> {
+    const stale = () => isStale(epoch, accountId);
+    const storedThreads = readAccountJson<Record<string, string>>(THREAD_KEY, accountId, {});
+    const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, accountId, {});
+    const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, accountId, {});
+    const jobs: Array<{ key: string; topicId: string }> = [];
+    for (const [peer, topicId] of Object.entries(storedThreads)) {
+      jobs.push({ key: peer, topicId });
+    }
+    for (const group of readAccountJson<GroupRecord[]>(GROUP_KEY, accountId, [])) {
+      if (stale()) return;
+      if (!groups.has(group.id)) groups.set(group.id, group);
+      jobs.push({ key: `group:${group.id}`, topicId: group.topicId });
+    }
+    await mapBounded(jobs, RESTORE_CONCURRENCY, async ({ key, topicId }) => {
+      if (stale()) return;
+      const mls = await restoreThread(topicId);
+      // A logout / account switch while restoring must not write this account's
+      // topics into the shared maps now owned by the next account.
+      if (stale() || threads.has(key)) return;
+      threads.set(key, {
+        topicId,
+        mls,
+        cursor: cursors[topicId] ?? 0,
+        startedAt: starts[topicId] ?? nowConsensusTimestamp(),
+      });
+    });
   }
 
   function hydrateLocalGroups(accountId: string): GroupRecord[] {
@@ -840,6 +975,34 @@ export function createChatService(
     // Include anything saved for this account that is not in memory yet.
     for (const group of readAccountJson<GroupRecord[]>(GROUP_KEY, accountId, [])) {
       if (!groups.has(group.id)) groups.set(group.id, group);
+    }
+
+    // DMs created on this or another device: remember the peer -> topic mapping so the
+    // DM row comes back after a reload even when local THREAD_KEY is missing it.
+    const storedDmThreads = readAccountJson<Record<string, string>>(THREAD_KEY, accountId, {});
+    let dmChanged = false;
+    for (const conv of listed.conversations) {
+      if (conv.kind !== "dm") continue;
+      const peer = conv.members.find((member) => member !== accountId);
+      if (!peer || !isRemoteTopicId(conv.topicId)) continue;
+      if (storedDmThreads[peer]) continue;
+      storedDmThreads[peer] = conv.topicId;
+      dmChanged = true;
+      if (!threads.has(peer)) {
+        const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, accountId, {});
+        const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, accountId, {});
+        threads.set(peer, {
+          topicId: conv.topicId,
+          mls: null,
+          cursor: cursors[conv.topicId] ?? 0,
+          startedAt: starts[conv.topicId] ?? nowConsensusTimestamp(),
+        });
+      }
+    }
+    if (isStale(epoch, accountId) || apiSession !== api) return;
+    if (dmChanged) {
+      writeAccountJson(THREAD_KEY, accountId, storedDmThreads);
+      emitThreadPeers(accountId);
     }
 
     let changed = false;
@@ -1142,11 +1305,17 @@ export function createChatService(
   }
 
   async function uploadKeyPackages(): Promise<void> {
-    if (!apiSession || !engine) return;
-    const remaining = await apiSession.client.keypackagesCount();
+    const api = apiSession;
+    const current = session;
+    if (!api || !engine || !current) return;
+    const epoch = lifecycle;
+    const accountId = current.accountId;
+    const remaining = await api.client.keypackagesCount();
+    if (isStale(epoch, accountId) || apiSession !== api) return;
+    if (!engine) return;
     if (remaining.remaining >= 1) return;
     const own = encodeBase64Url(engine.encodeOwnKeyPackage());
-    await apiSession.client.keypackagesPut({ packages: [own], lastResort: true });
+    await api.client.keypackagesPut({ packages: [own], lastResort: true });
   }
 
   function watchedTopics(): string[] {
@@ -1566,6 +1735,7 @@ export function createChatService(
       cursors[inbox] = cursor;
       writeAccountJson(CURSOR_KEY, current.accountId, cursors);
       topicSync?.update(watchedTopics());
+      if (opened.length > 0) emitThreadPeers(current.accountId);
       return opened;
   }
 
@@ -1715,9 +1885,10 @@ export function createChatService(
         inboxTopic = null;
         deviceBindRequired = false;
       }
-      // Restore saved local groups immediately so they remain visible even if
+      // Restore saved local groups and DM peers immediately so they remain visible even if
       // wallet device-linking or network auth is still pending or fails.
       hydrateLocalGroups(next.accountId);
+      emitThreadPeers(next.accountId);
       const deviceStore = keyStoreFor(`${next.accountId}:device`);
       let device = await loadDevice(deviceStore, next.accountId);
       if (!device) {
@@ -1731,6 +1902,10 @@ export function createChatService(
       engine = nextEngine;
       watchedAccounts.add(next.accountId);
       restoreDirectoryTopic(next.accountId);
+
+      // Restore saved MLS thread state from local storage concurrently (bounded), in
+      // parallel with device link / auth / network, instead of one-by-one at the end.
+      const localRestore = restoreSavedThreads(epoch, next.accountId).catch(() => {});
 
       if (apiSession) {
         const api = apiSession;
@@ -1756,29 +1931,43 @@ export function createChatService(
           await api.authenticate(next.accountId, storedDevice);
           if (isStale(epoch, next.accountId) || apiSession !== api) return;
           if (!api.tokens?.access) throw new Error(AUTH_FAILURE_MESSAGE);
-          const listed = await api.client.devicesList();
-          if (isStale(epoch, next.accountId) || apiSession !== api) return;
-          const mine = listed.find((item) => item.deviceId === storedDevice!.material.deviceId);
-          if (mine) inboxTopic = mine.inboxTopic;
-          await uploadKeyPackages();
-          await syncDirectory();
-          if (isStale(epoch, next.accountId) || apiSession !== api) return;
+          // Auth succeeded: start realtime and pull friend requests + server groups right
+          // away, in parallel, instead of queueing them behind devicesList,
+          // key-package upload and directory sync (or the next poll tick).
           startRealtime();
-          try {
-            await refreshFriendRequestsForEpoch(epoch, next.accountId, api);
-          } catch {
-            // Do not block wallet login if friend-requests endpoint is unavailable.
-          }
+          const startupSync = Promise.all([
+            refreshFriendRequestsForEpoch(epoch, next.accountId, api).catch(() => {
+              // Do not block wallet login if friend-requests endpoint is unavailable.
+            }),
+            // Pull groups created on other devices (never throws).
+            syncServerGroups(epoch, next.accountId, api, interactiveDeviceLink),
+          ]);
+          const deviceSync = (async () => {
+            // Replenish this device's KeyPackage after every successful login, even if
+            // devicesList fails, so peers can open DMs with this account.
+            const keyPackages = uploadKeyPackages().catch(() => {});
+            try {
+              const listed = await api.client.devicesList();
+              if (isStale(epoch, next.accountId) || apiSession !== api) return;
+              const mine = listed.find((item) => item.deviceId === storedDevice!.material.deviceId);
+              if (mine) inboxTopic = mine.inboxTopic;
+              await syncDirectory();
+            } finally {
+              await keyPackages;
+            }
+          })();
+          const results = await Promise.allSettled([startupSync, deviceSync]);
           if (isStale(epoch, next.accountId) || apiSession !== api) return;
-          // Pull groups created on other devices before restoring saved groups below.
-          await syncServerGroups(epoch, next.accountId, api, interactiveDeviceLink);
-          if (isStale(epoch, next.accountId) || apiSession !== api) return;
+          const failed = results.find((result) => result.status === "rejected");
+          if (failed && failed.status === "rejected") throw failed.reason;
           }
         } catch (cause) {
           if (isStale(epoch, next.accountId)) return;
           if (cause instanceof PassiveDeviceLinkRequired) {
             // Local restore continues.
           } else {
+            await localRestore;
+            if (isStale(epoch, next.accountId)) return;
             if (isTransientNetworkError(cause)) {
             throw new Error(CONNECTION_INTERRUPTED_MESSAGE);
           }
@@ -1794,35 +1983,13 @@ export function createChatService(
         localStorage.setItem(accountStorageKey(INBOX_KEY, next.accountId), inboxTopic);
       }
 
-      const storedThreads = readAccountJson<Record<string, string>>(THREAD_KEY, next.accountId, {});
-      const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, next.accountId, {});
-      const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, next.accountId, {});
-      for (const [peer, topicId] of Object.entries(storedThreads)) {
-        const mls = await restoreThread(topicId);
-        // A logout / account switch while restoring must not write this account's
-        // topics into the shared maps now owned by the next account.
-        if (isStale(epoch, next.accountId)) return;
-        threads.set(peer, {
-          topicId,
-          mls,
-          cursor: cursors[topicId] ?? 0,
-          startedAt: starts[topicId] ?? nowConsensusTimestamp(),
-        });
-      }
-      for (const group of readAccountJson<GroupRecord[]>(GROUP_KEY, next.accountId, [])) {
-        if (isStale(epoch, next.accountId)) return;
-        groups.set(group.id, group);
-        const mls = await restoreThread(group.topicId);
-        if (isStale(epoch, next.accountId)) return;
-        threads.set(`group:${group.id}`, {
-          topicId: group.topicId,
-          mls,
-          cursor: cursors[group.topicId] ?? 0,
-          startedAt: starts[group.topicId] ?? nowConsensusTimestamp(),
-        });
-      }
+      await localRestore;
+      if (isStale(epoch, next.accountId)) return;
+      // Groups discovered on the server may not have been part of the local restore.
+      await restoreSavedThreads(epoch, next.accountId).catch(() => {});
       if (isStale(epoch, next.accountId)) return;
       emitGroups();
+      emitThreadPeers(next.accountId);
       topicSync?.update(watchedTopics());
       notifyRealtime();
     },
@@ -1976,7 +2143,14 @@ export function createChatService(
         }
       }
       await persistThread(peer, thread);
-      return bubbles;
+      if (session?.accountId !== current.accountId) return bubbles;
+      // Messages already read before a reload are behind the saved cursor and cannot be
+      // decrypted again (MLS state ratcheted forward), so keep a local history cache.
+      rememberBubbles(current.accountId, peer, bubbles);
+      const cached = cachedBubblesFor(current.accountId, peer);
+      if (cached.length === 0) return bubbles;
+      const seen = new Set(cached.map(bubbleIdentity));
+      return [...cached, ...bubbles.filter((bubble) => !seen.has(bubbleIdentity(bubble)))];
     },
 
     async sendText(peer, text) {
@@ -2018,7 +2192,12 @@ export function createChatService(
             }
           }
         } else {
-          await submitEnvelope(thread.topicId, encrypted.envelope, true);
+          const posted = await submitEnvelope(thread.topicId, encrypted.envelope, true);
+          if (session?.accountId === current.accountId) {
+            rememberBubbles(current.accountId, peer, [
+              { from: current.accountId, text, consensusTimestamp: posted.consensusTimestamp },
+            ]);
+          }
         }
         await persistThread(peer, thread);
       } catch (cause) {
@@ -2333,7 +2512,12 @@ export function createChatService(
       const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text));
       thread.mls = encrypted.state;
       try {
-        await submitEnvelope(thread.topicId, encrypted.envelope, true);
+        const posted = await submitEnvelope(thread.topicId, encrypted.envelope, true);
+        if (session) {
+          rememberBubbles(session.accountId, `group:${groupId}`, [
+            { from: session.accountId, text, consensusTimestamp: posted.consensusTimestamp },
+          ]);
+        }
         await persistThread(`group:${groupId}`, thread);
       } catch (cause) {
         thread.mls = previous;
@@ -2608,6 +2792,21 @@ export function createChatService(
       };
     },
 
+    cachedThreadBubbles() {
+      const current = session;
+      if (!current) return {};
+      const cached = readCachedBubbles(current.accountId);
+      const self = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
+      return self.length > 0 ? { ...cached, [current.accountId]: self } : { ...cached };
+    },
+
+    onThreadPeers(listener) {
+      threadPeerListeners.add(listener);
+      return () => {
+        threadPeerListeners.delete(listener);
+      };
+    },
+
     async refreshAll() {
       const current = session;
       if (!current) return;
@@ -2619,22 +2818,25 @@ export function createChatService(
         await syncServerGroups(epoch, accountId, apiSession, false);
         if (isStale(epoch, accountId)) return;
       }
+      // Restore any group MLS state not in memory yet, concurrently (bounded).
       const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, accountId, {});
       const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, accountId, {});
-      for (const group of groups.values()) {
-        if (isStale(epoch, accountId)) return;
+      const missingGroups = [...groups.values()].filter(
+        (group) => !threads.has(`group:${group.id}`),
+      );
+      await mapBounded(missingGroups, RESTORE_CONCURRENCY, async (group) => {
         const key = `group:${group.id}`;
-        if (!threads.has(key)) {
-          const mls = await restoreThread(group.topicId);
-          if (isStale(epoch, accountId)) return;
-          threads.set(key, {
-            topicId: group.topicId,
-            mls,
-            cursor: cursors[group.topicId] ?? 0,
-            startedAt: starts[group.topicId] ?? nowConsensusTimestamp(),
-          });
-        }
-      }
+        if (isStale(epoch, accountId) || threads.has(key)) return;
+        const mls = await restoreThread(group.topicId);
+        if (isStale(epoch, accountId) || threads.has(key)) return;
+        threads.set(key, {
+          topicId: group.topicId,
+          mls,
+          cursor: cursors[group.topicId] ?? 0,
+          startedAt: starts[group.topicId] ?? nowConsensusTimestamp(),
+        });
+      });
+      if (isStale(epoch, accountId)) return;
       const api = apiSession;
       if (api && !(deviceBindRequired && !api.tokens?.access)) {
         if (isStale(epoch, accountId) || apiSession !== api) return;

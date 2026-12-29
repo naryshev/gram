@@ -11,6 +11,8 @@ export function chatMethodStubs(): Pick<
   | "disconnect"
   | "onRealtime"
   | "onGroups"
+  | "onThreadPeers"
+  | "cachedThreadBubbles"
   | "refreshAll"
   | "watchedTopics"
   | "getFriendRequests"
@@ -53,6 +55,12 @@ export function chatMethodStubs(): Pick<
     },
     onGroups() {
       return () => {};
+    },
+    onThreadPeers() {
+      return () => {};
+    },
+    cachedThreadBubbles() {
+      return {};
     },
     async refreshAll() {},
     watchedTopics() {

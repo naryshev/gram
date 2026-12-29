@@ -36,8 +36,14 @@ export function ConnectPage() {
       const previous = useSession.getState().session;
       if (previous && previous.accountId !== next.accountId) reset();
       setSession(next);
-      const profile = await resolveWalletProfile(next.accountId, runtime.profileProviders);
-      setProfile(next.accountId, profile);
+      // Profile lookup must not delay device link / chat startup.
+      void resolveWalletProfile(next.accountId, runtime.profileProviders)
+        .then((profile) => {
+          if (useSession.getState().session?.accountId === next.accountId) {
+            setProfile(next.accountId, profile);
+          }
+        })
+        .catch(() => {});
       await runtime.chat.ensureReady(next, { explicitDeviceLink: true });
       await runtime.chat.openSelf();
       navigate(`/chats/${next.accountId}`);
