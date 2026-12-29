@@ -476,6 +476,13 @@ function nonceHex(): string {
     .join("");
 }
 
+class ChannelServerLookupError extends Error {
+  constructor(cause: unknown) {
+    super("Could not check the server. No channel was created. Please try again.", { cause });
+    this.name = "ChannelServerLookupError";
+  }
+}
+
 export function createChatService(
   mirror: MirrorClient = createMirrorClient(),
   directoryTopic: string | null = directoryTopicId(),
@@ -1922,9 +1929,7 @@ export function createChatService(
       await syncDirectory();
       if (stale()) return [];
       const inbox =
-        inboxTopic ??
-        localStorage.getItem(accountStorageKey(INBOX_KEY, current.accountId)) ??
-        readJson<Record<string, string>>(INBOX_KEY, {})[current.accountId];
+        inboxTopic ?? localStorage.getItem(accountStorageKey(INBOX_KEY, current.accountId));
       if (!inbox || !apiSession) return [];
       const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, current.accountId, {});
       const after = cursors[inbox] ?? 0;
@@ -2702,9 +2707,15 @@ export function createChatService(
               attachBinding = true;
             }
           }
-        } catch {
+        } catch (cause) {
           if (stale()) throw changed();
-          // Unknown, local-only, or unreachable server: keep the previous request shape.
+          if (
+            !(cause instanceof ApiError) ||
+            (cause.status !== 403 && cause.status !== 404)
+          ) {
+            throw new ChannelServerLookupError(cause);
+          }
+          // Unknown, local-only, or inaccessible server: keep the previous request shape.
           attachBinding = false;
         }
       }
@@ -2987,7 +2998,20 @@ export function createChatService(
       if (!channel) return server;
       const others = server.members.filter((account) => account !== current.accountId);
       pendingChannelBinding = { serverId: server.id, channelId: channel.id };
-      const group = await this.createGroup(`#${channel.name}`, others);
+      let group: GroupRecord;
+      try {
+        group = await this.createGroup(`#${channel.name}`, others);
+      } catch (cause) {
+        if (cause instanceof ChannelServerLookupError) {
+          // Remove only the local placeholder so a retry doesn't leave a duplicate channel.
+          const latest = getServer(server.id, current.accountId);
+          if (latest) {
+            latest.channels = latest.channels.filter((item) => item.id !== channel.id);
+            upsertServer(latest, current.accountId);
+          }
+        }
+        throw cause;
+      }
       group.kind = "channel";
       group.serverId = server.id;
       group.channelId = channel.id;

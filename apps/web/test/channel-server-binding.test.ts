@@ -67,6 +67,7 @@ async function setup(
     lookup?: "ok" | 403 | 404 | 500;
     owner?: string;
     pendingAllowed?: boolean;
+    transient?: 500 | 429 | "network";
     rejectBound?: 403 | 404 | 500;
   } = {},
 ) {
@@ -92,6 +93,19 @@ async function setup(
     }
     if (request.method === "GET" && path.startsWith("/v1/servers/")) {
       lookups.push(path);
+      const isAdminCheck = path.endsWith("/pending");
+      if (options.transient && isAdminCheck === Boolean(options.owner && options.owner !== A)) {
+        if (options.transient === "network") throw new TypeError("Failed to fetch");
+        return jsonResponse(
+          {
+            error: {
+              code: options.transient === 429 ? "RATE_LIMITED" : "INTERNAL",
+              message: "temporarily unavailable",
+            },
+          },
+          options.transient,
+        );
+      }
       if (path.endsWith("/pending")) {
         return options.pendingAllowed ? jsonResponse({ accounts: [] }) : failure(403);
       }
@@ -163,7 +177,7 @@ describe("channel creation and server registration", () => {
     ]);
   });
 
-  it.each([404, 403, 500] as const)(
+  it.each([404, 403] as const)(
     "uses the previous request shape for a local-only server (lookup %i)",
     async (status) => {
       const { chat, posts, seed, lookups } = await setup({ lookup: status });
@@ -180,6 +194,52 @@ describe("channel creation and server registration", () => {
 
       await chat.createGroup("Plain", []);
       expect(posts[1]).toEqual({ members: [A] });
+    },
+  );
+
+  it.each([
+    ["server lookup", 500],
+    ["server lookup", 429],
+    ["server lookup", "network"],
+    ["admin check", 500],
+    ["admin check", 429],
+    ["admin check", "network"],
+  ] as const)(
+    "creates nothing and can be retried when the %s fails with %s",
+    async (stage, failure) => {
+      const admin = stage === "admin check";
+      const options: {
+        transient?: 500 | 429 | "network";
+        owner?: string;
+        pendingAllowed?: boolean;
+      } = {
+        transient: failure,
+        ...(admin ? { owner: "0.0.9002", pendingAllowed: true } : {}),
+      };
+      const { chat, posts, seed, lookups } = await setup(options);
+      seed("backend-server", admin ? "0.0.9002" : A);
+
+      await expect(chat.createChannel("backend-server", "retry")).rejects.toThrow(
+        "Could not check the server. No channel was created. Please try again.",
+      );
+      expect(posts).toEqual([]);
+      expect(chat.listGroups()).toEqual([]);
+      expect(chat.listServers().find((server) => server.id === "backend-server")?.channels).toEqual(
+        [],
+      );
+      if (admin) expect(lookups).toContain("/v1/servers/backend-server/pending");
+
+      await chat.createGroup("Plain", []);
+      expect(posts).toEqual([{ members: [A] }]);
+
+      delete options.transient;
+      const updated = await chat.createChannel("backend-server", "retry");
+      expect(updated.channels).toHaveLength(1);
+      expect(posts[1]).toEqual({
+        members: [A],
+        serverId: "backend-server",
+        channelId: updated.channels[0]!.id,
+      });
     },
   );
 
