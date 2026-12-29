@@ -55,6 +55,7 @@ export async function addPendingMember(
     await requireConversationAdminForPending(tx, conversationId, caller);
     // Lock the conversation row so concurrent pending adds cannot race past the per-conversation cap.
     await tx.execute(sql`SELECT id FROM conversations WHERE id = ${conversationId} FOR UPDATE`);
+    await requireConversationAdminForPending(tx, conversationId, caller);
 
     const alreadyMember = await tx
       .select({ account: acl.account })
@@ -135,20 +136,24 @@ export async function removePendingMember(
     throw new HttpError(400, ErrorCode.INVALID_ACCOUNT, "account must be 0.0.<num>");
   }
   await requireConversationAdminForPending(db, conversationId, caller);
-  const deleted = await db
-    .delete(conversationPendingMembers)
-    .where(
-      and(
-        eq(conversationPendingMembers.conversationId, conversationId),
-        eq(conversationPendingMembers.account, account),
-      ),
-    )
-    .returning({ account: conversationPendingMembers.account });
-  return {
-    conversationId,
-    account,
-    removed: deleted.length > 0,
-  };
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT id FROM conversations WHERE id = ${conversationId} FOR UPDATE`);
+    await requireConversationAdminForPending(tx, conversationId, caller);
+    const deleted = await tx
+      .delete(conversationPendingMembers)
+      .where(
+        and(
+          eq(conversationPendingMembers.conversationId, conversationId),
+          eq(conversationPendingMembers.account, account),
+        ),
+      )
+      .returning({ account: conversationPendingMembers.account });
+    return {
+      conversationId,
+      account,
+      removed: deleted.length > 0,
+    };
+  });
 }
 
 /**
@@ -172,17 +177,34 @@ export async function completePendingMember(
     throw new HttpError(400, ErrorCode.INVALID_ACCOUNT, "account must be 0.0.<num>");
   }
   return db.transaction(async (tx) => {
+    // Reject unauthorized callers before they can take a lock on this conversation.
+    await requireConversationAdminForPending(tx, conversationId, caller);
+    await tx.execute(sql`SELECT id FROM conversations WHERE id = ${conversationId} FOR UPDATE`);
+    // Re-check under the same lock as updateAcl: the caller may have been removed or
+    // demoted, or the conversation hidden, while waiting.
     await requireConversationAdminForPending(tx, conversationId, caller);
 
-    const deleted = await tx
-      .delete(conversationPendingMembers)
+    const pending = await tx
+      .select({ account: conversationPendingMembers.account })
+      .from(conversationPendingMembers)
       .where(
         and(
           eq(conversationPendingMembers.conversationId, conversationId),
           eq(conversationPendingMembers.account, account),
         ),
       )
-      .returning({ account: conversationPendingMembers.account });
+      .limit(1);
+    const deleted = pending[0]
+      ? await tx
+          .delete(conversationPendingMembers)
+          .where(
+            and(
+              eq(conversationPendingMembers.conversationId, conversationId),
+              eq(conversationPendingMembers.account, account),
+            ),
+          )
+          .returning({ account: conversationPendingMembers.account })
+      : [];
 
     if (deleted.length > 0) {
       await tx

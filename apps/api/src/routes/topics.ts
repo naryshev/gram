@@ -17,6 +17,7 @@ import {
   GroupsCreateRequestSchema,
   GroupsCreateResponseSchema,
   AccountIdSchema,
+  ConversationAvatarResponseSchema,
   ConversationsListResponseSchema,
   TopicIdParamsSchema,
   TopicsMessagesGetQuerySchema,
@@ -43,6 +44,8 @@ import {
   updateConversation,
 } from "../relay/service.js";
 import { listConversations } from "../conversations/list.js";
+import { conversationAvatarEtag } from "../conversations/avatar.js";
+import { getConversationAvatar, ifNoneMatchSatisfied } from "../conversations/get-avatar.js";
 import {
   addPendingMember,
   completePendingMember,
@@ -120,6 +123,29 @@ export const topicRoutes: FastifyPluginAsync<{
       const caller = request.device!.account;
       rateLimiter.hit("conversations-list:" + caller, 120, 60_000);
       return listConversations(opts.db, caller);
+    },
+  );
+
+  typed.get(
+    "/v1/conversations/:id/avatar",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: ConversationIdParamsSchema,
+        response: { 200: ConversationAvatarResponseSchema, 304: z.null() },
+      },
+    },
+    async (request, reply) => {
+      const caller = request.device!.account;
+      rateLimiter.hit("conversation-avatar:" + caller, 300, 60_000);
+      // Authorization runs first, so a conditional request never bypasses the ACL.
+      const result = await getConversationAvatar(opts.db, request.params.id, caller);
+      const etag = conversationAvatarEtag(result.avatarHash);
+      reply.header("ETag", etag);
+      if (ifNoneMatchSatisfied(request.headers["if-none-match"], etag)) {
+        return reply.code(304).send(null);
+      }
+      return result;
     },
   );
 

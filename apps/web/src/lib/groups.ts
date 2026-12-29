@@ -22,6 +22,12 @@ export interface GroupRecord {
   lastServerAvatar?: string | null;
   /** Avatar change made on this device that the server list has not reflected yet. */
   pendingAvatar?: string | null;
+  /**
+   * Accounts this device knows were removed from the group, mapped to the invitedAt
+   * timestamps of pending invites that predate the removal. Automatic retries ignore
+   * those invites. A later, newly created invite has a different timestamp.
+   */
+  removedMembers?: Record<string, string[]>;
 }
 
 export function parseMemberAccounts(

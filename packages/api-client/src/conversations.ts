@@ -55,6 +55,7 @@ export const ConversationUpdateResponseSchema = z
     conversationId: ConversationIdSchema,
     name: z.string().nullable(),
     avatar: z.string().nullable().optional(),
+    avatarHash: z.string().nullable().optional(),
   })
   .strict();
 
@@ -219,6 +220,16 @@ export type TopicsMessagesGetResponse = z.infer<typeof TopicsMessagesGetResponse
 export const ConversationKindSchema = z.enum(["dm", "group", "channel"]);
 export const ConversationRoleSchema = z.enum(["owner", "admin", "member"]);
 
+/** GET /v1/conversations/:id/avatar (any current member). */
+export const ConversationAvatarResponseSchema = z
+  .object({
+    conversationId: ConversationIdSchema,
+    avatar: z.string().nullable(),
+    avatarHash: z.string().nullable(),
+  })
+  .strict();
+export type ConversationAvatarResponse = z.infer<typeof ConversationAvatarResponseSchema>;
+
 /** One conversation the authenticated caller belongs to (GET /v1/conversations). */
 export const ConversationSummarySchema = z
   .object({
@@ -226,9 +237,13 @@ export const ConversationSummarySchema = z
     kind: ConversationKindSchema,
     topicId: TopicIdSchema,
     name: z.string().nullable(),
+    /** Legacy inline avatar. Current servers omit it and send avatarHash instead. */
     avatar: z.string().nullable().optional(),
+    /** Short SHA-256 of the avatar data URL; null when the conversation has no avatar. */
+    avatarHash: z.string().nullable().optional(),
     role: ConversationRoleSchema,
     members: z.array(AccountIdSchema),
+    /** Pending invites, visible only to owners and admins. Plain members receive an empty list. */
     pendingMembers: z.array(ConversationPendingMemberSchema).optional(),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),

@@ -571,7 +571,7 @@ describe("GET /v1/conversations", () => {
     expect(before.lastMessageAt).toMatch(ISO);
     expect(Object.keys(before).sort()).toEqual(
       [
-        "avatar",
+        "avatarHash",
         "createdAt",
         "id",
         "kind",

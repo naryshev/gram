@@ -1,3 +1,4 @@
+import { groupAvatarHash } from "../src/lib/group-avatar.js";
 import {
   buildBindingText,
   decodeBase64Url,
@@ -454,10 +455,10 @@ export function createFakeV1(options: { directoryTopic?: string; enableConversat
           kind: conv.kind,
           topicId: conv.topicId,
           name: conv.name,
-          avatar: conv.avatar,
+          avatarHash: conv.avatar ? await groupAvatarHash(conv.avatar) : null,
           role: conv.owner === device.account ? "owner" : "member",
           members: [...conv.members],
-          pendingMembers: [...conv.pendingMembers],
+          pendingMembers: conv.owner === device.account ? [...conv.pendingMembers] : [],
           createdAt: conv.createdAt,
           updatedAt: conv.createdAt,
           messageCount: topicMessages(conv.topicId).length,
@@ -465,6 +466,39 @@ export function createFakeV1(options: { directoryTopic?: string; enableConversat
         });
       }
       return json({ conversations: list });
+    }
+
+    const avatarMatch = path.match(/^\/v1\/conversations\/([^/]+)\/avatar$/);
+    if (method === "GET" && avatarMatch) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const id = decodeURIComponent(avatarMatch[1]!);
+      const conv = conversations.get(id);
+      if (!conv || !conv.members.includes(device.account)) {
+        return error(403, "FORBIDDEN", "account is not on the conversation ACL");
+      }
+      const avatarHash = conv.avatar ? await groupAvatarHash(conv.avatar) : null;
+      const etag = '"' + (avatarHash ?? "none") + '"';
+      if (request.headers.get("if-none-match") === etag) {
+        return new Response(null, { status: 304, headers: { etag } });
+      }
+      return json({ conversationId: id, avatar: conv.avatar, avatarHash });
+    }
+
+    const aclMatch = path.match(/^\/v1\/conversations\/([^/]+)\/acl$/);
+    if (method === "PUT" && aclMatch) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const id = decodeURIComponent(aclMatch[1]!);
+      const conv = conversations.get(id);
+      if (!conv || conv.owner !== device.account) {
+        return error(403, "FORBIDDEN", "only owners or admins may update the ACL");
+      }
+      const add = (body.add as string[]) ?? [];
+      const remove = (body.remove as string[]) ?? [];
+      conv.members = [...new Set([...conv.members, ...add])].filter((m) => !remove.includes(m));
+      conv.pendingMembers = conv.pendingMembers.filter(
+        (p) => !add.includes(p.account) && !remove.includes(p.account),
+      );
+      return json({ conversationId: id });
     }
 
     const convPatchMatch = path.match(/^\/v1\/conversations\/([^/]+)$/);

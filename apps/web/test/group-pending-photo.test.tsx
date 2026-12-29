@@ -103,7 +103,7 @@ describe("group photo parts", () => {
 
 describe("pending group invites", () => {
   it("invites a member without a KeyPackage as pending and adds them once it appears", async () => {
-    const fake = createFakeV1();
+    const fake = createFakeV1({ enableConversationsList: true });
     const gate = { blockClaimsFor: new Set(["0.0.7200"]), failUploads: false, puts: 0 };
     const fetchImpl = gatedFetch(fake, gate);
     const admin = await walletSession("0.0.7100");
