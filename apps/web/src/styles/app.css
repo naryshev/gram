@@ -4163,3 +4163,259 @@ select {
     font-size: 16px !important;
   }
 }
+
+/* ==========================================================================
+   Mobile Chats layout: ••• / + top row, large "Chats" title, swiping bottom
+   tab bar (Contacts | Chats | You). Mobile only; desktop is untouched.
+   New elements reuse Gram tokens (panel, elevated, dock-active, cta, line).
+   ========================================================================== */
+.mobile-chats-topbar,
+.mobile-chats-title,
+.mobile-tabbar {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .mobile-chats-pane .mobile-swipe-pane-inner.chat-list-pane {
+    padding-top: max(10px, env(safe-area-inset-top));
+    padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
+    padding-bottom: calc(96px + env(safe-area-inset-bottom));
+    gap: 12px;
+  }
+
+  .mobile-chats-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 48px;
+  }
+
+  .mobile-more-wrap {
+    position: relative;
+    display: inline-flex;
+  }
+
+  .mobile-more-btn {
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    background: var(--panel);
+    border-color: var(--card-border);
+    box-shadow: var(--shadow-md);
+  }
+
+  .mobile-new-chat-btn {
+    display: inline-grid;
+    place-items: center;
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    background: var(--cta);
+    color: var(--btnt);
+    text-decoration: none;
+    box-shadow: var(--shadow-md);
+    transition:
+      transform var(--dur-fast) var(--ease-spring),
+      box-shadow var(--dur-fast) var(--ease-out-expo);
+  }
+
+  .mobile-new-chat-btn:active {
+    transform: scale(0.94);
+  }
+
+  .mobile-new-chat-btn:focus-visible,
+  .mobile-more-btn:focus-visible,
+  .mobile-tabbar-tab:focus-visible {
+    outline: 2px solid var(--violet);
+    outline-offset: 2px;
+  }
+
+  .mobile-more-menu {
+    position: absolute;
+    top: calc(100% + 8px);
+    left: 0;
+    z-index: 30;
+    display: grid;
+    gap: 6px;
+    min-width: 220px;
+    padding: 8px;
+    border: 1px solid var(--card-border);
+    border-radius: 16px;
+    background: var(--elevated);
+    color: var(--ink);
+    box-shadow: var(--shadow-md);
+    animation: gram-pop-in var(--dur-fast) var(--ease-out-expo) both;
+  }
+
+  .mobile-more-status {
+    display: flex;
+    padding: 4px 4px 2px;
+  }
+
+  .mobile-more-status .auth-status {
+    max-width: 100%;
+  }
+
+  .mobile-more-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 12px;
+    background: transparent;
+    color: var(--ink);
+    cursor: pointer;
+    text-align: left;
+    font:
+      600 15px Figtree,
+      sans-serif;
+  }
+
+  .mobile-more-item:hover:not(:disabled) {
+    background: var(--surface-hover);
+  }
+
+  .mobile-more-item:disabled {
+    cursor: default;
+    opacity: 0.7;
+  }
+
+  .mobile-more-item .refresh-btn-icon {
+    display: inline-flex;
+  }
+
+  .mobile-more-item.is-refreshing .refresh-btn-icon {
+    animation: refresh-spin 0.8s linear infinite;
+  }
+
+  .mobile-chats-title {
+    display: block;
+    margin: 2px 0 0;
+    color: var(--ink);
+    font:
+      800 34px/1.1 Gabarito,
+      Figtree,
+      sans-serif;
+    letter-spacing: -0.01em;
+  }
+
+  /* Connect and You panes start below the safe area now that the header is gone. */
+  .mobile-connect-pane .mobile-swipe-pane-inner,
+  .mobile-you-pane .mobile-swipe-pane-inner {
+    padding-top: max(16px, env(safe-area-inset-top));
+    padding-bottom: calc(104px + env(safe-area-inset-bottom));
+  }
+
+  .mobile-tabbar {
+    position: fixed;
+    left: max(16px, env(safe-area-inset-left));
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    z-index: 9;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: stretch;
+    width: min(300px, calc(100vw - 32px));
+    height: 68px;
+    padding: 6px;
+    border: 1px solid var(--card-border);
+    border-radius: 999px;
+    background: var(--panel);
+    box-shadow: var(--shadow-md);
+    --tab-progress: 1;
+  }
+
+  .mobile-tabbar-indicator {
+    position: absolute;
+    top: 6px;
+    bottom: 6px;
+    left: 6px;
+    width: calc((100% - 12px) / 3);
+    border-radius: 999px;
+    background: var(--dock-active);
+    transform: translateX(calc(var(--tab-progress, 1) * 100%));
+    pointer-events: none;
+    will-change: transform;
+  }
+
+  .mobile-tabbar-tab {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 0;
+    border-radius: 999px;
+    color: var(--muted);
+    text-decoration: none;
+    transition: color var(--dur-fast) var(--ease-out-expo);
+  }
+
+  .mobile-tabbar-tab.active {
+    color: var(--ink);
+  }
+
+  .mobile-tabbar-icon {
+    position: relative;
+    display: inline-grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+  }
+
+  .mobile-tabbar-avatar {
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: 50%;
+    object-fit: cover;
+    background: var(--sun);
+    color: var(--deep);
+    font:
+      800 13px Gabarito,
+      sans-serif;
+  }
+
+  .mobile-tabbar-label {
+    font:
+      700 11px/1.1 Figtree,
+      sans-serif;
+  }
+
+  .mobile-tabbar-unread {
+    position: absolute;
+    top: -4px;
+    right: -10px;
+  }
+}
+
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
+  .mobile-new-chat-btn,
+  .mobile-tabbar-tab,
+  .mobile-more-menu {
+    transition: none;
+    animation: none;
+  }
+
+  .mobile-new-chat-btn:active {
+    transform: none;
+  }
+}
+
+@media (max-width: 767px) {
+  /* Let the last cards scroll clear of the floating tab bar. */
+  .mobile-swipe-track .mobile-connect-pane .mobile-swipe-pane-inner.center-stage,
+  .mobile-swipe-track .mobile-you-pane .mobile-swipe-pane-inner.center-stage,
+  .mobile-swipe-track .mobile-you-pane .mobile-swipe-pane-inner.center-stage:has(> .settings-page) {
+    padding-bottom: calc(104px + env(safe-area-inset-bottom));
+  }
+
+  .mobile-swipe-track .mobile-you-pane .settings-page {
+    padding-bottom: calc(104px + env(safe-area-inset-bottom));
+  }
+}

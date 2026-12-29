@@ -27,6 +27,14 @@ function stubViewport(mobile: boolean) {
   }));
 }
 
+/** On mobile, Refresh and the auth status live in the top-left ••• menu; open it first. */
+async function openMobileMoreMenu() {
+  const more = document.querySelector<HTMLButtonElement>(".mobile-more-btn");
+  if (more && more.getAttribute("aria-expanded") !== "true") {
+    await userEvent.click(more);
+  }
+}
+
 function signIn() {
   useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
 }
@@ -40,19 +48,24 @@ describe("header refresh button", () => {
     );
   });
 
-  it("renders beside the Settings gear in the mobile header", async () => {
+  it("moves Refresh and the signed-in status into the mobile ••• menu", async () => {
     stubViewport(true);
     signIn();
     renderApp("/chats", composerRuntime());
-    const header = await waitFor(() => {
-      const el = document.querySelector(".mobile-header");
-      expect(el).not.toBeNull();
-      return el as HTMLElement;
-    });
-    const refresh = within(header).getByRole("button", { name: "Refresh chats" });
-    const settings = within(header).getByRole("link", { name: "Settings" });
-    expect(refresh.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const user = userEvent.setup();
+    const more = await screen.findByRole("button", { name: "More options" });
+    expect(document.querySelector(".mobile-header")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Refresh chats" })).toBeNull();
+    expect(more).toHaveAttribute("aria-expanded", "false");
+    await user.click(more);
+    const menu = await screen.findByRole("dialog", { name: "More options" });
+    expect(more).toHaveAttribute("aria-expanded", "true");
+    const refresh = within(menu).getByRole("button", { name: "Refresh chats" });
     expect(refresh).toHaveAttribute("aria-busy", "false");
+    expect(within(menu).getByTestId("header-auth-status")).toHaveAttribute("data-auth", "signed-in");
+    expect(document.querySelector(".mobile-settings-btn")).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "More options" })).toBeNull();
   });
 
   it("renders in the desktop chat-list header beside New chat", async () => {
@@ -87,7 +100,7 @@ describe("header refresh button", () => {
     renderApp("/chats", runtime);
 
     const user = userEvent.setup();
-    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    const refresh = (await openMobileMoreMenu(), await screen.findByRole("button", { name: "Refresh chats" }));
     await user.click(refresh);
 
     await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "true"));
@@ -116,7 +129,7 @@ describe("header refresh button", () => {
     const runtime = composerRuntime();
     renderApp("/chats", runtime);
     const user = userEvent.setup();
-    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    const refresh = (await openMobileMoreMenu(), await screen.findByRole("button", { name: "Refresh chats" }));
     // Fail only the manual refresh, not the page's background polling.
     vi.spyOn(runtime.chat, "pollInbox").mockRejectedValueOnce(new Error("offline"));
     await user.click(refresh);
@@ -133,7 +146,7 @@ describe("header refresh button", () => {
     const poll = vi.spyOn(runtime.chat, "pollInbox");
     renderApp("/chats", runtime);
     const user = userEvent.setup();
-    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    const refresh = (await openMobileMoreMenu(), await screen.findByRole("button", { name: "Refresh chats" }));
     restore.mockClear();
     await user.click(refresh);
     await waitFor(() => expect(restore).toHaveBeenCalled());
@@ -166,7 +179,7 @@ describe("header signed-in / signed-out status", () => {
       stubViewport(mobile);
       signIn();
       renderApp("/chats", composerRuntime());
-      const status = await screen.findByTestId("header-auth-status");
+      const status = (await openMobileMoreMenu(), await screen.findByTestId("header-auth-status"));
       expect(status).toHaveAttribute("data-auth", "signed-in");
       expect(status).toHaveAccessibleName(/Signed in as .*0\.0\.1234/);
       expect(status.querySelector(".auth-status-dot")).not.toBeNull();
@@ -176,7 +189,7 @@ describe("header signed-in / signed-out status", () => {
     it(`shows a Signed out pill linking to /connect on ${label}`, async () => {
       stubViewport(mobile);
       renderApp("/chats", composerRuntime());
-      const status = await screen.findByTestId("header-auth-status");
+      const status = (await openMobileMoreMenu(), await screen.findByTestId("header-auth-status"));
       expect(status).toHaveAttribute("data-auth", "signed-out");
       expect(status.tagName).toBe("A");
       expect(status).toHaveAttribute("href", "/connect");
@@ -199,6 +212,7 @@ describe("header signed-in / signed-out status", () => {
     stubViewport(false);
     signIn();
     renderApp("/chats", composerRuntime());
+    await openMobileMoreMenu();
     await screen.findByTestId("header-auth-status");
     expect(screen.queryByTestId("signed-out-chats")).toBeNull();
   });
@@ -260,7 +274,7 @@ describe("refresh does not write stale state after the session changes (B1)", ()
     );
     renderApp("/chats", runtime);
     const user = userEvent.setup();
-    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    const refresh = (await openMobileMoreMenu(), await screen.findByRole("button", { name: "Refresh chats" }));
     await user.click(refresh);
     await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "true"));
 
@@ -297,7 +311,7 @@ describe("refresh does not write stale state after the session changes (B1)", ()
     );
     renderApp("/chats", runtime);
     const user = userEvent.setup();
-    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    const refresh = (await openMobileMoreMenu(), await screen.findByRole("button", { name: "Refresh chats" }));
     await user.click(refresh);
     await waitFor(() => expect(refresh).toHaveAttribute("aria-busy", "true"));
 
@@ -332,7 +346,7 @@ describe("refresh does not write stale state after the session changes (B1)", ()
     const ensure = vi.spyOn(runtime.chat, "ensureReady");
     renderApp("/chats", runtime);
     const user = userEvent.setup();
-    const refresh = await screen.findByRole("button", { name: "Refresh chats" });
+    const refresh = (await openMobileMoreMenu(), await screen.findByRole("button", { name: "Refresh chats" }));
     await settle();
     holdRestore = true;
     await user.click(refresh);
