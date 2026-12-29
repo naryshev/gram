@@ -2,7 +2,7 @@ import { NavLink, useLocation, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import type { FriendRequest, FriendRequestsListResponse } from "@gram/api-client";
 import { isFriendWithState } from "../lib/friends.js";
-import { resolveGroupDisplay } from "../lib/group-settings.js";
+import { isValidGroupAvatarDataUrl, resolveGroupDisplay } from "../lib/group-settings.js";
 import { formatHandle } from "../lib/handles.js";
 import { viewProfile } from "../lib/profile.js";
 import {
@@ -38,7 +38,13 @@ export function ThreadAvatar({
 }) {
   const profile = useWalletProfile(accountId);
   const view = accountId ? viewProfile(accountId, profile.data ?? null) : null;
-  const resolvedUrl = imageUrl ?? view?.avatarUrl ?? null;
+  const rawUrl = imageUrl ?? view?.avatarUrl ?? null;
+  const resolvedUrl =
+    rawUrl && rawUrl.startsWith("data:")
+      ? isValidGroupAvatarDataUrl(rawUrl)
+        ? rawUrl
+        : null
+      : rawUrl;
   const [imageFailed, setImageFailed] = useState(false);
   useEffect(() => {
     setImageFailed(false);

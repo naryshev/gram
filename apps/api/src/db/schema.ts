@@ -81,6 +81,7 @@ export const conversations = pgTable("conversations", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   hiddenAt: timestamp("hidden_at", { withTimezone: true }),
   name: text("name"),
+  avatar: text("avatar"),
 });
 
 export const acl = pgTable(
@@ -91,6 +92,19 @@ export const acl = pgTable(
       .references(() => conversations.id),
     account: text("account").notNull(),
     role: text("role").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.conversationId, table.account] })],
+);
+
+export const conversationPendingMembers = pgTable(
+  "conversation_pending_members",
+  {
+    conversationId: text("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    account: text("account").notNull(),
+    invitedBy: text("invited_by").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [primaryKey({ columns: [table.conversationId, table.account] })],
 );

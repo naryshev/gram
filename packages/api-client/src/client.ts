@@ -21,6 +21,11 @@ import type {
 } from "./blobs.js";
 import { BlobsCreateResponseSchema, BlobsPresignDownloadResponseSchema } from "./blobs.js";
 import type {
+  ConversationPendingAddRequest,
+  ConversationPendingAddResponse,
+  ConversationPendingCompleteRequest,
+  ConversationPendingCompleteResponse,
+  ConversationPendingRemoveResponse,
   ConversationUpdateRequest,
   ConversationUpdateResponse,
   ConversationsAclRequest,
@@ -36,6 +41,9 @@ import type {
   TopicsMessagesPostResponse,
 } from "./conversations.js";
 import {
+  ConversationPendingAddResponseSchema,
+  ConversationPendingCompleteResponseSchema,
+  ConversationPendingRemoveResponseSchema,
   ConversationUpdateResponseSchema,
   ConversationsListResponseSchema,
   DmsCreateResponseSchema,
@@ -177,6 +185,18 @@ export interface ApiClient {
     id: string,
     body: ConversationUpdateRequest,
   ): Promise<ConversationUpdateResponse>;
+  conversationsPendingAdd(
+    id: string,
+    body: ConversationPendingAddRequest,
+  ): Promise<ConversationPendingAddResponse>;
+  conversationsPendingRemove(
+    id: string,
+    account: string,
+  ): Promise<ConversationPendingRemoveResponse>;
+  conversationsPendingComplete(
+    id: string,
+    body: ConversationPendingCompleteRequest,
+  ): Promise<ConversationPendingCompleteResponse>;
   conversationsList(): Promise<ConversationsListResponse>;
   topicsMessagesPost(
     topicId: string,
@@ -349,6 +369,24 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       request("PATCH", `/v1/conversations/${encodeURIComponent(id)}`, {
         body,
         schema: ConversationUpdateResponseSchema,
+      }),
+    conversationsPendingAdd: (id, body) =>
+      request("POST", `/v1/conversations/${encodeURIComponent(id)}/pending`, {
+        body,
+        schema: ConversationPendingAddResponseSchema,
+      }),
+    conversationsPendingRemove: (id, account) =>
+      request(
+        "DELETE",
+        `/v1/conversations/${encodeURIComponent(id)}/pending/${encodeURIComponent(account)}`,
+        {
+          schema: ConversationPendingRemoveResponseSchema,
+        },
+      ),
+    conversationsPendingComplete: (id, body) =>
+      request("POST", `/v1/conversations/${encodeURIComponent(id)}/pending/complete`, {
+        body,
+        schema: ConversationPendingCompleteResponseSchema,
       }),
     topicsMessagesPost: (topicId, body, idempotencyKey) =>
       request("POST", `/v1/topics/${encodeURIComponent(topicId)}/messages`, {

@@ -14,8 +14,14 @@ export interface GroupRecord {
   channelId?: string;
   /** Name last observed in GET /v1/conversations. */
   lastServerName?: string | null;
+  /** Caller's role in this conversation from GET /v1/conversations. */
+  role?: "owner" | "admin" | "member";
   /** Rename made on this device that the server list has not reflected yet. */
   pendingName?: string;
+  /** Avatar data URL last observed in GET /v1/conversations. */
+  lastServerAvatar?: string | null;
+  /** Avatar change made on this device that the server list has not reflected yet. */
+  pendingAvatar?: string | null;
 }
 
 export function parseMemberAccounts(

@@ -7,6 +7,23 @@ const GROUP_EVENTS_KEY = "gram-group-system-events";
 const MAX_AVATAR_FILE_BYTES = 5 * 1024 * 1024;
 /** Target size of the stored avatar data URL (about 30 KB of image data). */
 const MAX_AVATAR_DATA_URL_CHARS = 40_000;
+/** Hard cap matching the server CHECK constraint (~40 KiB decoded + prefix). */
+const MAX_VALID_AVATAR_DATA_URL_CHARS = 55_000;
+const VALID_AVATAR_DATA_URL_RE = /^data:image\/(?:jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/;
+
+/**
+ * Client-side defense-in-depth validation before setting an <img src> or uploading
+ * a group avatar. Allows only strict base64 jpeg, png, or webp data URLs within cap.
+ */
+export function isValidGroupAvatarDataUrl(value: unknown): value is string {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_VALID_AVATAR_DATA_URL_CHARS) {
+    return false;
+  }
+  const match = VALID_AVATAR_DATA_URL_RE.exec(value);
+  if (!match) return false;
+  const b64 = match[1]!;
+  return b64.length > 0 && b64.length % 4 === 0;
+}
 
 export type GroupSystemEventKind =
   | "group-name"
@@ -83,6 +100,23 @@ export function replaceGroupSettingsName(accountId: string, groupId: string, nam
   });
 }
 
+/** Sync a server-authoritative group avatar into local settings (for offline fallback). */
+export function replaceGroupSettingsAvatar(
+  accountId: string,
+  groupId: string,
+  avatarDataUrl: string | null,
+): void {
+  if (avatarDataUrl !== null && !isValidGroupAvatarDataUrl(avatarDataUrl)) return;
+  const current = readGroupSettings(accountId);
+  const existing = current[groupId];
+  if (existing && existing.avatarDataUrl === avatarDataUrl) return;
+  if (!existing && avatarDataUrl === null) return;
+  writeGroupSettings(accountId, {
+    ...current,
+    [groupId]: { ...(existing ?? {}), avatarDataUrl },
+  });
+}
+
 function readAllEvents(): AccountGroupEventsStore {
   try {
     const raw = localStorage.getItem(GROUP_EVENTS_KEY);
@@ -121,7 +155,10 @@ export function persistGroupSystemEvent(
 }
 
 export function isGroupAdmin(group: GroupRecord, accountId: string | undefined): boolean {
-  return Boolean(accountId && group.owner === accountId);
+  return Boolean(
+    accountId &&
+      (group.owner === accountId || group.role === "owner" || group.role === "admin"),
+  );
 }
 
 export function resolveGroupDisplay(
@@ -132,10 +169,14 @@ export function resolveGroupDisplay(
   const baseName = isPlaceholderGroupName(group.name, group.topicId)
     ? fallbackGroupName(group.members, group.owner)
     : group.name;
+  const candidateAvatar =
+    settings?.avatarDataUrl !== undefined
+      ? settings.avatarDataUrl
+      : (group.lastServerAvatar ?? null);
   return {
     name: trimmedName ? trimmedName : baseName,
     about: settings?.about?.trim() ?? "",
-    avatarDataUrl: settings?.avatarDataUrl ?? null,
+    avatarDataUrl: isValidGroupAvatarDataUrl(candidateAvatar) ? candidateAvatar : null,
   };
 }
 

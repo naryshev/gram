@@ -1,7 +1,11 @@
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
-import type { ConversationSummary, ConversationsListResponse } from "@gram/api-client";
+import type {
+  ConversationPendingMember,
+  ConversationSummary,
+  ConversationsListResponse,
+} from "@gram/api-client";
 import type { Database } from "../db/client.js";
-import { acl, channels, conversations } from "../db/schema.js";
+import { acl, channels, conversationPendingMembers, conversations } from "../db/schema.js";
 
 type Kind = ConversationSummary["kind"];
 type Role = ConversationSummary["role"];
@@ -46,6 +50,7 @@ export async function listConversations(
       kind: conversations.kind,
       channelId: conversations.channelId,
       name: conversations.name,
+      avatar: conversations.avatar,
       createdAt: conversations.createdAt,
       role: acl.role,
     })
@@ -62,12 +67,26 @@ export async function listConversations(
     .filter((id): id is string => typeof id === "string" && id.length > 0);
 
   // Batched lookups (no per-conversation queries).
-  const [memberRows, latestRows, channelRows] = await Promise.all([
+  const [memberRows, pendingRows, latestRows, channelRows] = await Promise.all([
     db
       .select({ conversationId: acl.conversationId, account: acl.account })
       .from(acl)
       .where(inArray(acl.conversationId, ids))
       .orderBy(asc(acl.conversationId)),
+    db
+      .select({
+        conversationId: conversationPendingMembers.conversationId,
+        account: conversationPendingMembers.account,
+        invitedBy: conversationPendingMembers.invitedBy,
+        createdAt: conversationPendingMembers.createdAt,
+      })
+      .from(conversationPendingMembers)
+      .where(inArray(conversationPendingMembers.conversationId, ids))
+      .orderBy(
+        asc(conversationPendingMembers.conversationId),
+        asc(conversationPendingMembers.createdAt),
+        asc(conversationPendingMembers.account),
+      ),
     db.execute(sql`
       SELECT topic_id,
              count(*)::int AS message_count,
@@ -89,6 +108,17 @@ export async function listConversations(
     const list = membersByConversation.get(row.conversationId) ?? [];
     list.push(row.account);
     membersByConversation.set(row.conversationId, list);
+  }
+
+  const pendingByConversation = new Map<string, ConversationPendingMember[]>();
+  for (const row of pendingRows) {
+    const list = pendingByConversation.get(row.conversationId) ?? [];
+    list.push({
+      account: row.account,
+      invitedBy: row.invitedBy,
+      createdAt: row.createdAt.toISOString(),
+    });
+    pendingByConversation.set(row.conversationId, list);
   }
 
   type LatestRow = { topic_id: string; message_count: number | string; consensus_ts: string };
@@ -122,8 +152,10 @@ export async function listConversations(
         kind: normalizeKind(row.kind),
         topicId: row.topicId,
         name,
+        avatar: row.avatar ?? null,
         role: normalizeRole(row.role),
         members,
+        pendingMembers: pendingByConversation.get(row.id) ?? [],
         createdAt: created.toISOString(),
         updatedAt: updated.toISOString(),
         messageCount,

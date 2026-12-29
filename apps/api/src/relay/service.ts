@@ -8,6 +8,7 @@ import {
 } from "@gram/protocol";
 import type { Database } from "../db/client.js";
 import { acl, conversations, devices, idempotency } from "../db/schema.js";
+import { validateConversationAvatar } from "../conversations/avatar.js";
 import { HttpError } from "../errors.js";
 import { randomNonce } from "../auth/crypto.js";
 import {
@@ -374,55 +375,59 @@ export async function createGroup(
   return { conversationId, topicId };
 }
 
-export async function updateConversationName(
+export async function updateConversation(
   db: Database,
   conversationId: string,
   caller: string,
-  rawName: string,
-): Promise<{ conversationId: string; name: string }> {
+  patch: { name?: string; avatar?: string | null },
+): Promise<{ conversationId: string; name: string | null; avatar: string | null }> {
+  const deniedMessage = "only owners or admins may update a conversation";
   const membership = await db
     .select({ role: acl.role })
     .from(acl)
     .where(and(eq(acl.conversationId, conversationId), eq(acl.account, caller)))
     .limit(1);
   if (!membership[0] || (membership[0].role !== "owner" && membership[0].role !== "admin")) {
-    throw new HttpError(403, ErrorCode.FORBIDDEN, "only owners or admins may rename a conversation");
+    throw new HttpError(403, ErrorCode.FORBIDDEN, deniedMessage);
   }
   const existing = await db
     .select({ id: conversations.id, kind: conversations.kind, hiddenAt: conversations.hiddenAt })
     .from(conversations)
     .where(eq(conversations.id, conversationId))
     .limit(1);
-  if (!existing[0]) {
-    throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown conversation");
-  }
-  if (existing[0].hiddenAt) {
-    throw new HttpError(
-      403,
-      ErrorCode.FORBIDDEN,
-      "only owners or admins may rename a conversation",
-    );
+  if (!existing[0] || existing[0].hiddenAt) {
+    throw new HttpError(403, ErrorCode.FORBIDDEN, deniedMessage);
   }
   if (existing[0].kind === "dm") {
-    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "cannot rename a DM");
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "cannot update a DM");
   }
-  const sanitized = sanitizeConversationName(rawName);
-  if (!sanitized) {
-    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "conversation name cannot be empty");
+  const setValues: { name?: string; avatar?: string | null } = {};
+  if (patch.name !== undefined) {
+    const sanitized = sanitizeConversationName(patch.name);
+    if (!sanitized) {
+      throw new HttpError(400, ErrorCode.INVALID_REQUEST, "conversation name cannot be empty");
+    }
+    setValues.name = sanitized;
+  }
+  if (patch.avatar !== undefined) {
+    setValues.avatar = validateConversationAvatar(patch.avatar);
+  }
+  if (Object.keys(setValues).length === 0) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "must provide at least one of name or avatar");
   }
   const updated = await db
     .update(conversations)
-    .set({ name: sanitized })
+    .set(setValues)
     .where(and(eq(conversations.id, conversationId), isNull(conversations.hiddenAt)))
-    .returning({ id: conversations.id });
+    .returning({ id: conversations.id, name: conversations.name, avatar: conversations.avatar });
   if (updated.length === 0) {
-    throw new HttpError(
-      403,
-      ErrorCode.FORBIDDEN,
-      "only owners or admins may rename a conversation",
-    );
+    throw new HttpError(403, ErrorCode.FORBIDDEN, deniedMessage);
   }
-  return { conversationId, name: sanitized };
+  return {
+    conversationId,
+    name: updated[0]!.name ?? null,
+    avatar: updated[0]!.avatar ?? null,
+  };
 }
 
 type SubmitResponse = {
