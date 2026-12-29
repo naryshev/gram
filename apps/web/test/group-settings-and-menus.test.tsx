@@ -198,6 +198,8 @@ describe("group settings, admin customization, Media tab, and centered system no
     const fileInput = within(inspector).getByLabelText("Upload group photo") as HTMLInputElement;
     const pngFile = new File(["fake-png-bytes"], "avatar.png", { type: "image/png" });
     fireEvent.change(fileInput, { target: { files: [pngFile] } });
+    await within(inspector).findByText("Photo ready. Save changes to apply it.");
+    await user.click(within(inspector).getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       expect(within(log).getByText("0.0.1234 updated the group photo")).toBeInTheDocument();
@@ -211,6 +213,7 @@ describe("group settings, admin customization, Media tab, and centered system no
 
     // Remove photo
     await user.click(within(inspector).getByRole("button", { name: "Remove photo" }));
+    await user.click(within(inspector).getByRole("button", { name: "Save changes" }));
     expect(within(log).getByText("0.0.1234 removed the group photo")).toBeInTheDocument();
     expect(readGroupSettings("0.0.1234")["group-1"]?.avatarDataUrl).toBeNull();
   });

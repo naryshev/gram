@@ -4827,3 +4827,76 @@ select {
   justify-self: start;
   align-self: flex-start;
 }
+
+/* Group invite: one input with an inline keyboard toggle */
+.group-invite-input-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.group-invite-input-row input {
+  width: 100%;
+  min-width: 0;
+  padding-right: 56px;
+}
+.group-invite-keyboard-toggle {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  min-width: 40px;
+  min-height: 32px;
+  padding: 2px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted, var(--ink));
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+.group-invite-keyboard-toggle:hover,
+.group-invite-keyboard-toggle:focus-visible {
+  background: var(--elevated);
+  color: var(--ink);
+}
+.group-invite-panel form > .btn {
+  align-self: flex-start;
+}
+.group-invite-pending {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.group-invite-pending-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 8px;
+  min-width: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.group-invite-pending-row > span {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.group-invite-pending-row > button,
+.pending-member > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.pending-member {
+  flex-wrap: wrap;
+}
+.pending-member-status {
+  display: block;
+  opacity: 0.8;
+}

@@ -86,7 +86,15 @@ function mediaKindLabel(mime: string): string {
   return "Media";
 }
 
-function MemberLine({ accountId, isAdmin }: { accountId: string; isAdmin?: boolean }) {
+function MemberLine({
+  accountId,
+  isAdmin,
+  pending,
+}: {
+  accountId: string;
+  isAdmin?: boolean;
+  pending?: boolean;
+}) {
   const profile = useWalletProfile(accountId);
   const openProfileCard = useShell((state) => state.openProfileCard);
   const view = viewProfile(accountId, profile.data ?? null);
@@ -104,6 +112,9 @@ function MemberLine({ accountId, isAdmin }: { accountId: string; isAdmin?: boole
           {isAdmin ? <span className="admin-pill">Admin</span> : null}
         </div>
         <small>{accountId}</small>
+        {pending ? (
+          <small className="pending-member-status">Invited — joins when they next open Gram</small>
+        ) : null}
       </div>
     </>
   );
@@ -225,6 +236,13 @@ export function ThreadInspector() {
   const [settingsStatus, setSettingsStatus] = useState("");
   const [settingsError, setSettingsError] = useState(false);
   const avatarInputRef = useRef<HTMLInputElement>(null);
+  /**
+   * Photo chosen (string) or removed (null) but not saved yet. undefined = unchanged.
+   * Saved together with the name and About by "Save changes".
+   */
+  const [draftPhoto, setDraftPhoto] = useState<string | null | undefined>(undefined);
+  const [savingSettings, setSavingSettings] = useState(false);
+  const [pendingMembers, setPendingMembers] = useState<string[]>([]);
 
   // Media preview state
   const [previewItem, setPreviewItem] = useState<AttachDesc | null>(null);
@@ -243,6 +261,7 @@ export function ThreadInspector() {
     setPreviewUrl(null);
     setPreviewStatus("");
     setPreviewError(false);
+    setDraftPhoto(undefined);
     if (session && target) {
       setFriend(
         target.kind === "dm" && target.accountId
@@ -279,6 +298,30 @@ export function ThreadInspector() {
     return () => document.removeEventListener("keydown", onKey);
   }, [previewItem, setInspectorOpen]);
 
+  const pendingGroupId = target?.kind === "group" ? target.group?.id : undefined;
+  const pendingMembersKey = target?.members.join(",") ?? "";
+  useEffect(() => {
+    if (!pendingGroupId) {
+      setPendingMembers([]);
+      return;
+    }
+    const read = () => {
+      const list = runtime.chat.listPendingGroupMembers?.(pendingGroupId) ?? [];
+      setPendingMembers((previous) =>
+        previous.length === list.length && previous.every((item, index) => item === list[index])
+          ? previous
+          : [...list],
+      );
+    };
+    read();
+    const offGroups = runtime.chat.onGroups?.(() => read());
+    const offRealtime = runtime.chat.onRealtime?.(() => read());
+    return () => {
+      offGroups?.();
+      offRealtime?.();
+    };
+  }, [runtime, pendingGroupId, pendingMembersKey]);
+
   const media = useMemo(
     () =>
       messages.filter(
@@ -305,6 +348,8 @@ export function ThreadInspector() {
   const handle = view ? formatHandle(view.displayName) : target.title;
   const notify = !isThreadMuted(session.accountId, target.threadId, threadPrefs);
   const activeGroup = target.group;
+  const previewPhoto =
+    draftPhoto === undefined ? (target?.avatarUrl ?? null) : draftPhoto;
   const admin = Boolean(activeGroup && isGroupAdmin(activeGroup, session.accountId));
   const tabs =
     target.kind === "group"
@@ -318,13 +363,11 @@ export function ThreadInspector() {
     event.target.value = "";
     if (!file || !activeGroup || !admin) return;
     setSettingsError(false);
-    setSettingsStatus("Updating group photo…");
+    setSettingsStatus("Preparing group photo…");
     try {
       const dataUrl = await resizeImageToAvatarDataUrl(file);
-      updateGroupSettings(activeGroup.id, { avatarDataUrl: dataUrl }, [
-        { kind: "group-avatar-updated" },
-      ]);
-      setSettingsStatus("Group photo updated.");
+      setDraftPhoto(dataUrl);
+      setSettingsStatus("Photo ready. Save changes to apply it.");
     } catch (cause) {
       setSettingsError(true);
       setSettingsStatus(cause instanceof Error ? cause.message : "Could not update group photo.");
@@ -333,16 +376,14 @@ export function ThreadInspector() {
 
   function handleAvatarRemove() {
     if (!activeGroup || !admin) return;
-    updateGroupSettings(activeGroup.id, { avatarDataUrl: null }, [
-      { kind: "group-avatar-removed" },
-    ]);
+    setDraftPhoto(null);
     setSettingsError(false);
-    setSettingsStatus("Group photo removed.");
+    setSettingsStatus("Photo will be removed. Save changes to apply it.");
   }
 
   async function handleSaveGroupSettings(event: FormEvent) {
     event.preventDefault();
-    if (!activeGroup || !admin || !target) return;
+    if (!activeGroup || !admin || !target || savingSettings) return;
     const nextName = editName.trim();
     const nextAbout = editAbout.trim();
     if (!nextName) {
@@ -358,29 +399,62 @@ export function ThreadInspector() {
     if (nextAbout !== (target.about ?? "")) {
       events.push({ kind: "group-about", value: nextAbout });
     }
+    const savedPhoto = target.avatarUrl ?? null;
+    const photoChanged = draftPhoto !== undefined && draftPhoto !== savedPhoto;
+    if (photoChanged) {
+      events.push({ kind: draftPhoto ? "group-avatar-updated" : "group-avatar-removed" });
+    }
     if (events.length === 0) {
       setSettingsError(false);
       setSettingsStatus("No changes to save.");
       return;
     }
-    let savedName = nextName;
-    if (nameChanged && runtime.chat.renameGroup) {
-      try {
-        const renamed = await runtime.chat.renameGroup(activeGroup.id, nextName);
-        if (renamed?.name) savedName = renamed.name;
-      } catch (cause) {
+    setSavingSettings(true);
+    try {
+      let savedName = nextName;
+      if (nameChanged && runtime.chat.renameGroup) {
+        try {
+          const renamed = await runtime.chat.renameGroup(activeGroup.id, nextName);
+          if (renamed?.name) savedName = renamed.name;
+        } catch (cause) {
+          setSettingsError(true);
+          setSettingsStatus(cause instanceof Error ? cause.message : "Could not rename group.");
+          return;
+        }
+      }
+      let photoProblem = "";
+      if (photoChanged) {
+        const nextPhoto = draftPhoto ?? null;
+        if (runtime.chat.setGroupPhoto) {
+          try {
+            // Persist locally and deliver to the other members over the group topic.
+            await runtime.chat.setGroupPhoto(activeGroup.id, nextPhoto);
+          } catch (cause) {
+            // Keep the admin's photo on this device even if delivery failed.
+            updateGroupSettings(activeGroup.id, { avatarDataUrl: nextPhoto });
+            photoProblem =
+              cause instanceof Error ? cause.message : "Could not send the photo to members.";
+          }
+        } else {
+          updateGroupSettings(activeGroup.id, { avatarDataUrl: nextPhoto });
+        }
+        setDraftPhoto(undefined);
+      }
+      updateGroupSettings(
+        activeGroup.id,
+        nameChanged ? { name: savedName, about: nextAbout } : { about: nextAbout },
+        events,
+      );
+      if (photoProblem) {
         setSettingsError(true);
-        setSettingsStatus(cause instanceof Error ? cause.message : "Could not rename group.");
+        setSettingsStatus(`Saved on this device, but members may not see it yet: ${photoProblem}`);
         return;
       }
+      setSettingsError(false);
+      setSettingsStatus("Group settings saved.");
+    } finally {
+      setSavingSettings(false);
     }
-    updateGroupSettings(
-      activeGroup.id,
-      nameChanged ? { name: savedName, about: nextAbout } : { about: nextAbout },
-      events,
-    );
-    setSettingsError(false);
-    setSettingsStatus("Group settings saved.");
   }
 
   async function openMediaPreview(attachment: AttachDesc) {
@@ -549,6 +623,27 @@ export function ThreadInspector() {
 
           {tab === "members" ? (
             <div className="stack" aria-label="Member list">
+              {target.kind === "group"
+                ? pendingMembers.map((member) => (
+                    <div key={`pending-${member}`} className="row pending-member">
+                      <MemberLine accountId={member} pending />
+                      {admin && activeGroup ? (
+                        <button
+                          className="ghost"
+                          type="button"
+                          onClick={() => {
+                            runtime.chat.cancelPendingGroupMember?.(activeGroup.id, member);
+                            setPendingMembers((previous) =>
+                              previous.filter((item) => item !== member),
+                            );
+                          }}
+                        >
+                          Cancel invite
+                        </button>
+                      ) : null}
+                    </div>
+                  ))
+                : null}
               {target.members.map((member) => {
                 const canRemove = Boolean(activeGroup && admin && member !== session.accountId);
                 return (
@@ -600,8 +695,8 @@ export function ThreadInspector() {
               {admin ? (
                 <>
                   <div className="group-avatar-editor">
-                    {target.avatarUrl ? (
-                      <img className="avatar group-avatar-preview" src={target.avatarUrl} alt="" />
+                    {previewPhoto ? (
+                      <img className="avatar group-avatar-preview" src={previewPhoto} alt="" />
                     ) : (
                       <div className="avatar group-avatar-preview" aria-hidden="true">
                         {handle.slice(0, 1).toUpperCase()}
@@ -623,7 +718,7 @@ export function ThreadInspector() {
                       >
                         Change photo
                       </button>
-                      {target.avatarUrl ? (
+                      {previewPhoto ? (
                         <button
                           className="ghost"
                           type="button"
@@ -657,7 +752,7 @@ export function ThreadInspector() {
                         placeholder="Add a description for this group…"
                       />
                     </label>
-                    <button className="btn compact" type="submit">
+                    <button className="btn compact" type="submit" disabled={savingSettings}>
                       Save changes
                     </button>
                   </form>

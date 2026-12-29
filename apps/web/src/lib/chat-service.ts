@@ -64,7 +64,24 @@ import {
   wouldExceedDeviceCap,
   type DeviceRow,
 } from "./devices.js";
-import { replaceGroupSettingsName } from "./group-settings.js";
+import {
+  persistGroupSettings,
+  readGroupSettings,
+  replaceGroupSettingsName,
+} from "./group-settings.js";
+import {
+  addPendingGroupMember,
+  readAllPendingGroupMembers,
+  readPendingGroupMembers,
+  removePendingGroupMember,
+} from "./group-pending.js";
+import {
+  assembleGroupPhoto,
+  encodeGroupPhotoParts,
+  isGroupPhotoBody,
+  parseGroupPhotoPart,
+  type GroupPhotoPart,
+} from "./group-photo-sync.js";
 import {
   canAddMembers,
   fallbackGroupName,
@@ -161,6 +178,14 @@ export interface ChatBubble {
   systemEvent?: SystemEventMeta;
 }
 
+export interface AddGroupMembersOptions {
+  /**
+   * When a verified member has no KeyPackage on any active device, record a pending
+   * invite instead of failing. The MLS add is completed automatically later.
+   */
+  allowPending?: boolean;
+}
+
 export interface WalletLookup {
   accountId: string;
   found: boolean;
@@ -231,7 +256,21 @@ export interface ChatService {
   listGroups(): GroupRecord[];
   createGroup(name: string, members: string[]): Promise<GroupRecord>;
   renameGroup?(groupId: string, name: string): Promise<GroupRecord>;
-  addGroupMembers(groupId: string, members: string[]): Promise<GroupRecord>;
+  addGroupMembers(
+    groupId: string,
+    members: string[],
+    options?: AddGroupMembersOptions,
+  ): Promise<GroupRecord>;
+  /** Accounts invited to the group that join automatically once they publish a KeyPackage. */
+  listPendingGroupMembers?(groupId: string): AccountId[];
+  cancelPendingGroupMember?(groupId: string, account: string): void;
+  /** Retry pending invites now (also runs on poll, refresh and realtime updates). */
+  retryPendingGroupMembers?(): Promise<void>;
+  /**
+   * Persist a group photo (or removal) locally and send it to the other members as
+   * encrypted group messages, the same way group messages reach them.
+   */
+  setGroupPhoto?(groupId: string, photo: string | null): Promise<void>;
   removeGroupMember(groupId: string, account: string): Promise<GroupRecord>;
   leaveGroup(groupId: string): Promise<void>;
   loadGroupThread(groupId: string, options?: EnsureReadyOptions): Promise<ChatBubble[]>;
@@ -919,6 +958,12 @@ export function createChatService(
   let topicSync: TopicSync | null = null;
   const watchedAccounts = new Set<string>();
   const realtimeListeners = new Set<() => void>();
+  const KEYPACKAGE_MAINTAIN_INTERVAL_MS = 5 * 60_000;
+  let lastKeyPackageUploadAt = 0;
+  let keyPackageMaintainInFlight: Promise<void> | null = null;
+  let pendingRetryInFlight: Promise<void> | null = null;
+  /** Reassembly buffers for group photo parts received from other members. */
+  const photoParts = new Map<string, Map<number, GroupPhotoPart>>();
   const groupListeners = new Set<(groups: GroupRecord[]) => void>();
   const threadPeerListeners = new Set<(peers: AccountId[]) => void>();
   const threadActivityListeners = new Set<(activity: Record<string, ThreadActivity>) => void>();
@@ -1695,12 +1740,37 @@ export function createChatService(
     if (!api || !engine || !current) return;
     const epoch = lifecycle;
     const accountId = current.accountId;
-    const remaining = await api.client.keypackagesCount();
+    let remaining: number | null = null;
+    try {
+      remaining = (await api.client.keypackagesCount()).remaining;
+    } catch {
+      // A failed count must not stop the upload: the last-resort package is replaced anyway.
+      remaining = null;
+    }
     if (isStale(epoch, accountId) || apiSession !== api) return;
     if (!engine) return;
-    if (remaining.remaining >= 1) return;
+    if (remaining !== null && remaining >= 1) return;
     const own = encodeBase64Url(engine.encodeOwnKeyPackage());
     await api.client.keypackagesPut({ packages: [own], lastResort: true });
+    lastKeyPackageUploadAt = Date.now();
+  }
+
+  /**
+   * Keep this device's KeyPackage published outside the login path too (refresh, poll),
+   * so a device whose login-time upload failed or never ran still becomes reachable.
+   */
+  async function maintainKeyPackages(epoch: number, accountId: string): Promise<void> {
+    const api = apiSession;
+    if (!api || !api.tokens?.access || !engine || !session) return;
+    if (isStale(epoch, accountId)) return;
+    if (Date.now() - lastKeyPackageUploadAt < KEYPACKAGE_MAINTAIN_INTERVAL_MS) return;
+    if (keyPackageMaintainInFlight) return keyPackageMaintainInFlight;
+    keyPackageMaintainInFlight = uploadKeyPackages()
+      .catch(() => {})
+      .finally(() => {
+        keyPackageMaintainInFlight = null;
+      });
+    return keyPackageMaintainInFlight;
   }
 
   function watchedTopics(): string[] {
@@ -2118,6 +2188,10 @@ export function createChatService(
       writeAccountJson(CURSOR_KEY, current.accountId, cursors);
       topicSync?.update(watchedTopics());
       if (opened.length > 0) emitThreadPeers(current.accountId);
+      if (!stale()) {
+        void maintainKeyPackages(epoch, current.accountId);
+        void retryPendingGroupMembersInternal(epoch, current.accountId);
+      }
       return opened;
   }
 
@@ -2523,6 +2597,17 @@ export function createChatService(
             });
             continue;
           }
+          if ("body" in app && isGroupPhotoBody(app.body)) {
+            const notice = applyGroupPhotoPart(
+              current.accountId,
+              peer,
+              decoded.sender,
+              app.body,
+              message.consensusTimestamp,
+            );
+            if (notice) bubbles.push(notice);
+            continue;
+          }
           if ("body" in app) {
             bubbles.push({
               from: decoded.sender,
@@ -2539,7 +2624,9 @@ export function createChatService(
       // Messages already read before a reload are behind the saved cursor and cannot be
       // decrypted again (MLS state ratcheted forward), so keep a local history cache.
       rememberBubbles(current.accountId, peer, bubbles);
-      const cached = cachedBubblesFor(current.accountId, peer);
+      const cached = cachedBubblesFor(current.accountId, peer).filter(
+        (bubble) => !isGroupPhotoBody(bubble.text),
+      );
       if (cached.length === 0) return bubbles;
       const seen = new Set(cached.map(bubbleIdentity));
       return [...cached, ...bubbles.filter((bubble) => !seen.has(bubbleIdentity(bubble)))];
@@ -2908,41 +2995,68 @@ export function createChatService(
       return next;
     },
 
-    async addGroupMembers(groupId, members) {
-      const current = requireSession();
+    async addGroupMembers(groupId, members, addOptions) {
+      return addGroupMembersInternal(groupId, members, addOptions?.allowPending === true);
+    },
+
+    listPendingGroupMembers(groupId) {
+      const current = session;
+      if (!current) return [];
       const group = groups.get(groupId);
-      if (!group) throw new Error("That group was not found on this device.");
-      if (group.owner !== current.accountId)
-        throw new Error("Only the group owner can add members.");
-      const parsed = parseMemberAccounts(members, current.accountId);
-      if (!parsed.ok) throw new Error(parsed.message);
-      const adding = parsed.members.filter((account) => !group.members.includes(account));
-      if (!canAddMembers(group.members.length, adding.length)) throw new Error(GROUP_CAP_MESSAGE);
-      if (adding.length === 0) return group;
-      if (!apiSession) throw new Error(MISSING_API_NOTICE);
-      for (const member of adding) {
-        const parsedMember = parseAccountId(member);
-        if (!parsedMember.ok) throw new Error(parsedMember.message);
-        watchedAccounts.add(parsedMember.accountId);
-        await ensureVerifiedMemberBinding(parsedMember.accountId);
+      return readPendingGroupMembers(current.accountId, groupId)
+        .map((item) => item.accountId as AccountId)
+        .filter((account) => !group || !group.members.includes(account));
+    },
+
+    cancelPendingGroupMember(groupId, account) {
+      const current = session;
+      if (!current) return;
+      const group = groups.get(groupId);
+      if (group && group.owner !== current.accountId) return;
+      removePendingGroupMember(current.accountId, groupId, account);
+      emitGroups();
+    },
+
+    async retryPendingGroupMembers() {
+      const current = session;
+      if (!current) return;
+      await retryPendingGroupMembersInternal(lifecycle, current.accountId);
+    },
+
+    async setGroupPhoto(groupId, photo) {
+      const current = requireSession();
+      const epoch = lifecycle;
+      const stale = () => isStale(epoch, current.accountId);
+      const group = groups.get(groupId);
+      if (!group) throw new Error("Group not found.");
+      if (group.owner !== current.accountId) {
+        throw new Error("Only the group admin can change the group photo.");
       }
-      await syncDirectory();
-      const peers = await collectPeerDevices(adding, true);
+      if (photo !== null && !/^data:image\/(?:webp|jpeg|png|gif);base64,[A-Za-z0-9+/=]+$/.test(photo)) {
+        throw new Error("Please choose an image file (PNG, JPG, WebP, or GIF).");
+      }
+      persistGroupSettings(current.accountId, group.id, { avatarDataUrl: photo });
       const thread = threads.get(`group:${groupId}`);
+      if (!apiSession || !isRemoteTopicId(group.topicId)) return;
       if (!thread?.mls) throw new Error("Open the group after messaging is ready.");
+      await syncDirectory();
+      if (stale()) throw new Error("Your Gram session changed while saving the group photo.");
+      assertLocalDeviceActive();
       const mls = requireEngine();
-      const added = await mls.addMembers(thread.mls, peers.devices);
-      await submitEnvelope(thread.topicId, added.commitEnvelope, true);
-      const welcome = frameWelcomeForTopic(thread.topicId, added.welcomeBytes, added.tree);
-      for (const inbox of peers.inboxes) {
-        await submitEnvelope(inbox, welcome, true);
+      for (const part of encodeGroupPhotoParts(photo)) {
+        const previous = thread.mls;
+        if (!previous) break;
+        const sealed = await mls.encryptBytes(previous, encodeTextMessage(part));
+        thread.mls = sealed.state;
+        try {
+          await submitEnvelope(thread.topicId, sealed.envelope, true);
+        } catch (cause) {
+          thread.mls = previous;
+          throw cause;
+        }
+        if (stale()) return;
       }
-      thread.mls = added.state;
-      group.members = [...new Set([...group.members, ...adding])];
-      groups.set(group.id, group);
-      persistGroups(current.accountId);
       await persistThread(`group:${group.id}`, thread);
-      return group;
     },
 
     async removeGroupMember(groupId, account) {
@@ -3311,7 +3425,12 @@ export function createChatService(
     cachedThreadBubbles() {
       const current = session;
       if (!current) return {};
-      const cached = readCachedBubbles(current.accountId);
+      const cached = Object.fromEntries(
+        Object.entries(readCachedBubbles(current.accountId)).map(([key, list]) => [
+          key,
+          list.filter((bubble) => !isGroupPhotoBody(bubble.text)),
+        ]),
+      );
       const self = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
       return self.length > 0 ? { ...cached, [current.accountId]: self } : { ...cached };
     },
@@ -3383,6 +3502,9 @@ export function createChatService(
         if (isStale(epoch, accountId) || apiSession !== api) return;
         topicSync?.update(watchedTopics());
       }
+      if (isStale(epoch, accountId)) return;
+      await maintainKeyPackages(epoch, accountId);
+      await retryPendingGroupMembersInternal(epoch, accountId);
       if (isStale(epoch, accountId)) return;
       emitGroups();
       notifyRealtime();
@@ -3611,12 +3733,59 @@ export function createChatService(
     }
   }
 
-  async function collectPeerDevices(accounts: AccountId[], explicit = false): Promise<{
+  /**
+   * Apply one received group-photo part. Only the group owner (admin) may change the photo.
+   * Returns a system notice bubble once a full photo (or removal) has been assembled.
+   */
+  function applyGroupPhotoPart(
+    accountId: string,
+    threadKey: string,
+    sender: AccountId,
+    body: string,
+    consensusTimestamp: string,
+  ): ChatBubble | null {
+    if (!threadKey.startsWith("group:")) return null;
+    const groupId = threadKey.slice("group:".length);
+    const group = groups.get(groupId);
+    if (!group || group.owner !== sender) return null;
+    const part = parseGroupPhotoPart(body);
+    if (!part) return null;
+    const bufferKey = `${accountId}:${groupId}:${sender}:${part.id}`;
+    const buffer = photoParts.get(bufferKey) ?? new Map<number, GroupPhotoPart>();
+    buffer.set(part.index, part);
+    photoParts.set(bufferKey, buffer);
+    const photo = assembleGroupPhoto(buffer);
+    if (photo === undefined) return null;
+    photoParts.delete(bufferKey);
+    const previous = readGroupSettings(accountId)[groupId]?.avatarDataUrl ?? null;
+    if (previous === photo) return null;
+    persistGroupSettings(accountId, groupId, { avatarDataUrl: photo });
+    if (session?.accountId === accountId) emitGroups();
+    const kind = photo === null ? "group-avatar-removed" : "group-avatar-updated";
+    const text =
+      photo === null ? `${sender} removed the group photo` : `${sender} updated the group photo`;
+    return {
+      id: `sys-photo-${part.id}`,
+      from: sender,
+      text,
+      consensusTimestamp,
+      systemEvent: { kind, actor: sender, text },
+    };
+  }
+
+  async function collectPeerDevices(
+    accounts: AccountId[],
+    explicit = false,
+    tolerateMissing = false,
+  ): Promise<{
     devices: DeviceMaterial[];
     inboxes: string[];
+    /** Accounts whose verified devices have no KeyPackage available yet. */
+    missing: AccountId[];
   }> {
     const devices: DeviceMaterial[] = [];
     const inboxes: string[] = [];
+    const missing: AccountId[] = [];
     const mls = requireEngine();
     for (const account of accounts) {
       const active = activeBindingsForAccount(bindings, revoked, account);
@@ -3625,22 +3794,137 @@ export function createChatService(
           `${account} has not published a verified Gram device binding yet. Ask them to connect on app.usegram.app.`,
         );
       }
+      const accountDevices: DeviceMaterial[] = [];
+      const accountInboxes: string[] = [];
       for (const binding of active) {
         const keyPackage = await findPeerKeyPackage(binding, explicit);
         if (!keyPackage) {
+          // One device that never published a KeyPackage must not block the account's
+          // other devices. Only an account with no usable KeyPackage at all is missing.
+          if (tolerateMissing) continue;
           throw new Error(`${account} has a verified binding, but no KeyPackage is available yet.`);
         }
-        devices.push(
+        accountInboxes.push(binding.inboxTopic);
+        accountDevices.push(
           mls.importPeer({
             account: binding.account,
             deviceId: binding.deviceId,
             keyPackage,
           }),
         );
-        inboxes.push(binding.inboxTopic);
       }
+      if (accountDevices.length === 0) {
+        missing.push(account);
+        continue;
+      }
+      devices.push(...accountDevices);
+      inboxes.push(...accountInboxes);
     }
-    return { devices, inboxes };
+    return { devices, inboxes, missing };
+  }
+
+  /**
+   * Add members to a group's MLS state. With allowPending, members whose verified devices
+   * have no KeyPackage yet are stored as pending invites and added automatically later.
+   */
+  async function addGroupMembersInternal(
+    groupId: string,
+    members: string[],
+    allowPending: boolean,
+    expectedAccount?: string,
+  ): Promise<GroupRecord> {
+    const current = requireSession();
+    if (expectedAccount !== undefined && current.accountId !== expectedAccount) {
+      throw new Error("Your Gram session changed.");
+    }
+    const epoch = lifecycle;
+    const stale = () => isStale(epoch, current.accountId);
+    const group = groups.get(groupId);
+    if (!group) throw new Error("That group was not found on this device.");
+    if (group.owner !== current.accountId)
+      throw new Error("Only the group owner can add members.");
+    const parsed = parseMemberAccounts(members, current.accountId);
+    if (!parsed.ok) throw new Error(parsed.message);
+    const adding = parsed.members.filter((account) => !group.members.includes(account));
+    if (!canAddMembers(group.members.length, adding.length)) throw new Error(GROUP_CAP_MESSAGE);
+    if (adding.length === 0) return group;
+    if (!apiSession) throw new Error(MISSING_API_NOTICE);
+    for (const member of adding) {
+      const parsedMember = parseAccountId(member);
+      if (!parsedMember.ok) throw new Error(parsedMember.message);
+      watchedAccounts.add(parsedMember.accountId);
+      await ensureVerifiedMemberBinding(parsedMember.accountId);
+      if (stale()) throw new Error("Your Gram session changed while adding members.");
+    }
+    await syncDirectory();
+    if (stale()) throw new Error("Your Gram session changed while adding members.");
+    const peers = await collectPeerDevices(adding, true, allowPending);
+    if (stale()) throw new Error("Your Gram session changed while adding members.");
+    const ready = adding.filter((account) => !peers.missing.includes(account));
+    if (ready.length > 0) {
+      const thread = threads.get(`group:${groupId}`);
+      if (!thread?.mls) throw new Error("Open the group after messaging is ready.");
+      const mls = requireEngine();
+      const added = await mls.addMembers(thread.mls, peers.devices);
+      if (stale()) throw new Error("Your Gram session changed while adding members.");
+      await submitEnvelope(thread.topicId, added.commitEnvelope, true);
+      const welcome = frameWelcomeForTopic(thread.topicId, added.welcomeBytes, added.tree);
+      for (const inbox of peers.inboxes) {
+        await submitEnvelope(inbox, welcome, true);
+      }
+      thread.mls = added.state;
+      if (stale()) return groups.get(groupId) ?? group;
+      const latest = groups.get(groupId) ?? group;
+      latest.members = [...new Set([...latest.members, ...ready])];
+      groups.set(latest.id, latest);
+      for (const account of ready) removePendingGroupMember(current.accountId, groupId, account);
+      persistGroups(current.accountId);
+      await persistThread(`group:${group.id}`, thread);
+    }
+    if (peers.missing.length > 0) {
+      if (!allowPending) {
+        throw new Error(
+          `${peers.missing[0]} has a verified binding, but no KeyPackage is available yet.`,
+        );
+      }
+      for (const account of peers.missing) {
+        addPendingGroupMember(current.accountId, groupId, account);
+      }
+      if (!stale()) emitGroups();
+    }
+    return groups.get(groupId) ?? group;
+  }
+
+  async function retryPendingGroupMembersInternal(epoch: number, accountId: string): Promise<void> {
+    if (pendingRetryInFlight) return pendingRetryInFlight;
+    const run = (async () => {
+      if (!apiSession?.tokens?.access || !engine) return;
+      const pending = readAllPendingGroupMembers(accountId);
+      for (const [groupId, list] of Object.entries(pending)) {
+        if (isStale(epoch, accountId)) return;
+        const group = groups.get(groupId);
+        if (!group || group.owner !== accountId) continue;
+        const todo = list
+          .map((item) => item.accountId)
+          .filter((account) => !group.members.includes(account));
+        for (const item of list) {
+          if (group.members.includes(item.accountId)) {
+            removePendingGroupMember(accountId, groupId, item.accountId);
+          }
+        }
+        if (todo.length === 0) continue;
+        if (!threads.get(`group:${groupId}`)?.mls) continue;
+        try {
+          await addGroupMembersInternal(groupId, todo, true, accountId);
+        } catch {
+          // Still waiting (no KeyPackage, offline, or not ready): try again on the next poll.
+        }
+      }
+    })().finally(() => {
+      pendingRetryInFlight = null;
+    });
+    pendingRetryInFlight = run;
+    return run;
   }
 }
 

@@ -23,6 +23,8 @@ const group: GroupRecord = {
 
 function setup(apiUrl: string | null = null) {
   const addGroupMembers = vi.fn(async () => group);
+  const pending: string[] = [];
+  const listPendingGroupMembers = vi.fn(() => [...pending]);
   const invite = {
     code: "abcdefghijklmnopqrstuv",
     serverId: "",
@@ -38,7 +40,7 @@ function setup(apiUrl: string | null = null) {
   const runtime = {
     apiUrl,
     profileProviders: [],
-    chat: { addGroupMembers, createGroupInvite },
+    chat: { addGroupMembers, createGroupInvite, listPendingGroupMembers },
   } as unknown as AppRuntime;
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
@@ -53,7 +55,7 @@ function setup(apiUrl: string | null = null) {
   const input = screen.getByLabelText("Add group member account ID") as HTMLInputElement;
   const add = screen.getByRole("button", { name: "Add member" });
   const link = screen.getByRole("button", { name: "Create invite link" });
-  return { ...view, input, add, link, addGroupMembers, createGroupInvite };
+  return { ...view, input, add, link, addGroupMembers, createGroupInvite, pending };
 }
 
 beforeEach(() => {
@@ -93,7 +95,7 @@ describe("group Add member", () => {
     await user.type(t.input, PEER);
     expect(t.input).toHaveValue(PEER);
     await user.click(t.add);
-    expect(t.addGroupMembers).toHaveBeenCalledWith(group.id, [PEER]);
+    expect(t.addGroupMembers).toHaveBeenCalledWith(group.id, [PEER], { allowPending: true });
     expect(t.input).toHaveValue(PEER);
     await act(async () => finish());
     expect(t.input).toHaveValue("");
@@ -105,7 +107,7 @@ describe("group Add member", () => {
     fireEvent.compositionStart(t.input);
     t.input.value = PEER;
     fireEvent.submit(t.input.form!);
-    await waitFor(() => expect(t.addGroupMembers).toHaveBeenCalledWith(group.id, [PEER]));
+    await waitFor(() => expect(t.addGroupMembers).toHaveBeenCalledWith(group.id, [PEER], { allowPending: true }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -134,7 +136,7 @@ describe("group Add member", () => {
     const t = setup();
     fireEvent.change(t.input, { target: { value } });
     fireEvent.submit(t.input.form!);
-    await waitFor(() => expect(t.addGroupMembers).toHaveBeenCalledWith(group.id, [PEER]));
+    await waitFor(() => expect(t.addGroupMembers).toHaveBeenCalledWith(group.id, [PEER], { allowPending: true }));
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 
@@ -174,12 +176,12 @@ describe("group Add member", () => {
     vi.stubGlobal("fetch", fetchMock);
     const t = setup("https://gram.test");
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Enter name or friend" }));
+    await user.click(screen.getByRole("button", { name: "Use letter keyboard for names" }));
     expect(t.input).toHaveAttribute("inputmode", "text");
     expect(t.input).toHaveValue("");
     await user.type(t.input, "Alice.hbar");
     await user.click(t.add);
-    await waitFor(() => expect(t.addGroupMembers).toHaveBeenCalledWith(group.id, [PEER]));
+    await waitFor(() => expect(t.addGroupMembers).toHaveBeenCalledWith(group.id, [PEER], { allowPending: true }));
     expect(fetchMock).toHaveBeenCalledWith(
       "https://gram.test/v1/explore/wallets/alice.hbar",
       expect.anything(),
@@ -234,7 +236,7 @@ describe("group Add member", () => {
     const t = setup();
     fireEvent.change(t.input, { target: { value: "alice" } });
     await userEvent.setup().click(t.add);
-    await waitFor(() => expect(t.addGroupMembers).toHaveBeenCalledWith(group.id, [PEER]));
+    await waitFor(() => expect(t.addGroupMembers).toHaveBeenCalledWith(group.id, [PEER], { allowPending: true }));
   });
 
   it("shows matching friend suggestions and fills the input when selected", async () => {
@@ -254,7 +256,7 @@ describe("group Add member", () => {
     expect(t.input).toHaveValue(PEER);
     expect(t.addGroupMembers).not.toHaveBeenCalled();
     await user.click(t.add);
-    expect(t.addGroupMembers).toHaveBeenCalledWith(group.id, [PEER]);
+    expect(t.addGroupMembers).toHaveBeenCalledWith(group.id, [PEER], { allowPending: true });
   });
 
   it("suggests server friends by account number and supports keyboard selection", async () => {
@@ -327,5 +329,30 @@ describe("group Add member", () => {
     expect(screen.queryByText(INVALID_ACCOUNT_MESSAGE)).not.toBeInTheDocument();
     await user.click(t.link);
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
+
+  it("shows a friendly pending status when the member has no KeyPackage yet", async () => {
+    const t = setup();
+    t.addGroupMembers.mockImplementation(async () => {
+      t.pending.push(PEER);
+      return group;
+    });
+    fireEvent.change(t.input, { target: { value: PEER } });
+    await userEvent.setup().click(t.add);
+    expect(
+      await screen.findByText(PEER + ": Invited — joins when they next open Gram"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("list", { name: "Pending invites" })).toHaveTextContent(PEER);
+  });
+
+  it("folds the name/friend keyboard switch into the input", () => {
+    setup();
+    expect(screen.queryByRole("button", { name: "Enter name or friend" })).toBeNull();
+    const toggle = screen.getByRole("button", { name: "Use letter keyboard for names" });
+    expect(toggle).toHaveTextContent("ABC");
+    fireEvent.click(toggle);
+    expect(screen.getByRole("button", { name: "Use number keyboard" })).toHaveTextContent("123");
+    expect(screen.getByLabelText("Add group member account ID")).toHaveAttribute("inputmode", "text");
   });
 });
