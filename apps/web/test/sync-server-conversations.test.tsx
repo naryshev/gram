@@ -202,7 +202,7 @@ describe("Sync server groups from GET /v1/conversations", () => {
     await chat.ensureReady(session);
     expect(chat.listGroups()).toEqual([]);
 
-    serverList = [serverGroup("conv-later", "0.0.9301", [accountId])];
+    serverList = [serverGroup("conv-later", "0.0.9301", [accountId, "0.0.7302"])];
     const emitted: string[][] = [];
     chat.onGroups((next) => emitted.push(next.map((g) => g.name)));
     await chat.refreshAll();

@@ -326,6 +326,35 @@ function accountStorageKey(key: string, accountId: string): string {
   return `${key}:${accountId}`;
 }
 
+
+function isPlaceholderGroupName(name: string | null | undefined, topicId: string): boolean {
+  const trimmed = typeof name === "string" ? name.trim() : "";
+  return trimmed.length === 0 || trimmed === `Group ${topicId}` || /^Group \d+$/.test(trimmed);
+}
+
+function hasLocalGroupName(accountId: string, groupId: string): boolean {
+  try {
+    const raw = localStorage.getItem("gram-group-settings");
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as Record<string, Record<string, { name?: string }>>;
+    const name = parsed?.[accountId]?.[groupId]?.name;
+    return typeof name === "string" && name.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Solo groups with only a generated name are leftover self-chat topics or abandoned creates. */
+function isPhantomSoloGroup(
+  group: { kind?: string; name?: string | null; topicId: string; members: readonly string[]; id: string },
+  accountId: string,
+): boolean {
+  if (group.kind && group.kind !== "group") return false;
+  if (group.members.length !== 1 || group.members[0] !== accountId) return false;
+  if (hasLocalGroupName(accountId, group.id)) return false;
+  return isPlaceholderGroupName(group.name, group.topicId);
+}
+
 function readAccountJson<T>(key: string, accountId: string, fallback: T): T {
   const namespaced = accountStorageKey(key, accountId);
   if (localStorage.getItem(namespaced) !== null) return readJson(namespaced, fallback);
@@ -784,7 +813,10 @@ export function createChatService(
   let friendRequestsState: FriendRequestsListResponse = EMPTY_FRIEND_REQUESTS;
 
   function emitGroups(): void {
-    const snapshot = [...groups.values()];
+    const accountId = session?.accountId;
+    const snapshot = [...groups.values()].filter(
+      (group) => !accountId || !isPhantomSoloGroup(group, accountId),
+    );
     for (const listener of groupListeners) {
       try {
         listener(snapshot);
@@ -1005,21 +1037,60 @@ export function createChatService(
       emitThreadPeers(accountId);
     }
 
+    const memberConversations = listed.conversations.filter(
+      (conv) => !Array.isArray(conv.members) || conv.members.length === 0 || conv.members.includes(accountId),
+    );
+    const listedIds = new Set<string>();
+    const listedTopics = new Set<string>();
+    for (const conv of memberConversations) {
+      if (conv.kind === "channel") {
+        listedIds.add(conv.id);
+        if (isRemoteTopicId(conv.topicId)) listedTopics.add(conv.topicId);
+      }
+    }
+
     let changed = false;
-    for (const conv of listed.conversations) {
+    for (const conv of memberConversations) {
       if (conv.kind !== "group") continue;
+      const serverName = typeof conv.name === "string" ? conv.name.trim() : "";
       const existing = [...groups.values()].find(
         (group) => group.id === conv.id || group.topicId === conv.topicId,
       );
-      if (existing) {
-        // Preserve the local name and metadata; only fill in members if missing.
-        if (existing.members.length === 0 && conv.members.length > 0) {
-          groups.set(existing.id, { ...existing, members: [...conv.members] });
+      const candidate = {
+        id: existing?.id ?? conv.id,
+        kind: "group",
+        name: existing?.name ?? serverName,
+        topicId: conv.topicId,
+        members: conv.members.length > 0 ? conv.members : (existing?.members ?? [accountId]),
+      };
+      if (isPhantomSoloGroup(candidate, accountId)) {
+        if (existing) {
+          groups.delete(existing.id);
+          threads.delete(`group:${existing.id}`);
           changed = true;
         }
         continue;
       }
-      const serverName = typeof conv.name === "string" ? conv.name.trim() : "";
+      listedIds.add(conv.id);
+      if (isRemoteTopicId(conv.topicId)) listedTopics.add(conv.topicId);
+      if (existing) {
+        let next = existing;
+        // Prefer a real server name over a generated placeholder.
+        if (serverName && isPlaceholderGroupName(existing.name, existing.topicId)) {
+          next = { ...next, name: serverName };
+        }
+        if (conv.members.length > 0) {
+          const same =
+            next.members.length === conv.members.length &&
+            next.members.every((member, index) => member === conv.members[index]);
+          if (!same) next = { ...next, members: [...conv.members] };
+        }
+        if (next !== existing) {
+          groups.set(existing.id, next);
+          changed = true;
+        }
+        continue;
+      }
       const owner =
         conv.role === "owner"
           ? accountId
@@ -1033,6 +1104,26 @@ export function createChatService(
         kind: "group",
       };
       groups.set(record.id, record);
+      changed = true;
+    }
+
+    // Drop cached groups this account created that the server no longer lists,
+    // and any cached group this account is no longer a member of.
+    // Groups joined from someone else stay if the server ACL was never updated.
+    for (const [id, group] of [...groups.entries()]) {
+      if (isPhantomSoloGroup(group, accountId)) {
+        groups.delete(id);
+        threads.delete(`group:${id}`);
+        changed = true;
+        continue;
+      }
+      if (!isRemoteTopicId(group.topicId)) continue;
+      if (listedIds.has(group.id) || listedTopics.has(group.topicId)) continue;
+      const notMember = group.members.length > 0 && !group.members.includes(accountId);
+      const ownedHere = group.owner === accountId;
+      if (!notMember && !ownedHere) continue;
+      groups.delete(id);
+      threads.delete(`group:${id}`);
       changed = true;
     }
     if (isStale(epoch, accountId) || apiSession !== api) return;
@@ -1329,8 +1420,27 @@ export function createChatService(
 
   async function createSelfConversationTopic(accountId: string, explicit = false): Promise<string | null> {
     if (!apiSession) return null;
+    const api = apiSession;
     try {
-      const created = await (explicit ? explicitApiClient(apiSession) : apiSession.client).topicsCreate({
+      // POST /v1/topics { kind: "conversation" } is stored by the API as a new
+      // 1-member group. Reuse an existing solo topic instead of creating another.
+      const listed = explicit
+        ? await withApiAuth(() => api.client.conversationsList())
+        : await passiveClientCall<{ conversations: ConversationSummary[] }>(api, "conversationsList");
+      const solo = (listed.conversations ?? [])
+        .filter((conv) => {
+          if (!isRemoteTopicId(conv.topicId)) return false;
+          if (!conv.members.includes(accountId)) return false;
+          if (conv.kind === "dm") return conv.members.length === 1 && conv.members[0] === accountId;
+          return conv.kind === "group" && conv.members.length === 1 && conv.members[0] === accountId;
+        })
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.topicId.localeCompare(b.topicId));
+      if (solo[0]) return solo[0].topicId;
+    } catch {
+      // Listing failed: fall through and create, matching the previous retry path.
+    }
+    try {
+      const created = await (explicit ? explicitApiClient(api) : api.client).topicsCreate({
         kind: "conversation",
         members: [accountId],
       });
@@ -2348,7 +2458,10 @@ export function createChatService(
     },
 
     listGroups() {
-      return [...groups.values()];
+      const accountId = session?.accountId;
+      return [...groups.values()].filter(
+        (group) => !accountId || !isPhantomSoloGroup(group, accountId),
+      );
     },
 
     async createGroup(name, members) {
