@@ -4790,3 +4790,40 @@ select {
     transition: none !important;
   }
 }
+
+.group-invite-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0;
+  padding: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--card-border);
+  border-radius: 12px;
+  background: var(--card);
+}
+
+.group-invite-suggestion {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+  padding: 10px 8px;
+  border-radius: 8px;
+  color: var(--ink);
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.group-invite-suggestion:hover,
+.group-invite-suggestion[aria-selected="true"] {
+  background: var(--elevated);
+}
+
+.group-invite-keyboard {
+  justify-self: start;
+  align-self: flex-start;
+}
