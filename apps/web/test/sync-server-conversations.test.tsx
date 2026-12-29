@@ -134,7 +134,7 @@ describe("Sync server groups from GET /v1/conversations", () => {
     const groups = chat.listGroups();
     expect(groups.map((g) => g.id).sort()).toEqual(["conv-named", "conv-remote-1"]);
     expect(groups.find((g) => g.id === "conv-remote-1")).toMatchObject({
-      name: "Group 0.0.9101",
+      name: "Group with 0.0.7102",
       topicId: "0.0.9101",
       kind: "group",
       members: [accountId, "0.0.7102"],
@@ -144,7 +144,7 @@ describe("Sync server groups from GET /v1/conversations", () => {
       "conv-named",
       "conv-remote-1",
     ]);
-    expect(emitted.at(-1)?.sort()).toEqual(["Group 0.0.9101", "Named on server"]);
+    expect(emitted.at(-1)?.sort()).toEqual(["Group with 0.0.7102", "Named on server"]);
     // Newly discovered group topics are watched for realtime updates.
     expect(chat.watchedTopics()).toEqual(expect.arrayContaining(["0.0.9101", "0.0.9102"]));
   });
@@ -206,9 +206,9 @@ describe("Sync server groups from GET /v1/conversations", () => {
     const emitted: string[][] = [];
     chat.onGroups((next) => emitted.push(next.map((g) => g.name)));
     await chat.refreshAll();
-    expect(chat.listGroups().map((g) => g.name)).toEqual(["Group 0.0.9301"]);
+    expect(chat.listGroups().map((g) => g.name)).toEqual(["Group with 0.0.7302"]);
     expect(storedGroups(accountId).map((g) => g.id)).toEqual(["conv-later"]);
-    expect(emitted.at(-1)).toEqual(["Group 0.0.9301"]);
+    expect(emitted.at(-1)).toEqual(["Group with 0.0.7302"]);
     expect(chat.watchedTopics()).toContain("0.0.9301");
   });
 
@@ -401,7 +401,7 @@ describe("PR #40 review B1: server sync before the MLS Welcome must not duplicat
     await bob.ensureReady(sb);
     const synced = bob.listGroups().filter((x) => x.topicId === g.topicId);
     expect(synced).toHaveLength(1);
-    expect(synced[0]).toMatchObject({ id: g.id, name: `Group ${g.topicId}` });
+    expect(synced[0]).toMatchObject({ id: g.id, name: `Group with ${A}, ${C}` });
 
     const opened = await bob.pollInbox();
     expect(opened).toContain(g.id);
@@ -471,5 +471,188 @@ describe("PR #40 review B1: server sync before the MLS Welcome must not duplicat
     expect(storedGroups(B).filter((x) => x.topicId === g.topicId)).toHaveLength(1);
     const loaded = await bob.loadGroupThread(g.id);
     expect(loaded.map((b) => b.text)).toContain("hello crew");
+  });
+
+  it("propagates group name on create & rename to a fresh device and never renders Group <topicId>", async () => {
+    const fake = createFakeV1();
+    const accountId = "0.0.9501";
+    const session = await walletSession(accountId);
+    let postedGroupBody: Record<string, unknown> | null = null;
+    let patchedName: string | null = null;
+    let serverList: ServerConversation[] = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (request.method === "POST" && path === "/v1/groups") {
+        postedGroupBody = (await request.clone().json()) as Record<string, unknown>;
+        return fake.fetch(request);
+      }
+      if (request.method === "PATCH" && path.startsWith("/v1/conversations/")) {
+        const body = (await request.json()) as { name: string };
+        patchedName = body.name;
+        const convId = decodeURIComponent(path.slice("/v1/conversations/".length));
+        serverList = serverList.map((c) => (c.id === convId ? { ...c, name: body.name } : c));
+        return jsonResponse({ conversationId: convId, name: body.name });
+      }
+      if (request.method === "GET" && path === "/v1/conversations") {
+        return jsonResponse({ conversations: serverList });
+      }
+      return fake.fetch(request);
+    };
+
+    // Device 1 creates "Founders chat" as a solo group.
+    const device1 = createChatService(mirror(), null, sharedStores(), undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    await device1.ensureReady(session);
+    const created = await device1.createGroup("Founders chat", []);
+    expect(postedGroupBody).toMatchObject({ name: "Founders chat", members: [accountId] });
+    serverList = [
+      serverGroup(created.id, created.topicId, [accountId], { name: "Founders chat" }),
+      serverGroup("conv-unnamed-solo", "0.0.9599", [accountId], { name: null }),
+    ];
+
+    // Device 2 (fresh browser storage) sees "Founders chat" and "Untitled group", never "Group 0.0.xxxx".
+    localStorage.clear();
+    const device2 = createChatService(mirror(), null, sharedStores(), undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    await device2.ensureReady(session);
+    const d2Groups = device2.listGroups();
+    expect(d2Groups.find((g) => g.id === created.id)?.name).toBe("Founders chat");
+    expect(d2Groups.find((g) => g.id === "conv-unnamed-solo")?.name).toBe("Untitled group");
+    for (const g of d2Groups) {
+      expect(g.name).not.toBe(`Group ${g.topicId}`);
+    }
+
+    // Renaming on Device 1 propagates to Device 2 on refresh.
+    await device1.renameGroup!(created.id, "Founders HQ");
+    expect(patchedName).toBe("Founders HQ");
+    await device2.refreshAll();
+    expect(device2.listGroups().find((g) => g.id === created.id)?.name).toBe("Founders HQ");
+  });
+
+  it("replaces a legacy cached 'Group <topicId>' placeholder on reconcile", async () => {
+    const fake = createFakeV1();
+    const accountId = "0.0.9511";
+    const session = await walletSession(accountId);
+    // Seed a legacy pre-fix cached group record with "Group 0.0.1000049".
+    localStorage.setItem(
+      `gram-groups:${accountId}`,
+      JSON.stringify([
+        {
+          id: "conv-legacy-49",
+          name: "Group 0.0.1000049",
+          topicId: "0.0.1000049",
+          owner: accountId,
+          members: [accountId],
+          kind: "group",
+        },
+      ]),
+    );
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (request.method === "GET" && new URL(request.url).pathname === "/v1/conversations") {
+        return jsonResponse({
+          conversations: [
+            serverGroup("conv-legacy-49", "0.0.1000049", [accountId], { name: "Founders chat" }),
+          ],
+        });
+      }
+      return fake.fetch(request);
+    };
+    const chat = createChatService(mirror(), null, sharedStores(), undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    await chat.ensureReady(session);
+    expect(chat.listGroups()[0]?.name).toBe("Founders chat");
+  });
+
+  it("shows server-backed encrypted message preview for a DM with messages on a fresh device", async () => {
+    const { render, screen } = await import("@testing-library/react");
+    const { MemoryRouter } = await import("react-router");
+    const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+    const { ConversationSidebar } = await import("../src/components/ConversationSidebar.js");
+    const { RuntimeProvider } = await import("../src/components/RuntimeProvider.js");
+    const { useSession } = await import("../src/state/session.js");
+
+    const fake = createFakeV1();
+    const selfId = "0.0.9601";
+    const peerWithMsgs = "0.0.9602";
+    const peerEmpty = "0.0.9603";
+    const session = await walletSession(selfId);
+    const lastAt = "2026-12-28T15:39:56.043Z";
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      if (request.method === "GET" && new URL(request.url).pathname === "/v1/conversations") {
+        return jsonResponse({
+          conversations: [
+            {
+              id: "dm-with-msgs",
+              kind: "dm",
+              topicId: "0.0.1000024",
+              name: null,
+              role: "member",
+              members: [selfId, peerWithMsgs],
+              createdAt: "2026-12-28T15:39:47.916Z",
+              updatedAt: lastAt,
+              messageCount: 2,
+              lastMessageAt: lastAt,
+            },
+            {
+              id: "dm-empty",
+              kind: "dm",
+              topicId: "0.0.1000025",
+              name: null,
+              role: "owner",
+              members: [selfId, peerEmpty],
+              createdAt: "2026-12-28T16:00:00.000Z",
+              updatedAt: "2026-12-28T16:00:00.000Z",
+              messageCount: 0,
+              lastMessageAt: null,
+            },
+          ],
+        });
+      }
+      return fake.fetch(request);
+    };
+
+    const chat = createChatService(mirror(), null, sharedStores(), undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    useSession.getState().reset();
+    useSession.getState().setSession(session);
+    chat.onThreadActivity!((next) => useSession.getState().setThreadActivity(next));
+    await chat.ensureReady(session);
+
+    // Simulate fresh device: threads exist in sidebar, but 0 local decrypted bubbles.
+    useSession.getState().setThread(peerWithMsgs, []);
+    useSession.getState().setThread(peerEmpty, []);
+
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const runtime = {
+      chat,
+      connector: { restore: async () => session, connect: async () => session, disconnect: async () => undefined },
+      profileProviders: [],
+      apiUrl: "https://api.test",
+    } as unknown as import("../src/adapters/runtime.js").AppRuntime;
+
+    render(
+      <QueryClientProvider client={qc}>
+        <RuntimeProvider runtime={runtime}>
+          <MemoryRouter initialEntries={["/"]}>
+            <ConversationSidebar />
+          </MemoryRouter>
+        </RuntimeProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByText("2 encrypted messages")).toBeTruthy();
+    // The empty DM still shows "No messages yet".
+    expect(screen.getByText("No messages yet")).toBeTruthy();
   });
 });

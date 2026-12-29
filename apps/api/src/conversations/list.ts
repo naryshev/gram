@@ -45,6 +45,7 @@ export async function listConversations(
       topicId: conversations.topicId,
       kind: conversations.kind,
       channelId: conversations.channelId,
+      name: conversations.name,
       createdAt: conversations.createdAt,
       role: acl.role,
     })
@@ -68,14 +69,12 @@ export async function listConversations(
       .where(inArray(acl.conversationId, ids))
       .orderBy(asc(acl.conversationId)),
     db.execute(sql`
-      SELECT topic_id, consensus_ts
-      FROM (
-        SELECT topic_id, consensus_ts,
-               row_number() OVER (PARTITION BY topic_id ORDER BY sequence DESC) AS rn
-        FROM hcs_cache
-        WHERE topic_id IN (${sql.join(topicIds.map((id) => sql`${id}`), sql`, `)})
-      ) latest
-      WHERE rn = 1
+      SELECT topic_id,
+             count(*)::int AS message_count,
+             (ARRAY_AGG(consensus_ts ORDER BY sequence DESC))[1] AS consensus_ts
+      FROM hcs_cache
+      WHERE topic_id IN (${sql.join(topicIds.map((id) => sql`${id}`), sql`, `)})
+      GROUP BY topic_id
     `),
     channelIds.length > 0
       ? db
@@ -92,25 +91,31 @@ export async function listConversations(
     membersByConversation.set(row.conversationId, list);
   }
 
-  type LatestRow = { topic_id: string; consensus_ts: string };
-  const latestByTopic = new Map<string, Date>();
+  type LatestRow = { topic_id: string; message_count: number | string; consensus_ts: string };
+  const activityByTopic = new Map<string, { count: number; latest: Date | null }>();
   const latestResult: unknown = latestRows;
   const latestList: LatestRow[] = Array.isArray(latestResult)
     ? (latestResult as LatestRow[])
     : ((latestResult as { rows?: LatestRow[] }).rows ?? []);
   for (const row of latestList) {
+    const count = Number(row.message_count ?? 0);
     const date = consensusTimestampToDate(row.consensus_ts);
-    if (date) latestByTopic.set(row.topic_id, date);
+    activityByTopic.set(row.topic_id, {
+      count: Number.isFinite(count) && count > 0 ? count : 0,
+      latest: date,
+    });
   }
 
   const channelNames = new Map(channelRows.map((row) => [row.id, row.name]));
 
   const summaries = mine.map((row) => {
     const created = row.createdAt;
-    const latest = latestByTopic.get(row.topicId);
+    const activity = activityByTopic.get(row.topicId);
+    const latest = activity?.latest ?? null;
+    const messageCount = activity?.count ?? 0;
     const updated = latest && latest.getTime() > created.getTime() ? latest : created;
     const members = [...(membersByConversation.get(row.id) ?? [])].sort(compareAccounts);
-    const name = row.channelId ? (channelNames.get(row.channelId) ?? null) : null;
+    const name = row.name ?? (row.channelId ? (channelNames.get(row.channelId) ?? null) : null);
     return {
       summary: {
         id: row.id,
@@ -121,6 +126,8 @@ export async function listConversations(
         members,
         createdAt: created.toISOString(),
         updatedAt: updated.toISOString(),
+        messageCount,
+        lastMessageAt: latest ? latest.toISOString() : null,
       } satisfies ConversationSummary,
       createdMs: created.getTime(),
       updatedMs: updated.getTime(),

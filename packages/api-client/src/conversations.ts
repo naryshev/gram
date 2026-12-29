@@ -23,11 +23,27 @@ export const DmsCreateResponseSchema = z
   })
   .strict();
 
+export const CONVERSATION_NAME_MAX = 100;
+
 export const GroupsCreateRequestSchema = z
   .object({
+    name: z.string().max(200).optional(),
     members: z.array(AccountIdSchema).max(500).optional().default([]),
     serverId: z.string().min(1).optional(),
     channelId: z.string().min(1).optional(),
+  })
+  .strict();
+
+export const ConversationUpdateRequestSchema = z
+  .object({
+    name: z.string().max(200),
+  })
+  .strict();
+
+export const ConversationUpdateResponseSchema = z
+  .object({
+    conversationId: ConversationIdSchema,
+    name: z.string().nullable(),
   })
   .strict();
 
@@ -121,6 +137,8 @@ export type DmsCreateRequest = z.infer<typeof DmsCreateRequestSchema>;
 export type DmsCreateResponse = z.infer<typeof DmsCreateResponseSchema>;
 export type GroupsCreateRequest = z.input<typeof GroupsCreateRequestSchema>;
 export type GroupsCreateResponse = z.infer<typeof GroupsCreateResponseSchema>;
+export type ConversationUpdateRequest = z.infer<typeof ConversationUpdateRequestSchema>;
+export type ConversationUpdateResponse = z.infer<typeof ConversationUpdateResponseSchema>;
 export type ConversationsAclRequest = z.infer<typeof ConversationsAclRequestSchema>;
 export type TopicsMessagesPostRequest = z.infer<typeof TopicsMessagesPostRequestSchema>;
 export type TopicsCreateRequest = z.infer<typeof TopicsCreateRequestSchema>;
@@ -142,6 +160,8 @@ export const ConversationSummarySchema = z
     members: z.array(AccountIdSchema),
     createdAt: z.iso.datetime(),
     updatedAt: z.iso.datetime(),
+    messageCount: z.number().int().min(0).optional(),
+    lastMessageAt: z.iso.datetime().nullable().optional(),
   })
   .strict();
 

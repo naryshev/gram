@@ -62,7 +62,7 @@ describe("GET /v1/conversations", () => {
     return { account, access: tokens.access, device };
   }
 
-  function call(who: Session | null, method: "GET" | "POST" | "PUT", url: string, payload?: unknown) {
+  function call(who: Session | null, method: "GET" | "POST" | "PUT" | "PATCH", url: string, payload?: unknown) {
     return api().app.inject({
       method,
       url,
@@ -217,6 +217,134 @@ describe("GET /v1/conversations", () => {
     const bumped = body.conversations[0]!;
     expect(Date.parse(bumped.updatedAt)).toBeGreaterThan(Date.parse(bumped.createdAt));
     expect(body.conversations[1]!.updatedAt).toBe(body.conversations[1]!.createdAt);
+  });
+
+  it("stores and returns sanitized group names on create and rename with role authz", async () => {
+    const alice = await session();
+    const bob = await session();
+    const mallory = await session();
+
+    // Create named group with control chars, bidi override, and extra spaces.
+    const created = await createGroup(alice, {
+      name: "  Founders\u202E\n\t  chat  ",
+      members: [bob.account],
+    });
+
+    const aliceList = await list(alice);
+    const aliceGroup = aliceList.conversations.find((c) => c.id === created.conversationId)!;
+    expect(aliceGroup.name).toBe("Founders chat");
+    expect(aliceGroup.messageCount).toBe(0);
+    expect(aliceGroup.lastMessageAt).toBeNull();
+
+    // Member sees the group name.
+    const bobList = await list(bob);
+    expect(bobList.conversations.find((c) => c.id === created.conversationId)!.name).toBe(
+      "Founders chat",
+    );
+
+    // Non-member (BOLA) cannot see or rename the group.
+    const malloryList = await list(mallory);
+    expect(malloryList.conversations.find((c) => c.id === created.conversationId)).toBeUndefined();
+    const malloryPatch = await call(mallory, "PATCH", `/v1/conversations/${created.conversationId}`, {
+      name: "Pwned",
+    });
+    expect(malloryPatch.statusCode).toBe(403);
+
+    // Regular member cannot rename the group.
+    const bobPatch = await call(bob, "PATCH", `/v1/conversations/${created.conversationId}`, {
+      name: "Bob Rename",
+    });
+    expect(bobPatch.statusCode).toBe(403);
+
+    // Owner can rename the group; sanitization applies.
+    const ownerPatch = await call(alice, "PATCH", `/v1/conversations/${created.conversationId}`, {
+      name: "  Core\tFounders\u200F  ",
+    });
+    expect(ownerPatch.statusCode).toBe(200);
+    expect(ownerPatch.json()).toEqual({
+      conversationId: created.conversationId,
+      name: "Core Founders",
+    });
+
+    const bobAfter = await list(bob);
+    expect(bobAfter.conversations.find((c) => c.id === created.conversationId)!.name).toBe(
+      "Core Founders",
+    );
+
+    // Empty/control-only rename and >100 char rename are rejected with 400.
+    const emptyPatch = await call(alice, "PATCH", `/v1/conversations/${created.conversationId}`, {
+      name: "   \n\t  ",
+    });
+    expect(emptyPatch.statusCode).toBe(400);
+
+    const longPatch = await call(alice, "PATCH", `/v1/conversations/${created.conversationId}`, {
+      name: "a".repeat(101),
+    });
+    expect(longPatch.statusCode).toBe(400);
+
+    // Creating a group with >100 char name is rejected with 400.
+    const longCreate = await call(alice, "POST", "/v1/groups", {
+      name: "b".repeat(101),
+      members: [],
+    });
+    expect(longCreate.statusCode).toBe(400);
+
+    // Renaming a DM is rejected with 400.
+    const dmRes = await call(alice, "POST", "/v1/dms", { peer: bob.account });
+    expect(dmRes.statusCode).toBe(200);
+    const dm = dmRes.json() as { conversationId: string; topicId: string };
+    const dmPatch = await call(alice, "PATCH", `/v1/conversations/${dm.conversationId}`, {
+      name: "Not allowed",
+    });
+    expect(dmPatch.statusCode).toBe(400);
+  });
+
+  it("reports messageCount and lastMessageAt for DMs with server-side messages", async () => {
+    const alice = await session();
+    const bob = await session();
+    const dmRes = await call(alice, "POST", "/v1/dms", { peer: bob.account });
+    expect(dmRes.statusCode).toBe(200);
+    const dm = dmRes.json() as { conversationId: string; topicId: string };
+
+    let bobList = await list(bob);
+    let bobDm = bobList.conversations.find((c) => c.id === dm.conversationId)!;
+    expect(bobDm.messageCount).toBe(0);
+    expect(bobDm.lastMessageAt).toBeNull();
+
+    // Submit two messages to the DM topic.
+    for (let i = 0; i < 2; i++) {
+      const post = await call(alice, "POST", `/v1/topics/${dm.topicId}/messages`, {
+        envelope: mlsAppEnvelope(),
+      });
+      expect(post.statusCode).toBe(200);
+    }
+
+    bobList = await list(bob);
+    bobDm = bobList.conversations.find((c) => c.id === dm.conversationId)!;
+    expect(bobDm.messageCount).toBe(2);
+    expect(bobDm.lastMessageAt).toMatch(ISO);
+  });
+
+  it("never creates phantom 1-member group rows on repeated self-chat POST /v1/topics", async () => {
+    const alice = await session();
+    const first = await call(alice, "POST", "/v1/topics", {
+      kind: "conversation",
+      members: [alice.account],
+    });
+    expect(first.statusCode).toBe(200);
+    const second = await call(alice, "POST", "/v1/topics", {
+      kind: "conversation",
+      members: [alice.account],
+    });
+    expect(second.statusCode).toBe(200);
+    expect((second.json() as { topicId: string }).topicId).toBe(
+      (first.json() as { topicId: string }).topicId,
+    );
+
+    const listed = await list(alice);
+    expect(listed.conversations).toHaveLength(1);
+    expect(listed.conversations[0]!.kind).toBe("dm");
+    expect(listed.conversations[0]!.members).toEqual([alice.account]);
   });
 
   it("rate limits listing per account", async () => {

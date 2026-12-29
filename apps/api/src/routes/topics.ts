@@ -2,6 +2,8 @@ import type { FastifyPluginAsync } from "fastify";
 import type { ZodTypeProvider } from "@fastify/type-provider-zod";
 import {
   ConversationIdParamsSchema,
+  ConversationUpdateRequestSchema,
+  ConversationUpdateResponseSchema,
   ConversationsAclRequestSchema,
   DmsCreateRequestSchema,
   DmsCreateResponseSchema,
@@ -32,6 +34,7 @@ import {
   getTopicMessages,
   submitTopicMessage,
   updateAcl,
+  updateConversationName,
 } from "../relay/service.js";
 import { listConversations } from "../conversations/list.js";
 
@@ -91,6 +94,7 @@ export const topicRoutes: FastifyPluginAsync<{
         request.body.members ?? [],
         request.body.serverId,
         request.body.channelId,
+        request.body.name,
       );
     },
   );
@@ -105,6 +109,27 @@ export const topicRoutes: FastifyPluginAsync<{
       const caller = request.device!.account;
       rateLimiter.hit("conversations-list:" + caller, 120, 60_000);
       return listConversations(opts.db, caller);
+    },
+  );
+
+  typed.patch(
+    "/v1/conversations/:id",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: ConversationIdParamsSchema,
+        body: ConversationUpdateRequestSchema,
+        response: { 200: ConversationUpdateResponseSchema, 400: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      rateLimiter.hit("conversation-update:" + request.device!.account, 30, 60_000);
+      return updateConversationName(
+        opts.db,
+        request.params.id,
+        request.device!.account,
+        request.body.name,
+      );
     },
   );
 

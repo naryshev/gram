@@ -39,6 +39,25 @@ export function canAddMembers(currentCount: number, adding: number): boolean {
   return currentCount + adding <= MAX_GROUP_ACCOUNTS;
 }
 
+export function isPlaceholderGroupName(
+  name: string | null | undefined,
+  topicId?: string,
+): boolean {
+  const trimmed = name?.trim() ?? "";
+  if (!trimmed) return true;
+  if (trimmed === "Untitled group") return true;
+  if (topicId && trimmed === `Group ${topicId}`) return true;
+  if (/^Group 0\.0\.\d+$/.test(trimmed)) return true;
+  return false;
+}
+
+export function fallbackGroupName(members: readonly string[], selfId?: string): string {
+  const others = selfId ? members.filter((member) => member !== selfId) : [...members];
+  if (others.length === 0) return "Untitled group";
+  if (others.length <= 3) return `Group with ${others.join(", ")}`;
+  return `Group with ${others.slice(0, 3).join(", ")} +${others.length - 3}`;
+}
+
 export function newConversationId(): string {
   return crypto.randomUUID();
 }

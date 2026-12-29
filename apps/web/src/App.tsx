@@ -22,6 +22,7 @@ export function App({ runtime }: { runtime: AppRuntime }) {
   const setSession = useSession((state) => state.setSession);
   const setProfile = useSession((state) => state.setProfile);
   const setGroups = useSession((state) => state.setGroups);
+  const setThreadActivity = useSession((state) => state.setThreadActivity);
   const setFriendRequests = useSession((state) => state.setFriendRequests);
 
   useEffect(() => {
@@ -35,6 +36,12 @@ export function App({ runtime }: { runtime: AppRuntime }) {
       setGroups(next);
     });
   }, [runtime, setGroups]);
+
+  useEffect(() => {
+    return runtime.chat.onThreadActivity?.((next) => {
+      setThreadActivity(next);
+    });
+  }, [runtime, setThreadActivity]);
 
   useEffect(() => {
     // Show locally cached DM conversations as soon as the chat service reports them,

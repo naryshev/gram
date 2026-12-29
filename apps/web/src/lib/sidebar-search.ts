@@ -1,4 +1,4 @@
-import type { ChatBubble } from "./chat-service.js";
+import type { ChatBubble, ThreadActivity } from "./chat-service.js";
 import { formatHandle } from "./handles.js";
 import { viewProfile, type WalletProfile } from "./profile.js";
 import { groupThreadKey } from "../state/session.js";
@@ -82,6 +82,7 @@ export function searchChats(
   dmIds: string[],
   profiles: Record<string, WalletProfile | null>,
   threads: Record<string, ChatBubble[]>,
+  threadActivity: Record<string, ThreadActivity> = {},
 ): ChatHit[] {
   const hits: ChatHit[] = [];
   const savedPreview = threads[selfId]?.at(-1);
@@ -98,7 +99,14 @@ export function searchChats(
   for (const id of dmIds) {
     const handle = formatHandle(viewProfile(id, profiles[id] ?? null).displayName);
     const last = threads[id]?.at(-1);
-    const preview = last ? snippetFor(last) : "No messages yet";
+    const activity = threadActivity[id];
+    const preview = last
+      ? snippetFor(last)
+      : activity && activity.messageCount > 0
+        ? activity.messageCount === 1
+          ? "Encrypted message"
+          : `${activity.messageCount} encrypted messages`
+        : "No messages yet";
     if (!matchesQuery(query, handle, id, preview)) continue;
     hits.push({
       id,

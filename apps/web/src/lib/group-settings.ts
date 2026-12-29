@@ -1,6 +1,6 @@
 import type { AccountId } from "@gram/protocol";
 import type { ChatBubble } from "./chat-service.js";
-import type { GroupRecord } from "./groups.js";
+import { fallbackGroupName, isPlaceholderGroupName, type GroupRecord } from "./groups.js";
 
 const GROUP_SETTINGS_KEY = "gram-group-settings";
 const GROUP_EVENTS_KEY = "gram-group-system-events";
@@ -116,8 +116,11 @@ export function resolveGroupDisplay(
   settings?: GroupSettingsRecord,
 ): { name: string; about: string; avatarDataUrl: string | null } {
   const trimmedName = settings?.name?.trim();
+  const baseName = isPlaceholderGroupName(group.name, group.topicId)
+    ? fallbackGroupName(group.members, group.owner)
+    : group.name;
   return {
-    name: trimmedName ? trimmedName : group.name,
+    name: trimmedName ? trimmedName : baseName,
     about: settings?.about?.trim() ?? "",
     avatarDataUrl: settings?.avatarDataUrl ?? null,
   };

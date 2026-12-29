@@ -17,7 +17,7 @@ import { SidebarSearchResults } from "./SidebarSearchResults.js";
 import { resolveSearchQuery } from "../lib/smart-search.js";
 import { VerifiedMark } from "./VerifiedMark.js";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
-import type { ChatBubble } from "../lib/chat-service.js";
+import type { ChatBubble, ThreadActivity } from "../lib/chat-service.js";
 
 function matchesQuery(query: string, ...parts: Array<string | null | undefined>): boolean {
   const needle = query.trim().toLowerCase();
@@ -81,10 +81,23 @@ function previewFor(
   threadId: string,
   selfId: string,
   threads: Record<string, ChatBubble[]> = useSession.getState().threads,
+  threadActivity: Record<string, ThreadActivity> = useSession.getState().threadActivity,
 ): { preview: string; stamp: string } {
   const messages = threads[threadId] ?? [];
   const last = messages[messages.length - 1];
-  if (!last) return { preview: "No messages yet", stamp: "" };
+  if (!last) {
+    const activity = threadActivity[threadId];
+    if (activity && activity.messageCount > 0) {
+      return {
+        preview:
+          activity.messageCount === 1
+            ? "Encrypted message"
+            : `${activity.messageCount} encrypted messages`,
+        stamp: activity.lastMessageAt ?? "",
+      };
+    }
+    return { preview: "No messages yet", stamp: "" };
+  }
   const stamp = last.sentAt ?? last.consensusTimestamp ?? "";
   if (last.systemEvent) {
     return {
@@ -378,6 +391,7 @@ function DmRow({
   query,
   filter,
   threads,
+  threadActivity,
   threadPrefs,
   friendRequests,
 }: {
@@ -386,6 +400,7 @@ function DmRow({
   query: string;
   filter: ChatListFilter;
   threads: Record<string, ChatBubble[]>;
+  threadActivity: Record<string, ThreadActivity>;
   threadPrefs: ThreadPrefsStore;
   friendRequests: FriendRequestsListResponse;
 }) {
@@ -395,7 +410,7 @@ function DmRow({
   const handle = formatHandle(view.displayName);
   const location = useLocation();
   const active = location.pathname === `/chats/${accountId}`;
-  const { preview, stamp } = previewFor(accountId, selfId, threads);
+  const { preview, stamp } = previewFor(accountId, selfId, threads, threadActivity);
   const unread = unreadCount(accountId, selfId, active, threads, threadPrefs);
   const muted = isThreadMuted(selfId, accountId, threadPrefs);
   const friend = isFriendWithState(selfId, accountId, friendRequests);
@@ -443,6 +458,7 @@ export function ConversationSidebar() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
+  const threadActivity = useSession((state) => state.threadActivity);
   const profiles = useSession((state) => state.profiles);
   const threadPrefs = useSession((state) => state.threadPrefs);
   const groupSettings = useSession((state) => state.groupSettings);
@@ -523,7 +539,7 @@ export function ConversationSidebar() {
   }
 
   const savedActive = location.pathname === `/chats/${session.accountId}`;
-  const savedPreview = previewFor(session.accountId, session.accountId, threads);
+  const savedPreview = previewFor(session.accountId, session.accountId, threads, threadActivity);
   const savedUnread = unreadCount(
     session.accountId,
     session.accountId,
@@ -541,7 +557,7 @@ export function ConversationSidebar() {
     const key = groupThreadKey(group.id);
     if (isThreadDeleted(session.accountId, key, threadPrefs)) return false;
     const display = resolveGroupDisplay(group, groupSettings[group.id]);
-    const { preview } = previewFor(key, session.accountId, threads);
+    const { preview } = previewFor(key, session.accountId, threads, threadActivity);
     const unread = unreadCount(
       key,
       session.accountId,
@@ -563,7 +579,7 @@ export function ConversationSidebar() {
       threads,
       threadPrefs,
     );
-    const { preview } = previewFor(id, session.accountId, threads);
+    const { preview } = previewFor(id, session.accountId, threads, threadActivity);
     const handle = formatHandle(viewProfile(id, profiles[id] ?? null).displayName);
     return (
       filterAllows(filter, "dm", unread, isFriendWithState(session.accountId, id, friendRequests)) &&
@@ -663,7 +679,7 @@ export function ConversationSidebar() {
           const key = groupThreadKey(group.id);
           const groupActive = location.pathname === `/groups/${group.id}`;
           const display = resolveGroupDisplay(group, groupSettings[group.id]);
-          const { preview, stamp } = previewFor(key, session.accountId, threads);
+          const { preview, stamp } = previewFor(key, session.accountId, threads, threadActivity);
           const unread = unreadCount(key, session.accountId, groupActive, threads, threadPrefs);
           const muted = isThreadMuted(session.accountId, key, threadPrefs);
           return (
@@ -713,6 +729,7 @@ export function ConversationSidebar() {
             query={search}
             filter={filter}
             threads={threads}
+            threadActivity={threadActivity}
             threadPrefs={threadPrefs}
             friendRequests={friendRequests}
           />
