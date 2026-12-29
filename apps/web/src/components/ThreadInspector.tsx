@@ -340,7 +340,7 @@ export function ThreadInspector() {
     setSettingsStatus("Group photo removed.");
   }
 
-  function handleSaveGroupSettings(event: FormEvent) {
+  async function handleSaveGroupSettings(event: FormEvent) {
     event.preventDefault();
     if (!activeGroup || !admin || !target) return;
     const nextName = editName.trim();
@@ -351,7 +351,8 @@ export function ThreadInspector() {
       return;
     }
     const events: GroupSettingsEventInput[] = [];
-    if (nextName !== target.title) {
+    const nameChanged = nextName !== target.title;
+    if (nameChanged) {
       events.push({ kind: "group-name", value: nextName });
     }
     if (nextAbout !== (target.about ?? "")) {
@@ -362,7 +363,22 @@ export function ThreadInspector() {
       setSettingsStatus("No changes to save.");
       return;
     }
-    updateGroupSettings(activeGroup.id, { name: nextName, about: nextAbout }, events);
+    let savedName = nextName;
+    if (nameChanged && runtime.chat.renameGroup) {
+      try {
+        const renamed = await runtime.chat.renameGroup(activeGroup.id, nextName);
+        if (renamed?.name) savedName = renamed.name;
+      } catch (cause) {
+        setSettingsError(true);
+        setSettingsStatus(cause instanceof Error ? cause.message : "Could not rename group.");
+        return;
+      }
+    }
+    updateGroupSettings(
+      activeGroup.id,
+      nameChanged ? { name: savedName, about: nextAbout } : { about: nextAbout },
+      events,
+    );
     setSettingsError(false);
     setSettingsStatus("Group settings saved.");
   }
@@ -619,7 +635,7 @@ export function ThreadInspector() {
                     </div>
                   </div>
 
-                  <form className="stack" onSubmit={(event) => handleSaveGroupSettings(event)}>
+                  <form className="stack" onSubmit={(event) => void handleSaveGroupSettings(event)}>
                     <label className="group-field">
                       <span>Group name</span>
                       <input

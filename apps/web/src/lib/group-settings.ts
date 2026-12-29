@@ -1,6 +1,6 @@
 import type { AccountId } from "@gram/protocol";
 import type { ChatBubble } from "./chat-service.js";
-import type { GroupRecord } from "./groups.js";
+import { fallbackGroupName, isPlaceholderGroupName, type GroupRecord } from "./groups.js";
 
 const GROUP_SETTINGS_KEY = "gram-group-settings";
 const GROUP_EVENTS_KEY = "gram-group-system-events";
@@ -70,6 +70,17 @@ export function persistGroupSettings(
   return next;
 }
 
+/** Replace an existing local display name, preserving the other group settings. */
+export function replaceGroupSettingsName(accountId: string, groupId: string, name: string): void {
+  const current = readGroupSettings(accountId);
+  const existing = current[groupId];
+  if (!existing || existing.name === name) return;
+  writeGroupSettings(accountId, {
+    ...current,
+    [groupId]: { ...existing, name },
+  });
+}
+
 function readAllEvents(): AccountGroupEventsStore {
   try {
     const raw = localStorage.getItem(GROUP_EVENTS_KEY);
@@ -116,8 +127,11 @@ export function resolveGroupDisplay(
   settings?: GroupSettingsRecord,
 ): { name: string; about: string; avatarDataUrl: string | null } {
   const trimmedName = settings?.name?.trim();
+  const baseName = isPlaceholderGroupName(group.name, group.topicId)
+    ? fallbackGroupName(group.members, group.owner)
+    : group.name;
   return {
-    name: trimmedName ? trimmedName : group.name,
+    name: trimmedName ? trimmedName : baseName,
     about: settings?.about?.trim() ?? "",
     avatarDataUrl: settings?.avatarDataUrl ?? null,
   };

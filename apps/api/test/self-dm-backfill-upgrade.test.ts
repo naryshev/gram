@@ -104,6 +104,19 @@ describe("0012 hidden_at schema upgrade from 0000..0011", () => {
         expect(row.hidden_at).toBeNull();
       }
 
+      // Apply remaining migrations (e.g. 0013_conversation_name.sql) so the schema
+      // matches the current Drizzle definition before calling listConversations().
+      const remaining = (await readdir(migrationsDir))
+        .filter((file) => file.endsWith(".sql") && file > "0012_self_dm_backfill.sql")
+        .sort();
+      for (const file of remaining) {
+        const body = await readFile(path.join(migrationsDir, file), "utf8");
+        await sql.begin(async (tx) => {
+          await tx.unsafe(body);
+          await tx`INSERT INTO schema_migrations (id) VALUES (${file})`;
+        });
+      }
+
       const db = drizzle(sql, { schema });
       const listedA = await listConversations(db, "0.0.91001");
       expect(listedA.conversations.map((c) => c.id).sort()).toEqual(
@@ -122,6 +135,19 @@ describe("0012 hidden_at schema upgrade from 0000..0011", () => {
       expect(listedAHidden.conversations.map((c) => c.id).sort()).toEqual(
         ["a-general-channel", "a-solo-group"].sort(),
       );
+
+      // Re-running 0013 keeps a single validated length constraint.
+      const nameMigration = await readFile(
+        path.join(migrationsDir, "0013_conversation_name.sql"),
+        "utf8",
+      );
+      await sql.begin(async (tx) => {
+        await tx.unsafe(nameMigration);
+      });
+      const constraints = await sql`SELECT convalidated FROM pg_constraint
+        WHERE conname = 'conversations_name_length_check' AND conrelid = 'conversations'::regclass`;
+      expect(constraints).toHaveLength(1);
+      expect(constraints[0]?.convalidated).toBe(true);
 
       // Re-running the schema-only migration is idempotent and changes no rows.
       await sql.unsafe(migrationBody);

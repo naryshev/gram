@@ -1,5 +1,5 @@
-import { and, eq, inArray } from "drizzle-orm";
-import { ErrorCode, isAccountId } from "@gram/api-client";
+import { and, eq, inArray, isNull } from "drizzle-orm";
+import { CONVERSATION_NAME_MAX, ErrorCode, isAccountId } from "@gram/api-client";
 import {
   EnvelopeKind,
   MAX_ENVELOPE_BYTES,
@@ -74,6 +74,36 @@ export async function authorizeTopicAccess(
 }
 
 export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+
+/**
+ * Strip C0/C1 control characters and all Unicode format characters, collapse
+ * whitespace runs, and enforce CONVERSATION_NAME_MAX. Returns null when empty.
+ */
+export function sanitizeConversationName(raw: string | null | undefined): string | null {
+  if (raw === undefined || raw === null) return null;
+  let cleaned = "";
+  for (const ch of raw) {
+    const code = ch.charCodeAt(0);
+    if (code < 32 || (code >= 0x7f && code <= 0x9f)) {
+      cleaned += " ";
+      continue;
+    }
+    if (/\p{Cf}/u.test(ch)) {
+      continue;
+    }
+    cleaned += ch;
+  }
+  const normalized = cleaned.replace(/\s+/g, " ").trim();
+  if (normalized.length === 0) return null;
+  if (normalized.length > CONVERSATION_NAME_MAX) {
+    throw new HttpError(
+      400,
+      ErrorCode.INVALID_REQUEST,
+      `conversation name exceeds ${CONVERSATION_NAME_MAX} characters`,
+    );
+  }
+  return normalized;
+}
 
 export function dmPairKey(a: string, b: string): string {
   return a < b ? `${a}:${b}` : `${b}:${a}`;
@@ -300,6 +330,7 @@ export async function createGroup(
   members: string[] | undefined,
   serverId?: string,
   channelId?: string,
+  rawName?: string,
 ) {
   const unique = [...new Set([account, ...(members ?? [])])];
   assertAccountIds(unique);
@@ -308,6 +339,10 @@ export async function createGroup(
   }
   if (channelId && !serverId) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "serverId is required when channelId is provided");
+  }
+  const sanitizedName = sanitizeConversationName(rawName);
+  if (rawName !== undefined && !sanitizedName) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "conversation name cannot be empty");
   }
   if (serverId) {
     await requireServerAdmin(db, serverId, account);
@@ -318,22 +353,76 @@ export async function createGroup(
     adminKey: true,
   });
   const conversationId = randomNonce();
-  await db.insert(conversations).values({
-    id: conversationId,
-    topicId,
-    kind: serverId ? "channel" : "group",
-    serverId: serverId ?? null,
-    channelId: channelId ?? null,
-    createdBy: account,
-  });
-  for (const member of unique) {
-    await db.insert(acl).values({
-      conversationId,
-      account: member,
-      role: member === account ? "owner" : "member",
+  await db.transaction(async (tx) => {
+    await tx.insert(conversations).values({
+      id: conversationId,
+      topicId,
+      kind: serverId ? "channel" : "group",
+      serverId: serverId ?? null,
+      channelId: channelId ?? null,
+      createdBy: account,
+      name: sanitizedName,
     });
-  }
+    for (const member of unique) {
+      await tx.insert(acl).values({
+        conversationId,
+        account: member,
+        role: member === account ? "owner" : "member",
+      });
+    }
+  });
   return { conversationId, topicId };
+}
+
+export async function updateConversationName(
+  db: Database,
+  conversationId: string,
+  caller: string,
+  rawName: string,
+): Promise<{ conversationId: string; name: string }> {
+  const membership = await db
+    .select({ role: acl.role })
+    .from(acl)
+    .where(and(eq(acl.conversationId, conversationId), eq(acl.account, caller)))
+    .limit(1);
+  if (!membership[0] || (membership[0].role !== "owner" && membership[0].role !== "admin")) {
+    throw new HttpError(403, ErrorCode.FORBIDDEN, "only owners or admins may rename a conversation");
+  }
+  const existing = await db
+    .select({ id: conversations.id, kind: conversations.kind, hiddenAt: conversations.hiddenAt })
+    .from(conversations)
+    .where(eq(conversations.id, conversationId))
+    .limit(1);
+  if (!existing[0]) {
+    throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown conversation");
+  }
+  if (existing[0].hiddenAt) {
+    throw new HttpError(
+      403,
+      ErrorCode.FORBIDDEN,
+      "only owners or admins may rename a conversation",
+    );
+  }
+  if (existing[0].kind === "dm") {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "cannot rename a DM");
+  }
+  const sanitized = sanitizeConversationName(rawName);
+  if (!sanitized) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "conversation name cannot be empty");
+  }
+  const updated = await db
+    .update(conversations)
+    .set({ name: sanitized })
+    .where(and(eq(conversations.id, conversationId), isNull(conversations.hiddenAt)))
+    .returning({ id: conversations.id });
+  if (updated.length === 0) {
+    throw new HttpError(
+      403,
+      ErrorCode.FORBIDDEN,
+      "only owners or admins may rename a conversation",
+    );
+  }
+  return { conversationId, name: sanitized };
 }
 
 type SubmitResponse = {

@@ -116,10 +116,13 @@ export type {
 } from "./keypackages.js";
 
 export {
+  CONVERSATION_NAME_MAX,
   ConversationIdParamsSchema,
   ConversationKindSchema,
   ConversationRoleSchema,
   ConversationSummarySchema,
+  ConversationUpdateRequestSchema,
+  ConversationUpdateResponseSchema,
   ConversationsListResponseSchema,
   ConversationsAclRequestSchema,
   ConversationsAclResponseSchema,
@@ -139,6 +142,8 @@ export type {
   ConversationKind,
   ConversationRole,
   ConversationSummary,
+  ConversationUpdateRequest,
+  ConversationUpdateResponse,
   ConversationsListResponse,
   ConversationsAclRequest,
   DmsCreateRequest,

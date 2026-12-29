@@ -4,7 +4,7 @@ import type { AccountId } from "@gram/protocol";
 import { EMPTY_FRIEND_REQUESTS } from "../lib/friends.js";
 import type { WalletProfile } from "../lib/profile.js";
 import type { WalletSession } from "../adapters/interfaces.js";
-import type { ChatBubble } from "../lib/chat-service.js";
+import type { ChatBubble, ThreadActivity } from "../lib/chat-service.js";
 import type { GroupRecord } from "../lib/groups.js";
 import { useShell } from "./shell.js";
 import { mergeChatBubbles } from "../lib/bubbles.js";
@@ -44,12 +44,14 @@ interface SessionState {
   session: WalletSession | null;
   profiles: Record<string, WalletProfile | null>;
   threads: Record<string, ChatBubble[]>;
+  threadActivity: Record<string, ThreadActivity>;
   threadPrefs: ThreadPrefsStore;
   groupSettings: GroupSettingsStore;
   groups: GroupRecord[];
   friendRequests: FriendRequestsListResponse;
   setSession(session: WalletSession | null): void;
   setGroups(groups: GroupRecord[]): void;
+  setThreadActivity(activity: Record<string, ThreadActivity>): void;
   setFriendRequests(friendRequests: FriendRequestsListResponse): void;
   setProfile(accountId: string, profile: WalletProfile | null): void;
   openThread(peer: AccountId): void;
@@ -88,6 +90,7 @@ export const useSession = create<SessionState>((set, get) => ({
   session: null,
   profiles: {},
   threads: {},
+  threadActivity: {},
   threadPrefs: {},
   groupSettings: {},
   groups: [],
@@ -100,7 +103,7 @@ export const useSession = create<SessionState>((set, get) => ({
       threadPrefs: session ? readThreadPrefs(session.accountId) : {},
       groupSettings: session ? readGroupSettings(session.accountId) : {},
       ...(prevAccount !== nextAccount
-        ? { threads: {}, groups: [], friendRequests: EMPTY_FRIEND_REQUESTS }
+        ? { threads: {}, threadActivity: {}, groups: [], friendRequests: EMPTY_FRIEND_REQUESTS }
         : {}),
     });
   },
@@ -109,7 +112,14 @@ export const useSession = create<SessionState>((set, get) => ({
       set({ groups: [] });
       return;
     }
-    set({ groups: [...groups] });
+    set({ groups: [...groups], groupSettings: readGroupSettings(get().session!.accountId) });
+  },
+  setThreadActivity(activity) {
+    if (!get().session) {
+      set({ threadActivity: {} });
+      return;
+    }
+    set({ threadActivity: { ...activity } });
   },
   setFriendRequests(friendRequests) {
     if (!get().session) {
@@ -264,6 +274,7 @@ export const useSession = create<SessionState>((set, get) => ({
       session: null,
       profiles: {},
       threads: {},
+      threadActivity: {},
       threadPrefs: {},
       groupSettings: {},
       groups: [],

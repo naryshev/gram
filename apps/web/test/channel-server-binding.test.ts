@@ -155,11 +155,18 @@ describe("channel creation and server registration", () => {
     const { chat, posts } = await setup();
     const server = await chat.createServer("Registered");
     const general = server.channels[0]!;
-    expect(posts).toEqual([{ members: [A], serverId: server.id, channelId: general.id }]);
+    expect(posts).toEqual([
+      { name: "#general", members: [A], serverId: server.id, channelId: general.id },
+    ]);
 
     const updated = await chat.createChannel(server.id, "news");
     const news = updated.channels.find((channel) => channel.name === "news")!;
-    expect(posts[1]).toEqual({ members: [A], serverId: server.id, channelId: news.id });
+    expect(posts[1]).toEqual({
+      name: "#news",
+      members: [A],
+      serverId: server.id,
+      channelId: news.id,
+    });
     expect(
       chat
         .listGroups()
@@ -173,7 +180,7 @@ describe("channel creation and server registration", () => {
     seed("shared-server", "0.0.9002");
     const updated = await chat.createChannel("shared-server", "admin");
     expect(posts).toEqual([
-      { members: [A], serverId: "shared-server", channelId: updated.channels[0]!.id },
+      { name: "#admin", members: [A], serverId: "shared-server", channelId: updated.channels[0]!.id },
     ]);
   });
 
@@ -184,7 +191,7 @@ describe("channel creation and server registration", () => {
       seed(LOCAL);
       const updated = await chat.createChannel(LOCAL, "local");
       expect(lookups).toEqual([`/v1/servers/${LOCAL}`]);
-      expect(posts).toEqual([{ members: [A] }]);
+      expect(posts).toEqual([{ name: "#local", members: [A] }]);
       const channel = updated.channels[0]!;
       expect(chat.listGroups().find((group) => group.id === channel.groupId)).toMatchObject({
         kind: "channel",
@@ -193,7 +200,7 @@ describe("channel creation and server registration", () => {
       });
 
       await chat.createGroup("Plain", []);
-      expect(posts[1]).toEqual({ members: [A] });
+      expect(posts[1]).toEqual({ name: "Plain", members: [A] });
     },
   );
 
@@ -230,12 +237,13 @@ describe("channel creation and server registration", () => {
       if (admin) expect(lookups).toContain("/v1/servers/backend-server/pending");
 
       await chat.createGroup("Plain", []);
-      expect(posts).toEqual([{ members: [A] }]);
+      expect(posts).toEqual([{ name: "Plain", members: [A] }]);
 
       delete options.transient;
       const updated = await chat.createChannel("backend-server", "retry");
       expect(updated.channels).toHaveLength(1);
       expect(posts[1]).toEqual({
+        name: "#retry",
         members: [A],
         serverId: "backend-server",
         channelId: updated.channels[0]!.id,
@@ -247,7 +255,7 @@ describe("channel creation and server registration", () => {
     const { chat, posts, seed } = await setup({ owner: "0.0.9002", pendingAllowed: false });
     seed("shared-server", "0.0.9002");
     await chat.createChannel("shared-server", "local-admin");
-    expect(posts).toEqual([{ members: [A] }]);
+    expect(posts).toEqual([{ name: "#local-admin", members: [A] }]);
   });
 
   it.each([403, 404] as const)(
@@ -258,8 +266,8 @@ describe("channel creation and server registration", () => {
       const updated = await chat.createChannel("backend-server", "fallback");
       const channel = updated.channels[0]!;
       expect(posts).toEqual([
-        { members: [A], serverId: "backend-server", channelId: channel.id },
-        { members: [A] },
+        { name: "#fallback", members: [A], serverId: "backend-server", channelId: channel.id },
+        { name: "#fallback", members: [A] },
       ]);
       expect(chat.listGroups().find((group) => group.id === channel.groupId)?.name).toBe(
         "#fallback",
@@ -268,8 +276,8 @@ describe("channel creation and server registration", () => {
       posts.length = 0;
       const server = await chat.createServer("New server");
       expect(posts).toEqual([
-        { members: [A], serverId: server.id, channelId: server.channels[0]!.id },
-        { members: [A] },
+        { name: "#general", members: [A], serverId: server.id, channelId: server.channels[0]!.id },
+        { name: "#general", members: [A] },
       ]);
     },
   );

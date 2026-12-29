@@ -120,6 +120,7 @@ export function SidebarSearchResults({ query }: { query: string }) {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
+  const threadActivity = useSession((state) => state.threadActivity);
   const profiles = useSession((state) => state.profiles);
   const [wallets, setWallets] = useState<ExploreWalletView[]>([]);
   const [walletError, setWalletError] = useState("");
@@ -203,7 +204,7 @@ export function SidebarSearchResults({ query }: { query: string }) {
     (id) => !id.startsWith("group:") && id !== session.accountId,
   );
   const channels = searchChannels(query, groups, servers);
-  const chats = searchChats(query, session.accountId, dmIds, profiles, threads);
+  const chats = searchChats(query, session.accountId, dmIds, profiles, threads, threadActivity);
   const messages = searchMessages(query, session.accountId, threads, groups, profiles);
   const empty =
     !walletLoading &&

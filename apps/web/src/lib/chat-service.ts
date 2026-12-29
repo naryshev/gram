@@ -64,9 +64,12 @@ import {
   wouldExceedDeviceCap,
   type DeviceRow,
 } from "./devices.js";
+import { replaceGroupSettingsName } from "./group-settings.js";
 import {
   canAddMembers,
+  fallbackGroupName,
   GROUP_CAP_MESSAGE,
+  isPlaceholderGroupName,
   newConversationId,
   parseMemberAccounts,
   type GroupRecord,
@@ -169,6 +172,11 @@ export interface WalletLookup {
   status: string;
 }
 
+export interface ThreadActivity {
+  messageCount: number;
+  lastMessageAt: string | null;
+}
+
 export interface EnsureReadyOptions {
   /**
    * When false (passive Refresh), never open an interactive wallet signMessage prompt
@@ -222,6 +230,7 @@ export interface ChatService {
   revokeDevice(deviceId: string): Promise<void>;
   listGroups(): GroupRecord[];
   createGroup(name: string, members: string[]): Promise<GroupRecord>;
+  renameGroup?(groupId: string, name: string): Promise<GroupRecord>;
   addGroupMembers(groupId: string, members: string[]): Promise<GroupRecord>;
   removeGroupMember(groupId: string, account: string): Promise<GroupRecord>;
   leaveGroup(groupId: string): Promise<void>;
@@ -274,6 +283,8 @@ export interface ChatService {
    * cached conversations before device link / auth / network finish.
    */
   onThreadPeers(listener: (peers: AccountId[]) => void): () => void;
+  onThreadActivity?(listener: (activity: Record<string, ThreadActivity>) => void): () => void;
+  getThreadActivity?(): Record<string, ThreadActivity>;
   /**
    * Locally cached decrypted history (DM peers and `group:<id>` keys) for the active
    * account, so messages from before a reload can be shown again.
@@ -910,6 +921,8 @@ export function createChatService(
   const realtimeListeners = new Set<() => void>();
   const groupListeners = new Set<(groups: GroupRecord[]) => void>();
   const threadPeerListeners = new Set<(peers: AccountId[]) => void>();
+  const threadActivityListeners = new Set<(activity: Record<string, ThreadActivity>) => void>();
+  const threadActivity = new Map<string, ThreadActivity>();
   const RESTORE_CONCURRENCY = 4;
   const friendRequestListeners = new Set<(state: FriendRequestsListResponse) => void>();
   let friendRequestsState: FriendRequestsListResponse = EMPTY_FRIEND_REQUESTS;
@@ -991,6 +1004,21 @@ export function createChatService(
         listener([]);
       } catch {
         // Listener errors must not break chat service state updates.
+      }
+    }
+  }
+
+  function snapshotThreadActivity(): Record<string, ThreadActivity> {
+    return Object.fromEntries(threadActivity.entries());
+  }
+
+  function emitThreadActivity(): void {
+    const snapshot = snapshotThreadActivity();
+    for (const listener of threadActivityListeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // Ignore listener errors.
       }
     }
   }
@@ -1144,6 +1172,7 @@ export function createChatService(
     const serverDmTopics = new Set<string>();
     const serverListedGroupIds = new Set<string>();
     const serverListedGroupTopics = new Set<string>();
+    const nextActivity = new Map<string, ThreadActivity>();
     let serverSelfDmTopic: string | null = null;
 
     // DMs created on this or another device: remember the peer -> topic mapping so the
@@ -1160,12 +1189,24 @@ export function createChatService(
       const isSelfDm = conv.members.length === 1 && conv.members[0] === accountId;
       if (isSelfDm) {
         if (!serverSelfDmTopic) serverSelfDmTopic = conv.topicId;
+        if (conv.messageCount !== undefined || conv.lastMessageAt !== undefined) {
+          nextActivity.set(accountId, {
+            messageCount: conv.messageCount ?? 0,
+            lastMessageAt: conv.lastMessageAt ?? null,
+          });
+        }
         continue;
       }
       const peer = conv.members.find((member) => member !== accountId);
       if (!peer) continue;
       serverDmPeers.add(peer);
       serverDmTopics.add(conv.topicId);
+      if (conv.messageCount !== undefined || conv.lastMessageAt !== undefined) {
+        nextActivity.set(peer, {
+          messageCount: conv.messageCount ?? 0,
+          lastMessageAt: conv.lastMessageAt ?? null,
+        });
+      }
       if (!storedDmThreads[peer]) {
         storedDmThreads[peer] = conv.topicId;
         dmChanged = true;
@@ -1255,24 +1296,63 @@ export function createChatService(
         // caches are never dropped during reconciliation.
         serverListedGroupIds.add(conv.id);
         if (isRemoteTopicId(conv.topicId)) serverListedGroupTopics.add(conv.topicId);
+      } else if (conv.kind !== "group") {
         continue;
       }
-      if (conv.kind !== "group") continue;
       const serverName = typeof conv.name === "string" ? conv.name.trim() : "";
+      const serverValue = serverName || null;
       const existing = [...groups.values()].find(
         (group) => group.id === conv.id || group.topicId === conv.topicId,
       );
+      // The channels table stores bare names; the web client displays channels with '#'.
+      const displayedServerName =
+        serverName &&
+        (conv.kind === "channel" || existing?.kind === "channel") &&
+        !serverName.startsWith("#")
+          ? `#${serverName}`
+          : serverName;
       // An unnamed one-member server group may be a legitimate solo group or a
       // one-member channel created on another device, so it is shown, not hidden.
       serverListedGroupIds.add(conv.id);
       if (isRemoteTopicId(conv.topicId)) serverListedGroupTopics.add(conv.topicId);
+      const resolvedFallback = fallbackGroupName(conv.members, accountId);
+      if (conv.messageCount !== undefined || conv.lastMessageAt !== undefined) {
+        nextActivity.set(`group:${existing ? existing.id : conv.id}`, {
+          messageCount: conv.messageCount ?? 0,
+          lastMessageAt: conv.lastMessageAt ?? null,
+        });
+      }
       if (existing) {
-        // Preserve the local name and metadata; refresh authoritative server members.
+        // Refresh authoritative server members and server-side name (or upgrade legacy placeholder).
         const sameMembers =
           existing.members.length === conv.members.length &&
           existing.members.every((member, idx) => member === conv.members[idx]);
-        if (!sameMembers) {
-          groups.set(existing.id, { ...existing, members: [...conv.members] });
+        const next: GroupRecord = { ...existing, members: [...conv.members] };
+        if (existing.pendingName !== undefined && serverValue !== existing.pendingName) {
+          // A rename made on this device wins until the server list reflects it.
+          next.name = existing.pendingName;
+        } else {
+          const pendingConfirmed = existing.pendingName !== undefined;
+          delete next.pendingName;
+          next.lastServerName = serverValue;
+          if (
+            serverName &&
+            (pendingConfirmed ||
+              existing.lastServerName === undefined ||
+              existing.lastServerName !== serverName)
+          ) {
+            next.name = displayedServerName;
+            replaceGroupSettingsName(accountId, existing.id, displayedServerName);
+          } else if (!serverName && isPlaceholderGroupName(existing.name, conv.topicId)) {
+            next.name = resolvedFallback;
+          }
+        }
+        const trackingChanged =
+          !Object.prototype.hasOwnProperty.call(existing, "lastServerName") ||
+          next.lastServerName !== existing.lastServerName ||
+          next.pendingName !== existing.pendingName;
+        if (!sameMembers || next.name !== existing.name || trackingChanged) {
+          groups.set(existing.id, next);
           changed = true;
         }
         continue;
@@ -1283,12 +1363,14 @@ export function createChatService(
           : (conv.members.find((member) => member !== accountId) ?? accountId);
       const record: GroupRecord = {
         id: conv.id,
-        name: serverName || `Group ${conv.topicId}`,
+        name: displayedServerName || resolvedFallback,
         topicId: conv.topicId,
         owner,
         members: [...conv.members],
-        kind: "group",
+        kind: conv.kind === "channel" ? "channel" : "group",
+        lastServerName: serverValue,
       };
+      if (serverName) replaceGroupSettingsName(accountId, record.id, displayedServerName);
       groups.set(record.id, record);
       changed = true;
     }
@@ -1313,6 +1395,11 @@ export function createChatService(
     }
 
     if (isStale(epoch, accountId) || apiSession !== api) return;
+    threadActivity.clear();
+    for (const [key, value] of nextActivity.entries()) {
+      threadActivity.set(key, value);
+    }
+    emitThreadActivity();
     if (bubblesChanged) {
       writeAccountJson(BUBBLE_KEY, accountId, cachedBubbles);
     }
@@ -1996,10 +2083,9 @@ export function createChatService(
             ? {
                 ...existing,
                 // Upgrade the server-sync placeholder name; keep any real local name.
-                name:
-                  !existing.name.trim() || existing.name === `Group ${topicId}`
-                    ? welcomeName
-                    : existing.name,
+                name: isPlaceholderGroupName(existing.name, topicId)
+                  ? welcomeName
+                  : existing.name,
                 members: [...new Set([...existing.members, ...members])],
               }
             : {
@@ -2165,9 +2251,11 @@ export function createChatService(
         // be shown or re-emitted under the next account if its list refresh fails.
         groups.clear();
         threads.clear();
+        threadActivity.clear();
         watchedAccounts.clear();
         emitGroups();
         emitEmptyThreadPeers();
+        emitThreadActivity();
         emitFriendRequests(EMPTY_FRIEND_REQUESTS);
       }
       const epoch = lifecycle;
@@ -2175,6 +2263,7 @@ export function createChatService(
       if (switchingAccount || !engine) {
         threads.clear();
         groups.clear();
+        threadActivity.clear();
         resetDirectoryState();
         topicSync?.stop();
         topicSync = null;
@@ -2720,10 +2809,13 @@ export function createChatService(
         }
       }
       if (stale()) throw changed();
+      const trimmedName = name.trim();
+      const nameField = trimmedName ? { name: trimmedName } : {};
       let created: { conversationId: string; topicId: string };
       if (attachBinding && channelBinding) {
         try {
           created = await groupApi.groupsCreate({
+            ...nameField,
             members: membersForApi,
             serverId: channelBinding.serverId,
             channelId: channelBinding.channelId,
@@ -2732,10 +2824,10 @@ export function createChatService(
           if (!(cause instanceof ApiError) || (cause.status !== 403 && cause.status !== 404)) throw cause;
           if (stale()) throw changed();
           // The backend rejected the server binding before creating anything.
-          created = await groupApi.groupsCreate({ members: membersForApi });
+          created = await groupApi.groupsCreate({ ...nameField, members: membersForApi });
         }
       } else {
-        created = await groupApi.groupsCreate({ members: membersForApi });
+        created = await groupApi.groupsCreate({ ...nameField, members: membersForApi });
       }
       if (stale()) throw changed();
       const opened = await mls.createGroup(peers.devices);
@@ -2751,7 +2843,7 @@ export function createChatService(
       }
       const group: GroupRecord = {
         id: created.conversationId,
-        name: name.trim() || `Group ${parsed.members.length + 1}`,
+        name: trimmedName || fallbackGroupName(parsed.members, current.accountId),
         topicId: created.topicId,
         owner: current.accountId,
         members: [current.accountId, ...parsed.members],
@@ -2785,6 +2877,35 @@ export function createChatService(
       topicSync?.update(watchedTopics());
       notifyRealtime();
       return group;
+    },
+
+    async renameGroup(groupId, name) {
+      const current = requireSession();
+      const epoch = lifecycle;
+      const stale = () => isStale(epoch, current.accountId);
+      const group = groups.get(groupId);
+      if (!group) throw new Error("Group not found.");
+      const trimmed = name.trim();
+      if (!trimmed) throw new Error("Group name cannot be empty.");
+      let nextName = trimmed;
+      if (apiSession && isRemoteTopicId(group.topicId)) {
+        const updated = await explicitApiClient(apiSession).conversationsUpdate(group.id, {
+          name: trimmed,
+        });
+        if (stale()) throw new Error("Your Gram session changed while renaming the group.");
+        if (updated.name) nextName = updated.name;
+      }
+      const latest = groups.get(groupId) ?? group;
+      const remote = Boolean(apiSession && isRemoteTopicId(group.topicId));
+      const next: GroupRecord = {
+        ...latest,
+        name: nextName,
+        ...(remote ? { pendingName: nextName } : {}),
+      };
+      groups.set(group.id, next);
+      replaceGroupSettingsName(current.accountId, group.id, nextName);
+      persistGroups(current.accountId);
+      return next;
     },
 
     async addGroupMembers(groupId, members) {
@@ -3162,11 +3283,13 @@ export function createChatService(
       watchedAccounts.clear();
       threads.clear();
       groups.clear();
+      threadActivity.clear();
       resetDirectoryState();
       setActiveServerAccount(null);
       purgeLegacyUnnamespacedKeys();
       emitGroups();
       emitEmptyThreadPeers();
+      emitThreadActivity();
       emitFriendRequests(EMPTY_FRIEND_REQUESTS);
       notifyRealtime();
     },
@@ -3198,6 +3321,17 @@ export function createChatService(
       return () => {
         threadPeerListeners.delete(listener);
       };
+    },
+
+    onThreadActivity(listener) {
+      threadActivityListeners.add(listener);
+      return () => {
+        threadActivityListeners.delete(listener);
+      };
+    },
+
+    getThreadActivity() {
+      return snapshotThreadActivity();
     },
 
     async refreshAll() {

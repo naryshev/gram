@@ -21,6 +21,8 @@ import type {
 } from "./blobs.js";
 import { BlobsCreateResponseSchema, BlobsPresignDownloadResponseSchema } from "./blobs.js";
 import type {
+  ConversationUpdateRequest,
+  ConversationUpdateResponse,
   ConversationsAclRequest,
   ConversationsListResponse,
   DmsCreateRequest,
@@ -34,6 +36,7 @@ import type {
   TopicsMessagesPostResponse,
 } from "./conversations.js";
 import {
+  ConversationUpdateResponseSchema,
   ConversationsListResponseSchema,
   DmsCreateResponseSchema,
   GroupsCreateResponseSchema,
@@ -170,6 +173,10 @@ export interface ApiClient {
   dmsCreate(body: DmsCreateRequest): Promise<DmsCreateResponse>;
   groupsCreate(body: GroupsCreateRequest): Promise<GroupsCreateResponse>;
   conversationsAcl(id: string, body: ConversationsAclRequest): Promise<void>;
+  conversationsUpdate(
+    id: string,
+    body: ConversationUpdateRequest,
+  ): Promise<ConversationUpdateResponse>;
   conversationsList(): Promise<ConversationsListResponse>;
   topicsMessagesPost(
     topicId: string,
@@ -337,6 +344,11 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       request("PUT", `/v1/conversations/${encodeURIComponent(id)}/acl`, {
         body,
         expectEmpty: true,
+      }),
+    conversationsUpdate: (id, body) =>
+      request("PATCH", `/v1/conversations/${encodeURIComponent(id)}`, {
+        body,
+        schema: ConversationUpdateResponseSchema,
       }),
     topicsMessagesPost: (topicId, body, idempotencyKey) =>
       request("POST", `/v1/topics/${encodeURIComponent(topicId)}/messages`, {
