@@ -5,6 +5,8 @@ import { fallbackGroupName, isPlaceholderGroupName, type GroupRecord } from "./g
 const GROUP_SETTINGS_KEY = "gram-group-settings";
 const GROUP_EVENTS_KEY = "gram-group-system-events";
 const MAX_AVATAR_FILE_BYTES = 5 * 1024 * 1024;
+/** Target size of the stored avatar data URL (about 30 KB of image data). */
+const MAX_AVATAR_DATA_URL_CHARS = 40_000;
 
 export type GroupSystemEventKind =
   | "group-name"
@@ -222,8 +224,17 @@ export async function resizeImageToAvatarDataUrl(file: File, maxDim = 256): Prom
     canvas.width = targetW;
     canvas.height = targetH;
     ctx.drawImage(img, 0, 0, targetW, targetH);
-    const resized = canvas.toDataURL("image/webp", 0.86);
-    return resized.startsWith("data:image/") ? resized : rawDataUrl;
+    // Keep the avatar small enough to send to other members inside group messages.
+    for (const quality of [0.86, 0.72, 0.6]) {
+      const resized = canvas.toDataURL("image/webp", quality);
+      if (resized.startsWith("data:image/") && resized.length <= MAX_AVATAR_DATA_URL_CHARS) {
+        return resized;
+      }
+    }
+    const jpeg = canvas.toDataURL("image/jpeg", 0.7);
+    if (jpeg.startsWith("data:image/jpeg")) return jpeg;
+    const fallback = canvas.toDataURL("image/webp", 0.6);
+    return fallback.startsWith("data:image/") ? fallback : rawDataUrl;
   } catch {
     return rawDataUrl;
   }
