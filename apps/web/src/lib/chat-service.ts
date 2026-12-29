@@ -64,16 +64,24 @@ import {
   wouldExceedDeviceCap,
   type DeviceRow,
 } from "./devices.js";
+import { groupAvatarHash } from "./group-avatar.js";
 import {
+  isGroupAdmin,
+  isValidGroupAvatarDataUrl,
   persistGroupSettings,
   readGroupSettings,
+  replaceGroupSettingsAvatar,
   replaceGroupSettingsName,
 } from "./group-settings.js";
 import {
   addPendingGroupMember,
+  clearPendingGroupForAccount,
+  markPendingGroupMemberSynced,
   readAllPendingGroupMembers,
   readPendingGroupMembers,
+  reconcileLocalPendingGroupMembers,
   removePendingGroupMember,
+  type PendingGroupMember,
 } from "./group-pending.js";
 import {
   assembleGroupPhoto,
@@ -148,7 +156,7 @@ import {
   peerAccountFromState,
   type MlsEngine,
 } from "./mls-chat.js";
-import type { ConversationSummary } from "@gram/api-client";
+import type { ConversationAvatarResponse, ConversationSummary } from "@gram/api-client";
 import { apiErrorMessage, createGramApiSession, type GramApiSession } from "./api-session.js";
 import { createTopicSync, type TopicSync } from "./ws-sync.js";
 
@@ -962,6 +970,39 @@ export function createChatService(
   let lastKeyPackageUploadAt = 0;
   let keyPackageMaintainInFlight: Promise<void> | null = null;
   let pendingRetryInFlight: Promise<void> | null = null;
+  const serverPendingByGroup = new Map<string, PendingGroupMember[]>();
+  const completingPendingKeys = new Set<string>();
+  /** Server avatars cached by account and content hash. In memory only. */
+  const avatarCache = new Map<string, string>();
+  /** Groups for which the latest server list reported pending members authoritatively. */
+  const serverPendingKnownGroups = new Set<string>();
+  let avatarSyncRevision = 0;
+  const avatarRevisionByGroup = new Map<string, number>();
+
+  function avatarCacheKey(account: string, hash: string): string {
+    return account + ":" + hash;
+  }
+
+  function dropServerPending(groupId: string, account: string): void {
+    const cur = serverPendingByGroup.get(groupId);
+    if (!cur) return;
+    const next = cur.filter((entry) => entry.accountId !== account);
+    if (next.length > 0) serverPendingByGroup.set(groupId, next);
+    else serverPendingByGroup.delete(groupId);
+  }
+
+  function isRemovedPending(group: GroupRecord, item: PendingGroupMember): boolean {
+    const blocked = group.removedMembers?.[item.accountId];
+    return Boolean(blocked && blocked.includes(item.invitedAt));
+  }
+
+  function clearGroupSyncMemory(): void {
+    serverPendingByGroup.clear();
+    serverPendingKnownGroups.clear();
+    completingPendingKeys.clear();
+    avatarCache.clear();
+    avatarRevisionByGroup.clear();
+  }
   /** Reassembly buffers for group photo parts received from other members. */
   const photoParts = new Map<string, Map<number, GroupPhotoPart>>();
   const groupListeners = new Set<(groups: GroupRecord[]) => void>();
@@ -1178,23 +1219,27 @@ export function createChatService(
    * not break login or refresh. Every step after the await is generation-guarded so
    * a late response for a previous account can never touch the current account.
    */
+  async function syncServerGroupsWithResult(epoch: number, accountId: string, api: GramApiSession): Promise<boolean> {
+    return syncServerGroups(epoch, accountId, api, false);
+  }
+
   async function syncServerGroups(
     epoch: number,
     accountId: string,
     api: GramApiSession | null,
     interactive = true,
-  ): Promise<void> {
-    if (!api) return;
+  ): Promise<boolean> {
+    if (!api) return false;
     let listed: { conversations: ConversationSummary[] };
     try {
       listed = interactive
         ? await withApiAuth(() => api.client.conversationsList())
         : await passiveClientCall<{ conversations: ConversationSummary[] }>(api, "conversationsList");
     } catch {
-      return;
+      return false;
     }
-    if (isStale(epoch, accountId) || apiSession !== api) return;
-    if (!listed || !Array.isArray(listed.conversations)) return;
+    if (isStale(epoch, accountId) || apiSession !== api) return false;
+    if (!listed || !Array.isArray(listed.conversations)) return false;
 
     // Include anything saved for this account that is not in memory yet, only when
     // the account is actually a member.
@@ -1281,7 +1326,7 @@ export function createChatService(
     let targetSelfTopic: string | null = serverSelfDmTopic;
     if (!targetSelfTopic && previousSelfWasStale) {
       targetSelfTopic = await createSelfConversationTopic(accountId, false);
-      if (isStale(epoch, accountId) || apiSession !== api) return;
+      if (isStale(epoch, accountId) || apiSession !== api) return false;
     }
 
     if (targetSelfTopic && storedDmThreads[accountId] !== targetSelfTopic) {
@@ -1293,7 +1338,7 @@ export function createChatService(
       }
       if (previousSelfWasStale) {
         await resendLocalSelfNotes(accountId, targetSelfTopic, false);
-        if (isStale(epoch, accountId) || apiSession !== api) return;
+        if (isStale(epoch, accountId) || apiSession !== api) return false;
       }
     } else if (!targetSelfTopic && previousSelfWasStale) {
       const localFallback = `self:${accountId}`;
@@ -1327,7 +1372,7 @@ export function createChatService(
       dmChanged = true;
     }
 
-    if (isStale(epoch, accountId) || apiSession !== api) return;
+    if (isStale(epoch, accountId) || apiSession !== api) return false;
     if (dmChanged) {
       writeAccountJson(THREAD_KEY, accountId, storedDmThreads);
       emitThreadPeers(accountId);
@@ -1335,6 +1380,75 @@ export function createChatService(
     }
 
     let changed = false;
+    const avatarRevisionAtStart = avatarSyncRevision;
+    const resolvedAvatars = new Map<string, string | null>();
+    {
+      const needed = memberConversations.filter(
+        (conv) =>
+          (conv.kind === "group" || conv.kind === "channel") &&
+          typeof conv.avatarHash === "string" &&
+          conv.avatarHash.length > 0,
+      );
+      for (let offset = 0; offset < needed.length; offset += 6) {
+        await Promise.all(
+          needed.slice(offset, offset + 6).map(async (conv) => {
+            const hash = conv.avatarHash as string;
+            const key = avatarCacheKey(accountId, hash);
+            const cached = avatarCache.get(key);
+            if (cached !== undefined) {
+              resolvedAvatars.set(conv.id, cached);
+              return;
+            }
+            const localGroup = [...groups.values()].find(
+              (group) => group.id === conv.id || group.topicId === conv.topicId,
+            );
+            const local = localGroup?.lastServerAvatar;
+            const localHash = local ? await groupAvatarHash(local) : null;
+            if (isStale(epoch, accountId) || apiSession !== api) return false;
+            if (local && localHash === hash && isValidGroupAvatarDataUrl(local)) {
+              avatarCache.set(key, local);
+              resolvedAvatars.set(conv.id, local);
+              return;
+            }
+            try {
+              const options = localHash ? { ifNoneMatch: '"' + localHash + '"' } : {};
+              const fetched = interactive
+                ? await withApiAuth(() => api.client.conversationsAvatar(conv.id, options))
+                : await passiveClientCall<ConversationAvatarResponse | null>(
+                    api,
+                    "conversationsAvatar",
+                    conv.id,
+                    options,
+                  );
+              if (isStale(epoch, accountId) || apiSession !== api) return false;
+              let avatar: string | null | undefined;
+              let actualHash: string | null | undefined;
+              if (fetched === null) {
+                avatar = local;
+                actualHash = localHash;
+              } else if (fetched && fetched.conversationId === conv.id) {
+                avatar = fetched.avatar;
+                actualHash = fetched.avatarHash;
+              }
+              if (avatar === null) {
+                resolvedAvatars.set(conv.id, null);
+              } else if (isValidGroupAvatarDataUrl(avatar) && actualHash) {
+                const computed = await groupAvatarHash(avatar);
+                if (isStale(epoch, accountId) || apiSession !== api) return false;
+                if (computed !== null && computed !== actualHash) return;
+                avatarCache.set(avatarCacheKey(accountId, actualHash), avatar);
+                resolvedAvatars.set(conv.id, avatar);
+              }
+            } catch {
+              // Offline or failed: keep the local photo and try again on the next sync.
+            }
+          }),
+        );
+        if (isStale(epoch, accountId) || apiSession !== api) return false;
+      }
+    }
+    const nextServerPending = new Map<string, PendingGroupMember[]>();
+    const pendingSyncUploads: Array<{ groupId: string; account: string }> = [];
     for (const conv of memberConversations) {
       if (conv.kind === "channel") {
         // C6: Keep channel conversations in the authoritative listed sets so local channel
@@ -1361,18 +1475,97 @@ export function createChatService(
       serverListedGroupIds.add(conv.id);
       if (isRemoteTopicId(conv.topicId)) serverListedGroupTopics.add(conv.topicId);
       const resolvedFallback = fallbackGroupName(conv.members, accountId);
+      const targetGroupId = existing ? existing.id : conv.id;
       if (conv.messageCount !== undefined || conv.lastMessageAt !== undefined) {
-        nextActivity.set(`group:${existing ? existing.id : conv.id}`, {
+        nextActivity.set(`group:${targetGroupId}`, {
           messageCount: conv.messageCount ?? 0,
           lastMessageAt: conv.lastMessageAt ?? null,
         });
       }
+      let serverAvatar: string | null | undefined =
+        conv.avatar === undefined
+          ? undefined
+          : conv.avatar === null
+            ? null
+            : isValidGroupAvatarDataUrl(conv.avatar)
+              ? conv.avatar
+              : undefined;
+      if (conv.avatarHash === null) serverAvatar = null;
+      else if (typeof conv.avatarHash === "string") serverAvatar = resolvedAvatars.get(conv.id);
+      const avatarChangedDuringSync =
+        (avatarRevisionByGroup.get(targetGroupId) ?? 0) > avatarRevisionAtStart;
+      if (avatarChangedDuringSync) serverAvatar = undefined;
+
+      // Remember accounts that disappeared from the member list, and ignore any pending
+      // invite for them that predates the removal.
+      const removedMembers: Record<string, string[]> = { ...(existing?.removedMembers ?? {}) };
       if (existing) {
-        // Refresh authoritative server members and server-side name (or upgrade legacy placeholder).
+        for (const previous of existing.members) {
+          if (conv.members.includes(previous)) continue;
+          const blocked = new Set(removedMembers[previous] ?? []);
+          for (const item of serverPendingByGroup.get(targetGroupId) ?? []) {
+            if (item.accountId === previous) blocked.add(item.invitedAt);
+          }
+          for (const item of readPendingGroupMembers(accountId, targetGroupId)) {
+            if (item.accountId === previous) blocked.add(item.invitedAt);
+          }
+          for (const item of conv.pendingMembers ?? []) {
+            if (item?.account === previous) blocked.add(item.createdAt);
+          }
+          removedMembers[previous] = [...blocked];
+          removePendingGroupMember(accountId, targetGroupId, previous);
+        }
+      }
+      const removedChanged =
+        JSON.stringify(removedMembers) !== JSON.stringify(existing?.removedMembers ?? {});
+
+      const callerManagesPending = conv.role === "owner" || conv.role === "admin";
+      if (Array.isArray(conv.pendingMembers)) {
+        const normalizedPending: PendingGroupMember[] = callerManagesPending
+          ? conv.pendingMembers
+              .filter(
+                (item) =>
+                  item &&
+                  typeof item.account === "string" &&
+                  parseAccountId(item.account).ok &&
+                  !conv.members.includes(item.account) &&
+                  !(removedMembers[item.account] ?? []).includes(item.createdAt),
+              )
+              .map((item) => ({
+                accountId: item.account,
+                invitedAt: item.createdAt,
+                invitedBy: item.invitedBy,
+              }))
+          : [];
+        nextServerPending.set(targetGroupId, normalizedPending);
+        // Ignore blocked server entries entirely, including any local copy of them.
+        for (const item of readPendingGroupMembers(accountId, targetGroupId)) {
+          if (
+            (removedMembers[item.accountId] ?? []).includes(item.invitedAt) ||
+            (!callerManagesPending && !item.localOnly)
+          ) {
+            removePendingGroupMember(accountId, targetGroupId, item.accountId);
+          }
+        }
+        const { toSyncUp } = reconcileLocalPendingGroupMembers(
+          accountId,
+          targetGroupId,
+          normalizedPending,
+          conv.members,
+        );
+        if (callerManagesPending) {
+          for (const pendingAccount of toSyncUp) {
+            pendingSyncUploads.push({ groupId: targetGroupId, account: pendingAccount });
+          }
+        }
+      }
+      if (existing) {
+        // Refresh authoritative server members, role, name, and avatar.
         const sameMembers =
           existing.members.length === conv.members.length &&
           existing.members.every((member, idx) => member === conv.members[idx]);
-        const next: GroupRecord = { ...existing, members: [...conv.members] };
+        const next: GroupRecord = { ...existing, role: conv.role, members: [...conv.members] };
+        if (Object.keys(removedMembers).length > 0) next.removedMembers = removedMembers;
         if (existing.pendingName !== undefined && serverValue !== existing.pendingName) {
           // A rename made on this device wins until the server list reflects it.
           next.name = existing.pendingName;
@@ -1392,10 +1585,26 @@ export function createChatService(
             next.name = resolvedFallback;
           }
         }
+        if (serverAvatar !== undefined) {
+          const avatarConfirmed = existing.pendingAvatar !== undefined;
+          delete next.pendingAvatar;
+          next.lastServerAvatar = serverAvatar;
+          if (
+            avatarConfirmed ||
+            (existing.lastServerAvatar === undefined && serverAvatar !== null) ||
+            (existing.lastServerAvatar !== undefined && existing.lastServerAvatar !== serverAvatar)
+          ) {
+            replaceGroupSettingsAvatar(accountId, existing.id, serverAvatar);
+          }
+        }
         const trackingChanged =
+          removedChanged ||
+          existing.role !== next.role ||
           !Object.prototype.hasOwnProperty.call(existing, "lastServerName") ||
           next.lastServerName !== existing.lastServerName ||
-          next.pendingName !== existing.pendingName;
+          next.pendingName !== existing.pendingName ||
+          next.lastServerAvatar !== existing.lastServerAvatar ||
+          next.pendingAvatar !== existing.pendingAvatar;
         if (!sameMembers || next.name !== existing.name || trackingChanged) {
           groups.set(existing.id, next);
           changed = true;
@@ -1411,11 +1620,16 @@ export function createChatService(
         name: displayedServerName || resolvedFallback,
         topicId: conv.topicId,
         owner,
+        role: conv.role,
         members: [...conv.members],
         kind: conv.kind === "channel" ? "channel" : "group",
         lastServerName: serverValue,
+        ...(serverAvatar !== undefined ? { lastServerAvatar: serverAvatar } : {}),
       };
       if (serverName) replaceGroupSettingsName(accountId, record.id, displayedServerName);
+      if (serverAvatar !== undefined && serverAvatar !== null) {
+        replaceGroupSettingsAvatar(accountId, record.id, serverAvatar);
+      }
       groups.set(record.id, record);
       changed = true;
     }
@@ -1430,6 +1644,8 @@ export function createChatService(
         !serverListedGroupTopics.has(group.topicId);
       if (!notMember && !removedOnServer) continue;
       groups.delete(id);
+      nextServerPending.delete(id);
+      clearPendingGroupForAccount(accountId, id);
       const groupKey = `group:${id}`;
       threads.delete(groupKey);
       if (groupKey in cachedBubbles) {
@@ -1439,7 +1655,13 @@ export function createChatService(
       changed = true;
     }
 
-    if (isStale(epoch, accountId) || apiSession !== api) return;
+    if (isStale(epoch, accountId) || apiSession !== api) return false;
+    serverPendingByGroup.clear();
+    serverPendingKnownGroups.clear();
+    for (const [groupId, list] of nextServerPending.entries()) {
+      serverPendingKnownGroups.add(groupId);
+      if (list.length > 0) serverPendingByGroup.set(groupId, list);
+    }
     threadActivity.clear();
     for (const [key, value] of nextActivity.entries()) {
       threadActivity.set(key, value);
@@ -1449,6 +1671,40 @@ export function createChatService(
       writeAccountJson(BUBBLE_KEY, accountId, cachedBubbles);
     }
     if (changed) persistGroups(accountId);
+    else if (serverPendingByGroup.size > 0) emitGroups();
+
+    // Push any local-only offline pending invites up to the server now that we're online.
+    for (const item of pendingSyncUploads) {
+      if (isStale(epoch, accountId) || apiSession !== api) return false;
+      try {
+        const res = await explicitApiClient(api).conversationsPendingAdd(item.groupId, {
+          account: item.account,
+        });
+        if (isStale(epoch, accountId) || apiSession !== api) return false;
+        markPendingGroupMemberSynced(
+          accountId,
+          item.groupId,
+          item.account,
+          res.invitedBy,
+          res.createdAt,
+        );
+        const existingList = serverPendingByGroup.get(item.groupId) ?? [];
+        if (!existingList.some((entry) => entry.accountId === item.account)) {
+          serverPendingByGroup.set(item.groupId, [
+            ...existingList,
+            { accountId: item.account, invitedAt: res.createdAt, invitedBy: res.invitedBy },
+          ]);
+        }
+        emitGroups();
+      } catch (cause) {
+        if (cause instanceof ApiError && (cause.status === 409 || cause.status === 400 || cause.status === 403)) {
+          removePendingGroupMember(accountId, item.groupId, item.account);
+          emitGroups();
+        }
+        // Network/offline errors keep localOnly: true for the next sync.
+      }
+    }
+    return true;
   }
 
   async function refreshFriendRequestsForEpoch(
@@ -2326,6 +2582,7 @@ export function createChatService(
         groups.clear();
         threads.clear();
         threadActivity.clear();
+        clearGroupSyncMemory();
         watchedAccounts.clear();
         emitGroups();
         emitEmptyThreadPeers();
@@ -2338,6 +2595,7 @@ export function createChatService(
         threads.clear();
         groups.clear();
         threadActivity.clear();
+        clearGroupSyncMemory();
         resetDirectoryState();
         topicSync?.stop();
         topicSync = null;
@@ -3003,18 +3261,42 @@ export function createChatService(
       const current = session;
       if (!current) return [];
       const group = groups.get(groupId);
-      return readPendingGroupMembers(current.accountId, groupId)
-        .map((item) => item.accountId as AccountId)
-        .filter((account) => !group || !group.members.includes(account));
+      const seen = new Set<string>();
+      const out: AccountId[] = [];
+      if (group?.role === "member" && !isGroupAdmin(group, current.accountId)) return [];
+      for (const list of [
+        serverPendingByGroup.get(groupId) ?? [],
+        readPendingGroupMembers(current.accountId, groupId),
+      ]) {
+        for (const item of list) {
+          if (seen.has(item.accountId)) continue;
+          if (group && group.members.includes(item.accountId as AccountId)) continue;
+          if (group && isRemovedPending(group, item)) continue;
+          seen.add(item.accountId);
+          out.push(item.accountId as AccountId);
+        }
+      }
+      return out;
     },
 
     cancelPendingGroupMember(groupId, account) {
       const current = session;
       if (!current) return;
       const group = groups.get(groupId);
-      if (group && group.owner !== current.accountId) return;
+      if (group && !isGroupAdmin(group, current.accountId)) return;
       removePendingGroupMember(current.accountId, groupId, account);
+      const currentServer = serverPendingByGroup.get(groupId);
+      if (currentServer) {
+        const filtered = currentServer.filter((item) => item.accountId !== account);
+        if (filtered.length > 0) serverPendingByGroup.set(groupId, filtered);
+        else serverPendingByGroup.delete(groupId);
+      }
       emitGroups();
+      if (apiSession && group && isRemoteTopicId(group.topicId)) {
+        void explicitApiClient(apiSession)
+          .conversationsPendingRemove(group.id, account)
+          .catch(() => undefined);
+      }
     },
 
     async retryPendingGroupMembers() {
@@ -3029,16 +3311,42 @@ export function createChatService(
       const stale = () => isStale(epoch, current.accountId);
       const group = groups.get(groupId);
       if (!group) throw new Error("Group not found.");
-      if (group.owner !== current.accountId) {
+      if (!isGroupAdmin(group, current.accountId)) {
         throw new Error("Only the group admin can change the group photo.");
       }
-      if (photo !== null && !/^data:image\/(?:webp|jpeg|png|gif);base64,[A-Za-z0-9+/=]+$/.test(photo)) {
-        throw new Error("Please choose an image file (PNG, JPG, WebP, or GIF).");
+      if (photo !== null && !isValidGroupAvatarDataUrl(photo)) {
+        throw new Error("Please choose a JPEG, PNG, or WebP image (40 KB or smaller).");
       }
       persistGroupSettings(current.accountId, group.id, { avatarDataUrl: photo });
       const thread = threads.get(`group:${groupId}`);
       if (!apiSession || !isRemoteTopicId(group.topicId)) return;
-      if (!thread?.mls) throw new Error("Open the group after messaging is ready.");
+
+      // Persist avatar on the server so it syncs across devices and reaches future joiners.
+      const updated = await explicitApiClient(apiSession).conversationsUpdate(group.id, {
+        avatar: photo,
+      });
+      if (stale()) throw new Error("Your Gram session changed while saving the group photo.");
+      let persistedAvatar: string | null =
+        updated.avatar !== undefined ? updated.avatar : photo;
+      if (persistedAvatar !== null && !isValidGroupAvatarDataUrl(persistedAvatar)) {
+        persistedAvatar = photo;
+      }
+      const persistedHash =
+        persistedAvatar !== null ? await groupAvatarHash(persistedAvatar) : null;
+      if (stale()) throw new Error("Your Gram session changed while saving the group photo.");
+      const latest = groups.get(groupId) ?? group;
+      avatarSyncRevision += 1;
+      avatarRevisionByGroup.set(latest.id, avatarSyncRevision);
+      if (persistedAvatar !== null && persistedHash) {
+        avatarCache.set(avatarCacheKey(current.accountId, persistedHash), persistedAvatar);
+      }
+      const nextGroup: GroupRecord = { ...latest, lastServerAvatar: persistedAvatar };
+      delete nextGroup.pendingAvatar;
+      groups.set(latest.id, nextGroup);
+      persistGroups(current.accountId);
+
+      // Keep the encrypted photo notice behavior on the group topic for live members when MLS is ready.
+      if (!thread?.mls) return;
       await syncDirectory();
       if (stale()) throw new Error("Your Gram session changed while saving the group photo.");
       assertLocalDeviceActive();
@@ -3076,6 +3384,17 @@ export function createChatService(
       const removed = await mls.removeAccounts(thread.mls, [parsed.accountId]);
       await submitEnvelope(thread.topicId, removed.commitEnvelope, true);
       thread.mls = removed.state;
+      const removedAccount = parsed.accountId;
+      const blocked = new Set(group.removedMembers?.[removedAccount] ?? []);
+      for (const item of [
+        ...(serverPendingByGroup.get(group.id) ?? []),
+        ...readPendingGroupMembers(current.accountId, group.id),
+      ]) {
+        if (item.accountId === removedAccount) blocked.add(item.invitedAt);
+      }
+      group.removedMembers = { ...(group.removedMembers ?? {}), [removedAccount]: [...blocked] };
+      removePendingGroupMember(current.accountId, group.id, removedAccount);
+      dropServerPending(group.id, removedAccount);
       group.members = group.members.filter((item) => item !== parsed.accountId);
       groups.set(group.id, group);
       persistGroups(current.accountId);
@@ -3398,6 +3717,7 @@ export function createChatService(
       threads.clear();
       groups.clear();
       threadActivity.clear();
+      clearGroupSyncMemory();
       resetDirectoryState();
       setActiveServerAccount(null);
       purgeLegacyUnnamespacedKeys();
@@ -3832,6 +4152,7 @@ export function createChatService(
     members: string[],
     allowPending: boolean,
     expectedAccount?: string,
+    automaticRetry = false,
   ): Promise<GroupRecord> {
     const current = requireSession();
     if (expectedAccount !== undefined && current.accountId !== expectedAccount) {
@@ -3841,7 +4162,7 @@ export function createChatService(
     const stale = () => isStale(epoch, current.accountId);
     const group = groups.get(groupId);
     if (!group) throw new Error("That group was not found on this device.");
-    if (group.owner !== current.accountId)
+    if (!isGroupAdmin(group, current.accountId))
       throw new Error("Only the group owner can add members.");
     const parsed = parseMemberAccounts(members, current.accountId);
     if (!parsed.ok) throw new Error(parsed.message);
@@ -3860,6 +4181,27 @@ export function createChatService(
     if (stale()) throw new Error("Your Gram session changed while adding members.");
     const peers = await collectPeerDevices(adding, true, allowPending);
     if (stale()) throw new Error("Your Gram session changed while adding members.");
+    if (automaticRetry) {
+      // Membership or pending invites may have changed while looking up devices.
+      // Abort the automatic add if any invite is no longer outstanding.
+      const latestGroup = groups.get(groupId);
+      const stillPending = new Set<string>();
+      if (latestGroup) {
+        for (const item of [
+          ...(serverPendingByGroup.get(groupId) ?? []),
+          ...readPendingGroupMembers(current.accountId, groupId),
+        ]) {
+          if (!isRemovedPending(latestGroup, item)) stillPending.add(item.accountId);
+        }
+      }
+      if (
+        !latestGroup ||
+        !isGroupAdmin(latestGroup, current.accountId) ||
+        adding.some((account) => !stillPending.has(account) || latestGroup.members.includes(account))
+      ) {
+        throw new Error("Pending invite changed; skipping automatic add.");
+      }
+    }
     const ready = adding.filter((account) => !peers.missing.includes(account));
     if (ready.length > 0) {
       const thread = threads.get(`group:${groupId}`);
@@ -3877,7 +4219,29 @@ export function createChatService(
       const latest = groups.get(groupId) ?? group;
       latest.members = [...new Set([...latest.members, ...ready])];
       groups.set(latest.id, latest);
-      for (const account of ready) removePendingGroupMember(current.accountId, groupId, account);
+      const serverListBefore = serverPendingByGroup.get(groupId) ?? [];
+      const localListBefore = readPendingGroupMembers(current.accountId, groupId);
+      for (const account of ready) {
+        const wasPending =
+          serverListBefore.some((item) => item.accountId === account) ||
+          localListBefore.some((item) => item.accountId === account);
+        removePendingGroupMember(current.accountId, groupId, account);
+        const curServer = serverPendingByGroup.get(groupId);
+        if (curServer) {
+          const nextServer = curServer.filter((item) => item.accountId !== account);
+          if (nextServer.length > 0) serverPendingByGroup.set(groupId, nextServer);
+          else serverPendingByGroup.delete(groupId);
+        }
+        if (wasPending && apiSession && isRemoteTopicId(latest.topicId)) {
+          try {
+            await explicitApiClient(apiSession).conversationsPendingComplete(latest.id, {
+              account,
+            });
+          } catch {
+            // If offline or already completed on another device, next sync/retry reconciles idempotently.
+          }
+        }
+      }
       persistGroups(current.accountId);
       await persistThread(`group:${group.id}`, thread);
     }
@@ -3888,7 +4252,38 @@ export function createChatService(
         );
       }
       for (const account of peers.missing) {
-        addPendingGroupMember(current.accountId, groupId, account);
+        addPendingGroupMember(current.accountId, groupId, account, {
+          localOnly: true,
+          invitedBy: current.accountId,
+        });
+        if (apiSession && isRemoteTopicId(group.topicId)) {
+          try {
+            const res = await explicitApiClient(apiSession).conversationsPendingAdd(group.id, {
+              account,
+            });
+            if (!stale()) {
+              markPendingGroupMemberSynced(
+                current.accountId,
+                groupId,
+                account,
+                res.invitedBy,
+                res.createdAt,
+              );
+              const cur = serverPendingByGroup.get(groupId) ?? [];
+              if (!cur.some((item) => item.accountId === account)) {
+                serverPendingByGroup.set(groupId, [
+                  ...cur,
+                  { accountId: account, invitedAt: res.createdAt, invitedBy: res.invitedBy },
+                ]);
+              }
+            }
+          } catch (cause) {
+            if (cause instanceof ApiError && cause.status === 409) {
+              removePendingGroupMember(current.accountId, groupId, account);
+            }
+            // Offline/network error keeps localOnly: true as offline fallback.
+          }
+        }
       }
       if (!stale()) emitGroups();
     }
@@ -3899,25 +4294,118 @@ export function createChatService(
     if (pendingRetryInFlight) return pendingRetryInFlight;
     const run = (async () => {
       if (!apiSession?.tokens?.access || !engine) return;
-      const pending = readAllPendingGroupMembers(accountId);
-      for (const [groupId, list] of Object.entries(pending)) {
+      const api = apiSession;
+      const hasRemotePending = [
+        ...new Set([
+          ...serverPendingByGroup.keys(),
+          ...Object.keys(readAllPendingGroupMembers(accountId)),
+        ]),
+      ].some((id) => {
+        const group = groups.get(id);
+        return Boolean(group && isGroupAdmin(group, accountId) && isRemoteTopicId(group.topicId));
+      });
+      if (hasRemotePending) {
+        // Refresh first so an invite cleared by a removal elsewhere is never retried.
+        // If the refresh fails, skip automatic remote retries until the next poll.
+        let refreshed = false;
+        try {
+          refreshed = await syncServerGroupsWithResult(epoch, accountId, api);
+        } catch {
+          refreshed = false;
+        }
+        if (isStale(epoch, accountId) || apiSession !== api) return;
+        if (!refreshed) return;
+      }
+      const localPending = readAllPendingGroupMembers(accountId);
+      const groupIds = new Set<string>([
+        ...serverPendingByGroup.keys(),
+        ...Object.keys(localPending),
+      ]);
+      for (const groupId of groupIds) {
         if (isStale(epoch, accountId)) return;
         const group = groups.get(groupId);
-        if (!group || group.owner !== accountId) continue;
-        const todo = list
-          .map((item) => item.accountId)
-          .filter((account) => !group.members.includes(account));
-        for (const item of list) {
-          if (group.members.includes(item.accountId)) {
+        if (!group || !isGroupAdmin(group, accountId)) continue;
+        const combined = new Map<string, PendingGroupMember>();
+        const authoritative = serverPendingKnownGroups.has(groupId);
+        for (const item of serverPendingByGroup.get(groupId) ?? []) {
+          combined.set(item.accountId, item);
+        }
+        for (const item of localPending[groupId] ?? []) {
+          if (combined.has(item.accountId)) continue;
+          if (authoritative && !item.localOnly) {
+            // The latest server list no longer has this synced invite.
             removePendingGroupMember(accountId, groupId, item.accountId);
+            continue;
           }
+          combined.set(item.accountId, item);
+        }
+        const todo: string[] = [];
+        for (const item of combined.values()) {
+          const key = `${groupId}:${item.accountId}`;
+          if (isRemovedPending(group, item)) {
+            removePendingGroupMember(accountId, groupId, item.accountId);
+            dropServerPending(groupId, item.accountId);
+            continue;
+          }
+          if (completingPendingKeys.has(key)) continue;
+          if (group.members.includes(item.accountId as AccountId)) {
+            removePendingGroupMember(accountId, groupId, item.accountId);
+            const inServer = (serverPendingByGroup.get(groupId) ?? []).some(
+              (entry) => entry.accountId === item.accountId,
+            );
+            if (inServer && apiSession && isRemoteTopicId(group.topicId)) {
+              completingPendingKeys.add(key);
+              try {
+                await explicitApiClient(apiSession).conversationsPendingComplete(group.id, {
+                  account: item.accountId,
+                });
+                if (isStale(epoch, accountId)) return;
+                dropServerPending(groupId, item.accountId);
+              } catch {
+                // Retry on next poll.
+              } finally {
+                completingPendingKeys.delete(key);
+              }
+            }
+            continue;
+          }
+          // Upload an offline invite before adding the member, so the server decides
+          // whether it is still valid and completion can grant ACL access.
+          if (item.localOnly && isRemoteTopicId(group.topicId)) {
+            try {
+              const res = await explicitApiClient(api).conversationsPendingAdd(group.id, {
+                account: item.accountId,
+              });
+              if (isStale(epoch, accountId)) return;
+              markPendingGroupMemberSynced(accountId, groupId, item.accountId, res.invitedBy, res.createdAt);
+              const cur = serverPendingByGroup.get(groupId) ?? [];
+              if (!cur.some((entry) => entry.accountId === item.accountId)) {
+                serverPendingByGroup.set(groupId, [
+                  ...cur,
+                  { accountId: item.accountId, invitedAt: res.createdAt, invitedBy: res.invitedBy },
+                ]);
+              }
+            } catch (cause) {
+              if (
+                cause instanceof ApiError &&
+                (cause.status === 409 || cause.status === 400 || cause.status === 403)
+              ) {
+                removePendingGroupMember(accountId, groupId, item.accountId);
+              }
+              continue;
+            }
+          }
+          todo.push(item.accountId);
         }
         if (todo.length === 0) continue;
-        if (!threads.get(`group:${groupId}`)?.mls) continue;
+        if (!threads.get("group:" + groupId)?.mls) continue;
+        for (const acct of todo) completingPendingKeys.add(groupId + ":" + acct);
         try {
-          await addGroupMembersInternal(groupId, todo, true, accountId);
+          await addGroupMembersInternal(groupId, todo, true, accountId, true);
         } catch {
           // Still waiting (no KeyPackage, offline, or not ready): try again on the next poll.
+        } finally {
+          for (const acct of todo) completingPendingKeys.delete(groupId + ":" + acct);
         }
       }
     })().finally(() => {

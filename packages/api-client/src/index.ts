@@ -116,8 +116,19 @@ export type {
 } from "./keypackages.js";
 
 export {
+  ConversationAvatarResponseSchema,
+  CONVERSATION_AVATAR_MAX_BYTES,
+  CONVERSATION_AVATAR_MAX_DATA_URL_LENGTH,
   CONVERSATION_NAME_MAX,
+  MAX_PENDING_MEMBERS_PER_CONVERSATION,
   ConversationIdParamsSchema,
+  ConversationPendingAddRequestSchema,
+  ConversationPendingAddResponseSchema,
+  ConversationPendingCompleteRequestSchema,
+  ConversationPendingCompleteResponseSchema,
+  ConversationPendingMemberSchema,
+  ConversationPendingParamsSchema,
+  ConversationPendingRemoveResponseSchema,
   ConversationKindSchema,
   ConversationRoleSchema,
   ConversationSummarySchema,
@@ -139,7 +150,14 @@ export {
   TopicsMessagesPostResponseSchema,
 } from "./conversations.js";
 export type {
+  ConversationAvatarResponse,
   ConversationKind,
+  ConversationPendingAddRequest,
+  ConversationPendingAddResponse,
+  ConversationPendingCompleteRequest,
+  ConversationPendingCompleteResponse,
+  ConversationPendingMember,
+  ConversationPendingRemoveResponse,
   ConversationRole,
   ConversationSummary,
   ConversationUpdateRequest,

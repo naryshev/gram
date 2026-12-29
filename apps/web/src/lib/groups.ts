@@ -14,8 +14,20 @@ export interface GroupRecord {
   channelId?: string;
   /** Name last observed in GET /v1/conversations. */
   lastServerName?: string | null;
+  /** Caller's role in this conversation from GET /v1/conversations. */
+  role?: "owner" | "admin" | "member";
   /** Rename made on this device that the server list has not reflected yet. */
   pendingName?: string;
+  /** Avatar data URL last observed in GET /v1/conversations. */
+  lastServerAvatar?: string | null;
+  /** Avatar change made on this device that the server list has not reflected yet. */
+  pendingAvatar?: string | null;
+  /**
+   * Accounts this device knows were removed from the group, mapped to the invitedAt
+   * timestamps of pending invites that predate the removal. Automatic retries ignore
+   * those invites. A later, newly created invite has a different timestamp.
+   */
+  removedMembers?: Record<string, string[]>;
 }
 
 export function parseMemberAccounts(

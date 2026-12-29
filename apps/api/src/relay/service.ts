@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { CONVERSATION_NAME_MAX, ErrorCode, isAccountId } from "@gram/api-client";
 import {
   EnvelopeKind,
@@ -7,7 +7,8 @@ import {
   decodeEnvelope,
 } from "@gram/protocol";
 import type { Database } from "../db/client.js";
-import { acl, conversations, devices, idempotency } from "../db/schema.js";
+import { acl, conversationPendingMembers, conversations, devices, idempotency } from "../db/schema.js";
+import { validateConversationAvatar } from "../conversations/avatar.js";
 import { HttpError } from "../errors.js";
 import { randomNonce } from "../auth/crypto.js";
 import {
@@ -374,55 +375,59 @@ export async function createGroup(
   return { conversationId, topicId };
 }
 
-export async function updateConversationName(
+export async function updateConversation(
   db: Database,
   conversationId: string,
   caller: string,
-  rawName: string,
-): Promise<{ conversationId: string; name: string }> {
+  patch: { name?: string; avatar?: string | null },
+): Promise<{ conversationId: string; name: string | null; avatar: string | null }> {
+  const deniedMessage = "only owners or admins may update a conversation";
   const membership = await db
     .select({ role: acl.role })
     .from(acl)
     .where(and(eq(acl.conversationId, conversationId), eq(acl.account, caller)))
     .limit(1);
   if (!membership[0] || (membership[0].role !== "owner" && membership[0].role !== "admin")) {
-    throw new HttpError(403, ErrorCode.FORBIDDEN, "only owners or admins may rename a conversation");
+    throw new HttpError(403, ErrorCode.FORBIDDEN, deniedMessage);
   }
   const existing = await db
     .select({ id: conversations.id, kind: conversations.kind, hiddenAt: conversations.hiddenAt })
     .from(conversations)
     .where(eq(conversations.id, conversationId))
     .limit(1);
-  if (!existing[0]) {
-    throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown conversation");
-  }
-  if (existing[0].hiddenAt) {
-    throw new HttpError(
-      403,
-      ErrorCode.FORBIDDEN,
-      "only owners or admins may rename a conversation",
-    );
+  if (!existing[0] || existing[0].hiddenAt) {
+    throw new HttpError(403, ErrorCode.FORBIDDEN, deniedMessage);
   }
   if (existing[0].kind === "dm") {
-    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "cannot rename a DM");
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "cannot update a DM");
   }
-  const sanitized = sanitizeConversationName(rawName);
-  if (!sanitized) {
-    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "conversation name cannot be empty");
+  const setValues: { name?: string; avatar?: string | null } = {};
+  if (patch.name !== undefined) {
+    const sanitized = sanitizeConversationName(patch.name);
+    if (!sanitized) {
+      throw new HttpError(400, ErrorCode.INVALID_REQUEST, "conversation name cannot be empty");
+    }
+    setValues.name = sanitized;
+  }
+  if (patch.avatar !== undefined) {
+    setValues.avatar = validateConversationAvatar(patch.avatar);
+  }
+  if (Object.keys(setValues).length === 0) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "must provide at least one of name or avatar");
   }
   const updated = await db
     .update(conversations)
-    .set({ name: sanitized })
+    .set(setValues)
     .where(and(eq(conversations.id, conversationId), isNull(conversations.hiddenAt)))
-    .returning({ id: conversations.id });
+    .returning({ id: conversations.id, name: conversations.name, avatar: conversations.avatar });
   if (updated.length === 0) {
-    throw new HttpError(
-      403,
-      ErrorCode.FORBIDDEN,
-      "only owners or admins may rename a conversation",
-    );
+    throw new HttpError(403, ErrorCode.FORBIDDEN, deniedMessage);
   }
-  return { conversationId, name: sanitized };
+  return {
+    conversationId,
+    name: updated[0]!.name ?? null,
+    avatar: updated[0]!.avatar ?? null,
+  };
 }
 
 type SubmitResponse = {
@@ -584,33 +589,37 @@ export async function updateAcl(
   add: string[],
   remove: string[],
 ) {
-  const membership = await db
-    .select()
+  const denied = () =>
+    new HttpError(403, ErrorCode.FORBIDDEN, "only owners or admins may update the ACL");
+  const isAdmin = (role: string | undefined) => role === "owner" || role === "admin";
+  const initial = await db
+    .select({ role: acl.role })
     .from(acl)
     .where(and(eq(acl.conversationId, conversationId), eq(acl.account, caller)))
     .limit(1);
-  if (!membership[0] || (membership[0].role !== "owner" && membership[0].role !== "admin")) {
-    throw new HttpError(403, ErrorCode.FORBIDDEN, "only owners or admins may update the ACL");
-  }
-  const conversation = await db
-    .select()
-    .from(conversations)
-    .where(eq(conversations.id, conversationId))
-    .limit(1);
-  for (const account of add) {
-    if (!isAccountId(account)) {
-      throw new HttpError(400, ErrorCode.INVALID_ACCOUNT, "account must be 0.0.<num>");
-    }
-    await db.insert(acl).values({ conversationId, account, role: "member" }).onConflictDoNothing();
-  }
-  if (remove.length > 0) {
-    for (const account of remove) {
+  if (!isAdmin(initial[0]?.role)) throw denied();
+
+  const topicId = await db.transaction(async (tx) => {
+    // Same lock as pending add/remove/complete: membership changes serialize per conversation.
+    await tx.execute(sql`SELECT id FROM conversations WHERE id = ${conversationId} FOR UPDATE`);
+    const membership = await tx
+      .select()
+      .from(acl)
+      .where(and(eq(acl.conversationId, conversationId), eq(acl.account, caller)))
+      .limit(1);
+    if (!membership[0] || !isAdmin(membership[0].role)) throw denied();
+    const conversation = await tx
+      .select({ id: conversations.id, topicId: conversations.topicId })
+      .from(conversations)
+      .where(eq(conversations.id, conversationId))
+      .limit(1);
+    for (const account of [...add, ...remove]) {
       if (!isAccountId(account)) {
         throw new HttpError(400, ErrorCode.INVALID_ACCOUNT, "account must be 0.0.<num>");
       }
     }
-    if (membership[0].role !== "owner") {
-      const targets = await db
+    if (remove.length > 0 && membership[0].role !== "owner") {
+      const targets = await tx
         .select({ account: acl.account, role: acl.role })
         .from(acl)
         .where(and(eq(acl.conversationId, conversationId), inArray(acl.account, remove)));
@@ -618,9 +627,28 @@ export async function updateAcl(
         throw new HttpError(403, ErrorCode.FORBIDDEN, "only an owner may remove an owner");
       }
     }
-  }
-  for (const account of remove) {
-    await db.delete(acl).where(and(eq(acl.conversationId, conversationId), eq(acl.account, account)));
-    if (conversation[0]) runtime.hub.unsubscribeAccount(account, conversation[0].topicId);
+    for (const account of add) {
+      await tx.insert(acl).values({ conversationId, account, role: "member" }).onConflictDoNothing();
+    }
+    for (const account of remove) {
+      await tx.delete(acl).where(and(eq(acl.conversationId, conversationId), eq(acl.account, account)));
+    }
+    // An explicit ACL change supersedes any pending invite for the same account, so a
+    // stale pending row can never bring back a removed member through complete.
+    const changed = [...new Set([...add, ...remove])];
+    if (changed.length > 0) {
+      await tx
+        .delete(conversationPendingMembers)
+        .where(
+          and(
+            eq(conversationPendingMembers.conversationId, conversationId),
+            inArray(conversationPendingMembers.account, changed),
+          ),
+        );
+    }
+    return conversation[0]?.topicId ?? null;
+  });
+  if (topicId) {
+    for (const account of remove) runtime.hub.unsubscribeAccount(account, topicId);
   }
 }

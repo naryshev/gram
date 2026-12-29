@@ -192,6 +192,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
       callback(null, false);
     },
     credentials: true,
+    exposedHeaders: ["ETag"],
   });
 
   app.addHook("onSend", async (request, reply, payload) => {

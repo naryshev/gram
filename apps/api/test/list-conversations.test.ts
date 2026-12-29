@@ -264,6 +264,7 @@ describe("GET /v1/conversations", () => {
     expect(ownerPatch.json()).toEqual({
       conversationId: created.conversationId,
       name: "Core Founders",
+      avatar: null,
     });
 
     const bobAfter = await list(bob);
@@ -348,7 +349,7 @@ describe("GET /v1/conversations", () => {
   });
 
   const renameDeniedBody = {
-    error: { code: "FORBIDDEN", message: "only owners or admins may rename a conversation" },
+    error: { code: "FORBIDDEN", message: "only owners or admins may update a conversation" },
   };
   const renameUrl = (id: string) => "/v1/conversations/" + id;
 
@@ -439,7 +440,11 @@ describe("GET /v1/conversations", () => {
 
     const ok = await call(admin, "PATCH", target, { name: "Admin rename" });
     expect(ok.statusCode).toBe(200);
-    expect(ok.json()).toEqual({ conversationId: group.conversationId, name: "Admin rename" });
+    expect(ok.json()).toEqual({
+      conversationId: group.conversationId,
+      name: "Admin rename",
+      avatar: null,
+    });
 
     for (const removed of [admin, owner]) {
       await api()
@@ -566,6 +571,7 @@ describe("GET /v1/conversations", () => {
     expect(before.lastMessageAt).toMatch(ISO);
     expect(Object.keys(before).sort()).toEqual(
       [
+        "avatarHash",
         "createdAt",
         "id",
         "kind",
@@ -573,6 +579,7 @@ describe("GET /v1/conversations", () => {
         "members",
         "messageCount",
         "name",
+        "pendingMembers",
         "role",
         "topicId",
         "updatedAt",

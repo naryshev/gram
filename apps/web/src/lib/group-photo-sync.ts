@@ -22,7 +22,7 @@ export interface GroupPhotoPart {
 }
 
 const ID_RE = /^[A-Za-z0-9-]{1,64}$/;
-const DATA_RE = /^data:image\/(?:webp|jpeg|png|gif);base64,[A-Za-z0-9+/=]+$/;
+const DATA_RE = /^data:image\/(?:webp|jpeg|png);base64,[A-Za-z0-9+/]+={0,2}$/;
 
 export function isGroupPhotoBody(body: string | undefined): boolean {
   return typeof body === "string" && body.startsWith(GROUP_PHOTO_MARKER);

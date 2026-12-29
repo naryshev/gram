@@ -2,6 +2,12 @@ import type { FastifyPluginAsync } from "fastify";
 import type { ZodTypeProvider } from "@fastify/type-provider-zod";
 import {
   ConversationIdParamsSchema,
+  ConversationPendingAddRequestSchema,
+  ConversationPendingAddResponseSchema,
+  ConversationPendingCompleteRequestSchema,
+  ConversationPendingCompleteResponseSchema,
+  ConversationPendingParamsSchema,
+  ConversationPendingRemoveResponseSchema,
   ConversationUpdateRequestSchema,
   ConversationUpdateResponseSchema,
   ConversationsAclRequestSchema,
@@ -11,6 +17,7 @@ import {
   GroupsCreateRequestSchema,
   GroupsCreateResponseSchema,
   AccountIdSchema,
+  ConversationAvatarResponseSchema,
   ConversationsListResponseSchema,
   TopicIdParamsSchema,
   TopicsMessagesGetQuerySchema,
@@ -34,9 +41,16 @@ import {
   getTopicMessages,
   submitTopicMessage,
   updateAcl,
-  updateConversationName,
+  updateConversation,
 } from "../relay/service.js";
 import { listConversations } from "../conversations/list.js";
+import { conversationAvatarEtag } from "../conversations/avatar.js";
+import { getConversationAvatar, ifNoneMatchSatisfied } from "../conversations/get-avatar.js";
+import {
+  addPendingMember,
+  completePendingMember,
+  removePendingMember,
+} from "../conversations/pending.js";
 
 const TopicsCreateRequestSchema = z
   .object({
@@ -112,10 +126,35 @@ export const topicRoutes: FastifyPluginAsync<{
     },
   );
 
+  typed.get(
+    "/v1/conversations/:id/avatar",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: ConversationIdParamsSchema,
+        response: { 200: ConversationAvatarResponseSchema, 304: z.null() },
+      },
+    },
+    async (request, reply) => {
+      const caller = request.device!.account;
+      rateLimiter.hit("conversation-avatar:" + caller, 300, 60_000);
+      // Authorization runs first, so a conditional request never bypasses the ACL.
+      const result = await getConversationAvatar(opts.db, request.params.id, caller);
+      const etag = conversationAvatarEtag(result.avatarHash);
+      reply.header("ETag", etag);
+      if (ifNoneMatchSatisfied(request.headers["if-none-match"], etag)) {
+        return reply.code(304).send(null);
+      }
+      return result;
+    },
+  );
+
   typed.patch(
     "/v1/conversations/:id",
     {
       preHandler: guards.requireAccess,
+      // Tightly bounded to hold { name, avatar } where avatar <= 40 KiB decoded (~54.6 KB base64).
+      bodyLimit: 64 * 1024,
       schema: {
         params: ConversationIdParamsSchema,
         body: ConversationUpdateRequestSchema,
@@ -124,11 +163,73 @@ export const topicRoutes: FastifyPluginAsync<{
     },
     async (request) => {
       rateLimiter.hit("conversation-update:" + request.device!.account, 30, 60_000);
-      return updateConversationName(
+      return updateConversation(
         opts.db,
         request.params.id,
         request.device!.account,
-        request.body.name,
+        request.body,
+      );
+    },
+  );
+
+  typed.post(
+    "/v1/conversations/:id/pending",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: ConversationIdParamsSchema,
+        body: ConversationPendingAddRequestSchema,
+        response: { 200: ConversationPendingAddResponseSchema, 400: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      rateLimiter.hit("conversation-pending:" + request.device!.account, 30, 60_000);
+      return addPendingMember(
+        opts.db,
+        request.params.id,
+        request.device!.account,
+        request.body.account,
+      );
+    },
+  );
+
+  typed.delete(
+    "/v1/conversations/:id/pending/:account",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: ConversationPendingParamsSchema,
+        response: { 200: ConversationPendingRemoveResponseSchema, 400: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      rateLimiter.hit("conversation-pending:" + request.device!.account, 30, 60_000);
+      return removePendingMember(
+        opts.db,
+        request.params.id,
+        request.device!.account,
+        request.params.account,
+      );
+    },
+  );
+
+  typed.post(
+    "/v1/conversations/:id/pending/complete",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: ConversationIdParamsSchema,
+        body: ConversationPendingCompleteRequestSchema,
+        response: { 200: ConversationPendingCompleteResponseSchema, 400: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      rateLimiter.hit("conversation-pending:" + request.device!.account, 30, 60_000);
+      return completePendingMember(
+        opts.db,
+        request.params.id,
+        request.device!.account,
+        request.body.account,
       );
     },
   );

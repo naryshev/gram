@@ -97,6 +97,18 @@ export function createGramApiSession(options: {
     topicsCreate: (body) => withRefresh(() => raw.topicsCreate(body)),
     dmsCreate: (body) => withRefresh(() => raw.dmsCreate(body)),
     groupsCreate: (body) => withRefresh(() => raw.groupsCreate(body)),
+    conversationsList: () => withRefresh(() => raw.conversationsList()),
+    conversationsAvatar: ((id: string, options?: { ifNoneMatch?: string }) =>
+      withRefresh(() =>
+        options ? raw.conversationsAvatar(id, options) : raw.conversationsAvatar(id),
+      )) as ApiClient["conversationsAvatar"],
+    conversationsUpdate: (id, body) => withRefresh(() => raw.conversationsUpdate(id, body)),
+    conversationsPendingAdd: (id, body) =>
+      withRefresh(() => raw.conversationsPendingAdd(id, body)),
+    conversationsPendingRemove: (id, account) =>
+      withRefresh(() => raw.conversationsPendingRemove(id, account)),
+    conversationsPendingComplete: (id, body) =>
+      withRefresh(() => raw.conversationsPendingComplete(id, body)),
     conversationsAcl: (id, body) => withRefresh(() => raw.conversationsAcl(id, body)),
     topicsMessagesPost: (topicId, body, idempotencyKey) =>
       withRefresh(() => raw.topicsMessagesPost(topicId, body, idempotencyKey)),

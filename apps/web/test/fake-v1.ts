@@ -1,3 +1,4 @@
+import { groupAvatarHash } from "../src/lib/group-avatar.js";
 import {
   buildBindingText,
   decodeBase64Url,
@@ -44,7 +45,7 @@ function error(status: number, code: string, message: string): Response {
   return json({ error: { code, message } }, status);
 }
 
-export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 {
+export function createFakeV1(options: { directoryTopic?: string; enableConversationsList?: boolean } = {}): FakeV1 {
   const directoryTopic = options.directoryTopic ?? "0.0.77";
   const devices: DeviceRow[] = [];
   const prepares = new Map<string, { inboxTopic: string; template: string; deviceId: string }>();
@@ -54,7 +55,19 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
     { account: string; devicePk: string; kind: "access" | "refresh" }
   >();
   const topics = new Map<string, TopicMessage[]>();
-  const conversations = new Map<string, { topicId: string; members: string[] }>();
+  const conversations = new Map<
+    string,
+    {
+      topicId: string;
+      kind: "dm" | "group" | "channel";
+      owner: string;
+      members: string[];
+      name: string | null;
+      avatar: string | null;
+      pendingMembers: Array<{ account: string; invitedBy: string; createdAt: string }>;
+      createdAt: string;
+    }
+  >();
   const dms = new Map<string, { conversationId: string; topicId: string }>();
   const packages = new Map<string, string[]>();
   const lastResort = new Map<string, string>();
@@ -378,7 +391,13 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
       const conversationId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
       conversations.set(conversationId, {
         topicId,
-        members: [device.account, ...((body.members as string[]) ?? [])],
+        kind: body.kind === "dm" ? "dm" : body.kind === "channel" ? "channel" : "group",
+        owner: device.account,
+        members: [...new Set([device.account, ...((body.members as string[]) ?? [])])],
+        name: null,
+        avatar: null,
+        pendingMembers: [],
+        createdAt: new Date().toISOString(),
       });
       return json({ topicId, conversationId, created: true });
     }
@@ -392,7 +411,16 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
       const topicId = mintTopic();
       const conversationId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
       dms.set(key, { conversationId, topicId });
-      conversations.set(conversationId, { topicId, members: [device.account, peer] });
+      conversations.set(conversationId, {
+        topicId,
+        kind: "dm",
+        owner: device.account,
+        members: [...new Set([device.account, peer])],
+        name: null,
+        avatar: null,
+        pendingMembers: [],
+        createdAt: new Date().toISOString(),
+      });
       return json({ conversationId, topicId, created: true });
     }
 
@@ -406,9 +434,155 @@ export function createFakeV1(options: { directoryTopic?: string } = {}): FakeV1 
       const conversationId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
       conversations.set(conversationId, {
         topicId,
-        members: [device.account, ...members],
+        kind: typeof body.serverId === "string" ? "channel" : "group",
+        owner: device.account,
+        members: [...new Set([device.account, ...members])],
+        name: typeof body.name === "string" ? body.name : null,
+        avatar: null,
+        pendingMembers: [],
+        createdAt: new Date().toISOString(),
       });
       return json({ conversationId, topicId });
+    }
+
+    if (options?.enableConversationsList && method === "GET" && path === "/v1/conversations") {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const list = [];
+      for (const [id, conv] of conversations.entries()) {
+        if (!conv.members.includes(device.account)) continue;
+        list.push({
+          id,
+          kind: conv.kind,
+          topicId: conv.topicId,
+          name: conv.name,
+          avatarHash: conv.avatar ? await groupAvatarHash(conv.avatar) : null,
+          role: conv.owner === device.account ? "owner" : "member",
+          members: [...conv.members],
+          pendingMembers: conv.owner === device.account ? [...conv.pendingMembers] : [],
+          createdAt: conv.createdAt,
+          updatedAt: conv.createdAt,
+          messageCount: topicMessages(conv.topicId).length,
+          lastMessageAt: null,
+        });
+      }
+      return json({ conversations: list });
+    }
+
+    const avatarMatch = path.match(/^\/v1\/conversations\/([^/]+)\/avatar$/);
+    if (method === "GET" && avatarMatch) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const id = decodeURIComponent(avatarMatch[1]!);
+      const conv = conversations.get(id);
+      if (!conv || !conv.members.includes(device.account)) {
+        return error(403, "FORBIDDEN", "account is not on the conversation ACL");
+      }
+      const avatarHash = conv.avatar ? await groupAvatarHash(conv.avatar) : null;
+      const etag = '"' + (avatarHash ?? "none") + '"';
+      if (request.headers.get("if-none-match") === etag) {
+        return new Response(null, { status: 304, headers: { etag } });
+      }
+      return json({ conversationId: id, avatar: conv.avatar, avatarHash });
+    }
+
+    const aclMatch = path.match(/^\/v1\/conversations\/([^/]+)\/acl$/);
+    if (method === "PUT" && aclMatch) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const id = decodeURIComponent(aclMatch[1]!);
+      const conv = conversations.get(id);
+      if (!conv || conv.owner !== device.account) {
+        return error(403, "FORBIDDEN", "only owners or admins may update the ACL");
+      }
+      const add = (body.add as string[]) ?? [];
+      const remove = (body.remove as string[]) ?? [];
+      conv.members = [...new Set([...conv.members, ...add])].filter((m) => !remove.includes(m));
+      conv.pendingMembers = conv.pendingMembers.filter(
+        (p) => !add.includes(p.account) && !remove.includes(p.account),
+      );
+      return json({ conversationId: id });
+    }
+
+    const convPatchMatch = path.match(/^\/v1\/conversations\/([^/]+)$/);
+    if (method === "PATCH" && convPatchMatch) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const id = decodeURIComponent(convPatchMatch[1]!);
+      const conv = conversations.get(id);
+      if (!conv || conv.owner !== device.account) {
+        return error(403, "FORBIDDEN", "only owners or admins may update a conversation");
+      }
+      if (conv.kind === "dm") {
+        return error(400, "INVALID_REQUEST", "cannot update a DM");
+      }
+      if (typeof body.name === "string") conv.name = body.name.trim();
+      if ("avatar" in body) conv.avatar = (body.avatar as string | null) ?? null;
+      return json({ conversationId: id, name: conv.name, avatar: conv.avatar });
+    }
+
+    const pendingCompleteMatch = path.match(/^\/v1\/conversations\/([^/]+)\/pending\/complete$/);
+    if (method === "POST" && pendingCompleteMatch) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const id = decodeURIComponent(pendingCompleteMatch[1]!);
+      const conv = conversations.get(id);
+      if (!conv || conv.owner !== device.account) {
+        return error(403, "FORBIDDEN", "only owners or admins may manage pending members");
+      }
+      const account = String(body.account ?? "");
+      const idx = conv.pendingMembers.findIndex((p) => p.account === account);
+      if (idx !== -1) {
+        conv.pendingMembers.splice(idx, 1);
+        if (!conv.members.includes(account)) conv.members.push(account);
+        return json({ conversationId: id, account, completed: true });
+      }
+      if (conv.members.includes(account)) {
+        return json({ conversationId: id, account, completed: true });
+      }
+      return error(404, "NOT_FOUND", "pending invite not found");
+    }
+
+    const pendingAddMatch = path.match(/^\/v1\/conversations\/([^/]+)\/pending$/);
+    if (method === "POST" && pendingAddMatch) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const id = decodeURIComponent(pendingAddMatch[1]!);
+      const conv = conversations.get(id);
+      if (!conv || conv.owner !== device.account) {
+        return error(403, "FORBIDDEN", "only owners or admins may manage pending members");
+      }
+      const account = String(body.account ?? "");
+      if (conv.members.includes(account)) {
+        return error(409, "CONFLICT", "account is already a member of this conversation");
+      }
+      const existing = conv.pendingMembers.find((p) => p.account === account);
+      if (existing) {
+        return json({
+          conversationId: id,
+          account: existing.account,
+          invitedBy: existing.invitedBy,
+          createdAt: existing.createdAt,
+          created: false,
+        });
+      }
+      const entry = { account, invitedBy: device.account, createdAt: new Date().toISOString() };
+      conv.pendingMembers.push(entry);
+      return json({
+        conversationId: id,
+        account: entry.account,
+        invitedBy: entry.invitedBy,
+        createdAt: entry.createdAt,
+        created: true,
+      });
+    }
+
+    const pendingDelMatch = path.match(/^\/v1\/conversations\/([^/]+)\/pending\/([^/]+)$/);
+    if (method === "DELETE" && pendingDelMatch) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const id = decodeURIComponent(pendingDelMatch[1]!);
+      const account = decodeURIComponent(pendingDelMatch[2]!);
+      const conv = conversations.get(id);
+      if (!conv || conv.owner !== device.account) {
+        return error(403, "FORBIDDEN", "only owners or admins may manage pending members");
+      }
+      const before = conv.pendingMembers.length;
+      conv.pendingMembers = conv.pendingMembers.filter((p) => p.account !== account);
+      return json({ conversationId: id, account, removed: conv.pendingMembers.length < before });
     }
 
     const messageMatch = path.match(/^\/v1\/topics\/([^/]+)\/messages$/);
