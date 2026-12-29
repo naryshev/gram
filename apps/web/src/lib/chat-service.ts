@@ -326,14 +326,41 @@ function accountStorageKey(key: string, accountId: string): string {
   return `${key}:${accountId}`;
 }
 
+const LEGACY_UNNAMESPACED_KEYS = [
+  INBOX_KEY,
+  THREAD_KEY,
+  CURSOR_KEY,
+  THREAD_START_KEY,
+  PAYMENT_KEY,
+  GROUP_KEY,
+  LOCAL_SELF_KEY,
+  SELF_BUBBLE_KEY,
+  BUBBLE_KEY,
+] as const;
+
+function purgeLegacyUnnamespacedKeys(): void {
+  for (const key of LEGACY_UNNAMESPACED_KEYS) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors (private browsing / quota).
+    }
+  }
+}
+
 function readAccountJson<T>(key: string, accountId: string, fallback: T): T {
-  const namespaced = accountStorageKey(key, accountId);
-  if (localStorage.getItem(namespaced) !== null) return readJson(namespaced, fallback);
-  return readJson(key, fallback);
+  // Strictly read only this account's namespaced key. Never fall back to
+  // un-namespaced legacy keys so another account's cached threads, groups,
+  // or message history can never bleed across accounts on a shared browser.
+  return readJson(accountStorageKey(key, accountId), fallback);
 }
 
 function writeAccountJson(key: string, accountId: string, value: unknown): void {
   writeJson(accountStorageKey(key, accountId), value);
+}
+
+function isAccountMember(members: readonly string[] | undefined, accountId: string): boolean {
+  return Array.isArray(members) && members.includes(accountId);
 }
 
 function defaultBlobStore(): BlobStore {
@@ -750,16 +777,14 @@ export function createChatService(
   }
 
   function redeemedPayments(accountId: string): Set<string> {
-    const stored = readJson<Record<string, string[]>>(PAYMENT_KEY, {});
-    return new Set(stored[accountId] ?? []);
+    const stored = readAccountJson<string[]>(PAYMENT_KEY, accountId, []);
+    return new Set(Array.isArray(stored) ? stored : []);
   }
 
   function rememberPayment(accountId: string, redemptionKey: string): void {
-    const stored = readJson<Record<string, string[]>>(PAYMENT_KEY, {});
-    const current = new Set(stored[accountId] ?? []);
+    const current = redeemedPayments(accountId);
     current.add(redemptionKey);
-    stored[accountId] = [...current];
-    writeJson(PAYMENT_KEY, stored);
+    writeAccountJson(PAYMENT_KEY, accountId, [...current]);
   }
 
   let engine: MlsEngine | null = null;
@@ -854,6 +879,16 @@ export function createChatService(
     );
   }
 
+  function emitEmptyThreadPeers(): void {
+    for (const listener of threadPeerListeners) {
+      try {
+        listener([]);
+      } catch {
+        // Listener errors must not break chat service state updates.
+      }
+    }
+  }
+
   function emitThreadPeers(accountId: string): void {
     if (session?.accountId !== accountId) return;
     const peers = new Set<AccountId>(savedThreadPeers(accountId));
@@ -906,10 +941,20 @@ export function createChatService(
 
   function hydrateLocalGroups(accountId: string): GroupRecord[] {
     const stored = readAccountJson<GroupRecord[]>(GROUP_KEY, accountId, []);
+    let pruned = false;
+    const valid: GroupRecord[] = [];
     for (const group of stored) {
+      if (!isAccountMember(group.members, accountId)) {
+        pruned = true;
+        continue;
+      }
+      valid.push(group);
       if (!groups.has(group.id)) {
         groups.set(group.id, group);
       }
+    }
+    if (pruned) {
+      writeAccountJson(GROUP_KEY, accountId, valid);
     }
     emitGroups();
     return [...groups.values()];
@@ -972,22 +1017,50 @@ export function createChatService(
     if (isStale(epoch, accountId) || apiSession !== api) return;
     if (!listed || !Array.isArray(listed.conversations)) return;
 
-    // Include anything saved for this account that is not in memory yet.
+    // Include anything saved for this account that is not in memory yet, only when
+    // the account is actually a member.
     for (const group of readAccountJson<GroupRecord[]>(GROUP_KEY, accountId, [])) {
+      if (!isAccountMember(group.members, accountId)) continue;
       if (!groups.has(group.id)) groups.set(group.id, group);
     }
+
+    // Only accept server conversations where the authenticated account is listed as a member.
+    const memberConversations = listed.conversations.filter((conv) =>
+      isAccountMember(conv.members, accountId),
+    );
+
+    const serverDmPeers = new Set<string>();
+    const serverDmTopics = new Set<string>();
+    const serverGroupIds = new Set<string>();
+    const serverGroupTopics = new Set<string>();
 
     // DMs created on this or another device: remember the peer -> topic mapping so the
     // DM row comes back after a reload even when local THREAD_KEY is missing it.
     const storedDmThreads = readAccountJson<Record<string, string>>(THREAD_KEY, accountId, {});
+    const cachedBubbles = readCachedBubbles(accountId);
     let dmChanged = false;
-    for (const conv of listed.conversations) {
+    let bubblesChanged = false;
+
+    for (const conv of memberConversations) {
       if (conv.kind !== "dm") continue;
+      if (!isRemoteTopicId(conv.topicId)) continue;
+      // Self-chat DM (Saved Notes): reuse the single server self-topic without treating it as a group or peer DM.
+      const isSelfDm = conv.members.length === 1 && conv.members[0] === accountId;
+      if (isSelfDm) {
+        if (!storedDmThreads[accountId] || !isRemoteTopicId(storedDmThreads[accountId])) {
+          storedDmThreads[accountId] = conv.topicId;
+          dmChanged = true;
+        }
+        continue;
+      }
       const peer = conv.members.find((member) => member !== accountId);
-      if (!peer || !isRemoteTopicId(conv.topicId)) continue;
-      if (storedDmThreads[peer]) continue;
-      storedDmThreads[peer] = conv.topicId;
-      dmChanged = true;
+      if (!peer) continue;
+      serverDmPeers.add(peer);
+      serverDmTopics.add(conv.topicId);
+      if (!storedDmThreads[peer]) {
+        storedDmThreads[peer] = conv.topicId;
+        dmChanged = true;
+      }
       if (!threads.has(peer)) {
         const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, accountId, {});
         const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, accountId, {});
@@ -999,6 +1072,29 @@ export function createChatService(
         });
       }
     }
+
+    // Reconcile cached remote DM threads: drop any remote peer DM the server says
+    // this account is no longer a member of.
+    for (const [peer, topicId] of Object.entries(storedDmThreads)) {
+      if (peer === accountId || peer.startsWith("group:")) continue;
+      if (!isRemoteTopicId(topicId)) continue;
+      if (serverDmPeers.has(peer) || serverDmTopics.has(topicId)) continue;
+      delete storedDmThreads[peer];
+      threads.delete(peer);
+      dmChanged = true;
+      if (peer in cachedBubbles) {
+        delete cachedBubbles[peer];
+        bubblesChanged = true;
+      }
+    }
+    for (const [key, thread] of [...threads.entries()]) {
+      if (key === accountId || key.startsWith("group:")) continue;
+      if (!isRemoteTopicId(thread.topicId)) continue;
+      if (serverDmPeers.has(key) || serverDmTopics.has(thread.topicId)) continue;
+      threads.delete(key);
+      dmChanged = true;
+    }
+
     if (isStale(epoch, accountId) || apiSession !== api) return;
     if (dmChanged) {
       writeAccountJson(THREAD_KEY, accountId, storedDmThreads);
@@ -1006,14 +1102,19 @@ export function createChatService(
     }
 
     let changed = false;
-    for (const conv of listed.conversations) {
+    for (const conv of memberConversations) {
       if (conv.kind !== "group") continue;
+      serverGroupIds.add(conv.id);
+      if (isRemoteTopicId(conv.topicId)) serverGroupTopics.add(conv.topicId);
       const existing = [...groups.values()].find(
         (group) => group.id === conv.id || group.topicId === conv.topicId,
       );
       if (existing) {
-        // Preserve the local name and metadata; only fill in members if missing.
-        if (existing.members.length === 0 && conv.members.length > 0) {
+        // Preserve the local name and metadata; refresh authoritative server members.
+        const sameMembers =
+          existing.members.length === conv.members.length &&
+          existing.members.every((member, idx) => member === conv.members[idx]);
+        if (!sameMembers) {
           groups.set(existing.id, { ...existing, members: [...conv.members] });
           changed = true;
         }
@@ -1029,13 +1130,36 @@ export function createChatService(
         name: serverName || `Group ${conv.topicId}`,
         topicId: conv.topicId,
         owner,
-        members: conv.members.length > 0 ? [...conv.members] : [accountId],
+        members: [...conv.members],
         kind: "group",
       };
       groups.set(record.id, record);
       changed = true;
     }
+
+    // Reconcile cached groups: purge any remote group the server says this account
+    // is not a member of, or any record lacking caller membership.
+    for (const [id, group] of [...groups.entries()]) {
+      const notMember = !isAccountMember(group.members, accountId);
+      const removedOnServer =
+        isRemoteTopicId(group.topicId) &&
+        !serverGroupIds.has(group.id) &&
+        !serverGroupTopics.has(group.topicId);
+      if (!notMember && !removedOnServer) continue;
+      groups.delete(id);
+      const groupKey = `group:${id}`;
+      threads.delete(groupKey);
+      if (groupKey in cachedBubbles) {
+        delete cachedBubbles[groupKey];
+        bubblesChanged = true;
+      }
+      changed = true;
+    }
+
     if (isStale(epoch, accountId) || apiSession !== api) return;
+    if (bubblesChanged) {
+      writeAccountJson(BUBBLE_KEY, accountId, cachedBubbles);
+    }
     if (changed) persistGroups(accountId);
   }
 
@@ -1868,7 +1992,11 @@ export function createChatService(
         // friend requests and groups immediately, before any async work, so they can never
         // be shown or re-emitted under the next account if its list refresh fails.
         groups.clear();
+        threads.clear();
+        watchedAccounts.clear();
+        purgeLegacyUnnamespacedKeys();
         emitGroups();
+        emitEmptyThreadPeers();
         emitFriendRequests(EMPTY_FRIEND_REQUESTS);
       }
       const epoch = lifecycle;
@@ -2770,10 +2898,15 @@ export function createChatService(
       session = null;
       engine = null;
       storedDevice = null;
+      inboxTopic = null;
+      activeDirectoryTopic = directoryTopic;
+      watchedAccounts.clear();
       threads.clear();
       groups.clear();
       resetDirectoryState();
+      purgeLegacyUnnamespacedKeys();
       emitGroups();
+      emitEmptyThreadPeers();
       emitFriendRequests(EMPTY_FRIEND_REQUESTS);
       notifyRealtime();
     },

@@ -103,6 +103,53 @@ export async function createSponsoredTopic(
   input: { kind: "inbox" | "conversation" | "dm" | "group" | "channel"; peer?: string; members?: string[] },
 ) {
   assertAccountIds([input.peer, ...(input.members ?? [])]);
+  const members = [...new Set(input.members ?? [])];
+  const isSelfConversation =
+    input.kind === "conversation" && !input.peer && members.every((member) => member === account);
+
+  if (isSelfConversation) {
+    const selfPairKey = dmPairKey(account, account);
+    const existing = await db
+      .select({ id: conversations.id, topicId: conversations.topicId })
+      .from(conversations)
+      .innerJoin(acl, and(eq(acl.conversationId, conversations.id), eq(acl.account, account)))
+      .where(eq(conversations.dmPairKey, selfPairKey))
+      .limit(1);
+    if (existing[0]) {
+      return { topicId: existing[0].topicId, conversationId: existing[0].id, created: false };
+    }
+    const topicId = await runtime.relay.createTopic({
+      memo: "gram/1 conv",
+      submitKey: true,
+      adminKey: true,
+    });
+    const conversationId = randomNonce();
+    try {
+      await db.insert(conversations).values({
+        id: conversationId,
+        topicId,
+        kind: "dm",
+        createdBy: account,
+        dmPairKey: selfPairKey,
+      });
+      await db.insert(acl).values({ conversationId, account, role: "owner" });
+      return { topicId, conversationId, created: true };
+    } catch (error) {
+      if (isUniqueViolation(error)) {
+        const raced = await db
+          .select({ id: conversations.id, topicId: conversations.topicId })
+          .from(conversations)
+          .innerJoin(acl, and(eq(acl.conversationId, conversations.id), eq(acl.account, account)))
+          .where(eq(conversations.dmPairKey, selfPairKey))
+          .limit(1);
+        if (raced[0]) {
+          return { topicId: raced[0].topicId, conversationId: raced[0].id, created: false };
+        }
+      }
+      throw error;
+    }
+  }
+
   const memo =
     input.kind === "inbox" ? "gram/1 inbox" : input.kind === "conversation" ? "gram/1 conv" : "gram/1 conv";
   const topicId = await runtime.relay.createTopic({
@@ -123,7 +170,6 @@ export async function createSponsoredTopic(
     if (input.peer) {
       await db.insert(acl).values({ conversationId, account: input.peer, role: "member" }).onConflictDoNothing();
     }
-    const members = [...new Set(input.members ?? [])];
     for (const member of members) {
       await db
         .insert(acl)
@@ -146,6 +192,14 @@ export async function createDm(db: Database, runtime: ApiRuntime, account: strin
     .where(eq(conversations.dmPairKey, pairKey))
     .limit(1);
   if (existing[0]) {
+    const allowed = await db
+      .select({ account: acl.account })
+      .from(acl)
+      .where(and(eq(acl.conversationId, existing[0].id), eq(acl.account, account)))
+      .limit(1);
+    if (!allowed[0]) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
+    }
     return { conversationId: existing[0].id, topicId: existing[0].topicId, created: false };
   }
   try {
@@ -182,6 +236,9 @@ export async function createGroup(
   assertAccountIds(unique);
   if (unique.length > 500) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "groups are limited to 500 accounts");
+  }
+  if (channelId && !serverId) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "serverId is required when channelId is provided");
   }
   if (serverId) {
     await requireServerAdmin(db, serverId, account);
