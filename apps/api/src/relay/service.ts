@@ -96,6 +96,43 @@ function assertAccountIds(values: Array<string | undefined>): void {
   }
 }
 
+async function assertConversationMember(
+  db: Database,
+  conversationId: string,
+  account: string,
+): Promise<void> {
+  const allowed = await db
+    .select({ account: acl.account })
+    .from(acl)
+    .where(and(eq(acl.conversationId, conversationId), eq(acl.account, account)))
+    .limit(1);
+  if (!allowed[0]) {
+    throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
+  }
+}
+
+async function insertConversationWithAcl(
+  db: Database,
+  values: {
+    id: string;
+    topicId: string;
+    kind: "dm" | "group" | "channel";
+    createdBy: string;
+    dmPairKey: string | null;
+  },
+  aclEntries: Array<{ account: string; role: "owner" | "member" }>,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    await tx.insert(conversations).values(values);
+    for (const entry of aclEntries) {
+      await tx
+        .insert(acl)
+        .values({ conversationId: values.id, account: entry.account, role: entry.role })
+        .onConflictDoNothing();
+    }
+  });
+}
+
 export async function createSponsoredTopic(
   db: Database,
   runtime: ApiRuntime,
@@ -104,18 +141,22 @@ export async function createSponsoredTopic(
 ) {
   assertAccountIds([input.peer, ...(input.members ?? [])]);
   const members = [...new Set(input.members ?? [])];
+  const otherMembers = members.filter((member) => member !== account);
+  const hasDistinctPeer = input.peer !== undefined && input.peer !== account;
   const isSelfConversation =
-    input.kind === "conversation" && !input.peer && members.every((member) => member === account);
+    (input.kind === "conversation" || input.kind === "dm") &&
+    !hasDistinctPeer &&
+    otherMembers.length === 0;
 
   if (isSelfConversation) {
     const selfPairKey = dmPairKey(account, account);
     const existing = await db
       .select({ id: conversations.id, topicId: conversations.topicId })
       .from(conversations)
-      .innerJoin(acl, and(eq(acl.conversationId, conversations.id), eq(acl.account, account)))
       .where(eq(conversations.dmPairKey, selfPairKey))
       .limit(1);
     if (existing[0]) {
+      await assertConversationMember(db, existing[0].id, account);
       return { topicId: existing[0].topicId, conversationId: existing[0].id, created: false };
     }
     const topicId = await runtime.relay.createTopic({
@@ -125,29 +166,38 @@ export async function createSponsoredTopic(
     });
     const conversationId = randomNonce();
     try {
-      await db.insert(conversations).values({
-        id: conversationId,
-        topicId,
-        kind: "dm",
-        createdBy: account,
-        dmPairKey: selfPairKey,
-      });
-      await db.insert(acl).values({ conversationId, account, role: "owner" });
+      await insertConversationWithAcl(
+        db,
+        {
+          id: conversationId,
+          topicId,
+          kind: "dm",
+          createdBy: account,
+          dmPairKey: selfPairKey,
+        },
+        [{ account, role: "owner" }],
+      );
       return { topicId, conversationId, created: true };
     } catch (error) {
       if (isUniqueViolation(error)) {
         const raced = await db
           .select({ id: conversations.id, topicId: conversations.topicId })
           .from(conversations)
-          .innerJoin(acl, and(eq(acl.conversationId, conversations.id), eq(acl.account, account)))
           .where(eq(conversations.dmPairKey, selfPairKey))
           .limit(1);
         if (raced[0]) {
+          await assertConversationMember(db, raced[0].id, account);
           return { topicId: raced[0].topicId, conversationId: raced[0].id, created: false };
         }
       }
       throw error;
     }
+  }
+
+  // Route two-party DM topic creation through createDm so dm_pair_key deduplication
+  // and ACL membership checks cannot be bypassed via POST /v1/topics.
+  if (input.kind === "dm" && hasDistinctPeer && input.peer) {
+    return createDm(db, runtime, account, input.peer);
   }
 
   const memo =
@@ -159,23 +209,28 @@ export async function createSponsoredTopic(
   });
   if (input.kind !== "inbox") {
     const conversationId = randomNonce();
-    await db.insert(conversations).values({
-      id: conversationId,
-      topicId,
-      kind: input.kind === "dm" ? "dm" : input.kind === "channel" ? "channel" : "group",
-      createdBy: account,
-      dmPairKey: input.kind === "dm" && input.peer ? dmPairKey(account, input.peer) : null,
-    });
-    await db.insert(acl).values({ conversationId, account, role: "owner" });
-    if (input.peer) {
-      await db.insert(acl).values({ conversationId, account: input.peer, role: "member" }).onConflictDoNothing();
+    const aclEntries: Array<{ account: string; role: "owner" | "member" }> = [
+      { account, role: "owner" },
+    ];
+    if (input.peer && input.peer !== account) {
+      aclEntries.push({ account: input.peer, role: "member" });
     }
     for (const member of members) {
-      await db
-        .insert(acl)
-        .values({ conversationId, account: member, role: member === account ? "owner" : "member" })
-        .onConflictDoNothing();
+      if (member !== account) {
+        aclEntries.push({ account: member, role: "member" });
+      }
     }
+    await insertConversationWithAcl(
+      db,
+      {
+        id: conversationId,
+        topicId,
+        kind: input.kind === "dm" ? "dm" : input.kind === "channel" ? "channel" : "group",
+        createdBy: account,
+        dmPairKey: input.kind === "dm" && input.peer ? dmPairKey(account, input.peer) : null,
+      },
+      aclEntries,
+    );
     return { topicId, conversationId, created: true };
   }
   return { topicId, created: true };
@@ -185,6 +240,7 @@ export async function createDm(db: Database, runtime: ApiRuntime, account: strin
   if (peer === account) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "cannot start a DM with yourself");
   }
+  assertAccountIds([peer]);
   const pairKey = dmPairKey(account, peer);
   const existing = await db
     .select({ id: conversations.id, topicId: conversations.topicId })
@@ -192,21 +248,33 @@ export async function createDm(db: Database, runtime: ApiRuntime, account: strin
     .where(eq(conversations.dmPairKey, pairKey))
     .limit(1);
   if (existing[0]) {
-    const allowed = await db
-      .select({ account: acl.account })
-      .from(acl)
-      .where(and(eq(acl.conversationId, existing[0].id), eq(acl.account, account)))
-      .limit(1);
-    if (!allowed[0]) {
-      throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
-    }
+    await assertConversationMember(db, existing[0].id, account);
     return { conversationId: existing[0].id, topicId: existing[0].topicId, created: false };
   }
+  const topicId = await runtime.relay.createTopic({
+    memo: "gram/1 conv",
+    submitKey: true,
+    adminKey: true,
+  });
+  const conversationId = randomNonce();
   try {
-    const created = await createSponsoredTopic(db, runtime, account, { kind: "dm", peer });
+    await insertConversationWithAcl(
+      db,
+      {
+        id: conversationId,
+        topicId,
+        kind: "dm",
+        createdBy: account,
+        dmPairKey: pairKey,
+      },
+      [
+        { account, role: "owner" },
+        { account: peer, role: "member" },
+      ],
+    );
     return {
-      conversationId: created.conversationId as string,
-      topicId: created.topicId,
+      conversationId,
+      topicId,
       created: true,
     };
   } catch (error) {
@@ -217,6 +285,7 @@ export async function createDm(db: Database, runtime: ApiRuntime, account: strin
         .where(eq(conversations.dmPairKey, pairKey))
         .limit(1);
       if (raced[0]) {
+        await assertConversationMember(db, raced[0].id, account);
         return { conversationId: raced[0].id, topicId: raced[0].topicId, created: false };
       }
     }

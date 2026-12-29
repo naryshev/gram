@@ -79,6 +79,7 @@ export const conversations = pgTable("conversations", {
   createdBy: text("created_by").notNull(),
   dmPairKey: text("dm_pair_key"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  hiddenAt: timestamp("hidden_at", { withTimezone: true }),
 });
 
 export const acl = pgTable(

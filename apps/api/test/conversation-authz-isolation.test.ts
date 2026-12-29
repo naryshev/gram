@@ -80,32 +80,59 @@ describe("conversation authz & cross-account isolation", () => {
     return ConversationsListResponseSchema.parse(res.json());
   }
 
-  it("reuses a single kind=dm self-conversation on repeated POST /v1/topics { kind: 'conversation' } instead of creating phantom groups", async () => {
+  async function wsSubscribe(who: Session, topics: string[]): Promise<unknown> {
+    if (!api().app.server.listening) {
+      await api().app.listen({ port: 0, host: "127.0.0.1" });
+    }
+    const address = api().app.server.address();
+    if (!address || typeof address === "string") throw new Error("no listen address");
+
+    const ticketRes = await call(who, "POST", "/v1/ws/ticket");
+    expect(ticketRes.statusCode).toBe(200);
+    const { ticket } = ticketRes.json() as { ticket: string };
+
+    const ws = new WebSocket(`ws://127.0.0.1:${address.port}/v1/ws?ticket=${ticket}`);
+    const reply = await new Promise<string>((resolve, reject) => {
+      ws.addEventListener("open", () => {
+        ws.send(JSON.stringify({ sub: topics }));
+      });
+      ws.addEventListener("message", (event) => resolve(String(event.data)));
+      ws.addEventListener("error", reject);
+    });
+    ws.close();
+    return JSON.parse(reply);
+  }
+
+  it("reuses a single kind=dm self-conversation on repeated and concurrent POST /v1/topics calls (C1)", async () => {
     const alice = await session();
 
-    const first = await call(alice, "POST", "/v1/topics", {
-      kind: "conversation",
-      members: [alice.account],
-    });
-    expect(first.statusCode).toBe(200);
-    const firstBody = first.json() as { topicId: string; conversationId: string; created: boolean };
-    expect(firstBody.created).toBe(true);
+    // 8 parallel self-DM creations: every response must be 200 with the exact same conversationId & 1 row.
+    const parallel = await Promise.all(
+      Array.from({ length: 8 }, () =>
+        call(alice, "POST", "/v1/topics", {
+          kind: "conversation",
+          members: [alice.account],
+        }),
+      ),
+    );
+    for (const res of parallel) {
+      expect(res.statusCode).toBe(200);
+    }
+    const bodies = parallel.map(
+      (res) => res.json() as { topicId: string; conversationId: string; created: boolean },
+    );
+    const ids = new Set(bodies.map((b) => b.conversationId));
+    const topics = new Set(bodies.map((b) => b.topicId));
+    expect(ids.size).toBe(1);
+    expect(topics.size).toBe(1);
+    expect(bodies.filter((b) => b.created)).toHaveLength(1);
 
-    const second = await call(alice, "POST", "/v1/topics", {
-      kind: "conversation",
-      members: [alice.account],
-    });
-    expect(second.statusCode).toBe(200);
-    const secondBody = second.json() as { topicId: string; conversationId: string; created: boolean };
-    expect(secondBody.created).toBe(false);
-    expect(secondBody.conversationId).toBe(firstBody.conversationId);
-    expect(secondBody.topicId).toBe(firstBody.topicId);
-
-    const row = await api()
+    const rows = await api()
       .db.select()
       .from(conversations)
-      .where(eq(conversations.id, firstBody.conversationId));
-    expect(row[0]?.kind).toBe("dm");
+      .where(eq(conversations.createdBy, alice.account));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.kind).toBe("dm");
 
     const listed = await list(alice);
     expect(listed.conversations).toHaveLength(1);
@@ -113,10 +140,57 @@ describe("conversation authz & cross-account isolation", () => {
     expect(listed.conversations[0]?.members).toEqual([alice.account]);
   });
 
+  it("routes all self-DM POST /v1/topics shapes to the idempotent self-DM and isolates accounts (C2)", async () => {
+    const alice = await session();
+    const bob = await session();
+
+    const shapes: Array<Record<string, unknown>> = [
+      { kind: "conversation" },
+      { kind: "conversation", members: [alice.account] },
+      { kind: "conversation", peer: alice.account },
+      { kind: "dm", members: [alice.account] },
+      { kind: "dm", peer: alice.account },
+    ];
+    const results: Array<{ conversationId: string; topicId: string }> = [];
+    for (const payload of shapes) {
+      const res = await call(alice, "POST", "/v1/topics", payload);
+      expect(res.statusCode).toBe(200);
+      results.push(res.json() as { conversationId: string; topicId: string });
+    }
+    expect(new Set(results.map((r) => r.conversationId)).size).toBe(1);
+    expect(new Set(results.map((r) => r.topicId)).size).toBe(1);
+    const aliceSelfId = results[0]!.conversationId;
+
+    // Multi-member conversation is NOT treated as self-DM.
+    const multi = await call(alice, "POST", "/v1/topics", {
+      kind: "conversation",
+      members: [alice.account, bob.account],
+    });
+    expect(multi.statusCode).toBe(200);
+    const multiBody = multi.json() as { conversationId: string };
+    expect(multiBody.conversationId).not.toBe(aliceSelfId);
+
+    // Bob calling POST /v1/topics { kind: "conversation", members: [alice] } cannot obtain Alice's self-DM.
+    const bobCall = await call(bob, "POST", "/v1/topics", {
+      kind: "conversation",
+      members: [alice.account],
+    });
+    expect(bobCall.statusCode).toBe(200);
+    const bobBody = bobCall.json() as { conversationId: string };
+    expect(bobBody.conversationId).not.toBe(aliceSelfId);
+  });
+
   it("prevents Mallory from listing, reading, writing, subscribing, modifying ACL, or creating invites on Alice's conversations", async () => {
     const alice = await session();
     const bob = await session();
     const mallory = await session();
+
+    const selfRes = await call(alice, "POST", "/v1/topics", {
+      kind: "conversation",
+      members: [alice.account],
+    });
+    expect(selfRes.statusCode).toBe(200);
+    const selfDm = selfRes.json() as { conversationId: string; topicId: string };
 
     const dmRes = await call(alice, "POST", "/v1/dms", { peer: bob.account });
     expect(dmRes.statusCode).toBe(200);
@@ -133,7 +207,7 @@ describe("conversation authz & cross-account isolation", () => {
     // Mallory sees none of Alice's conversations.
     expect((await list(mallory)).conversations).toEqual([]);
 
-    for (const target of [dm, group, solo]) {
+    for (const target of [selfDm, dm, group, solo]) {
       const readRes = await call(mallory, "GET", `/v1/topics/${target.topicId}/messages`);
       expect(readRes.statusCode).toBe(403);
 
@@ -168,28 +242,14 @@ describe("conversation authz & cross-account isolation", () => {
     });
     expect(nonexistentInvite.statusCode).toBe(403);
 
-    // WebSocket subscribe rejects Mallory on Alice's group topic.
-    await api().app.listen({ port: 0, host: "127.0.0.1" });
-    const address = api().app.server.address();
-    if (!address || typeof address === "string") throw new Error("no listen address");
-
-    const ticketRes = await call(mallory, "POST", "/v1/ws/ticket");
-    expect(ticketRes.statusCode).toBe(200);
-    const { ticket } = ticketRes.json() as { ticket: string };
-
-    const ws = new WebSocket(`ws://127.0.0.1:${address.port}/v1/ws?ticket=${ticket}`);
-    const wsReply = await new Promise<string>((resolve, reject) => {
-      ws.addEventListener("open", () => {
-        ws.send(JSON.stringify({ sub: [group.topicId] }));
-      });
-      ws.addEventListener("message", (event) => resolve(String(event.data)));
-      ws.addEventListener("error", reject);
-    });
-    ws.close();
-    expect(JSON.parse(wsReply)).toMatchObject({ error: { code: "FORBIDDEN" } });
+    // WebSocket subscribe rejects Mallory on Alice's group, DM, and self-DM topics.
+    for (const topicId of [group.topicId, dm.topicId, selfDm.topicId]) {
+      const wsReply = await wsSubscribe(mallory, [topicId]);
+      expect(wsReply).toMatchObject({ error: { code: "FORBIDDEN" } });
+    }
   });
 
-  it("revokes list, read, write, and ACL access immediately when a member is removed", async () => {
+  it("revokes list, read, write, WS subscribe, and ACL access immediately when a member is removed", async () => {
     const alice = await session();
     const bob = await session();
 
@@ -212,7 +272,7 @@ describe("conversation authz & cross-account isolation", () => {
     });
     expect(removeRes.statusCode).toBe(200);
 
-    // Bob loses listing, reading, writing, and ACL access.
+    // Bob loses listing, reading, writing, WS subscribe, and ACL access.
     expect((await list(bob)).conversations.map((c) => c.id)).not.toContain(group.conversationId);
     expect((await call(bob, "GET", `/v1/topics/${group.topicId}/messages`)).statusCode).toBe(403);
     expect(
@@ -231,9 +291,10 @@ describe("conversation authz & cross-account isolation", () => {
         })
       ).statusCode,
     ).toBe(403);
+    expect(await wsSubscribe(bob, [group.topicId])).toMatchObject({ error: { code: "FORBIDDEN" } });
   });
 
-  it("denies POST /v1/dms when a removed member attempts to re-open an existing DM, and rejects channelId without serverId", async () => {
+  it("denies POST /v1/dms and POST /v1/topics { kind: 'dm', peer } for a removed participant, and rejects channelId without serverId", async () => {
     const alice = await session();
     const bob = await session();
 
@@ -248,6 +309,10 @@ describe("conversation authz & cross-account isolation", () => {
 
     const reopen = await call(bob, "POST", "/v1/dms", { peer: alice.account });
     expect(reopen.statusCode).toBe(403);
+
+    // POST /v1/topics { kind: "dm", peer } must not bypass createDm's ACL check.
+    const bypass = await call(bob, "POST", "/v1/topics", { kind: "dm", peer: alice.account });
+    expect(bypass.statusCode).toBe(403);
 
     const badGroup = await call(alice, "POST", "/v1/groups", {
       members: [],

@@ -88,8 +88,11 @@ import {
   listInvites,
   listServers,
   lookupInvite,
+  migrateLegacyServersForAccount,
+  purgeLegacyServerKeys,
   redeemInviteRecord,
   saveInvites,
+  setActiveServerAccount,
   upsertServer,
   type InviteRecord,
   type ServerRecord,
@@ -346,6 +349,99 @@ function purgeLegacyUnnamespacedKeys(): void {
       // Ignore storage errors (private browsing / quota).
     }
   }
+  purgeLegacyServerKeys();
+}
+
+function isAccountMember(members: readonly string[] | undefined, accountId: string): boolean {
+  return Array.isArray(members) && members.includes(accountId);
+}
+
+function isLegacyPhantomSelfGroup(
+  group: { kind?: string; name?: string | null; topicId: string; members: readonly string[] },
+  accountId: string,
+): boolean {
+  if (group.kind !== "group") return false;
+  if (group.members.length !== 1 || group.members[0] !== accountId) return false;
+  const trimmed = typeof group.name === "string" ? group.name.trim() : "";
+  return trimmed.length === 0 || trimmed === `Group ${group.topicId}`;
+}
+
+/**
+ * One-time migration of legacy un-namespaced localStorage keys into the active
+ * account's namespace (only when the account's namespace is still empty), followed
+ * by purging the legacy keys so no other account on the same browser can inherit them.
+ */
+function migrateLegacyKeysForAccount(accountId: string): void {
+  // 1. Legacy payments map: Record<accountId, string[]>
+  const rawLegacyPayments = localStorage.getItem(PAYMENT_KEY);
+  if (rawLegacyPayments !== null) {
+    const namespacedPayments = accountStorageKey(PAYMENT_KEY, accountId);
+    if (localStorage.getItem(namespacedPayments) === null) {
+      const legacyMap = readJson<Record<string, string[]>>(PAYMENT_KEY, {});
+      if (legacyMap && typeof legacyMap === "object" && Array.isArray(legacyMap[accountId])) {
+        writeJson(namespacedPayments, legacyMap[accountId]);
+      }
+    }
+    try {
+      localStorage.removeItem(PAYMENT_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  // 2. Legacy groups: only migrate records where this account is a member and not a phantom self-group.
+  const rawLegacyGroups = localStorage.getItem(GROUP_KEY);
+  if (rawLegacyGroups !== null) {
+    const namespacedGroups = accountStorageKey(GROUP_KEY, accountId);
+    if (localStorage.getItem(namespacedGroups) === null) {
+      const legacyGroups = readJson<GroupRecord[]>(GROUP_KEY, []);
+      if (Array.isArray(legacyGroups)) {
+        const mine = legacyGroups.filter(
+          (group) =>
+            group &&
+            isAccountMember(group.members, accountId) &&
+            !isLegacyPhantomSelfGroup(group, accountId),
+        );
+        if (mine.length > 0) writeJson(namespacedGroups, mine);
+      }
+    }
+    try {
+      localStorage.removeItem(GROUP_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  // 3. Legacy threads, cursors, thread-starts, inbox (migrate once if empty, then purge).
+  for (const key of [THREAD_KEY, CURSOR_KEY, THREAD_START_KEY, INBOX_KEY] as const) {
+    const raw = localStorage.getItem(key);
+    if (raw === null) continue;
+    const namespaced = accountStorageKey(key, accountId);
+    if (localStorage.getItem(namespaced) === null) {
+      try {
+        localStorage.setItem(namespaced, raw);
+      } catch {
+        // Ignore storage errors.
+      }
+    }
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  // 4. Bubbles & self-notes were always namespaced from introduction; purge any stray un-namespaced keys.
+  for (const key of [LOCAL_SELF_KEY, SELF_BUBBLE_KEY, BUBBLE_KEY] as const) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  // 5. Legacy servers & invites (C8).
+  migrateLegacyServersForAccount(accountId);
 }
 
 function readAccountJson<T>(key: string, accountId: string, fallback: T): T {
@@ -357,10 +453,6 @@ function readAccountJson<T>(key: string, accountId: string, fallback: T): T {
 
 function writeAccountJson(key: string, accountId: string, value: unknown): void {
   writeJson(accountStorageKey(key, accountId), value);
-}
-
-function isAccountMember(members: readonly string[] | undefined, accountId: string): boolean {
-  return Array.isArray(members) && members.includes(accountId);
 }
 
 function defaultBlobStore(): BlobStore {
@@ -944,7 +1036,7 @@ export function createChatService(
     let pruned = false;
     const valid: GroupRecord[] = [];
     for (const group of stored) {
-      if (!isAccountMember(group.members, accountId)) {
+      if (!isAccountMember(group.members, accountId) || isLegacyPhantomSelfGroup(group, accountId)) {
         pruned = true;
         continue;
       }
@@ -1018,9 +1110,11 @@ export function createChatService(
     if (!listed || !Array.isArray(listed.conversations)) return;
 
     // Include anything saved for this account that is not in memory yet, only when
-    // the account is actually a member.
+    // the account is actually a member and it is not a legacy phantom self-group.
     for (const group of readAccountJson<GroupRecord[]>(GROUP_KEY, accountId, [])) {
-      if (!isAccountMember(group.members, accountId)) continue;
+      if (!isAccountMember(group.members, accountId) || isLegacyPhantomSelfGroup(group, accountId)) {
+        continue;
+      }
       if (!groups.has(group.id)) groups.set(group.id, group);
     }
 
@@ -1029,10 +1123,14 @@ export function createChatService(
       isAccountMember(conv.members, accountId),
     );
 
+    const serverAllTopics = new Set<string>(
+      memberConversations.map((conv) => conv.topicId).filter(isRemoteTopicId),
+    );
     const serverDmPeers = new Set<string>();
     const serverDmTopics = new Set<string>();
-    const serverGroupIds = new Set<string>();
-    const serverGroupTopics = new Set<string>();
+    const serverListedGroupIds = new Set<string>();
+    const serverListedGroupTopics = new Set<string>();
+    let serverSelfDmTopic: string | null = null;
 
     // DMs created on this or another device: remember the peer -> topic mapping so the
     // DM row comes back after a reload even when local THREAD_KEY is missing it.
@@ -1047,10 +1145,7 @@ export function createChatService(
       // Self-chat DM (Saved Notes): reuse the single server self-topic without treating it as a group or peer DM.
       const isSelfDm = conv.members.length === 1 && conv.members[0] === accountId;
       if (isSelfDm) {
-        if (!storedDmThreads[accountId] || !isRemoteTopicId(storedDmThreads[accountId])) {
-          storedDmThreads[accountId] = conv.topicId;
-          dmChanged = true;
-        }
+        if (!serverSelfDmTopic) serverSelfDmTopic = conv.topicId;
         continue;
       }
       const peer = conv.members.find((member) => member !== accountId);
@@ -1070,6 +1165,43 @@ export function createChatService(
           cursor: cursors[conv.topicId] ?? 0,
           startedAt: starts[conv.topicId] ?? nowConsensusTimestamp(),
         });
+      }
+    }
+
+    // Re-point Saved Notes if the server has a canonical self-DM (even when local storage
+    // previously pointed at a legacy phantom group topic), OR if the stored remote self-topic
+    // is stale (not in GET /v1/conversations, e.g. deleted phantom topic). Preserve local
+    // gram-self-notes / gram-self-bubbles and re-send unsynced notes to the new self-DM.
+    const previousSelfTopic = storedDmThreads[accountId] ?? threads.get(accountId)?.topicId ?? null;
+    const previousSelfWasStale =
+      previousSelfTopic !== null &&
+      isRemoteTopicId(previousSelfTopic) &&
+      !serverAllTopics.has(previousSelfTopic);
+
+    let targetSelfTopic: string | null = serverSelfDmTopic;
+    if (!targetSelfTopic && previousSelfWasStale) {
+      targetSelfTopic = await createSelfConversationTopic(accountId, false);
+      if (isStale(epoch, accountId) || apiSession !== api) return;
+    }
+
+    if (targetSelfTopic && storedDmThreads[accountId] !== targetSelfTopic) {
+      storedDmThreads[accountId] = targetSelfTopic;
+      dmChanged = true;
+      const existingSelf = threads.get(accountId);
+      if (existingSelf && existingSelf.topicId !== targetSelfTopic) {
+        threads.set(accountId, { ...existingSelf, topicId: targetSelfTopic, cursor: 0 });
+      }
+      if (previousSelfWasStale) {
+        await resendLocalSelfNotes(accountId, targetSelfTopic, false);
+        if (isStale(epoch, accountId) || apiSession !== api) return;
+      }
+    } else if (!targetSelfTopic && previousSelfWasStale) {
+      const localFallback = `self:${accountId}`;
+      storedDmThreads[accountId] = localFallback;
+      dmChanged = true;
+      const existingSelf = threads.get(accountId);
+      if (existingSelf) {
+        threads.set(accountId, { ...existingSelf, topicId: localFallback, cursor: 0 });
       }
     }
 
@@ -1099,16 +1231,36 @@ export function createChatService(
     if (dmChanged) {
       writeAccountJson(THREAD_KEY, accountId, storedDmThreads);
       emitThreadPeers(accountId);
+      topicSync?.update(watchedTopics());
     }
 
     let changed = false;
     for (const conv of memberConversations) {
+      if (conv.kind === "channel") {
+        // C6: Keep channel conversations in the authoritative listed sets so local channel
+        // caches are never dropped during reconciliation.
+        serverListedGroupIds.add(conv.id);
+        if (isRemoteTopicId(conv.topicId)) serverListedGroupTopics.add(conv.topicId);
+        continue;
+      }
       if (conv.kind !== "group") continue;
-      serverGroupIds.add(conv.id);
-      if (isRemoteTopicId(conv.topicId)) serverGroupTopics.add(conv.topicId);
+      const serverName = typeof conv.name === "string" ? conv.name.trim() : "";
       const existing = [...groups.values()].find(
         (group) => group.id === conv.id || group.topicId === conv.topicId,
       );
+      // B1: Never render an unnamed 1-member server group whose only member is the caller
+      // (a legacy phantom self-note group) as a group in the Chats list.
+      if (
+        !existing &&
+        isLegacyPhantomSelfGroup(
+          { kind: "group", name: serverName, topicId: conv.topicId, members: conv.members },
+          accountId,
+        )
+      ) {
+        continue;
+      }
+      serverListedGroupIds.add(conv.id);
+      if (isRemoteTopicId(conv.topicId)) serverListedGroupTopics.add(conv.topicId);
       if (existing) {
         // Preserve the local name and metadata; refresh authoritative server members.
         const sameMembers =
@@ -1120,7 +1272,6 @@ export function createChatService(
         }
         continue;
       }
-      const serverName = typeof conv.name === "string" ? conv.name.trim() : "";
       const owner =
         conv.role === "owner"
           ? accountId
@@ -1137,15 +1288,16 @@ export function createChatService(
       changed = true;
     }
 
-    // Reconcile cached groups: purge any remote group the server says this account
-    // is not a member of, or any record lacking caller membership.
+    // Reconcile cached groups & channels: purge any remote entry the server no longer lists,
+    // any record lacking caller membership, or any cached legacy phantom 1-member self-group.
     for (const [id, group] of [...groups.entries()]) {
       const notMember = !isAccountMember(group.members, accountId);
+      const legacyPhantom = isLegacyPhantomSelfGroup(group, accountId);
       const removedOnServer =
         isRemoteTopicId(group.topicId) &&
-        !serverGroupIds.has(group.id) &&
-        !serverGroupTopics.has(group.topicId);
-      if (!notMember && !removedOnServer) continue;
+        !serverListedGroupIds.has(group.id) &&
+        !serverListedGroupTopics.has(group.topicId);
+      if (!notMember && !legacyPhantom && !removedOnServer) continue;
       groups.delete(id);
       const groupKey = `group:${id}`;
       threads.delete(groupKey);
@@ -1426,6 +1578,24 @@ export function createChatService(
 
   function writeLocalSelfNotes(accountId: string, notes: LocalEnvelope[]): void {
     writeAccountJson(LOCAL_SELF_KEY, accountId, notes);
+  }
+
+  async function resendLocalSelfNotes(
+    accountId: string,
+    topicId: string,
+    explicit: boolean,
+  ): Promise<void> {
+    if (!apiSession || !isRemoteTopicId(topicId)) return;
+    const notes = localSelfNotes(accountId);
+    for (const note of notes) {
+      const bytes = decodeBase64Url(note.payload);
+      if (!bytes) continue;
+      try {
+        await submitEnvelope(topicId, bytes, explicit);
+      } catch {
+        // Best-effort replay: local notes remain preserved in gram-self-notes.
+      }
+    }
   }
 
   async function uploadKeyPackages(): Promise<void> {
@@ -2013,6 +2183,10 @@ export function createChatService(
         inboxTopic = null;
         deviceBindRequired = false;
       }
+      // Scope server/invite stores and migrate any legacy un-namespaced keys once into
+      // this account's namespace before purging them.
+      setActiveServerAccount(next.accountId);
+      migrateLegacyKeysForAccount(next.accountId);
       // Restore saved local groups and DM peers immediately so they remain visible even if
       // wallet device-linking or network auth is still pending or fails.
       hydrateLocalGroups(next.accountId);
@@ -2315,8 +2489,17 @@ export function createChatService(
           if (apiSession && isRemoteTopicId(thread.topicId)) {
             try {
               await submitEnvelope(thread.topicId, encrypted.envelope, true);
-            } catch {
-              // Keep the locally persisted encrypted note when the relay submit fails.
+            } catch (cause) {
+              const status = cause instanceof ApiError ? cause.status : 0;
+              if (status === 404 || status === 403) {
+                const recovered = await createSelfConversationTopic(current.accountId, true);
+                if (recovered && recovered !== thread.topicId) {
+                  const nextThread = { ...thread, topicId: recovered, cursor: 0 };
+                  await persistSelfThread(current.accountId, nextThread);
+                  await resendLocalSelfNotes(current.accountId, recovered, true);
+                }
+              }
+              // Keep the locally persisted encrypted note even when relay submit fails.
             }
           }
         } else {
@@ -2720,7 +2903,7 @@ export function createChatService(
     },
 
     listServers() {
-      return listServers();
+      return session ? listServers(session.accountId) : [];
     },
 
     async createServer(name) {
@@ -2741,7 +2924,7 @@ export function createChatService(
         groups.set(group.id, group);
         persistGroups(current.accountId);
         channel.groupId = group.id;
-        upsertServer(server);
+        upsertServer(server, current.accountId);
       }
       return getServer(server.id) ?? server;
     },
@@ -2760,7 +2943,7 @@ export function createChatService(
       groups.set(group.id, group);
       persistGroups(current.accountId);
       channel.groupId = group.id;
-      return upsertServer(server);
+      return upsertServer(server, current.accountId);
     },
 
     async createInvite(serverId) {
@@ -2774,7 +2957,7 @@ export function createChatService(
           createdAt: new Date().toISOString(),
           expiresAt: created.expires,
         };
-        saveInvites([...listInvites().filter((item) => item.code !== invite.code), invite]);
+        saveInvites([...listInvites(current.accountId).filter((item) => item.code !== invite.code), invite], current.accountId);
         return { invite, url: inviteUrl(invite.code) };
       }
       const invite = createInviteRecord(serverId, current.accountId);
@@ -2803,7 +2986,7 @@ export function createChatService(
             createdAt: new Date().toISOString(),
             expiresAt: created.expires || expiresAt,
           };
-          saveInvites([...listInvites().filter((item) => item.code !== invite.code), invite]);
+          saveInvites([...listInvites(current.accountId).filter((item) => item.code !== invite.code), invite]);
           return { invite, url: inviteUrl(invite.code) };
         } catch (cause) {
           if (!isNetworkOrOfflineError(cause)) throw cause;
@@ -2814,7 +2997,7 @@ export function createChatService(
     },
 
     lookupInvite(code) {
-      return lookupInvite(code);
+      return lookupInvite(code, session?.accountId);
     },
 
     async lookupInviteRemote(code) {
@@ -2904,6 +3087,7 @@ export function createChatService(
       threads.clear();
       groups.clear();
       resetDirectoryState();
+      setActiveServerAccount(null);
       purgeLegacyUnnamespacedKeys();
       emitGroups();
       emitEmptyThreadPeers();
@@ -3179,7 +3363,7 @@ export function createChatService(
       const current = requireSession();
       const parsed = parseAccountId(account);
       if (!parsed.ok) throw new Error(parsed.message);
-      const server = getServer(serverId);
+      const server = getServer(serverId, current.accountId);
       if (!server) throw new Error("That server was not found on this device.");
       if (!isServerAdmin(server, current.accountId)) {
         throw new Error("Only a server admin can approve a pending member.");
@@ -3197,7 +3381,7 @@ export function createChatService(
         await this.addGroupMembers(group.id, [parsed.accountId]);
       }
       const approved = approvePendingMember(serverId, parsed.accountId, current.accountId);
-      return getServer(serverId) ?? approved;
+      return getServer(serverId, current.accountId) ?? approved;
     },
   };
 
