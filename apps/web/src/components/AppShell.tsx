@@ -14,6 +14,7 @@ import { groupThreadKey, useSession } from "../state/session.js";
 import { useShell, type ChatListFilter } from "../state/shell.js";
 import { ConversationSidebar, totalUnreadCount } from "./ConversationSidebar.js";
 import { SearchPill } from "./SearchPill.js";
+import { NewChatSheet } from "./NewChatSheet.js";
 import { resolveSearchQuery } from "../lib/smart-search.js";
 import { ProfileCardHost } from "./ProfileCard.js";
 import { ProfileFooter } from "./ProfileFooter.js";
@@ -443,6 +444,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const canInspect = inspectorAvailable(location.pathname);
   const [mobile, setMobile] = useState(false);
   const [pendingPane, setPendingPane] = useState<MobilePane | null>(null);
+  const [newChatOpen, setNewChatOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshStatus, setRefreshStatus] = useState("");
   const refreshingRef = useRef(false);
@@ -969,14 +971,28 @@ export function AppShell({ children }: { children: ReactNode }) {
     <>
       <div className="mobile-chats-topbar">
         <MobileMoreMenu refreshing={refreshing} onRefresh={onRefresh} />
-        <Link
-          to={connectTo}
-          className="mobile-new-chat-btn"
-          aria-label="New chat"
-          title="New chat"
-        >
-          <PlusIcon />
-        </Link>
+        {session ? (
+          <button
+            type="button"
+            className="mobile-new-chat-btn"
+            aria-label="New chat"
+            title="New chat"
+            aria-haspopup="dialog"
+            aria-expanded={newChatOpen}
+            onClick={() => setNewChatOpen(true)}
+          >
+            <PlusIcon />
+          </button>
+        ) : (
+          <Link
+            to={connectTo}
+            className="mobile-new-chat-btn"
+            aria-label="New chat"
+            title="New chat"
+          >
+            <PlusIcon />
+          </Link>
+        )}
       </div>
       <h1 className="mobile-chats-title">Chats</h1>
     </>
@@ -1088,9 +1104,22 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <div className="chat-list-header-actions">
                     <HeaderAuthStatus />
                     <RefreshButton refreshing={refreshing} onRefresh={onRefresh} />
-                    <Link className="icon-btn" to={connectTo} aria-label="New chat">
-                      <ComposeIcon />
-                    </Link>
+                    {session ? (
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        aria-label="New chat"
+                        aria-haspopup="dialog"
+                        aria-expanded={newChatOpen}
+                        onClick={() => setNewChatOpen(true)}
+                      >
+                        <ComposeIcon />
+                      </button>
+                    ) : (
+                      <Link className="icon-btn" to={connectTo} aria-label="New chat">
+                        <ComposeIcon />
+                      </Link>
+                    )}
                   </div>
                 </div>
               ) : null}
@@ -1122,6 +1151,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         {refreshStatus}
       </p>
       <ProfileCardHost />
+      <NewChatSheet open={newChatOpen && Boolean(session)} onClose={() => setNewChatOpen(false)} />
       {mobileSwipeMode ? (
         <MobileTabBar
           ref={tabbarRef}
