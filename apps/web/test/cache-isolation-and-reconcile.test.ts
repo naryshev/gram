@@ -306,8 +306,13 @@ describe("per-account cache isolation and server membership reconciliation", () 
 
     // Real group & channel remain; removed, forged, stranger, legacy 1-member phantoms, and DMs are excluded.
     const groups = service.listGroups();
-    expect(groups.map((g) => g.id).sort()).toEqual(["conv-chan", "conv-kept"]);
-    expect(groups.some((g) => g.id === "conv-server-phantom" || g.id === "conv-cached-phantom")).toBe(false);
+    // Unnamed one-member groups are indistinguishable from legitimate solo groups or
+    // one-member channels, so they are shown rather than hidden (Security Round 2, N1).
+    // conv-cached-phantom (0.0.1000040) is no longer listed by the server, so
+    // reconciliation removes it; conv-server-phantom is still listed, so it is shown.
+    expect(groups.map((g) => g.id).sort()).toEqual(
+      ["conv-chan", "conv-kept", "conv-server-phantom"].sort(),
+    );
 
     // Cached threads reconciled: stale DM purged, kept DM preserved, Saved Notes switched to server self-DM.
     const storedThreads = JSON.parse(localStorage.getItem(`gram-threads:${accountId}`) ?? "{}") as Record<string, string>;
@@ -526,5 +531,227 @@ describe("per-account cache isolation and server membership reconciliation", () 
     const savedBubbles = JSON.parse(localStorage.getItem(`gram-self-bubbles:${accountId}`) ?? "[]") as Array<{ text?: string }>;
     expect(savedNotes).toHaveLength(1);
     expect(savedBubbles.map((b) => b.text)).toEqual(["Important saved note"]);
+  });
+
+  it("keeps a one-member #general channel stored server-side as a one-member group through reconciliation (N1)", async () => {
+    const fake = createFakeV1();
+    const accountId = "0.0.8601";
+    const session = await walletSession(accountId);
+
+    localStorage.setItem(
+      `gram-groups:${accountId}`,
+      JSON.stringify([
+        {
+          id: "chan-general",
+          name: "#general",
+          topicId: "0.0.96001",
+          owner: accountId,
+          members: [accountId],
+          kind: "channel",
+          serverId: "srv-8601",
+          channelId: "ch-general",
+        },
+        {
+          id: "chan-general-legacy-kind",
+          name: "#general",
+          topicId: "0.0.96002",
+          owner: accountId,
+          members: [accountId],
+          kind: "group",
+        },
+        {
+          id: "solo-named",
+          name: "Just me",
+          topicId: "0.0.96003",
+          owner: accountId,
+          members: [accountId],
+          kind: "group",
+        },
+      ]),
+    );
+    localStorage.setItem(
+      `gram-servers:${accountId}`,
+      JSON.stringify([
+        {
+          id: "srv-8601",
+          name: "My Server",
+          owner: accountId,
+          admins: [accountId],
+          members: [accountId],
+          pending: [],
+          channels: [
+            { id: "ch-general", name: "general", groupId: "chan-general" },
+            { id: "ch-legacy", name: "general", groupId: "chan-general-legacy-kind" },
+          ],
+        },
+      ]),
+    );
+    localStorage.setItem(
+      `gram-bubbles:${accountId}`,
+      JSON.stringify({ "group:chan-general": [{ from: accountId, text: "channel note" }] }),
+    );
+
+    const oneMember = (id: string, topicId: string) => ({
+      id,
+      kind: "group",
+      topicId,
+      name: null,
+      role: "owner",
+      members: [accountId],
+      createdAt: "2026-12-01T00:00:00.000Z",
+      updatedAt: "2026-12-02T00:00:00.000Z",
+    });
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (request.method === "GET" && path === "/v1/conversations") {
+        return jsonResponse({
+          conversations: [
+            oneMember("chan-general", "0.0.96001"),
+            oneMember("chan-general-legacy-kind", "0.0.96002"),
+            oneMember("solo-named", "0.0.96003"),
+            oneMember("solo-remote", "0.0.96004"),
+          ],
+        });
+      }
+      return fake.fetch(input, init);
+    };
+
+    const service = createChatService(mirror(), null, sharedStores(), undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    await service.ensureReady(session);
+
+    const ids = service.listGroups().map((g) => g.id).sort();
+    expect(ids).toEqual(["chan-general", "chan-general-legacy-kind", "solo-named", "solo-remote"].sort());
+    expect(service.listGroups().find((g) => g.id === "chan-general")?.name).toBe("#general");
+    expect(service.cachedThreadBubbles()["group:chan-general"]).toHaveLength(1);
+  });
+
+  it("does not give B A's legacy threads, cursors, or thread-starts when B logs in first, and migrates only B's inbox entry as a bare topic id (N2)", async () => {
+    const fake = createFakeV1();
+    const alice = "0.0.8701";
+    const bob = "0.0.8702";
+    const bobSession = await walletSession(bob);
+
+    localStorage.setItem("gram-threads", JSON.stringify({ "0.0.8799": "0.0.97001" }));
+    localStorage.setItem("gram-cursors", JSON.stringify({ "0.0.97001": 7 }));
+    localStorage.setItem("gram-thread-starts", JSON.stringify({ "0.0.97001": "1766900000.000000000" }));
+    localStorage.setItem(
+      "gram-inbox",
+      JSON.stringify({ [alice]: "0.0.97010", [bob]: "0.0.97011" }),
+    );
+
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (request.method === "GET" && path === "/v1/conversations") {
+        return jsonResponse({ conversations: [] });
+      }
+      return fake.fetch(input, init);
+    };
+    const service = createChatService(mirror(), null, sharedStores(), undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    const peers: string[][] = [];
+    service.onThreadPeers((next) => peers.push(next));
+
+    await service.ensureReady(bobSession);
+
+    expect(localStorage.getItem(`gram-threads:${bob}`) ?? "{}").not.toContain("0.0.8799");
+    expect(localStorage.getItem(`gram-cursors:${bob}`)).toBeNull();
+    expect(localStorage.getItem(`gram-thread-starts:${bob}`)).toBeNull();
+    expect(peers.at(-1) ?? []).not.toContain("0.0.8799");
+    expect(localStorage.getItem("gram-threads")).toBeNull();
+    expect(localStorage.getItem("gram-cursors")).toBeNull();
+    expect(localStorage.getItem("gram-thread-starts")).toBeNull();
+
+    // devicesList may later overwrite the inbox with the server value; either way it
+    // must be a bare topic id, never the legacy JSON map, and never Alice's entry.
+    const bobInbox = localStorage.getItem(`gram-inbox:${bob}`);
+    expect(bobInbox).toMatch(/^0\.0\.\d+$/);
+    expect(bobInbox).not.toBe("0.0.97010");
+    expect(localStorage.getItem(`gram-inbox:${alice}`)).toBeNull();
+    expect(localStorage.getItem("gram-inbox")).toBeNull();
+  });
+
+  it("migrates only this account's legacy inbox entry, as a bare topic id (N2)", async () => {
+    const alice = "0.0.8901";
+    const bob = "0.0.8902";
+    const bobSession = await walletSession(bob);
+    localStorage.setItem("gram-inbox", JSON.stringify({ [alice]: "0.0.99010", [bob]: "0.0.99011" }));
+
+    // No API configured, so nothing overwrites the migrated inbox afterwards.
+    const service = createChatService(mirror(), null, sharedStores(), undefined, { apiUrl: null });
+    await service.ensureReady(bobSession);
+
+    expect(localStorage.getItem(`gram-inbox:${bob}`)).toBe("0.0.99011");
+    expect(localStorage.getItem(`gram-inbox:${alice}`)).toBeNull();
+    expect(localStorage.getItem("gram-inbox")).toBeNull();
+  });
+
+  it("migrates legacy data for the next account after a direct switch from A to B without importing A's threads (N2)", async () => {
+    const fake = createFakeV1();
+    const alice = "0.0.8801";
+    const bob = "0.0.8802";
+    const aliceSession = await walletSession(alice);
+    const bobSession = await walletSession(bob);
+
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const request = new Request(input, init);
+      const path = new URL(request.url).pathname;
+      if (request.method === "GET" && path === "/v1/conversations") {
+        return jsonResponse({ conversations: [] });
+      }
+      return fake.fetch(input, init);
+    };
+    const service = createChatService(mirror(), null, sharedStores(), undefined, {
+      ...apiChatOptions(fake),
+      fetch: fetchImpl,
+    });
+    await service.ensureReady(aliceSession);
+
+    // Legacy keys that were still present (e.g. written by an older tab) at switch time.
+    localStorage.setItem("gram-threads", JSON.stringify({ "0.0.8899": "0.0.98001" }));
+    localStorage.setItem("gram-cursors", JSON.stringify({ "0.0.98001": 3 }));
+    localStorage.setItem(
+      "gram-groups",
+      JSON.stringify([
+        {
+          id: "bob-legacy-group",
+          name: "Bob Legacy",
+          topicId: "0.0.98002",
+          owner: bob,
+          members: [bob, "0.0.8803"],
+          kind: "group",
+        },
+        {
+          id: "alice-legacy-group",
+          name: "Alice Legacy",
+          topicId: "0.0.98003",
+          owner: alice,
+          members: [alice, "0.0.8804"],
+          kind: "group",
+        },
+      ]),
+    );
+    localStorage.setItem("gram-inbox", JSON.stringify({ [alice]: "0.0.98010", [bob]: "0.0.98011" }));
+
+    await service.ensureReady(bobSession);
+
+    expect(localStorage.getItem(`gram-threads:${bob}`) ?? "{}").not.toContain("0.0.8899");
+    expect(localStorage.getItem(`gram-cursors:${bob}`)).toBeNull();
+    expect(localStorage.getItem(`gram-inbox:${bob}`)).toMatch(/^0\.0\.\d+$/);
+    expect(localStorage.getItem(`gram-inbox:${bob}`)).not.toBe("0.0.98010");
+    // Alice's legacy group never lands in Bob's namespace. (Bob's own legacy group is
+    // migrated, then dropped by reconciliation because this server list is empty.)
+    const bobGroups = JSON.parse(localStorage.getItem(`gram-groups:${bob}`) ?? "[]") as Array<{ id: string }>;
+    expect(bobGroups.map((g) => g.id)).not.toContain("alice-legacy-group");
+    const aliceGroups = JSON.parse(localStorage.getItem(`gram-groups:${alice}`) ?? "[]") as Array<{ id: string }>;
+    expect(aliceGroups.map((g) => g.id)).not.toContain("bob-legacy-group");
+    expect(localStorage.getItem("gram-groups")).toBeNull();
+    expect(localStorage.getItem("gram-threads")).toBeNull();
   });
 });

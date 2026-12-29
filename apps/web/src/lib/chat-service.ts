@@ -356,16 +356,6 @@ function isAccountMember(members: readonly string[] | undefined, accountId: stri
   return Array.isArray(members) && members.includes(accountId);
 }
 
-function isLegacyPhantomSelfGroup(
-  group: { kind?: string; name?: string | null; topicId: string; members: readonly string[] },
-  accountId: string,
-): boolean {
-  if (group.kind !== "group") return false;
-  if (group.members.length !== 1 || group.members[0] !== accountId) return false;
-  const trimmed = typeof group.name === "string" ? group.name.trim() : "";
-  return trimmed.length === 0 || trimmed === `Group ${group.topicId}`;
-}
-
 /**
  * One-time migration of legacy un-namespaced localStorage keys into the active
  * account's namespace (only when the account's namespace is still empty), followed
@@ -399,8 +389,7 @@ function migrateLegacyKeysForAccount(accountId: string): void {
         const mine = legacyGroups.filter(
           (group) =>
             group &&
-            isAccountMember(group.members, accountId) &&
-            !isLegacyPhantomSelfGroup(group, accountId),
+            isAccountMember(group.members, accountId),
         );
         if (mine.length > 0) writeJson(namespacedGroups, mine);
       }
@@ -412,20 +401,37 @@ function migrateLegacyKeysForAccount(accountId: string): void {
     }
   }
 
-  // 3. Legacy threads, cursors, thread-starts, inbox (migrate once if empty, then purge).
-  for (const key of [THREAD_KEY, CURSOR_KEY, THREAD_START_KEY, INBOX_KEY] as const) {
-    const raw = localStorage.getItem(key);
-    if (raw === null) continue;
-    const namespaced = accountStorageKey(key, accountId);
-    if (localStorage.getItem(namespaced) === null) {
-      try {
-        localStorage.setItem(namespaced, raw);
-      } catch {
-        // Ignore storage errors.
+  // 3. Legacy threads, cursors and thread-starts carry no account identifier, so they
+  // are never copied into any account's namespace (server sync rebuilds DM mappings).
+  for (const key of [THREAD_KEY, CURSOR_KEY, THREAD_START_KEY] as const) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
+
+  // 4. Legacy inbox was a map { [accountId]: inboxTopic }. Copy only this account's
+  // entry, as a bare topic id, and only when it is a valid 0.0.x topic id.
+  const rawLegacyInbox = localStorage.getItem(INBOX_KEY);
+  if (rawLegacyInbox !== null) {
+    const namespacedInbox = accountStorageKey(INBOX_KEY, accountId);
+    if (localStorage.getItem(namespacedInbox) === null) {
+      const legacyInbox = readJson<Record<string, unknown>>(INBOX_KEY, {});
+      const mine =
+        legacyInbox && typeof legacyInbox === "object" && !Array.isArray(legacyInbox)
+          ? legacyInbox[accountId]
+          : undefined;
+      if (typeof mine === "string" && /^0\.0\.\d+$/.test(mine)) {
+        try {
+          localStorage.setItem(namespacedInbox, mine);
+        } catch {
+          // Ignore storage errors.
+        }
       }
     }
     try {
-      localStorage.removeItem(key);
+      localStorage.removeItem(INBOX_KEY);
     } catch {
       // Ignore storage errors.
     }
@@ -879,6 +885,7 @@ export function createChatService(
     writeAccountJson(PAYMENT_KEY, accountId, [...current]);
   }
 
+  let pendingChannelBinding: { serverId: string; channelId: string } | null = null;
   let engine: MlsEngine | null = null;
   let storedDevice: StoredDevice | null = null;
   let session: HederaWalletSession | null = null;
@@ -1036,7 +1043,7 @@ export function createChatService(
     let pruned = false;
     const valid: GroupRecord[] = [];
     for (const group of stored) {
-      if (!isAccountMember(group.members, accountId) || isLegacyPhantomSelfGroup(group, accountId)) {
+      if (!isAccountMember(group.members, accountId)) {
         pruned = true;
         continue;
       }
@@ -1110,9 +1117,9 @@ export function createChatService(
     if (!listed || !Array.isArray(listed.conversations)) return;
 
     // Include anything saved for this account that is not in memory yet, only when
-    // the account is actually a member and it is not a legacy phantom self-group.
+    // the account is actually a member.
     for (const group of readAccountJson<GroupRecord[]>(GROUP_KEY, accountId, [])) {
-      if (!isAccountMember(group.members, accountId) || isLegacyPhantomSelfGroup(group, accountId)) {
+      if (!isAccountMember(group.members, accountId)) {
         continue;
       }
       if (!groups.has(group.id)) groups.set(group.id, group);
@@ -1248,17 +1255,8 @@ export function createChatService(
       const existing = [...groups.values()].find(
         (group) => group.id === conv.id || group.topicId === conv.topicId,
       );
-      // B1: Never render an unnamed 1-member server group whose only member is the caller
-      // (a legacy phantom self-note group) as a group in the Chats list.
-      if (
-        !existing &&
-        isLegacyPhantomSelfGroup(
-          { kind: "group", name: serverName, topicId: conv.topicId, members: conv.members },
-          accountId,
-        )
-      ) {
-        continue;
-      }
+      // An unnamed one-member server group may be a legitimate solo group or a
+      // one-member channel created on another device, so it is shown, not hidden.
       serverListedGroupIds.add(conv.id);
       if (isRemoteTopicId(conv.topicId)) serverListedGroupTopics.add(conv.topicId);
       if (existing) {
@@ -1289,15 +1287,14 @@ export function createChatService(
     }
 
     // Reconcile cached groups & channels: purge any remote entry the server no longer lists,
-    // any record lacking caller membership, or any cached legacy phantom 1-member self-group.
+    // or any record lacking caller membership.
     for (const [id, group] of [...groups.entries()]) {
       const notMember = !isAccountMember(group.members, accountId);
-      const legacyPhantom = isLegacyPhantomSelfGroup(group, accountId);
       const removedOnServer =
         isRemoteTopicId(group.topicId) &&
         !serverListedGroupIds.has(group.id) &&
         !serverListedGroupTopics.has(group.topicId);
-      if (!notMember && !legacyPhantom && !removedOnServer) continue;
+      if (!notMember && !removedOnServer) continue;
       groups.delete(id);
       const groupKey = `group:${id}`;
       threads.delete(groupKey);
@@ -2164,7 +2161,6 @@ export function createChatService(
         groups.clear();
         threads.clear();
         watchedAccounts.clear();
-        purgeLegacyUnnamespacedKeys();
         emitGroups();
         emitEmptyThreadPeers();
         emitFriendRequests(EMPTY_FRIEND_REQUESTS);
@@ -2663,6 +2659,10 @@ export function createChatService(
     },
 
     async createGroup(name, members) {
+      // Consume any pending channel binding immediately so a failure below can never
+      // leak it into a later, unrelated group creation.
+      const channelBinding = pendingChannelBinding;
+      pendingChannelBinding = null;
       const current = requireSession();
       const epoch = lifecycle;
       const stale = () => isStale(epoch, current.accountId);
@@ -2677,7 +2677,10 @@ export function createChatService(
       if (stale()) throw changed();
       const mls = requireEngine();
       const membersForApi = [...new Set([current.accountId, ...parsed.members])];
-      const created = await explicitApiClient(apiSession).groupsCreate({ members: membersForApi });
+      const created = await explicitApiClient(apiSession).groupsCreate({
+        members: membersForApi,
+        ...(channelBinding ? { serverId: channelBinding.serverId, channelId: channelBinding.channelId } : {}),
+      });
       if (stale()) throw changed();
       const opened = await mls.createGroup(peers.devices);
       if (stale()) throw changed();
@@ -2916,6 +2919,7 @@ export function createChatService(
       const server = createServerRecord(name, current.accountId, backendId);
       const channel = server.channels[0];
       if (channel) {
+        pendingChannelBinding = backendId ? { serverId: backendId, channelId: channel.id } : null;
         const group = await this.createGroup(`#${channel.name}`, []);
         group.kind = "channel";
         group.serverId = server.id;
@@ -2935,6 +2939,7 @@ export function createChatService(
       const channel = server.channels[server.channels.length - 1];
       if (!channel) return server;
       const others = server.members.filter((account) => account !== current.accountId);
+      pendingChannelBinding = { serverId: server.id, channelId: channel.id };
       const group = await this.createGroup(`#${channel.name}`, others);
       group.kind = "channel";
       group.serverId = server.id;

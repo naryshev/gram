@@ -235,20 +235,10 @@ export function redeemInviteRecord(
   }
   const parsedCode = parseInviteCode(code);
   if (!parsedCode) return { status: "invalid", server: null };
-  let invite = lookupInvite(parsedCode);
-  let ownerScope: string | undefined = activeServerAccount ?? undefined;
-  if (!invite) {
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (!key || !key.startsWith(`${INVITE_KEY}:`)) continue;
-      const candidate = readJson<InviteRecord[]>(key, []).find((item) => item.code === parsedCode);
-      if (candidate) {
-        invite = candidate;
-        ownerScope = key.slice(INVITE_KEY.length + 1);
-        break;
-      }
-    }
-  }
+  // Only the current account's invite namespace (or the legacy un-namespaced key when
+  // no account is active). Never scan other accounts' gram-invites:<account> keys.
+  const invite = lookupInvite(parsedCode);
+  const ownerScope: string | undefined = activeServerAccount ?? undefined;
   if (!invite) return { status: "unknown", server: null };
   if (Date.parse(invite.expiresAt) <= Date.now()) {
     return { status: "expired", server: getServer(invite.serverId, ownerScope) };

@@ -22,12 +22,12 @@ async function dropUpgradeDatabase(): Promise<void> {
   }
 }
 
-describe("0012_self_dm_backfill upgrade from 0000..0011", () => {
+describe("0012 hidden_at schema upgrade from 0000..0011", () => {
   afterAll(async () => {
     await dropUpgradeDatabase();
   });
 
-  it("converts each account's oldest legacy 1-member group into a self-DM, hides duplicates without deleting rows, and is idempotent", async () => {
+  it("adds conversations.hidden_at without converting or hiding any one-member group, channel, or solo group", async () => {
     await dropUpgradeDatabase();
     const admin = postgres(ADMIN_DATABASE_URL, { max: 1, onnotice: () => undefined });
     try {
@@ -51,87 +51,82 @@ describe("0012_self_dm_backfill upgrade from 0000..0011", () => {
         });
       }
 
-      // Seed accounts A, B, C, D
       await sql`INSERT INTO accounts (account, network) VALUES
         ('0.0.91001', 'mainnet'),
         ('0.0.91002', 'mainnet'),
-        ('0.0.91003', 'mainnet'),
-        ('0.0.91004', 'mainnet')`;
+        ('0.0.91003', 'mainnet')`;
 
-      // Account A: 3 legacy 1-member phantom groups (no existing self-DM)
+      // Account A: a one-member #general channel backing group (oldest), a phantom-looking
+      // one-member group, and an explicit solo group. All stored identically server-side.
       await sql`INSERT INTO conversations (id, topic_id, kind, created_by, created_at) VALUES
-        ('a-oldest', '0.0.1000021', 'group', '0.0.91001', '2026-12-27T10:00:00Z'),
-        ('a-mid',    '0.0.1000025', 'group', '0.0.91001', '2026-12-28T10:00:00Z'),
-        ('a-newest', '0.0.1000040', 'group', '0.0.91001', '2026-12-29T06:58:00Z')`;
+        ('a-general-channel', '0.0.1000021', 'group', '0.0.91001', '2026-12-27T10:00:00Z'),
+        ('a-phantom',         '0.0.1000025', 'group', '0.0.91001', '2026-12-28T10:00:00Z'),
+        ('a-solo-group',      '0.0.1000040', 'group', '0.0.91001', '2026-12-29T06:58:00Z')`;
       await sql`INSERT INTO acl (conversation_id, account, role) VALUES
-        ('a-oldest', '0.0.91001', 'owner'),
-        ('a-mid',    '0.0.91001', 'owner'),
-        ('a-newest', '0.0.91001', 'owner')`;
+        ('a-general-channel', '0.0.91001', 'owner'),
+        ('a-phantom',         '0.0.91001', 'owner'),
+        ('a-solo-group',      '0.0.91001', 'owner')`;
 
-      // Account B: already has a self-DM + 2 legacy 1-member groups
+      // Account B: existing self-DM plus one-member groups.
       await sql`INSERT INTO conversations (id, topic_id, kind, created_by, dm_pair_key, created_at) VALUES
         ('b-self-dm', '0.0.2000001', 'dm', '0.0.91002', '0.0.91002:0.0.91002', '2026-12-28T00:00:00Z'),
-        ('b-dup-1',   '0.0.2000002', 'group', '0.0.91002', NULL, '2026-12-28T01:00:00Z'),
-        ('b-dup-2',   '0.0.2000003', 'group', '0.0.91002', NULL, '2026-12-28T02:00:00Z')`;
+        ('b-solo-1',  '0.0.2000002', 'group', '0.0.91002', NULL, '2026-12-28T01:00:00Z')`;
       await sql`INSERT INTO acl (conversation_id, account, role) VALUES
         ('b-self-dm', '0.0.91002', 'owner'),
-        ('b-dup-1',   '0.0.91002', 'owner'),
-        ('b-dup-2',   '0.0.91002', 'owner')`;
+        ('b-solo-1',  '0.0.91002', 'owner')`;
 
-      // Account C: 2-member group + server-backed 1-member group (neither should be touched)
-      await sql`INSERT INTO servers (id, name, owner) VALUES ('srv-c', 'C Server', '0.0.91003')`;
-      await sql`INSERT INTO conversations (id, topic_id, kind, server_id, created_by, created_at) VALUES
-        ('c-real-group',   '0.0.3000001', 'group', NULL,    '0.0.91003', '2026-12-28T00:00:00Z'),
-        ('c-server-group', '0.0.3000002', 'group', 'srv-c', '0.0.91003', '2026-12-28T01:00:00Z')`;
+      // Account C: two-member group.
+      await sql`INSERT INTO conversations (id, topic_id, kind, created_by) VALUES
+        ('c-real-group', '0.0.3000001', 'group', '0.0.91003')`;
       await sql`INSERT INTO acl (conversation_id, account, role) VALUES
-        ('c-real-group',   '0.0.91003', 'owner'),
-        ('c-real-group',   '0.0.91004', 'member'),
-        ('c-server-group', '0.0.91003', 'owner')`;
+        ('c-real-group', '0.0.91003', 'owner'),
+        ('c-real-group', '0.0.91002', 'member')`;
 
-      // Apply 0012_self_dm_backfill.sql
+      const before = await sql`SELECT id, kind, dm_pair_key, server_id, channel_id FROM conversations ORDER BY id`;
+
       const migrationBody = await readFile(path.join(migrationsDir, "0012_self_dm_backfill.sql"), "utf8");
       await sql.begin(async (tx) => {
         await tx.unsafe(migrationBody);
         await tx`INSERT INTO schema_migrations (id) VALUES ('0012_self_dm_backfill.sql')`;
       });
 
+      const columns = await sql`SELECT column_name, is_nullable FROM information_schema.columns WHERE table_name = 'conversations' AND column_name = 'hidden_at'`;
+      expect(columns).toHaveLength(1);
+      expect(columns[0]?.is_nullable).toBe("YES");
+
+      const after = await sql`SELECT id, kind, dm_pair_key, server_id, channel_id, hidden_at FROM conversations ORDER BY id`;
+      expect(after).toHaveLength(before.length);
+      for (const row of after) {
+        const prev = before.find((b) => b.id === row.id);
+        expect(prev).toBeDefined();
+        expect(row.kind).toBe(prev!.kind);
+        expect(row.dm_pair_key).toBe(prev!.dm_pair_key);
+        expect(row.hidden_at).toBeNull();
+      }
+
       const db = drizzle(sql, { schema });
-
-      // Account A: all 3 rows still present; oldest is self-DM, other 2 are hidden.
-      const rowsA = await sql`SELECT id, kind, dm_pair_key, hidden_at FROM conversations WHERE created_by = '0.0.91001' ORDER BY created_at ASC`;
-      expect(rowsA).toHaveLength(3);
-      expect(rowsA[0]).toMatchObject({ id: "a-oldest", kind: "dm", dm_pair_key: "0.0.91001:0.0.91001", hidden_at: null });
-      expect(rowsA[1]?.kind).toBe("group");
-      expect(rowsA[1]?.hidden_at).not.toBeNull();
-      expect(rowsA[2]?.kind).toBe("group");
-      expect(rowsA[2]?.hidden_at).not.toBeNull();
-
       const listedA = await listConversations(db, "0.0.91001");
-      expect(listedA.conversations.map((c) => ({ id: c.id, kind: c.kind }))).toEqual([
-        { id: "a-oldest", kind: "dm" },
-      ]);
-
-      // Account B: existing self-DM untouched; both legacy duplicates hidden; all 3 rows preserved.
-      const rowsB = await sql`SELECT id, kind, dm_pair_key, hidden_at FROM conversations WHERE created_by = '0.0.91002' ORDER BY created_at ASC`;
-      expect(rowsB).toHaveLength(3);
-      expect(rowsB[0]).toMatchObject({ id: "b-self-dm", kind: "dm", dm_pair_key: "0.0.91002:0.0.91002", hidden_at: null });
-      expect(rowsB[1]?.hidden_at).not.toBeNull();
-      expect(rowsB[2]?.hidden_at).not.toBeNull();
+      expect(listedA.conversations.map((c) => c.id).sort()).toEqual(
+        ["a-general-channel", "a-phantom", "a-solo-group"].sort(),
+      );
+      expect(listedA.conversations.every((c) => c.kind === "group")).toBe(true);
 
       const listedB = await listConversations(db, "0.0.91002");
-      expect(listedB.conversations.map((c) => ({ id: c.id, kind: c.kind }))).toEqual([
-        { id: "b-self-dm", kind: "dm" },
-      ]);
+      expect(listedB.conversations.map((c) => c.id).sort()).toEqual(
+        ["b-self-dm", "b-solo-1", "c-real-group"].sort(),
+      );
 
-      // Account C: 2-member group and server-backed group untouched.
-      const rowsC = await sql`SELECT id, kind, dm_pair_key, hidden_at FROM conversations WHERE created_by = '0.0.91003' ORDER BY created_at ASC`;
-      expect(rowsC).toHaveLength(2);
-      expect(rowsC.every((r) => r.kind === "group" && r.hidden_at === null && r.dm_pair_key === null)).toBe(true);
+      // The list filter still honors an explicitly set hidden_at.
+      await sql`UPDATE conversations SET hidden_at = now() WHERE id = 'a-phantom'`;
+      const listedAHidden = await listConversations(db, "0.0.91001");
+      expect(listedAHidden.conversations.map((c) => c.id).sort()).toEqual(
+        ["a-general-channel", "a-solo-group"].sort(),
+      );
 
-      // Re-running 0012 is idempotent.
+      // Re-running the schema-only migration is idempotent and changes no rows.
       await sql.unsafe(migrationBody);
-      const listedA2 = await listConversations(db, "0.0.91001");
-      expect(listedA2.conversations.map((c) => c.id)).toEqual(["a-oldest"]);
+      const rerun = await sql`SELECT id, hidden_at FROM conversations WHERE id = 'a-solo-group'`;
+      expect(rerun[0]?.hidden_at).toBeNull();
     } finally {
       await sql.end({ timeout: 5 });
     }
