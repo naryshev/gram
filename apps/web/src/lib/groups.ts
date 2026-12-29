@@ -12,6 +12,10 @@ export interface GroupRecord {
   kind: "group" | "channel";
   serverId?: string;
   channelId?: string;
+  /** Name last observed in GET /v1/conversations. */
+  lastServerName?: string | null;
+  /** Rename made on this device that the server list has not reflected yet. */
+  pendingName?: string;
 }
 
 export function parseMemberAccounts(

@@ -70,6 +70,17 @@ export function persistGroupSettings(
   return next;
 }
 
+/** Replace an existing local display name, preserving the other group settings. */
+export function replaceGroupSettingsName(accountId: string, groupId: string, name: string): void {
+  const current = readGroupSettings(accountId);
+  const existing = current[groupId];
+  if (!existing || existing.name === name) return;
+  writeGroupSettings(accountId, {
+    ...current,
+    [groupId]: { ...existing, name },
+  });
+}
+
 function readAllEvents(): AccountGroupEventsStore {
   try {
     const raw = localStorage.getItem(GROUP_EVENTS_KEY);

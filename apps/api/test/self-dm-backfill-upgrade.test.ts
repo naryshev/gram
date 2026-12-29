@@ -136,6 +136,19 @@ describe("0012 hidden_at schema upgrade from 0000..0011", () => {
         ["a-general-channel", "a-solo-group"].sort(),
       );
 
+      // Re-running 0013 keeps a single validated length constraint.
+      const nameMigration = await readFile(
+        path.join(migrationsDir, "0013_conversation_name.sql"),
+        "utf8",
+      );
+      await sql.begin(async (tx) => {
+        await tx.unsafe(nameMigration);
+      });
+      const constraints = await sql`SELECT convalidated FROM pg_constraint
+        WHERE conname = 'conversations_name_length_check' AND conrelid = 'conversations'::regclass`;
+      expect(constraints).toHaveLength(1);
+      expect(constraints[0]?.convalidated).toBe(true);
+
       // Re-running the schema-only migration is idempotent and changes no rows.
       await sql.unsafe(migrationBody);
       const rerun = await sql`SELECT id, hidden_at FROM conversations WHERE id = 'a-solo-group'`;

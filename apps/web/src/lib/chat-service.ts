@@ -64,6 +64,7 @@ import {
   wouldExceedDeviceCap,
   type DeviceRow,
 } from "./devices.js";
+import { replaceGroupSettingsName } from "./group-settings.js";
 import {
   canAddMembers,
   fallbackGroupName,
@@ -1295,13 +1296,21 @@ export function createChatService(
         // caches are never dropped during reconciliation.
         serverListedGroupIds.add(conv.id);
         if (isRemoteTopicId(conv.topicId)) serverListedGroupTopics.add(conv.topicId);
+      } else if (conv.kind !== "group") {
         continue;
       }
-      if (conv.kind !== "group") continue;
       const serverName = typeof conv.name === "string" ? conv.name.trim() : "";
+      const serverValue = serverName || null;
       const existing = [...groups.values()].find(
         (group) => group.id === conv.id || group.topicId === conv.topicId,
       );
+      // The channels table stores bare names; the web client displays channels with '#'.
+      const displayedServerName =
+        serverName &&
+        (conv.kind === "channel" || existing?.kind === "channel") &&
+        !serverName.startsWith("#")
+          ? `#${serverName}`
+          : serverName;
       // An unnamed one-member server group may be a legitimate solo group or a
       // one-member channel created on another device, so it is shown, not hidden.
       serverListedGroupIds.add(conv.id);
@@ -1318,13 +1327,32 @@ export function createChatService(
         const sameMembers =
           existing.members.length === conv.members.length &&
           existing.members.every((member, idx) => member === conv.members[idx]);
-        const nextName = serverName
-          ? serverName
-          : isPlaceholderGroupName(existing.name, conv.topicId)
-            ? resolvedFallback
-            : existing.name;
-        if (!sameMembers || nextName !== existing.name) {
-          groups.set(existing.id, { ...existing, name: nextName, members: [...conv.members] });
+        const next: GroupRecord = { ...existing, members: [...conv.members] };
+        if (existing.pendingName !== undefined && serverValue !== existing.pendingName) {
+          // A rename made on this device wins until the server list reflects it.
+          next.name = existing.pendingName;
+        } else {
+          const pendingConfirmed = existing.pendingName !== undefined;
+          delete next.pendingName;
+          next.lastServerName = serverValue;
+          if (
+            serverName &&
+            (pendingConfirmed ||
+              existing.lastServerName === undefined ||
+              existing.lastServerName !== serverName)
+          ) {
+            next.name = displayedServerName;
+            replaceGroupSettingsName(accountId, existing.id, displayedServerName);
+          } else if (!serverName && isPlaceholderGroupName(existing.name, conv.topicId)) {
+            next.name = resolvedFallback;
+          }
+        }
+        const trackingChanged =
+          !Object.prototype.hasOwnProperty.call(existing, "lastServerName") ||
+          next.lastServerName !== existing.lastServerName ||
+          next.pendingName !== existing.pendingName;
+        if (!sameMembers || next.name !== existing.name || trackingChanged) {
+          groups.set(existing.id, next);
           changed = true;
         }
         continue;
@@ -1335,12 +1363,14 @@ export function createChatService(
           : (conv.members.find((member) => member !== accountId) ?? accountId);
       const record: GroupRecord = {
         id: conv.id,
-        name: serverName || resolvedFallback,
+        name: displayedServerName || resolvedFallback,
         topicId: conv.topicId,
         owner,
         members: [...conv.members],
-        kind: "group",
+        kind: conv.kind === "channel" ? "channel" : "group",
+        lastServerName: serverValue,
       };
+      if (serverName) replaceGroupSettingsName(accountId, record.id, displayedServerName);
       groups.set(record.id, record);
       changed = true;
     }
@@ -2865,8 +2895,15 @@ export function createChatService(
         if (stale()) throw new Error("Your Gram session changed while renaming the group.");
         if (updated.name) nextName = updated.name;
       }
-      const next: GroupRecord = { ...group, name: nextName };
+      const latest = groups.get(groupId) ?? group;
+      const remote = Boolean(apiSession && isRemoteTopicId(group.topicId));
+      const next: GroupRecord = {
+        ...latest,
+        name: nextName,
+        ...(remote ? { pendingName: nextName } : {}),
+      };
       groups.set(group.id, next);
+      replaceGroupSettingsName(current.accountId, group.id, nextName);
       persistGroups(current.accountId);
       return next;
     },

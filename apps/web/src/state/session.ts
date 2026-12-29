@@ -112,7 +112,7 @@ export const useSession = create<SessionState>((set, get) => ({
       set({ groups: [] });
       return;
     }
-    set({ groups: [...groups] });
+    set({ groups: [...groups], groupSettings: readGroupSettings(get().session!.accountId) });
   },
   setThreadActivity(activity) {
     if (!get().session) {

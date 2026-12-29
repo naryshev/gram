@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { CONVERSATION_NAME_MAX, ErrorCode, isAccountId } from "@gram/api-client";
 import {
   EnvelopeKind,
@@ -76,7 +76,7 @@ export async function authorizeTopicAccess(
 export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 
 /**
- * Strip C0/C1 control characters and Unicode bidi/override controls, collapse
+ * Strip C0/C1 control characters and all Unicode format characters, collapse
  * whitespace runs, and enforce CONVERSATION_NAME_MAX. Returns null when empty.
  */
 export function sanitizeConversationName(raw: string | null | undefined): string | null {
@@ -88,12 +88,7 @@ export function sanitizeConversationName(raw: string | null | undefined): string
       cleaned += " ";
       continue;
     }
-    if (
-      code === 0x200e ||
-      code === 0x200f ||
-      (code >= 0x202a && code <= 0x202e) ||
-      (code >= 0x2066 && code <= 0x2069)
-    ) {
+    if (/\p{Cf}/u.test(ch)) {
       continue;
     }
     cleaned += ch;
@@ -346,6 +341,9 @@ export async function createGroup(
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "serverId is required when channelId is provided");
   }
   const sanitizedName = sanitizeConversationName(rawName);
+  if (rawName !== undefined && !sanitizedName) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "conversation name cannot be empty");
+  }
   if (serverId) {
     await requireServerAdmin(db, serverId, account);
   }
@@ -391,12 +389,19 @@ export async function updateConversationName(
     throw new HttpError(403, ErrorCode.FORBIDDEN, "only owners or admins may rename a conversation");
   }
   const existing = await db
-    .select({ id: conversations.id, kind: conversations.kind })
+    .select({ id: conversations.id, kind: conversations.kind, hiddenAt: conversations.hiddenAt })
     .from(conversations)
     .where(eq(conversations.id, conversationId))
     .limit(1);
   if (!existing[0]) {
     throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown conversation");
+  }
+  if (existing[0].hiddenAt) {
+    throw new HttpError(
+      403,
+      ErrorCode.FORBIDDEN,
+      "only owners or admins may rename a conversation",
+    );
   }
   if (existing[0].kind === "dm") {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "cannot rename a DM");
@@ -405,10 +410,18 @@ export async function updateConversationName(
   if (!sanitized) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "conversation name cannot be empty");
   }
-  await db
+  const updated = await db
     .update(conversations)
     .set({ name: sanitized })
-    .where(eq(conversations.id, conversationId));
+    .where(and(eq(conversations.id, conversationId), isNull(conversations.hiddenAt)))
+    .returning({ id: conversations.id });
+  if (updated.length === 0) {
+    throw new HttpError(
+      403,
+      ErrorCode.FORBIDDEN,
+      "only owners or admins may rename a conversation",
+    );
+  }
   return { conversationId, name: sanitized };
 }
 

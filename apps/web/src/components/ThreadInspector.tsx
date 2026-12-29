@@ -363,16 +363,22 @@ export function ThreadInspector() {
       setSettingsStatus("No changes to save.");
       return;
     }
+    let savedName = nextName;
     if (nameChanged && runtime.chat.renameGroup) {
       try {
-        await runtime.chat.renameGroup(activeGroup.id, nextName);
+        const renamed = await runtime.chat.renameGroup(activeGroup.id, nextName);
+        if (renamed?.name) savedName = renamed.name;
       } catch (cause) {
         setSettingsError(true);
         setSettingsStatus(cause instanceof Error ? cause.message : "Could not rename group.");
         return;
       }
     }
-    updateGroupSettings(activeGroup.id, { name: nextName, about: nextAbout }, events);
+    updateGroupSettings(
+      activeGroup.id,
+      nameChanged ? { name: savedName, about: nextAbout } : { about: nextAbout },
+      events,
+    );
     setSettingsError(false);
     setSettingsStatus("Group settings saved.");
   }
