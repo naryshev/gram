@@ -116,9 +116,9 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
     expect(html).not.toMatch(/connect-src[^"]* wss: /);
     expect(html).toContain('rel="preconnect" href="https://fonts.googleapis.com"');
     expect(html).toContain('rel="preconnect" href="https://fonts.gstatic.com"');
-    expect(html).toContain('property="og:image" content="https://app.usegram.app/og-image.png"');
+    expect(html).toContain('property="og:image" content="https://app.usegram.app/og-image-v2.png"');
     expect(html).toContain('name="twitter:card" content="summary_large_image"');
-    expect(html).toContain('rel="manifest" href="/site.webmanifest"');
+    expect(html).toContain('rel="manifest" href="/site.webmanifest?v=2"');
   });
 
   it("cleans leftover dev artifacts from apps/landing/index.html and links legal pages", () => {
@@ -129,7 +129,7 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
     expect(html).toContain('href="https://app.usegram.app">Open Gram</a>');
     expect(html).toContain('href="/privacy"');
     expect(html).toContain('href="/terms"');
-    expect(html).toContain('property="og:image" content="https://usegram.app/og-image.png"');
+    expect(html).toContain('property="og:image" content="https://usegram.app/og-image-v2.png"');
     expect(html).toContain('name="twitter:card" content="summary_large_image"');
   });
 });
