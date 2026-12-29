@@ -59,9 +59,9 @@ describe("mobile header navigation, FAB, and swipe parallax", () => {
     expect(document.querySelector(".mobile-settings-btn")).toBeNull();
 
     const more = screen.getByRole("button", { name: "More options" });
-    const plus = screen.getByRole("link", { name: "New chat" });
+    const plus = screen.getByRole("button", { name: "New chat" });
     expect(plus).toHaveClass("mobile-new-chat-btn");
-    expect(plus).toHaveAttribute("href", "/network");
+    expect(plus).toHaveAttribute("aria-haspopup", "dialog");
     expect(more.compareDocumentPosition(plus) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole("heading", { level: 1, name: "Chats" })).toHaveClass("mobile-chats-title");
 
@@ -86,9 +86,10 @@ describe("mobile header navigation, FAB, and swipe parallax", () => {
     expect(document.querySelector(".mobile-fab")).toBeNull();
     // Desktop edit pencil header is not rendered on mobile
     expect(document.querySelector(".chat-list-header")).toBeNull();
-    await user.click(screen.getByRole("link", { name: "New chat" }));
+    await user.click(screen.getByRole("button", { name: "New chat" }));
+    expect(await screen.findByRole("dialog", { name: "New chat" })).toBeInTheDocument();
     const tabbar = screen.getByRole("navigation", { name: "Mobile navigation" });
-    expect(within(tabbar).getByRole("link", { name: "Contacts" })).toHaveAttribute(
+    expect(within(tabbar).getByRole("link", { name: /Chats/i })).toHaveAttribute(
       "aria-current",
       "page",
     );

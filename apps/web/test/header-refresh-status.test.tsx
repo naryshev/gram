@@ -78,7 +78,7 @@ describe("header refresh button", () => {
       return el as HTMLElement;
     });
     expect(within(header).getByRole("button", { name: "Refresh chats" })).toBeInTheDocument();
-    expect(within(header).getByRole("link", { name: "New chat" })).toBeInTheDocument();
+    expect(within(header).getByRole("button", { name: "New chat" })).toBeInTheDocument();
     expect(document.querySelector(".mobile-header")).toBeNull();
   });
 
