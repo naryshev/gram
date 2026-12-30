@@ -2,6 +2,8 @@ import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach } from "vitest";
 import { useShell } from "../src/state/shell.js";
+import { setSplashShownForTests } from "../src/components/SplashGate.js";
+import { beforeEach } from "vitest";
 
 if (typeof HTMLDialogElement !== "undefined") {
   if (typeof HTMLDialogElement.prototype.showModal !== "function") {
@@ -16,6 +18,11 @@ if (typeof HTMLDialogElement !== "undefined") {
     };
   }
 }
+
+// Existing tests exercise the app shell directly; splash tests opt back in.
+beforeEach(() => {
+  setSplashShownForTests(true);
+});
 
 afterEach(() => {
   cleanup();

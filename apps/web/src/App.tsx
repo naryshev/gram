@@ -3,6 +3,7 @@ import { Route, Routes } from "react-router";
 import type { AppRuntime } from "./adapters/runtime.js";
 import { assertMainnetSession } from "./adapters/chain-wallet.js";
 import { AppShell } from "./components/AppShell.js";
+import { SplashGate } from "./components/SplashGate.js";
 import { RuntimeProvider } from "./components/RuntimeProvider.js";
 import { ChatsPage } from "./pages/ChatsPage.js";
 import { ConnectPage } from "./pages/ConnectPage.js";
@@ -94,6 +95,7 @@ export function App({ runtime }: { runtime: AppRuntime }) {
 
   return (
     <RuntimeProvider runtime={runtime}>
+      <SplashGate>
       <AppShell>
         <Routes>
           <Route path="/" element={<ChatsPage />} />
@@ -115,6 +117,7 @@ export function App({ runtime }: { runtime: AppRuntime }) {
           <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </AppShell>
+      </SplashGate>
     </RuntimeProvider>
   );
 }
