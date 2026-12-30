@@ -32,8 +32,8 @@ describe("primary navigation", () => {
     expect(screen.getByRole("link", { name: "Settings" })).toBeInTheDocument();
     await user.click(screen.getByRole("link", { name: "Settings" }));
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /manage devices/i })).toBeInTheDocument();
-    await user.click(screen.getByRole("link", { name: /manage devices/i }));
+    expect(screen.getByRole("link", { name: /linked devices/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("link", { name: /linked devices/i }));
     expect(await screen.findByRole("heading", { name: "Devices" })).toBeInTheDocument();
   });
 

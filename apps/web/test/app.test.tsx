@@ -251,11 +251,11 @@ describe("Gram web shell", () => {
 
   it("toggles light and dark theme via data-theme from Settings", async () => {
     const user = userEvent.setup();
-    renderApp("/settings");
-    expect(screen.queryByRole("button", { name: /switch to dark theme/i })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /switch to dark theme/i }));
+    renderApp("/settings/chats");
+    expect(screen.queryByRole("radio", { name: "Dark" })).toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "Dark" }));
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
-    await user.click(screen.getByRole("button", { name: /switch to light theme/i }));
+    await user.click(screen.getByRole("radio", { name: "Light" }));
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
   });
 
@@ -266,7 +266,7 @@ describe("Gram web shell", () => {
     expect(screen.queryByRole("button", { name: /switch to dark theme/i })).not.toBeInTheDocument();
     await user.click(screen.getByRole("link", { name: "Settings" }));
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /switch to dark theme/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Storage and data" })).toBeInTheDocument();
   });
 
   it("shows the connected wallet profile in the bottom-left footer", async () => {

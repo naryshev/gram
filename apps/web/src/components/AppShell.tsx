@@ -3,6 +3,7 @@ import { forwardRef, type ReactNode } from "react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { useMobileThreadTransition } from "../hooks/useMobileThreadTransition.js";
+import { useGramSettings } from "../hooks/useGramSettings.js";
 import { MobileThreadContext } from "./MobileThreadContext.js";
 import { assertMainnetSession } from "../adapters/chain-wallet.js";
 import { formatHandle } from "../lib/handles.js";
@@ -476,6 +477,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const settingsActive =
     location.pathname.startsWith("/settings") || location.pathname.startsWith("/devices");
   const connectTo = session ? "/network" : "/connect";
+  useGramSettings(session?.accountId ?? null);
   const unreadTotal = session
     ? totalUnreadCount(
         session.accountId,

@@ -299,7 +299,7 @@ describe("solo group invite UI and device labels", () => {
 
   it("renders generic device labels, a short id badge, and a readable linked date", async () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
-    renderApp("/settings", soloGroupRuntime());
+    renderApp("/settings/devices", soloGroupRuntime());
     expect(await screen.findByText("This device")).toBeInTheDocument();
     expect(screen.getByText("Linked device")).toBeInTheDocument();
     expect(screen.getByText("aaaa…aaaa")).toBeInTheDocument();

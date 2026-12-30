@@ -47,8 +47,7 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
   });
 
   it("exposes Privacy Policy and Terms & Conditions links in Settings", () => {
-    renderApp("/settings");
-    expect(screen.getByRole("contentinfo", { name: /^Legal$/i })).toBeInTheDocument();
+    renderApp("/settings/help");
     expect(screen.getByRole("link", { name: /Privacy Policy/i })).toHaveAttribute(
       "href",
       "/privacy",
