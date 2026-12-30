@@ -11,10 +11,20 @@ import {
 } from "../src/lib/gram-settings.js";
 import { clearChatCache, listChatCaches } from "../src/lib/chat-storage.js";
 import { useSignedInWallets } from "../src/lib/signed-in-wallets.js";
+import { writeStoredTokens } from "../src/lib/api-session.js";
+import { clearAccountLocalData, readStoredAccounts, upsertStoredAccount } from "../src/lib/multi-account.js";
+import { RuntimeProvider } from "../src/components/RuntimeProvider.js";
+import { MemoryRouter } from "react-router";
 import { useSession } from "../src/state/session.js";
 import { renderHook } from "@testing-library/react";
 import { composerRuntime } from "./composer-runtime.js";
 import { renderApp } from "./render-app.js";
+
+function makeJwt(expSeconds: number): string {
+  const enc = (value: unknown) =>
+    btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return `${enc({ alg: "HS256", typ: "JWT" })}.${enc({ exp: expSeconds })}.sig`;
+}
 
 const A = "0.0.1234";
 const B = "0.0.5678";
@@ -143,18 +153,85 @@ describe("iOS Settings", () => {
     expect(submit).toHaveBeenCalledTimes(1);
   });
 
-  it("falls back to the current wallet only, without Switch, Sign out or Add account", async () => {
+  it("lists every signed-in wallet on the Account page with Switch, Sign out and Add account", async () => {
+    const user = userEvent.setup();
+    const futureExp = Math.floor(Date.now() / 1000) + 3600;
+    const pastExp = Math.floor(Date.now() / 1000) - 60;
+    writeStoredTokens(A, { access: makeJwt(futureExp), refresh: makeJwt(futureExp) });
+    writeStoredTokens(B, { access: makeJwt(futureExp), refresh: makeJwt(pastExp) });
+    upsertStoredAccount({ accountId: A, network: "mainnet", displayName: "alice.hbar", walletName: "HashPack" });
+    upsertStoredAccount({ accountId: B, network: "mainnet", displayName: "bob.hbar" });
     useSession.getState().setSession(createMemorySession({ accountId: A, walletName: "HashPack" }));
-    const { result } = renderHook(() => useSignedInWallets());
-    expect(result.current.multiAccount).toBe(false);
-    expect(result.current.accounts).toHaveLength(1);
-    expect(result.current.accounts[0]).toMatchObject({ accountId: A, isActive: true, status: "signed-in" });
 
-    renderApp("/settings/account");
-    expect(await screen.findByRole("img", { name: "Active account" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Switch" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Add account" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Copy wallet ID" })).toBeInTheDocument();
+    const runtime = composerRuntime();
+    runtime.chat.detachAccount = vi.fn();
+    runtime.chat.signOutAccount = vi.fn(async (id: string) => clearAccountLocalData(id));
+    const addAccountConnect = vi.fn(async () => createMemorySession({ accountId: "0.0.9999" }));
+    runtime.connector.connect = addAccountConnect;
+
+    const { result } = renderHook(() => useSignedInWallets(), {
+      wrapper: ({ children }) => (
+        <RuntimeProvider runtime={runtime}>
+          <MemoryRouter>{children}</MemoryRouter>
+        </RuntimeProvider>
+      ),
+    });
+    expect(result.current.multiAccount).toBe(true);
+    expect(result.current.accounts.map((a) => [a.accountId, a.status, a.isActive])).toEqual([
+      [A, "signed-in", true],
+      [B, "needs-sign-in", false],
+    ]);
+
+    renderApp("/settings/account", runtime);
+    const list = await screen.findByText("Signed-in wallets");
+    const group = list.closest("section") ?? list.parentElement!.parentElement!;
+    expect(within(group as HTMLElement).getByText("alice.ħ")).toBeInTheDocument();
+    expect(within(group as HTMLElement).getByText("bob.ħ")).toBeInTheDocument();
+    expect(screen.getByRole("img", { name: "Active account" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Sign out" })).toHaveLength(2);
+    expect(screen.queryByText("Account switching arrives with multi-account support.")).not.toBeInTheDocument();
+
+    // Add account opens the wallet connector.
+    await user.click(screen.getByRole("button", { name: "Add account" }));
+    await waitFor(() => expect(addAccountConnect).toHaveBeenCalled());
+  });
+
+  it("switches accounts from the Settings Account page", async () => {
+    const user = userEvent.setup();
+    const futureExp = Math.floor(Date.now() / 1000) + 3600;
+    writeStoredTokens(A, { access: makeJwt(futureExp), refresh: makeJwt(futureExp) });
+    writeStoredTokens(B, { access: makeJwt(futureExp), refresh: makeJwt(futureExp) });
+    upsertStoredAccount({ accountId: A, network: "mainnet", displayName: "alice.hbar" });
+    upsertStoredAccount({ accountId: B, network: "mainnet", displayName: "bob.hbar" });
+    useSession.getState().setSession(createMemorySession({ accountId: A }));
+    const runtime = composerRuntime();
+    runtime.chat.detachAccount = vi.fn();
+    renderApp("/settings/account", runtime);
+    await screen.findByText("bob.ħ");
+    await user.click(screen.getByRole("button", { name: "Switch" }));
+    await waitFor(() => expect(useSession.getState().session?.accountId).toBe(B));
+    expect(runtime.chat.detachAccount).toHaveBeenCalled();
+  });
+
+  it("signs out one account from the Settings Account page and keeps the other", async () => {
+    const user = userEvent.setup();
+    const futureExp = Math.floor(Date.now() / 1000) + 3600;
+    writeStoredTokens(A, { access: makeJwt(futureExp), refresh: makeJwt(futureExp) });
+    writeStoredTokens(B, { access: makeJwt(futureExp), refresh: makeJwt(futureExp) });
+    upsertStoredAccount({ accountId: A, network: "mainnet", displayName: "alice.hbar" });
+    upsertStoredAccount({ accountId: B, network: "mainnet", displayName: "bob.hbar" });
+    useSession.getState().setSession(createMemorySession({ accountId: A }));
+    const runtime = composerRuntime();
+    runtime.chat.signOutAccount = vi.fn(async (id: string) => clearAccountLocalData(id));
+    renderApp("/settings/account", runtime);
+    const bobRow = (await screen.findByText("bob.ħ")).closest(".ios-wallet-row") as HTMLElement;
+    await user.click(within(bobRow).getByRole("button", { name: "Sign out" }));
+    await waitFor(() => expect(runtime.chat.signOutAccount).toHaveBeenCalledWith(B));
+    await waitFor(() => expect(screen.queryByText("bob.ħ")).not.toBeInTheDocument());
+    expect(screen.getByText("alice.ħ")).toBeInTheDocument();
+    expect(useSession.getState().session?.accountId).toBe(A);
+    expect(readStoredAccounts().map((a) => a.accountId)).toEqual([A]);
   });
 
   it("renders message menu actions with inline SVG icons", async () => {

@@ -35,7 +35,9 @@ function matchesQuery(query: string, ...parts: Array<string | null | undefined>)
 }
 
 function snippetFor(message: ChatBubble): string {
-  if (message.deleted) return `${message.deletedBy ?? message.from} deleted a message`;
+  if (message.deleted) {
+    return message.deletedScope === "me" ? "🚫 You deleted this message" : "This message was deleted";
+  }
   if (message.text) return message.text;
   if (message.amount) return `${message.amount} ℏ`;
   if (message.attachment) return message.attachment.name;

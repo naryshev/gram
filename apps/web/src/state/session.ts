@@ -22,9 +22,17 @@ import {
   applyMessageUx,
   messageKey,
   persistMessageUx,
+  purgeDeletedBubble,
   stampChatBubble,
   toggleReactionList,
 } from "../lib/message-ux.js";
+import {
+  readStoredAccounts,
+  registerLiveWalletSession,
+  upsertStoredAccount,
+  writeActiveAccountId,
+  type StoredAccountEntry,
+} from "../lib/multi-account.js";
 import {
   readThreadPrefs,
   updateThreadPrefs,
@@ -42,6 +50,7 @@ export interface GroupSettingsEventInput {
 
 interface SessionState {
   session: WalletSession | null;
+  accounts: StoredAccountEntry[];
   profiles: Record<string, WalletProfile | null>;
   threads: Record<string, ChatBubble[]>;
   threadActivity: Record<string, ThreadActivity>;
@@ -58,7 +67,9 @@ interface SessionState {
   setThread(peer: AccountId, messages: ChatBubble[]): void;
   appendMessage(peer: AccountId, message: ChatBubble): void;
   mergeThread(peer: AccountId, messages: ChatBubble[]): void;
-  deleteMessage(peer: AccountId, message: ChatBubble): void;
+  updateMessage(peer: AccountId, message: ChatBubble): void;
+  deleteMessage(peer: AccountId, message: ChatBubble, scope?: "everyone" | "me"): void;
+  refreshAccounts(): void;
   toggleReaction(peer: AccountId, message: ChatBubble, emoji: string): void;
   setThreadMuted(threadKey: string, muted: boolean): void;
   setThreadMarkedUnread(threadKey: string, markedUnread: boolean): void;
@@ -88,6 +99,7 @@ function hydrate(peer: string, messages: ChatBubble[], accountId: string | undef
 
 export const useSession = create<SessionState>((set, get) => ({
   session: null,
+  accounts: readStoredAccounts(),
   profiles: {},
   threads: {},
   threadActivity: {},
@@ -98,8 +110,25 @@ export const useSession = create<SessionState>((set, get) => ({
   setSession(session) {
     const prevAccount = get().session?.accountId ?? null;
     const nextAccount = session?.accountId ?? null;
+    let accounts = readStoredAccounts();
+    if (session) {
+      registerLiveWalletSession(session);
+      const profile = get().profiles[session.accountId];
+      accounts = upsertStoredAccount({
+        accountId: session.accountId,
+        network: session.network,
+        walletName: session.walletName,
+        ...(profile
+          ? { displayName: profile.displayName ?? null, avatarUrl: profile.avatarUrl ?? null }
+          : {}),
+      });
+      writeActiveAccountId(session.accountId);
+    } else {
+      writeActiveAccountId(null);
+    }
     set({
       session,
+      accounts,
       threadPrefs: session ? readThreadPrefs(session.accountId) : {},
       groupSettings: session ? readGroupSettings(session.accountId) : {},
       ...(prevAccount !== nextAccount
@@ -130,7 +159,21 @@ export const useSession = create<SessionState>((set, get) => ({
   },
   setProfile(accountId, profile) {
     if (!get().session) return;
-    set((state) => ({ profiles: { ...state.profiles, [accountId]: profile } }));
+    const existingAccount =
+      profile && readStoredAccounts().find((entry) => entry.accountId === accountId);
+    const accounts = existingAccount
+      ? upsertStoredAccount({
+          accountId: existingAccount.accountId,
+          network: existingAccount.network,
+          walletName: existingAccount.walletName,
+          ...(profile.displayName ? { displayName: profile.displayName } : {}),
+          ...(profile.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}),
+        })
+      : get().accounts;
+    set((state) => ({
+      profiles: { ...state.profiles, [accountId]: profile },
+      accounts,
+    }));
   },
   openThread(peer) {
     const accountId = get().session?.accountId;
@@ -174,27 +217,47 @@ export const useSession = create<SessionState>((set, get) => ({
       },
     }));
   },
-  deleteMessage(peer, message) {
+  updateMessage(peer, message) {
     const accountId = get().session?.accountId;
     if (!accountId) return;
-    const deletedAt = new Date().toISOString();
     const key = messageKey(message);
     set((state) => ({
       threads: {
         ...state.threads,
         [peer]: (state.threads[peer] ?? []).map((item) =>
-          messageKey(item) === key
-            ? { ...item, deleted: true, deletedAt, deletedBy: accountId }
-            : item,
+          messageKey(item) === key ? stampChatBubble(message) : item,
         ),
       },
     }));
-    persistMessageUx(accountId, peer, message, {
+  },
+  deleteMessage(peer, message, scope = "me") {
+    const accountId = get().session?.accountId;
+    if (!accountId) return;
+    const deletedAt = message.deletedAt ?? new Date().toISOString();
+    const deletedBy = message.deletedBy ?? accountId;
+    const key = messageKey(message);
+    const purged = purgeDeletedBubble(message, {
+      deletedAt,
+      deletedBy,
+      deletedScope: scope,
+    });
+    set((state) => ({
+      threads: {
+        ...state.threads,
+        [peer]: (state.threads[peer] ?? []).map((item) =>
+          messageKey(item) === key ? purged : item,
+        ),
+      },
+    }));
+    persistMessageUx(accountId, peer, purged, {
       deleted: true,
       deletedAt,
-      deletedBy: accountId,
-      reactions: message.reactions,
+      deletedBy,
+      deletedScope: scope,
     });
+  },
+  refreshAccounts() {
+    set({ accounts: readStoredAccounts() });
   },
   toggleReaction(peer, message, emoji) {
     const accountId = get().session?.accountId;
@@ -272,6 +335,7 @@ export const useSession = create<SessionState>((set, get) => ({
   reset() {
     set({
       session: null,
+      accounts: readStoredAccounts(),
       profiles: {},
       threads: {},
       threadActivity: {},

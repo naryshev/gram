@@ -11,6 +11,8 @@ import { createMemorySession } from "../src/adapters/hedera-session.js";
 import type { AppRuntime } from "../src/adapters/runtime.js";
 import { setSplashShownForTests } from "../src/components/SplashGate.js";
 import { readStoredTheme } from "../src/lib/theme.js";
+import { writeStoredTokens } from "../src/lib/api-session.js";
+import { clearLiveWalletSessionsForTests, upsertStoredAccount } from "../src/lib/multi-account.js";
 import { releaseSplash, useSplashRelease } from "../src/state/splash-release.js";
 import { useSession } from "../src/state/session.js";
 import { composerRuntime } from "./composer-runtime.js";
@@ -113,6 +115,44 @@ describe("splash release gate", () => {
     expect(ensureReady).toHaveBeenCalled();
     await waitFor(() => expect(route).toMatch(/^\/chats/));
     expect(useSplashRelease.getState().splashReleased).toBe(true);
+  });
+
+  it("restores a stored account (wallet not reconnected) only after the tap, and gates its signatures", async () => {
+    const runtime = composerRuntime();
+    const signMessage = vi.fn(async () => ({ signatureMapB64url: "signed" }));
+    const wallet = createMemorySession({ accountId: "0.0.1234", signMessage });
+    const connect = vi.fn(async () => wallet);
+    runtime.connector.restore = vi.fn(async () => null);
+    runtime.connector.connect = connect;
+    const ensureReady = vi.spyOn(runtime.chat, "ensureReady").mockImplementation(async (current) => {
+      await current.signMessage("link device");
+    });
+    vi.spyOn(runtime.chat, "openSelf").mockResolvedValue({ topicId: "0.0.88", status: "ok" } as never);
+    clearLiveWalletSessionsForTests();
+    upsertStoredAccount({ accountId: "0.0.1234", network: "mainnet" });
+    localStorage.setItem("gram-active-account-v1", "0.0.1234");
+    const future = Math.floor(Date.now() / 1000) + 3600;
+    const jwt = (exp: number) =>
+      [btoa(JSON.stringify({ alg: "HS256" })), btoa(JSON.stringify({ exp })), "sig"]
+        .map((part) => part.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""))
+        .join(".");
+    writeStoredTokens("0.0.1234", { access: jwt(future), refresh: jwt(future) });
+
+    mount("/", runtime);
+    await waitFor(() => expect(useSession.getState().session?.accountId).toBe("0.0.1234"));
+    await settle();
+    expect(useSplashRelease.getState().splashReleased).toBe(false);
+    expect(ensureReady).not.toHaveBeenCalled();
+
+    const signing = useSession.getState().session!.signMessage("background");
+    await settle();
+    expect(connect).not.toHaveBeenCalled();
+    expect(signMessage).not.toHaveBeenCalled();
+
+    tap();
+    await signing;
+    expect(signMessage).toHaveBeenCalledWith("background");
+    await waitFor(() => expect(ensureReady).toHaveBeenCalled());
   });
 
   it("keeps a signed-out user on the launch route and opens Connect only after the tap", async () => {

@@ -7,7 +7,12 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import type { ChatBubble } from "../lib/chat-service.js";
-import { formatMessageClock, sentAtFromBubble, tombstoneCopy } from "../lib/message-ux.js";
+import type { MessageActionCallbacks } from "../lib/message-actions.js";
+import {
+  deletedPlaceholderCopy,
+  formatMessageClock,
+  sentAtFromBubble,
+} from "../lib/message-ux.js";
 import { clearReplyQuote, setReplyQuote, useReplyQuote } from "../lib/reply-quote.js";
 import { useSession } from "../state/session.js";
 import { copyMessageText, MessageContextMenu } from "./MessageContextMenu.js";
@@ -18,7 +23,8 @@ const LONG_PRESS_MOVE_PX = 10;
 function ReplyQuoteBanner({ threadKey, owner }: { threadKey: string; owner: ChatBubble }) {
   const stored = useReplyQuote(threadKey);
   const quote =
-    stored && (stored.message === owner || (owner.id !== undefined && stored.message.id === owner.id))
+    stored &&
+    (stored.message === owner || (owner.id !== undefined && stored.message.id === owner.id))
       ? stored
       : null;
   const [host, setHost] = useState<HTMLElement | null>(null);
@@ -41,7 +47,9 @@ function ReplyQuoteBanner({ threadKey, owner }: { threadKey: string; owner: Chat
     <div className="reply-quote-banner" role="status" aria-label="Replying to message">
       <div>
         <strong>Replying to {who}</strong>
-        <span>{quote.message.text ?? (quote.message.amount ? `${quote.message.amount} HBAR` : "Attachment")}</span>
+        <span>
+          {quote.message.text ?? (quote.message.amount ? `${quote.message.amount} HBAR` : "Attachment")}
+        </span>
       </div>
       <button type="button" aria-label="Cancel reply" onClick={() => clearReplyQuote()}>
         ×
@@ -55,13 +63,22 @@ export function MessageRow({
   threadKey,
   message,
   mine,
+  actions,
+  selectionMode = false,
+  selected = false,
+  onToggleSelect,
   children,
 }: {
   threadKey: string;
   message: ChatBubble;
   mine: boolean;
+  actions?: Partial<MessageActionCallbacks>;
+  selectionMode?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (msg: ChatBubble) => void;
   children: ReactNode;
 }) {
+  const currentAccountId = useSession((state) => state.session?.accountId ?? null);
   const deleteMessage = useSession((state) => state.deleteMessage);
   const toggleReaction = useSession((state) => state.toggleReaction);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -73,7 +90,8 @@ export function MessageRow({
   const pressStart = useRef<{ x: number; y: number } | null>(null);
   const longPressed = useRef(false);
   const reactions = message.reactions?.filter((reaction) => reaction.accounts.length > 0) ?? [];
-  const stamp = formatMessageClock(message.deleted ? message.deletedAt : sentAtFromBubble(message));
+  const sentStamp = formatMessageClock(sentAtFromBubble(message));
+  const editedStamp = message.editedAt ? formatMessageClock(message.editedAt) : "";
 
   const clearPress = () => {
     if (pressTimer.current !== null) {
@@ -87,11 +105,13 @@ export function MessageRow({
   useEffect(() => () => clearPress(), []);
 
   const openMenu = (trigger: HTMLElement | null) => {
+    if (selectionMode) return;
     triggerRef.current = trigger;
     setMenuOpen(true);
   };
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (selectionMode) return;
     if (event.pointerType === "mouse" && event.button !== 0) return;
     if (event.pointerType === "mouse") return; // desktop uses right-click or the ⋯ button
     longPressed.current = false;
@@ -124,22 +144,60 @@ export function MessageRow({
   if (message.systemEvent) {
     return (
       <div className="message-tombstone message-system-event" role="status">
-        {stamp ? <time className="message-tombstone-stamp">{stamp}</time> : null}
+        {sentStamp ? <time className="message-tombstone-stamp">{sentStamp}</time> : null}
         <p className="message-tombstone-copy">{message.systemEvent.text}</p>
       </div>
     );
   }
 
+  const checkbox = selectionMode ? (
+    <button
+      type="button"
+      className={`selection-checkbox${selected ? " is-selected" : ""}`}
+      role="checkbox"
+      aria-checked={selected}
+      aria-label={selected ? "Deselect message" : "Select message"}
+      onClick={(event) => {
+        event.stopPropagation();
+        onToggleSelect?.(message);
+      }}
+    >
+      {selected ? <span aria-hidden="true">✓</span> : null}
+    </button>
+  ) : null;
+
   if (message.deleted) {
+    const placeholder = deletedPlaceholderCopy(message, currentAccountId);
     return (
-      <div className="message-tombstone">
-        {stamp ? <time className="message-tombstone-stamp">{stamp}</time> : null}
-        <p className="message-tombstone-copy">{tombstoneCopy(message.deletedBy ?? message.from)}</p>
+      <div
+        className={`message-row is-deleted${mine ? " me" : ""}${selectionMode ? " is-selecting" : ""}${selected ? " is-selected" : ""}`}
+        data-testid="deleted-message-row"
+        onClick={selectionMode ? () => onToggleSelect?.(message) : undefined}
+      >
+        {checkbox}
+        <div className="message-row-body">
+          <div className="message-bubble-wrap">
+            <div className={`bubble bubble-deleted${mine ? " me" : ""}`}>
+              <span className="bubble-deleted-copy">{placeholder}</span>
+              {sentStamp ? (
+                <time
+                  className="bubble-meta-time"
+                  dateTime={message.sentAt ?? message.consensusTimestamp}
+                >
+                  {sentStamp}
+                </time>
+              ) : null}
+            </div>
+          </div>
+        </div>
       </div>
     );
   }
 
-  const actions = (
+  const canEdit =
+    mine && typeof message.text === "string" && !message.attachment && !message.amount;
+
+  const menuTrigger = selectionMode ? null : (
     <div className="message-actions-wrap" ref={wrapRef}>
       <button
         className="message-actions"
@@ -156,70 +214,102 @@ export function MessageRow({
 
   return (
     <div
-      className={`message-row${mine ? " me" : ""}${reactions.length > 0 ? " has-reactions" : ""}`}
+      className={`message-row${mine ? " me" : ""}${reactions.length > 0 ? " has-reactions" : ""}${selectionMode ? " is-selecting" : ""}${selected ? " is-selected" : ""}`}
+      onClick={selectionMode ? () => onToggleSelect?.(message) : undefined}
     >
-      {stamp ? (
-        <time className="message-stamp" dateTime={message.sentAt ?? message.consensusTimestamp}>
-          {stamp}
-        </time>
-      ) : null}
-      <div className="message-row-body">
-        {mine ? actions : null}
-        <div
-          className={`message-bubble-wrap${pressing ? " mcm-pressing" : ""}`}
-          ref={bubbleRef}
-          onPointerDown={onPointerDown}
-          onPointerMove={onPointerMove}
-          onPointerUp={clearPress}
-          onPointerCancel={clearPress}
-          onPointerLeave={clearPress}
-          onContextMenu={(event) => {
-            event.preventDefault();
-            clearPress();
-            openMenu(bubbleRef.current);
-          }}
-          onClickCapture={(event) => {
-            if (longPressed.current) {
+      {checkbox}
+      <div className="message-row-content">
+        {sentStamp || editedStamp ? (
+          <div className="message-meta-line">
+            {editedStamp ? (
+              <span className="message-edited-meta" data-testid="message-edited-label">
+                Edited {editedStamp}
+              </span>
+            ) : (
+              <time
+                className="message-stamp"
+                dateTime={message.sentAt ?? message.consensusTimestamp}
+              >
+                {sentStamp}
+              </time>
+            )}
+          </div>
+        ) : null}
+        <div className="message-row-body">
+          {mine ? menuTrigger : null}
+          <div
+            className={`message-bubble-wrap${pressing ? " mcm-pressing" : ""}`}
+            ref={bubbleRef}
+            onPointerDown={onPointerDown}
+            onPointerMove={onPointerMove}
+            onPointerUp={clearPress}
+            onPointerCancel={clearPress}
+            onPointerLeave={clearPress}
+            onContextMenu={(event) => {
+              if (selectionMode) return;
               event.preventDefault();
-              event.stopPropagation();
-              longPressed.current = false;
-            }
-          }}
-        >
-          {children}
-          {reactions.length > 0 ? (
-            <div className="reaction-cluster" aria-label="Message reactions">
-              {reactions.map((reaction) => (
-                <button
-                  key={reaction.emoji}
-                  className="reaction-badge"
-                  type="button"
-                  aria-label={`${reaction.emoji} reaction`}
-                  onClick={() => toggleReaction(threadKey, message, reaction.emoji)}
-                >
-                  <span aria-hidden="true">{reaction.emoji}</span>
-                  {reaction.accounts.length > 1 ? <span>{reaction.accounts.length}</span> : null}
-                </button>
-              ))}
-            </div>
-          ) : null}
+              clearPress();
+              openMenu(bubbleRef.current);
+            }}
+            onClickCapture={(event) => {
+              if (longPressed.current) {
+                event.preventDefault();
+                event.stopPropagation();
+                longPressed.current = false;
+              }
+            }}
+          >
+            {children}
+            {reactions.length > 0 ? (
+              <div className="reaction-cluster" aria-label="Message reactions">
+                {reactions.map((reaction) => (
+                  <button
+                    key={reaction.emoji}
+                    className="reaction-badge"
+                    type="button"
+                    aria-label={`${reaction.emoji} reaction`}
+                    onClick={() => toggleReaction(threadKey, message, reaction.emoji)}
+                  >
+                    <span aria-hidden="true">{reaction.emoji}</span>
+                    {reaction.accounts.length > 1 ? <span>{reaction.accounts.length}</span> : null}
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </div>
+          {mine ? null : menuTrigger}
         </div>
-        {mine ? null : actions}
       </div>
-      {menuOpen ? (
+      {menuOpen && !selectionMode ? (
         <MessageContextMenu
           message={message}
-          anchor={bubbleRef.current?.querySelector<HTMLElement>(".bubble, .pay-receipt") ?? bubbleRef.current}
+          anchor={
+            bubbleRef.current?.querySelector<HTMLElement>(".bubble, .pay-receipt") ??
+            bubbleRef.current
+          }
           mine={mine}
           returnFocus={triggerRef.current}
           onClose={() => setMenuOpen(false)}
           onReply={(msg) => setReplyQuote(threadKey, msg)}
           onCopy={(msg) => void copyMessageText(msg)}
           onReact={(msg, emoji) => toggleReaction(threadKey, msg, emoji)}
+          onEdit={canEdit ? actions?.onEdit : undefined}
           onDelete={(msgs) => {
-            for (const msg of msgs) deleteMessage(threadKey, msg);
+            if (actions?.onDelete) {
+              actions.onDelete(msgs);
+            } else {
+              for (const msg of msgs) deleteMessage(threadKey, msg);
+            }
           }}
-          moreDetails={stamp ? <time dateTime={message.sentAt ?? message.consensusTimestamp}>Sent {stamp}</time> : undefined}
+          onSelectMultiple={actions?.onSelectMultiple}
+          onInfo={actions?.onInfo}
+          moreDetails={
+            sentStamp ? (
+              <time dateTime={message.sentAt ?? message.consensusTimestamp}>
+                {editedStamp ? `Edited ${editedStamp}` : `Sent ${sentStamp}`}
+              </time>
+            ) : undefined
+          }
         />
       ) : null}
       <ReplyQuoteBanner threadKey={threadKey} owner={message} />

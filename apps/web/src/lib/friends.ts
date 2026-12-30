@@ -23,13 +23,13 @@ export type FriendRelationship =
 
 const FRIENDS_KEY = "gram-friends";
 
-function storageKey(accountId: string): string {
+export function friendsStorageKey(accountId: string): string {
   return `${FRIENDS_KEY}:${accountId}`;
 }
 
 function readFriends(accountId: string): FriendBookmark[] {
   try {
-    const raw = localStorage.getItem(storageKey(accountId));
+    const raw = localStorage.getItem(friendsStorageKey(accountId));
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
@@ -54,7 +54,7 @@ function readFriends(accountId: string): FriendBookmark[] {
 }
 
 function writeFriends(accountId: string, friends: FriendBookmark[]): void {
-  localStorage.setItem(storageKey(accountId), JSON.stringify(friends));
+  localStorage.setItem(friendsStorageKey(accountId), JSON.stringify(friends));
 }
 
 export function listFriends(ownerAccountId: string): FriendBookmark[] {

@@ -16,6 +16,12 @@ import { NotFoundPage } from "./pages/NotFoundPage.js";
 import { PrivacyPage } from "./pages/PrivacyPage.js";
 import { SettingsPage } from "./pages/SettingsPage.js";
 import { TermsPage } from "./pages/TermsPage.js";
+import { readStoredTokens } from "./lib/api-session.js";
+import {
+  readActiveAccountId,
+  readStoredAccounts,
+  sessionForStoredAccount,
+} from "./lib/multi-account.js";
 import { resolveWalletProfile } from "./lib/profile.js";
 import { applyTheme, readStoredTheme } from "./lib/theme.js";
 import { useSession } from "./state/session.js";
@@ -75,9 +81,19 @@ export function App({ runtime }: { runtime: AppRuntime }) {
   useEffect(() => {
     let cancelled = false;
     void runtime.connector.restore().then(async (restored) => {
-      if (!restored || cancelled) return;
+      if (cancelled) return;
+      let candidate = restored;
+      if (!candidate) {
+        const activeId = readActiveAccountId();
+        const stored = readStoredAccounts();
+        const entry = activeId ? stored.find((item) => item.accountId === activeId) : null;
+        if (entry && readStoredTokens(entry.accountId)) {
+          candidate = sessionForStoredAccount(entry, runtime.connector);
+        }
+      }
+      if (!candidate || cancelled) return;
       try {
-        const session = gateSessionUntilSplashRelease(assertMainnetSession(restored));
+        const session = gateSessionUntilSplashRelease(assertMainnetSession(candidate));
         setSession(session);
         // Profile lookup (external HashPack API, no timeout) must not delay chat startup.
         void resolveWalletProfile(session.accountId, runtime.profileProviders)

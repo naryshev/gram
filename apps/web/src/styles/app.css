@@ -4908,3 +4908,581 @@ select {
   display: block;
   opacity: 0.8;
 }
+
+
+/* --- Edit bar (refs 02/03) --- */
+.edit-bar-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.edit-bar-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 12px;
+  border-left: 3px solid var(--violet);
+  border-radius: 8px;
+  background: var(--panel);
+  font-size: 0.82rem;
+}
+
+.edit-bar-label {
+  font-weight: 600;
+  color: var(--violet);
+}
+
+.edit-bar-original {
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.edit-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.edit-bar-cancel,
+.edit-bar-save {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.edit-bar-cancel {
+  border: 1.5px solid var(--card-border);
+  background: var(--elevated);
+  color: var(--ink);
+}
+
+.edit-bar-save {
+  border: none;
+  background: var(--violet);
+  color: #ffffff;
+}
+
+.edit-bar-save:disabled,
+.edit-bar-cancel:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* --- Edited meta & in-place deleted placeholders (refs 05/06) --- */
+.message-row-content {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.message-row.me .message-row-content {
+  align-items: flex-end;
+}
+
+.message-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.message-edited-meta {
+  font-size: 0.72rem;
+  color: var(--muted);
+  font-style: italic;
+}
+
+.bubble-deleted {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+  font-style: italic;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.bubble-deleted.me {
+  background: color-mix(in srgb, var(--violet) 14%, var(--elevated));
+  color: var(--muted);
+}
+
+.bubble-deleted-copy {
+  line-height: 1.35;
+}
+
+.bubble-meta-time {
+  font-size: 0.72rem;
+  font-style: normal;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.message-menu-item {
+  width: 100%;
+  text-align: left;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.88rem;
+  cursor: pointer;
+}
+
+.message-menu-item:hover,
+.message-menu-item:focus-visible {
+  background: var(--panel);
+}
+
+/* --- Multi-select mode (ref 08) --- */
+.message-row.is-selecting {
+  flex-direction: row;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.message-row.is-selecting.me {
+  justify-content: space-between;
+}
+
+.selection-checkbox {
+  width: 24px;
+  height: 24px;
+  border-radius: 999px;
+  border: 2px solid var(--muted);
+  background: transparent;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.82rem;
+  font-weight: 700;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.selection-checkbox.is-selected {
+  border-color: var(--violet);
+  background: var(--violet);
+}
+
+.selection-exit-btn {
+  border-radius: 999px;
+  background: var(--panel);
+  font-weight: 600;
+}
+
+.selection-bar-wrap {
+  padding: 10px 14px calc(12px + env(safe-area-inset-bottom, 0px));
+  background: var(--elevated);
+  border-top: 1px solid var(--line);
+}
+
+.selection-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 16px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
+}
+
+.selection-bar-trash {
+  width: 38px;
+  height: 38px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.selection-bar-trash:hover:not(:disabled) {
+  background: color-mix(in srgb, #dc2626 12%, transparent);
+  color: #dc2626;
+}
+
+.selection-bar-trash:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.selection-bar-count {
+  font-weight: 600;
+  font-size: 0.96rem;
+  color: var(--ink);
+}
+
+/* --- Delete sheet & Message Info dialog (ref 07) --- */
+.delete-sheet-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(15, 23, 42, 0.42);
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: 16px;
+}
+
+.delete-sheet,
+.message-info-dialog {
+  width: 100%;
+  max-width: 420px;
+  background: var(--elevated);
+  color: var(--ink);
+  border-radius: 22px;
+  padding: 18px 16px calc(18px + env(safe-area-inset-bottom, 0px));
+  box-shadow: 0 18px 48px rgba(15, 23, 42, 0.24);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.delete-sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.delete-sheet-title {
+  margin: 0;
+  font-size: 1.05rem;
+  font-weight: 700;
+  flex: 1;
+  text-align: center;
+  padding-left: 32px;
+}
+
+.delete-sheet-close {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: none;
+  background: var(--panel);
+  color: var(--ink);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.delete-sheet-actions {
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.delete-sheet-option {
+  width: 100%;
+  padding: 14px 16px;
+  border: none;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  text-align: left;
+  font-size: 0.96rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.delete-sheet-option:last-child {
+  border-bottom: none;
+}
+
+.delete-sheet-option.danger {
+  color: #dc2626;
+}
+
+.delete-sheet-option:hover:not(:disabled) {
+  background: color-mix(in srgb, #dc2626 8%, transparent);
+}
+
+.delete-sheet-cancel {
+  width: 100%;
+  padding: 12px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--line);
+  background: var(--elevated);
+  color: var(--ink);
+  font-size: 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.message-info-meta {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--panel);
+}
+
+.message-info-meta > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.86rem;
+}
+
+.message-info-meta dt {
+  color: var(--muted);
+}
+
+.message-info-meta dd {
+  margin: 0;
+  font-weight: 600;
+  text-align: right;
+}
+
+.message-info-section h3 {
+  margin: 0 0 8px;
+  font-size: 0.9rem;
+}
+
+.message-info-revisions {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.message-info-revision {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.message-info-revision-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.message-info-revision-text {
+  margin: 0;
+  font-size: 0.9rem;
+  word-break: break-word;
+}
+
+/* --- Multi-account switcher in top-left ••• menu --- */
+.chat-list-header-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mobile-more-wrap {
+  position: relative;
+}
+
+.mobile-more-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  min-width: 270px;
+  max-width: min(330px, 88vw);
+  z-index: 50;
+  background: var(--elevated);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 8px;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.account-switcher {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  padding: 8px 0;
+}
+
+.account-switcher-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.account-switcher-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border-radius: 12px;
+}
+
+.account-switcher-row.is-active {
+  background: color-mix(in srgb, var(--violet) 10%, var(--panel));
+}
+
+.account-switcher-pick {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  text-align: left;
+  padding: 2px;
+  cursor: pointer;
+}
+
+.account-switcher-avatar {
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  font-size: 0.8rem;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.account-switcher-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.account-switcher-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.account-switcher-name {
+  font-size: 0.88rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.account-switcher-id {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.account-switcher-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.account-switcher-status.signed-in {
+  color: #15803d;
+}
+
+.account-switcher-status.needs-resign {
+  color: #b45309;
+}
+
+.account-switcher-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.account-switcher-signout {
+  border: 1px solid var(--line);
+  background: var(--elevated);
+  color: var(--muted);
+  border-radius: 8px;
+  padding: 4px 8px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.account-switcher-signout:hover:not(:disabled) {
+  color: #dc2626;
+  border-color: color-mix(in srgb, #dc2626 40%, var(--line));
+}
+
+.account-switcher-add {
+  font-weight: 600;
+  color: var(--violet);
+}
+
+/* Edit bar sits where the composer does: same padding, and the input may shrink so ✓ stays visible. */
+.pane .edit-bar-shell {
+  padding: 6px 14px 14px;
+  padding-bottom: max(14px, env(safe-area-inset-bottom));
+  background: var(--canvas);
+}
+
+.edit-bar-input {
+  min-width: 0;
+}
+
+.edit-bar-save {
+  background: var(--cta);
+  color: var(--btnt, #ffffff);
+}
+
+.bubble-deleted {
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.bubble-deleted-copy {
+  white-space: nowrap;
+}
+
+/* The deleted placeholder keeps its text and time on one line at 390px. */
+.message-row.is-deleted {
+  max-width: min(100%, 560px);
+}
+
+.bubble-deleted .bubble-meta-time {
+  white-space: nowrap;
+  flex: none;
+}
+
+.bubble-deleted .bubble-meta-time {
+  margin-left: auto;
+}
