@@ -1,6 +1,9 @@
 import { useState } from "react";
 import { useRuntime } from "./RuntimeProvider.js";
 import { useWalletAccounts } from "../lib/accounts.js";
+import { useSession } from "../state/session.js";
+import { useEffect } from "react";
+import { openHashPackForAdditionalPairing, prepareAdditionalWalletPairing } from "../adapters/wallet-connect.js";
 
 function initialsFor(label: string): string {
   const clean = label.replace(/^@/, "").trim();
@@ -47,7 +50,15 @@ export function AccountSwitcherList({ onClose }: { onClose(): void }) {
     }
   }
 
+  const activeAccountId = useSession((state) => state.session?.accountId ?? null);
+  useEffect(() => {
+    // Prepare the pairing URI ahead of the tap so HashPack can be opened synchronously.
+    prepareAdditionalWalletPairing();
+  }, []);
+
   async function handleAdd() {
+    // Must run synchronously inside the tap for iOS to allow the app switch.
+    openHashPackForAdditionalPairing(activeAccountId ?? undefined);
     setAddingWallet(true);
     setError("");
     try {
@@ -55,6 +66,7 @@ export function AccountSwitcherList({ onClose }: { onClose(): void }) {
       onClose();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Wallet connection failed.");
+      prepareAdditionalWalletPairing();
     } finally {
       setAddingWallet(false);
     }

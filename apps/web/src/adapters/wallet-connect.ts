@@ -38,6 +38,8 @@ type SignClientLike = {
 
 type ConnectorHandle = {
   openModal(pairingTopic?: string, throwErrorOnReject?: boolean): Promise<unknown>;
+  connectURI?(pairingTopic?: string): Promise<{ uri?: string; approval: () => Promise<unknown> }>;
+  onSessionConnected?(session: unknown): Promise<void>;
   disconnectAll(): Promise<void>;
   walletConnectClient?: SignClientLike;
   walletConnectModal?: { closeModal?: () => void };
@@ -952,6 +954,118 @@ async function connectFresh(
   // A fresh login succeeded: future reloads may restore this session again.
   clearLoggedOutMarker();
   return sessionFromConnector(connector, parsed.accountId);
+}
+
+
+type PreparedPairing = { uri: string; approval: () => Promise<unknown> };
+let preparedAdditional: PreparedPairing | null = null;
+let preparingAdditional: Promise<void> | null = null;
+
+function pairingDeepLink(uri: string, accountId?: string): string {
+  const base = hashPackDeepLink(activeConnector, accountId);
+  const prefix = base.endsWith("/") || base.endsWith(":") ? base : base + "/";
+  return `${prefix}wc?uri=${encodeURIComponent(uri)}`;
+}
+
+/**
+ * Pre-create a WalletConnect pairing URI so "Add another wallet" can open HashPack
+ * with that URI synchronously inside the tap (iOS drops deep links opened after an await).
+ * Does not touch existing sessions.
+ */
+export function prepareAdditionalWalletPairing(): void {
+  const projectId = reownProjectId();
+  if (!projectId || preparedAdditional || preparingAdditional) return;
+  preparingAdditional = (async () => {
+    try {
+      const connector = await loadConnector(projectId);
+      if (!connector.connectURI) return;
+      const { uri, approval } = await connector.connectURI();
+      if (!uri) return;
+      Promise.resolve().then(approval).catch(() => undefined);
+      preparedAdditional = { uri, approval };
+    } catch {
+      // Fall back to pairing on tap.
+    } finally {
+      preparingAdditional = null;
+    }
+  })();
+}
+
+/**
+ * Open HashPack for a new pairing synchronously inside the tap handler.
+ * Returns true when a prepared pairing URI was included in the link.
+ */
+export function openHashPackForAdditionalPairing(currentAccountId?: string): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const mobile = isIOS() || /Android/i.test(navigator.userAgent || "");
+    if (!mobile) return false;
+    const prepared = preparedAdditional;
+    window.location.href = prepared
+      ? pairingDeepLink(prepared.uri, currentAccountId)
+      : hashPackDeepLink(activeConnector, currentAccountId);
+    return Boolean(prepared);
+  } catch {
+    return false;
+  }
+}
+
+function accountFromSession(session: unknown): string | null {
+  const accounts = (session as { namespaces?: { hedera?: { accounts?: string[] } } } | null)?.namespaces
+    ?.hedera?.accounts;
+  for (const raw of accounts ?? []) {
+    const parts = raw.split(":");
+    const parsed = parseAccountId(parts[parts.length - 1] ?? "");
+    if (parsed.ok) return parsed.accountId;
+  }
+  return null;
+}
+
+/**
+ * Pair an additional wallet without reusing or dropping the current WalletConnect
+ * session. Resolves with the newly approved account's session.
+ */
+export async function connectAdditionalWallet(): Promise<HederaWalletSession> {
+  const projectId = reownProjectId();
+  if (!projectId) throw new Error(MISSING_PROJECT_ID_NOTICE);
+  const connector = await loadConnector(projectId);
+  const before = new Set((connector.signers ?? []).map((s) => s.getAccountId().toString()));
+  let approved: unknown = null;
+  const prepared = preparedAdditional;
+  preparedAdditional = null;
+  if (prepared && connector.onSessionConnected) {
+    approved = await prepared.approval();
+  } else if (connector.connectURI && connector.onSessionConnected) {
+    void nudgeRelayTransport(connector);
+    const { uri, approval } = await connector.connectURI();
+    if (!uri) throw new Error("WalletConnect did not return a pairing URI");
+    // The tap already opened HashPack; show the modal too for QR / wallet choice.
+    try {
+      (
+        connector.walletConnectModal as { openModal?: (o: { uri: string }) => void } | undefined
+      )?.openModal?.({ uri });
+    } catch {
+      // Modal is optional.
+    }
+    approved = await approval();
+  } else {
+    approved = await connector.openModal(undefined, true);
+    const id = accountFromSession(approved);
+    if (!id) throw new Error("WalletConnect did not return a Hedera account");
+    return sessionFromConnector(connector, id);
+  }
+  await connector.onSessionConnected!(approved);
+  try {
+    (connector.walletConnectModal as { closeModal?: () => void } | undefined)?.closeModal?.();
+  } catch {
+    // ignore
+  }
+  const fromSession = accountFromSession(approved);
+  const fresh = (connector.signers ?? []).find((s) => !before.has(s.getAccountId().toString()));
+  const freshParsed = fresh ? parseSignerAccountId(fresh.getAccountId().toString()) : null;
+  const accountId = fromSession ?? (freshParsed?.ok ? freshParsed.accountId : null);
+  if (!accountId) throw new Error("WalletConnect did not return a Hedera account");
+  return sessionFromConnector(connector, accountId);
 }
 
 export function createWalletConnectConnector(

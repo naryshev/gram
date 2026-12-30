@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { useNavigate } from "react-router";
 import { connectWallet } from "../adapters/chain-wallet.js";
+import { connectAdditionalWallet } from "../adapters/wallet-connect.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import {
   getAccountAuthStatus,
@@ -135,7 +136,16 @@ export function useWalletAccounts(): UseWalletAccountsResult {
 
   const addAccount = useCallback(async () => {
     const currentSession = useSession.getState().session;
-    const next = await connectWallet(runtime.connector);
+    // Fresh pairing: connector.connect() would reuse the current wallet session and
+    // just reopen the self chat. Never disconnects the current account.
+    const next = currentSession
+      ? await connectAdditionalWallet()
+      : await connectWallet(runtime.connector);
+    if (currentSession && currentSession.accountId === next.accountId) {
+      throw new Error(
+        `That wallet is already signed in as ${next.accountId}. Choose a different account in your wallet and try again.`,
+      );
+    }
     if (currentSession && currentSession.accountId !== next.accountId) {
       runtime.chat.detachAccount?.();
     }

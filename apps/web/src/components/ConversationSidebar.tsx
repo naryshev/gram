@@ -6,6 +6,7 @@ import { isFriendWithState } from "../lib/friends.js";
 import { isValidGroupAvatarDataUrl, resolveGroupDisplay } from "../lib/group-settings.js";
 import { formatHandle } from "../lib/handles.js";
 import { usePendingDms } from "../lib/pending-dms-store.js";
+import { isPhantomSelfGroup } from "../lib/groups.js";
 import { viewProfile } from "../lib/profile.js";
 import {
   isThreadDeleted,
@@ -506,7 +507,9 @@ export function ConversationSidebar() {
   }
 
   const rawGroups = sessionGroups.length > 0 ? sessionGroups : runtime.chat.listGroups();
-  const groups = rawGroups.filter((group) => group.kind === "group");
+  const groups = rawGroups.filter(
+    (group) => group.kind === "group" && !isPhantomSelfGroup(group, session.accountId),
+  );
   const communities =
     sessionCommunities.length > 0 ? sessionCommunities : runtime.chat.listServers();
   const dmIdSet = new Set(

@@ -214,7 +214,11 @@ export function ChatsPage() {
     peerId && !selfChat
       ? pendingDms.incoming.find((item) => item.sender === peerId)
       : undefined;
-  const hasActiveDm = Boolean(peerId && !selfChat && runtime.chat.hasActiveDm?.(peerId));
+  const hasActiveDm = Boolean(
+    peerId &&
+      !selfChat &&
+      (runtime.chat.hasActiveDm?.(peerId) || runtime.chat.hasKnownDm?.(peerId)),
+  );
   const peerNotOnGram = Boolean(
     peerId &&
       !selfChat &&
@@ -379,9 +383,18 @@ export function ChatsPage() {
       return;
     }
     if (!runtime.chat.hasActiveDm?.(target) && runtime.chat.sendPendingDm) {
-      const bubble = await runtime.chat.sendPendingDm(target, text);
-      appendMessage(target, bubble);
-      return;
+      // An existing DM whose MLS state is still a placeholder is not a "not on Gram" peer:
+      // restore the saved state and send normally instead of queueing a pending DM.
+      const known = Boolean(runtime.chat.hasKnownDm?.(target));
+      const restored = known ? Boolean(await runtime.chat.ensureDmMls?.(target)) : false;
+      if (!known || !restored) {
+        if (known) {
+          throw new Error("This chat is still loading on this device. Try again in a moment.");
+        }
+        const bubble = await runtime.chat.sendPendingDm(target, text);
+        appendMessage(target, bubble);
+        return;
+      }
     }
     const sent = await runtime.chat.sendText(target, text);
     appendMessage(target, sent ?? { from: current.accountId, text });

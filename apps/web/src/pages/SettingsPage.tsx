@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode }
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { connectWallet } from "../adapters/chain-wallet.js";
+import { openHashPackForAdditionalPairing, prepareAdditionalWalletPairing } from "../adapters/wallet-connect.js";
 import { DevicesPanel } from "../components/DevicesPanel.js";
 import { GramIcon, type GramIconName } from "../components/GramIcons.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
@@ -385,6 +386,9 @@ function AccountPage({ onLogOut, logoutPending, logoutError }: { onLogOut: () =>
   const [copied, setCopied] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
+  useEffect(() => {
+    prepareAdditionalWalletPairing();
+  }, []);
 
   if (!session) {
     return <p className="ios-group-footer">Log in to see your account.</p>;
@@ -478,7 +482,10 @@ function AccountPage({ onLogOut, logoutPending, logoutError }: { onLogOut: () =>
           })}
         </div>
         {wallets.multiAccount ? (
-          <ButtonRow icon="plus" tone="gold" label="Add account" onClick={() => void run("add", () => wallets.addAccount())} />
+          <ButtonRow icon="plus" tone="gold" label="Add account" onClick={() => {
+              openHashPackForAdditionalPairing(wallets.activeAccountId ?? undefined);
+              void run("add", () => wallets.addAccount());
+            }} />
         ) : null}
       </Group>
       {error ? (

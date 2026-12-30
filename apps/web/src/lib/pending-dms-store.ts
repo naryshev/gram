@@ -273,6 +273,19 @@ export async function openOrStartDm(
     return { ok: true, accountId: selfAccountId, pending: false };
   }
   setPendingDmsAccount(selfAccountId);
+  // An existing DM with this peer means they are on Gram, whatever a directory
+  // lookup says (it can fail transiently). Open the real DM.
+  if (chat.hasKnownDm?.(parsed.accountId)) {
+    try {
+      const opened = await chat.openPeer(parsed.accountId);
+      if (opened.topicId) {
+        markPeerNotOnGram(selfAccountId, parsed.accountId, false);
+        return { ok: true, accountId: parsed.accountId, pending: false };
+      }
+    } catch {
+      // Fall through to the directory lookup.
+    }
+  }
   try {
     const lookup = await chat.lookupWallet(parsed.accountId);
     if (lookup.gramDeviceActive) {

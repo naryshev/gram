@@ -325,6 +325,8 @@ export interface ChatService {
   retryPendingDmQueue?(peer: AccountId): Promise<void>;
   dismissIncomingPendingDm?(sender: AccountId): Promise<void>;
   hasActiveDm?(peer: AccountId): boolean;
+  hasKnownDm?(peer: AccountId): boolean;
+  ensureDmMls?(peer: AccountId): Promise<boolean>;
   sendHbar(peer: AccountId, tinybars: bigint): Promise<{ transactionId: string; tinybars: bigint }>;
   announcePayment(peer: AccountId, transactionId: string, tinybars: bigint): Promise<void>;
   pollInbox(options?: EnsureReadyOptions): Promise<AccountId[]>;
@@ -1422,7 +1424,17 @@ export function createChatService(
       const mls = await restoreThread(topicId);
       // A logout / account switch while restoring must not write this account's
       // topics into the shared maps now owned by the next account.
-      if (stale() || threads.has(key)) return;
+      if (stale()) return;
+      const existing = threads.get(key);
+      if (existing) {
+        // GET /v1/conversations sync can add a DM/group placeholder with mls: null
+        // before this restore runs. Fill in the saved MLS state instead of skipping,
+        // otherwise the thread looks inactive and sends are queued as pending DMs.
+        if (mls && !existing.mls && existing.topicId === topicId) {
+          threads.set(key, { ...existing, mls });
+        }
+        return;
+      }
       threads.set(key, {
         topicId,
         mls,
@@ -2061,6 +2073,17 @@ export function createChatService(
     cursors[thread.topicId] = thread.cursor;
     writeAccountJson(CURSOR_KEY, session.accountId, cursors);
     void peer;
+  }
+
+  /** Load saved MLS state for a thread that exists only as a placeholder (mls: null). */
+  async function restoreMlsIfMissing(key: string): Promise<void> {
+    const thread = threads.get(key);
+    if (!thread || thread.mls || !session) return;
+    const mls = await restoreThread(thread.topicId);
+    const current = threads.get(key);
+    if (mls && current && !current.mls && current.topicId === thread.topicId) {
+      threads.set(key, { ...current, mls });
+    }
   }
 
   async function restoreThread(topicId: string): Promise<ClientState | null> {
@@ -2874,6 +2897,7 @@ export function createChatService(
 
       const opened = await openPeerInternal(peer, false);
       if (isStale(epoch, accountId) || !opened.topicId) return;
+      await restoreMlsIfMissing(peer);
       const thread = threads.get(peer);
       if (!thread?.mls) return;
       await syncDirectory();
@@ -3269,6 +3293,11 @@ export function createChatService(
       // Groups discovered on the server may not have been part of the local restore.
       await restoreSavedThreads(epoch, next.accountId).catch(() => {});
       if (isStale(epoch, next.accountId)) return;
+      // Pending DMs queued earlier for a peer that is on Gram (e.g. an existing DM whose
+      // MLS state was not restored yet) can be delivered now that saved threads are back.
+      if (apiSession?.tokens?.access) {
+        void syncPendingDmsInternal(epoch, next.accountId, apiSession, true).catch(() => {});
+      }
       emitGroups();
       emitThreadPeers(next.accountId);
       topicSync?.update(watchedTopics());
@@ -3356,6 +3385,16 @@ export function createChatService(
     },
 
     hasActiveDm(peer) {
+      return Boolean(threads.get(peer)?.mls);
+    },
+
+    /** True when this account already has a DM thread with `peer` (MLS state may still be loading). */
+    hasKnownDm(peer) {
+      return threads.has(peer);
+    },
+
+    async ensureDmMls(peer) {
+      await restoreMlsIfMissing(peer);
       return Boolean(threads.get(peer)?.mls);
     },
 
@@ -3668,7 +3707,11 @@ export function createChatService(
           await openSelfInternal(true);
         }
       }
-      const thread = threads.get(peer);
+      let thread = threads.get(peer);
+      if (thread && !thread.mls) {
+        await restoreMlsIfMissing(peer);
+        thread = threads.get(peer);
+      }
       if (!thread?.mls) throw new Error("Open the thread after both wallets are ready.");
       await syncDirectory();
       assertLocalDeviceActive();

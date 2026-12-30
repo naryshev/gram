@@ -15,7 +15,7 @@ import { useSplashRelease } from "../state/splash-release.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
 import { GroupInvitePanel } from "../components/GroupInvitePanel.js";
 import { resolveGroupDisplay } from "../lib/group-settings.js";
-import { parseMemberAccounts } from "../lib/groups.js";
+import { isPhantomSelfGroup, parseMemberAccounts } from "../lib/groups.js";
 import { groupThreadKey, useSession } from "../state/session.js";
 import { useShell } from "../state/shell.js";
 import type { ChatBubble } from "../lib/chat-service.js";
@@ -37,7 +37,9 @@ export function GroupsPage() {
   const mergeThread = useSession((state) => state.mergeThread);
   const appendMessage = useSession((state) => state.appendMessage);
   const allGroups = sessionGroups.length > 0 ? sessionGroups : runtime.chat.listGroups();
-  const groups = allGroups.filter((group) => group.kind === "group");
+  const groups = allGroups.filter(
+    (group) => group.kind === "group" && !isPhantomSelfGroup(group, session?.accountId),
+  );
   const group = groupId
     ? (groups.find((item) => item.id === groupId) ??
       allGroups.find((item) => item.id === groupId))
