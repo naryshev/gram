@@ -23,6 +23,7 @@ import { ProfileCardHost } from "./ProfileCard.js";
 import { ProfileFooter } from "./ProfileFooter.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { DEVICE_LINK_REFRESH_NOTICE } from "../lib/chat-service.js";
+import { DeviceLinkRetryBanner } from "./DeviceLinkRetryBanner.js";
 import { inspectorAvailable, ThreadInspector } from "./ThreadInspector.js";
 
 const FILTERS: Array<{ id: ChatListFilter; label: string }> = [
@@ -1258,6 +1259,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       <p className="sr-only refresh-live" role="status" aria-live="polite">
         {refreshStatus}
       </p>
+      <DeviceLinkRetryBanner />
       <ProfileCardHost />
       <NewChatSheet open={newChatOpen && Boolean(session)} onClose={() => setNewChatOpen(false)} />
     </div>

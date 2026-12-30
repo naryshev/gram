@@ -103,6 +103,28 @@ function isMarkedLoggedOut(): boolean {
 /** Upper bound on disconnectAll so a stuck relay can never block logout. */
 const DISCONNECT_BUDGET_MS = 3_000;
 
+export const GRAM_APP_ORIGIN = "https://app.usegram.app";
+/** Absolute HTTPS PNG. HashPack and the WalletConnect modal cannot reliably render a .ico here. */
+export const GRAM_WALLETCONNECT_ICON = "https://app.usegram.app/icon-512-v2.png";
+
+/**
+ * WalletConnect dApp metadata shown by HashPack on pairing and on every sign request.
+ * `url` is the page origin when it is a real http(s) origin (WalletConnect itself rewrites a
+ * mismatched host to the page origin), otherwise the production origin. Icons are always
+ * absolute production PNG URLs so a restored or stale pairing still resolves them.
+ */
+export function gramWalletConnectMetadata(
+  origin: string | undefined = typeof window === "undefined" ? undefined : window.location?.origin,
+): { name: string; description: string; url: string; icons: string[] } {
+  const url = origin && /^https?:\/\/[^/]+/.test(origin) ? origin.replace(/\/$/, "") : GRAM_APP_ORIGIN;
+  return {
+    name: "Gram",
+    description: "Wallet-to-wallet chat on Hedera mainnet",
+    url,
+    icons: [GRAM_WALLETCONNECT_ICON],
+  };
+}
+
 async function loadConnector(projectId: string): Promise<ConnectorHandle> {
   if (!connectorPromise) {
     const pending = (async () => {
@@ -112,12 +134,7 @@ async function loadConnector(projectId: string): Promise<ConnectorHandle> {
           import("@hashgraph/hedera-wallet-connect"),
           import("@hiero-ledger/sdk"),
         ]);
-      const metadata = {
-        name: "Gram",
-        description: "Wallet-to-wallet chat on Hedera mainnet",
-        url: typeof window === "undefined" ? "https://app.usegram.app" : window.location.origin,
-        icons: ["https://app.usegram.app/favicon.ico"],
-      };
+      const metadata = gramWalletConnectMetadata();
       const connector = new DAppConnector(
         metadata,
         LedgerId.MAINNET,
@@ -402,6 +419,26 @@ function watchRelayResumeWhileSigning(connector: ConnectorHandle): () => void {
   };
 }
 
+/** Signing gets the same generous window as pairing; the iOS return grace still applies. */
+export const WALLET_SIGN_TIMEOUT_MS = 120_000;
+export const WALLET_SIGN_TIMEOUT_MESSAGE =
+  "HashPack did not respond to the signing request. Open HashPack to check it, then tap Try again.";
+export const WALLET_SIGN_REJECTED_MESSAGE =
+  "The signing request was rejected in HashPack. Tap Try again when you are ready.";
+export const WALLET_SESSION_NOT_READY_MESSAGE =
+  "Your HashPack session is not ready yet. Tap Try again, or reconnect your wallet.";
+
+/** Map wallet rejection / timeout / expiry into a clear, actionable message. */
+export function describeSignFailure(cause: unknown): Error {
+  const message = cause instanceof Error ? cause.message : String(cause ?? "");
+  if (message === WALLET_CONNECT_TIMEOUT_MESSAGE) return new Error(WALLET_SIGN_TIMEOUT_MESSAGE);
+  if (/user rejected|user disapproved|rejected|declined|cancell?ed|USER_REJECT/i.test(message)) {
+    return new Error(WALLET_SIGN_REJECTED_MESSAGE);
+  }
+  if (/expired/i.test(message)) return new Error(WALLET_SIGN_TIMEOUT_MESSAGE);
+  return cause instanceof Error ? cause : new Error(message || "Wallet signing failed");
+}
+
 function sessionFromConnector(connector: ConnectorHandle, accountId: string): HederaWalletSession {
   const signerAccountId = hip30SignerAccountId(accountId);
   return {
@@ -415,10 +452,26 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
       const stopWatching = watchRelayResumeWhileSigning(connector);
       let result: unknown;
       try {
-        result = await connector.signMessage({
-          signerAccountId,
-          message: ascii,
-        });
+        // A restored session can be asked to sign before its relay socket is back up
+        // (iOS suspends it in the background). Reopen it first so the request is
+        // delivered to the live session instead of sitting in the relay queue.
+        await nudgeRelayTransport(connector);
+        if ((connector.signers?.length ?? 0) === 0) {
+          throw new Error(WALLET_SESSION_NOT_READY_MESSAGE);
+        }
+        // hedera_signMessage takes the plain UTF-8 text (HIP JSON-RPC / DAppConnector docs).
+        const request = Promise.resolve().then(() =>
+          connector.signMessage({
+            signerAccountId,
+            message: ascii,
+          }),
+        );
+        // If the timeout wins, a later rejection must not surface as unhandled.
+        request.catch(() => undefined);
+        await awaitApproval(connector, request, WALLET_SIGN_TIMEOUT_MS, WALLET_CONNECT_RETURN_GRACE_MS);
+        result = await request;
+      } catch (cause) {
+        throw describeSignFailure(cause);
       } finally {
         stopWatching();
       }
