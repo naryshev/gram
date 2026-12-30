@@ -10,6 +10,7 @@ import {
   type ExploreWalletView,
 } from "../lib/explore.js";
 import { formatHandle } from "../lib/handles.js";
+import { isPhantomSelfGroup } from "../lib/groups.js";
 import { openOrStartDm } from "../lib/pending-dms-store.js";
 import { viewProfile } from "../lib/profile.js";
 import {
@@ -224,7 +225,9 @@ export function SidebarSearchResults({ query }: { query: string }) {
 
   if (!session) return null;
 
-  const groups = runtime.chat.listGroups();
+  const groups = runtime.chat
+    .listGroups()
+    .filter((group) => !isPhantomSelfGroup(group, session.accountId));
   const servers = runtime.chat.listServers();
   const dmIds = Object.keys(threads).filter(
     (id) => !id.startsWith("group:") && id !== session.accountId,

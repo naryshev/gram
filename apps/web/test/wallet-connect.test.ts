@@ -22,6 +22,8 @@ const h = vi.hoisted(() => {
     pendingRejects: [] as ((reason: Error) => void)[],
     account: "0.0.1234" as string,
     disconnectAllCalls: 0,
+    connectUriCalls: 0,
+    additionalAccount: "0.0.9690555",
     disconnectAllHangs: false,
     disconnectAllThrows: false,
     deferDisconnectAll: false,
@@ -103,6 +105,26 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
       this.signers = [{ getAccountId: () => ({ toString: () => account }) }];
       return { topic: "session" };
     }
+    connectUriCalls = 0;
+    async connectURI() {
+      this.connectUriCalls += 1;
+      h.connectUriCalls += 1;
+      const account = h.additionalAccount;
+      return {
+        uri: "wc:pairing-" + h.connectUriCalls,
+        approval: async () => {
+          h.sessions = [...h.sessions, { topic: "session-new" }];
+          return {
+            topic: "session-new",
+            namespaces: { hedera: { accounts: ["hedera:mainnet:" + account] } },
+          };
+        },
+      };
+    }
+    async onSessionConnected(session: { namespaces?: { hedera?: { accounts?: string[] } } }) {
+      const acct = session.namespaces?.hedera?.accounts?.[0]?.split(":").pop() ?? "";
+      this.signers = [...this.signers, { getAccountId: () => ({ toString: () => acct }) }];
+    }
     async disconnectAll() {
       h.disconnectAllCalls += 1;
       if (h.deferDisconnectAll) {
@@ -134,7 +156,9 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
 import {
   WALLET_CONNECT_TIMEOUT_MESSAGE,
   cleanupStalePairings,
+  connectAdditionalWallet,
   createWalletConnectConnector,
+  prepareAdditionalWalletPairing,
   resetWalletConnectStateForTests,
 } from "../src/adapters/wallet-connect.js";
 import { EVM_ACCOUNT_MESSAGE } from "../src/lib/account.js";
@@ -805,5 +829,50 @@ describe("fresh pairing from Reconnect wallet", () => {
     expect(next.accountId).toBe(h.account);
     expect(h.openModalCalls).toBe(1);
     expect(h.deletedSessions).toContain("stale");
+  });
+});
+
+describe("Add another wallet pairing", () => {
+  beforeEach(() => {
+    resetWalletConnectStateForTests();
+    vi.stubEnv("VITE_REOWN_PROJECT_ID", "test-project");
+    h.sessions = [];
+    h.pairings = [];
+    h.deletedSessions = [];
+    h.disconnectAllCalls = 0;
+    h.connectUriCalls = 0;
+    h.openModalCalls = 0;
+    h.restoreSessionsOnInit = false;
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("pairs a new account without reusing or disconnecting the current session", async () => {
+    const connector = createWalletConnectConnector("test-project");
+    const first = await connector.connect();
+    expect(first.accountId).toBe("0.0.1234");
+    h.sessions = [{ topic: "session-current" }];
+    const inst = h.instances[h.instances.length - 1] as { signers: Array<{ getAccountId(): { toString(): string } }> };
+    inst.signers = [{ getAccountId: () => ({ toString: () => "0.0.1234" }) }];
+
+    // connector.connect() reuses the existing session (the old Add-wallet bug).
+    expect((await connector.connect()).accountId).toBe("0.0.1234");
+
+    prepareAdditionalWalletPairing();
+    await vi.waitFor(() => expect(h.connectUriCalls).toBe(1));
+    const added = await connectAdditionalWallet();
+    expect(added.accountId).toBe("0.0.9690555");
+    expect(h.disconnectAllCalls).toBe(0);
+    expect(h.deletedSessions).toHaveLength(0);
+    expect(inst.signers.map((x) => x.getAccountId().toString())).toContain("0.0.1234");
+  });
+
+  it("starts a fresh pairing on tap when none was prepared", async () => {
+    const connector = createWalletConnectConnector("test-project");
+    await connector.connect();
+    const added = await connectAdditionalWallet();
+    expect(added.accountId).toBe("0.0.9690555");
+    expect(h.connectUriCalls).toBe(1);
   });
 });
