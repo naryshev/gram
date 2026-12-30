@@ -354,7 +354,7 @@ function ProfileCard({ onQr }: { onQr: () => void }) {
   if (!session) return null;
   const profile = profiles[session.accountId];
   const name = profile?.displayName?.trim() ? formatHandle(profile.displayName.trim()) : session.accountId;
-  const initial = (profile?.displayName?.trim() || session.accountId.slice(-2)).slice(0, 1).toUpperCase();
+  const initial = profile?.displayName?.trim() ? profile.displayName.trim().slice(0, 1).toUpperCase() : session.accountId.slice(-2);
   return (
     <div className="ios-group ios-profile-card">
       <Link className="ios-row ios-profile-main" to="/settings/account">
@@ -437,7 +437,7 @@ function AccountPage({ onLogOut, logoutPending, logoutError }: { onLogOut: () =>
             return (
               <div className="ios-row ios-row-static ios-wallet-row" key={account.accountId}>
                 <span className="ios-profile-avatar ios-wallet-avatar" aria-hidden="true">
-                  {account.avatarUrl ? <img src={account.avatarUrl} alt="" /> : label.slice(0, 1).toUpperCase()}
+                  {account.avatarUrl ? <img src={account.avatarUrl} alt="" /> : account.displayName?.trim() ? label.slice(0, 1).toUpperCase() : account.accountId.slice(-2)}
                 </span>
                 <span className="ios-row-text">
                   <span className="ios-row-label">{label}</span>

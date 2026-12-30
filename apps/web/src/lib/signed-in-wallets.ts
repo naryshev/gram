@@ -8,17 +8,25 @@ import { useSession } from "../state/session.js";
  * picked up through `import.meta.glob` so this builds while the file is
  * absent; until it lands, the adapter falls back to the single current
  * account from the session store and reports `multiAccount: false`.
+ *
+ * Once Client's PR #60 merges, the glob picks up `accounts.ts` automatically.
+ * To make the dependency explicit, replace the glob below with the one-line
+ * import `import { useWalletAccounts } from "./accounts.js";` and set
+ * `realHook` to `useWalletAccounts`. The local types mirror #60's
+ * `WalletAccountSummary`, `WalletAccountStatus` and `UseWalletAccountsResult`.
  */
+export type WalletAccountStatus = "signed-in" | "needs-sign-in";
+
 export interface WalletAccountSummary {
   accountId: string;
   displayName?: string;
   avatarUrl?: string;
-  status: "signed-in" | "needs-sign-in";
+  status: WalletAccountStatus;
   isActive: boolean;
   lastUsedAt?: number;
 }
 
-export interface WalletAccountsState {
+export interface UseWalletAccountsResult {
   accounts: WalletAccountSummary[];
   activeAccountId: string | null;
   switchAccount(id: string): Promise<void>;
@@ -26,12 +34,12 @@ export interface WalletAccountsState {
   addAccount(): Promise<void>;
 }
 
-export interface SignedInWallets extends WalletAccountsState {
+export interface SignedInWallets extends UseWalletAccountsResult {
   /** True when the real multi-account hook is available. */
   multiAccount: boolean;
 }
 
-type UseWalletAccounts = () => WalletAccountsState;
+type UseWalletAccounts = () => UseWalletAccountsResult;
 
 const modules = import.meta.glob<{ useWalletAccounts?: UseWalletAccounts }>("./accounts.ts", {
   eager: true,
@@ -43,7 +51,7 @@ const realHook: UseWalletAccounts | null =
 
 const noop = async () => undefined;
 
-function useSingleAccountFallback(): WalletAccountsState {
+function useSingleAccountFallback(): UseWalletAccountsResult {
   const session = useSession((state) => state.session);
   const profiles = useSession((state) => state.profiles);
   if (!session) {

@@ -85,7 +85,7 @@ describe("iOS Settings", () => {
     localStorage.setItem("gram-bubbles:" + B, JSON.stringify({ [A]: [{ from: A, text: "other account" }] }));
     useSession.getState().setSession(createMemorySession({ accountId: A }));
     renderApp("/settings/storage/manage");
-    expect(await screen.findByText("5 MB", { selector: "b" })).toBeInTheDocument();
+    expect(await screen.findByText("5.0 MB", { selector: "b" })).toBeInTheDocument();
     expect(screen.getByText("95 MB", { selector: "b" })).toBeInTheDocument();
     expect(screen.getByRole("meter", { name: "Storage used" })).toHaveAttribute("aria-valuenow", String(5 * 1024 * 1024));
 
