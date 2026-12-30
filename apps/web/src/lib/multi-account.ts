@@ -3,7 +3,13 @@ import { isHederaWalletSession, type HederaWalletSession } from "../adapters/hed
 import type { WalletConnector, WalletSession } from "../adapters/interfaces.js";
 import { assertMainnetSession } from "../adapters/chain-wallet.js";
 import { isJwtExpired, readStoredTokens, writeStoredTokens } from "./api-session.js";
-import { clearPendingControls } from "./message-control.js";
+import { clearPendingControls, pendingControlsStorageKey } from "./message-control.js";
+import { friendsStorageKey } from "./friends.js";
+import { pendingGroupMembersStorageKey } from "./group-pending.js";
+import { notificationsStorageKey } from "./notifications.js";
+import { invitesStorageKey, serversStorageKey } from "./servers.js";
+import { messageUxStorageKey } from "./message-ux.js";
+import { deleteKeystoreEntriesForAccount } from "./keystore-idb.js";
 import { clearMessageUx } from "./message-ux.js";
 import { parseAccountId } from "./account.js";
 
@@ -23,26 +29,34 @@ export interface StoredAccountEntry {
   lastActiveAt: string;
 }
 
-/** Every per-account localStorage key prefix (stored as `<prefix>:<accountId>`). */
-const PER_ACCOUNT_LOCAL_PREFIXES = [
-  "gram-inbox",
-  "gram-threads",
-  "gram-cursors",
-  "gram-thread-starts",
-  "gram-payments",
-  "gram-groups",
-  "gram-self-notes",
-  "gram-self-bubbles",
-  "gram-bubbles",
-  "gram-dir-topic",
-  "gram-friends",
-  "gram-notifications",
-  "gram-servers",
-  "gram-server-invites",
-  "gram-group-pending",
-  "gram-message-ux",
-  "gram-pending-controls",
-] as const;
+/**
+ * Every per-account localStorage key for `accountId`. Keys owned by other modules are
+ * built with those modules' exported key builders so the cleanup cannot drift from them.
+ */
+export function perAccountStorageKeys(accountId: string): string[] {
+  const chatServicePrefixes = [
+    "gram-inbox",
+    "gram-threads",
+    "gram-cursors",
+    "gram-thread-starts",
+    "gram-payments",
+    "gram-groups",
+    "gram-self-notes",
+    "gram-self-bubbles",
+    "gram-bubbles",
+    "gram-dir-topic",
+  ];
+  return [
+    ...chatServicePrefixes.map((prefix) => `${prefix}:${accountId}`),
+    friendsStorageKey(accountId),
+    notificationsStorageKey(accountId),
+    serversStorageKey(accountId),
+    invitesStorageKey(accountId),
+    pendingGroupMembersStorageKey(accountId),
+    messageUxStorageKey(accountId),
+    pendingControlsStorageKey(accountId),
+  ];
+}
 
 /** Shared JSON maps keyed by `accountId` where only the target entry is removed. */
 const SHARED_ACCOUNT_MAP_KEYS = [
@@ -54,7 +68,20 @@ const SHARED_ACCOUNT_MAP_KEYS = [
 /** In-memory live WalletConnect sessions keyed by accountId (never persisted). */
 const liveWalletSessions = new Map<string, WalletSession>();
 
+/**
+ * Sessions rebuilt from storage (and splash-gated wrappers around any session).
+ * These are not live wallet connections: registering one would make
+ * sessionForStoredAccount() hand it back as "live" and recurse into itself.
+ */
+const nonLiveSessions = new WeakSet<object>();
+
+/** Mark a wrapper (e.g. the splash-release gate) as not being a live wallet connection. */
+export function markSessionNotLive(session: object): void {
+  nonLiveSessions.add(session);
+}
+
 export function registerLiveWalletSession(session: WalletSession): void {
+  if (nonLiveSessions.has(session)) return;
   liveWalletSessions.set(session.accountId, session);
 }
 
@@ -228,6 +255,18 @@ export function getAccountAuthStatus(
 }
 
 /**
+ * Delete ONLY `accountId`'s IndexedDB keystore entries (device secret, MLS state).
+ * Resolves even when IndexedDB is unavailable.
+ */
+export async function clearAccountKeystore(accountId: string): Promise<void> {
+  try {
+    await deleteKeystoreEntriesForAccount(accountId);
+  } catch {
+    // Best effort: localStorage/session cleanup already ran.
+  }
+}
+
+/**
  * Clear ONLY `accountId`'s local caches and auth tokens.
  * Other accounts' caches, tokens, and registry entries remain completely untouched.
  */
@@ -235,8 +274,8 @@ export function clearAccountLocalData(accountId: string): void {
   writeStoredTokens(accountId, null);
   clearMessageUx(accountId);
   clearPendingControls(accountId);
-  for (const prefix of PER_ACCOUNT_LOCAL_PREFIXES) {
-    localStorage.removeItem(`${prefix}:${accountId}`);
+  for (const key of perAccountStorageKeys(accountId)) {
+    localStorage.removeItem(key);
   }
   for (const sharedKey of SHARED_ACCOUNT_MAP_KEYS) {
     try {
@@ -288,7 +327,7 @@ export function sessionForStoredAccount(
     return reconnected;
   }
 
-  return {
+  const stored: HederaWalletSession = {
     accountId: entry.accountId,
     network: entry.network,
     walletName: entry.walletName,
@@ -306,4 +345,5 @@ export function sessionForStoredAccount(
       }
     },
   };
-}
+  nonLiveSessions.add(stored);
+  return stored;}

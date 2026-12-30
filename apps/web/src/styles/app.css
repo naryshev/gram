@@ -5464,12 +5464,23 @@ select {
 }
 
 .bubble-deleted {
-  flex-wrap: wrap;
-  row-gap: 2px;
+  flex-wrap: nowrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .bubble-deleted-copy {
   white-space: nowrap;
+}
+
+/* The deleted placeholder keeps its text and time on one line at 390px. */
+.message-row.is-deleted {
+  max-width: min(100%, 560px);
+}
+
+.bubble-deleted .bubble-meta-time {
+  white-space: nowrap;
+  flex: none;
 }
 
 .bubble-deleted .bubble-meta-time {

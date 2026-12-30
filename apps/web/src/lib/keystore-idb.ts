@@ -150,6 +150,32 @@ export function indexedDbKeyStore(namespace: string): KeyStore {
   };
 }
 
+/**
+ * Delete every keystore entry (device secret, wrapping key, MLS state) belonging to
+ * one account. Keystore namespaces are `<accountId>:device` and `<accountId>:<topicId>`,
+ * stored as `<namespace>:<key>`, so entries for `accountId` start with `<accountId>:`.
+ * Other accounts' entries are left untouched.
+ */
+export async function deleteKeystoreEntriesForAccount(accountId: string): Promise<number> {
+  if (typeof indexedDB === "undefined" || !accountId) return 0;
+  const prefix = `${accountId}:`;
+  const db = await openDb();
+  const stores = [BYTE_STORE, KEY_STORE].filter((name) => db.objectStoreNames.contains(name));
+  if (stores.length === 0) return 0;
+  let removed = 0;
+  for (const name of stores) {
+    const keys = await requestOf(db.transaction(name).objectStore(name).getAllKeys());
+    const mine = keys.filter((key) => typeof key === "string" && key.startsWith(prefix));
+    if (mine.length === 0) continue;
+    const tx = db.transaction(name, "readwrite");
+    const done = transactionDone(tx);
+    await Promise.all(mine.map((key) => requestOf(tx.objectStore(name).delete(key))));
+    await done;
+    removed += mine.length;
+  }
+  return removed;
+}
+
 export function clearGramApiTokens(): void {
   if (typeof sessionStorage === "undefined") return;
   const keys: string[] = [];

@@ -43,6 +43,7 @@ import {
   applyEditToBubbles,
   bufferPendingControl,
   drainPendingControls,
+  acceptPayloadMessageId,
 } from "./message-control.js";
 import {
   messageKey,
@@ -50,7 +51,7 @@ import {
   purgeDeletedBubble,
   sentAtFromBubble,
 } from "./message-ux.js";
-import { clearAccountLocalData, markAccountNeedsResign } from "./multi-account.js";
+import { clearAccountKeystore, clearAccountLocalData, markAccountNeedsResign } from "./multi-account.js";
 import {
   assertAttachmentPlaintextSize,
   attachmentDescriptor,
@@ -355,7 +356,8 @@ export interface ChatService {
   /** Detach the active account without revoking its stored tokens (for account switching). */
   detachAccount?(): void;
   /** Sign out a single account, revoking its tokens and clearing only its local caches. */
-  signOutAccount?(accountId: AccountId): void;
+  /** Signs out one account and removes its local data, including its keystore entries. */
+  signOutAccount?(accountId: AccountId): Promise<void>;
   onRealtime(listener: () => void): () => void;
   onGroups(listener: (groups: GroupRecord[]) => void): () => void;
   /**
@@ -2971,8 +2973,9 @@ export function createChatService(
               paymentMatchesTransfer(receipt, from, to, tinybars)
             ) {
               rememberPayment(own, redemptionKey);
+              const payId = acceptPayloadMessageId(working, app.id, from, message.consensusTimestamp);
               const payBubble: ChatBubble = {
-                ...(app.id ? { id: app.id } : {}),
+                ...(payId ? { id: payId } : {}),
                 from,
                 amount: formatTinybars(tinybars),
                 consensusTimestamp: message.consensusTimestamp,
@@ -2983,8 +2986,14 @@ export function createChatService(
             continue;
           }
           if (app.t === "attach" && "blob" in app) {
+            const attachId = acceptPayloadMessageId(
+              working,
+              app.id,
+              decoded.sender,
+              message.consensusTimestamp,
+            );
             const attachBubble: ChatBubble = {
-              ...(app.id ? { id: app.id } : {}),
+              ...(attachId ? { id: attachId } : {}),
               from: decoded.sender,
               attachment: app,
               consensusTimestamp: message.consensusTimestamp,
@@ -3008,7 +3017,12 @@ export function createChatService(
             continue;
           }
           if ("body" in app) {
-            const appId = "id" in app && app.id ? app.id : undefined;
+            const appId = acceptPayloadMessageId(
+              working,
+              "id" in app ? app.id : undefined,
+              decoded.sender,
+              message.consensusTimestamp,
+            );
             const textBubble: ChatBubble = {
               ...(appId ? { id: appId } : {}),
               from: decoded.sender,
@@ -4095,10 +4109,12 @@ export function createChatService(
       notifyRealtime();
     },
 
-    signOutAccount(accountId) {
+    async signOutAccount(accountId) {
       const isCurrent = session?.accountId === accountId;
       apiSession?.clearAccount(accountId);
       clearAccountLocalData(accountId);
+      // Device secret + MLS state for this account only (namespaces "<account>:...").
+      await clearAccountKeystore(accountId);
       if (isCurrent) {
         lifecycle += 1;
         authInFlight = null;

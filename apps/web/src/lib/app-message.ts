@@ -1,3 +1,6 @@
+/** Highest accepted edit revision. Keeps a sender from pinning a huge rev on a message. */
+export const MAX_EDIT_REV = 1_000_000;
+
 export interface TextAppMessage {
   v: 1;
   t: "text";
@@ -81,8 +84,8 @@ export function encodeEditMessage(input: {
   id?: string;
 }): Uint8Array {
   if (!input.targetId) throw new Error("Edit control message requires targetId.");
-  if (!Number.isInteger(input.rev) || input.rev < 1) {
-    throw new Error("Edit revision must be a positive integer.");
+  if (!Number.isInteger(input.rev) || input.rev < 1 || input.rev > MAX_EDIT_REV) {
+    throw new Error(`Edit revision must be an integer between 1 and ${MAX_EDIT_REV}.`);
   }
   const message: EditAppMessage = {
     v: 1,
@@ -170,6 +173,7 @@ export function decodeAppMessage(
       typeof value.rev === "number" &&
       Number.isInteger(value.rev) &&
       value.rev >= 1 &&
+      value.rev <= MAX_EDIT_REV &&
       typeof value.body === "string" &&
       typeof value.editedAt === "string"
     ) {
@@ -240,6 +244,15 @@ export function decodeAppMessage(
     }
   } catch {
     // Legacy plaintext from an earlier Beta build is shown as text, never as a payment.
+  }
+  try {
+    const value = JSON.parse(text) as { v?: unknown; t?: unknown } | null;
+    // A malformed or out-of-range control (e.g. rev > MAX_EDIT_REV) is dropped, not shown as text.
+    if (value && typeof value === "object" && value.v === 1 && (value.t === "edit" || value.t === "delete")) {
+      return null;
+    }
+  } catch {
+    // Not JSON.
   }
   return { t: "text", body: text };
 }

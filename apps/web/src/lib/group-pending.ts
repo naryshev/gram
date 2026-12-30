@@ -20,7 +20,7 @@ export interface PendingGroupMember {
 
 type PendingByGroup = Record<string, PendingGroupMember[]>;
 
-function accountKey(accountId: string): string {
+export function pendingGroupMembersStorageKey(accountId: string): string {
   return `${PENDING_KEY_PREFIX}${accountId}`;
 }
 
@@ -77,7 +77,7 @@ function migrateLegacyForAccount(accountId: string): PendingByGroup | null {
 }
 
 function readAccountPending(accountId: string): PendingByGroup {
-  const key = accountKey(accountId);
+  const key = pendingGroupMembersStorageKey(accountId);
   try {
     const raw = localStorage.getItem(key);
     const base: PendingByGroup = {};
@@ -107,7 +107,7 @@ function readAccountPending(accountId: string): PendingByGroup {
 }
 
 function writeAccountPending(accountId: string, own: PendingByGroup): void {
-  const key = accountKey(accountId);
+  const key = pendingGroupMembersStorageKey(accountId);
   try {
     if (Object.keys(own).length === 0) {
       localStorage.removeItem(key);

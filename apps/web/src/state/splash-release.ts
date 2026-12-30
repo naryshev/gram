@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { isHederaWalletSession, type HederaWalletSession } from "../adapters/hedera-session.js";
 import type { WalletSession } from "../adapters/interfaces.js";
+import { markSessionNotLive } from "../lib/multi-account.js";
 
 interface SplashReleaseState {
   /** False while the cold-launch splash is waiting for "Tap to enter". */
@@ -37,6 +38,7 @@ export function waitForSplashRelease(): Promise<void> {
 /** Wallet prompts from a restored session wait until the user enters the app. */
 export function gateSessionUntilSplashRelease(session: WalletSession): WalletSession {
   if (isSplashReleased()) return session;
+  markSessionNotLive(session);
   const gated: WalletSession = {
     ...session,
     async signMessage(ascii) {
@@ -52,7 +54,9 @@ export function gateSessionUntilSplashRelease(session: WalletSession): WalletSes
         return session.executeTransaction(bytes);
       },
     };
+    markSessionNotLive(hedera);
     return hedera;
   }
+  markSessionNotLive(gated);
   return gated;
 }

@@ -9,6 +9,7 @@ import {
 } from "./multi-account.js";
 import { resolveWalletProfile } from "./profile.js";
 import { useSession } from "../state/session.js";
+import { gateSessionUntilSplashRelease } from "../state/splash-release.js";
 
 export type WalletAccountStatus = "signed-in" | "needs-sign-in";
 
@@ -83,7 +84,7 @@ export function useWalletAccounts(): UseWalletAccountsResult {
       if (useSession.getState().session?.accountId === id) return;
       const entry = readStoredAccounts().find((item) => item.accountId === id);
       if (!entry) throw new Error(`Account ${id} is not signed in on this device.`);
-      const nextSession = sessionForStoredAccount(entry, runtime.connector);
+      const nextSession = gateSessionUntilSplashRelease(sessionForStoredAccount(entry, runtime.connector));
       runtime.chat.detachAccount?.();
       setSession(nextSession);
       void resolveWalletProfile(nextSession.accountId, runtime.profileProviders)
@@ -105,7 +106,7 @@ export function useWalletAccounts(): UseWalletAccountsResult {
       const currentSession = useSession.getState().session;
       const wasActive = currentSession?.accountId === id;
       if (runtime.chat.signOutAccount) {
-        runtime.chat.signOutAccount(id);
+        await runtime.chat.signOutAccount(id);
       } else if (wasActive) {
         runtime.chat.disconnect();
       }
@@ -114,7 +115,7 @@ export function useWalletAccounts(): UseWalletAccountsResult {
       if (wasActive) {
         if (remaining.length > 0) {
           const fallback = remaining[0]!;
-          const nextSession = sessionForStoredAccount(fallback, runtime.connector);
+          const nextSession = gateSessionUntilSplashRelease(sessionForStoredAccount(fallback, runtime.connector));
           setSession(nextSession);
           await runtime.chat.ensureReady(nextSession, { interactiveDeviceLink: false });
           await runtime.chat.openSelf();

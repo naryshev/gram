@@ -140,7 +140,7 @@ describe("multi-account switcher & session isolation", () => {
 
     const runtime = composerRuntime();
     runtime.chat.detachAccount = vi.fn();
-    runtime.chat.signOutAccount = vi.fn((id: string) => clearAccountLocalData(id));
+    runtime.chat.signOutAccount = vi.fn(async (id: string) => clearAccountLocalData(id));
 
     renderApp("/chats/0.0.9999", runtime);
     expect(await screen.findByText("Account A private message", { selector: ".bubble" })).toBeInTheDocument();

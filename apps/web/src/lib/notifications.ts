@@ -1,12 +1,12 @@
 const NOTIFY_KEY = "gram-thread-notifications";
 
-function storageKey(accountId: string): string {
+export function notificationsStorageKey(accountId: string): string {
   return `${NOTIFY_KEY}:${accountId}`;
 }
 
 function readMap(accountId: string): Record<string, boolean> {
   try {
-    const raw = localStorage.getItem(storageKey(accountId));
+    const raw = localStorage.getItem(notificationsStorageKey(accountId));
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
@@ -32,7 +32,7 @@ export function setNotificationsEnabled(
 ): void {
   const next = { ...readMap(accountId), [threadId]: enabled };
   try {
-    localStorage.setItem(storageKey(accountId), JSON.stringify(next));
+    localStorage.setItem(notificationsStorageKey(accountId), JSON.stringify(next));
   } catch {
     // Ignore quota / privacy errors; the in-memory toggle still applies for this view.
   }

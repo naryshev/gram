@@ -45,18 +45,18 @@ function resolveAccount(accountId?: string | null): string | null {
   return accountId ?? activeServerAccount;
 }
 
-function serverKey(accountId?: string | null): string {
+export function serversStorageKey(accountId?: string | null): string {
   const acct = resolveAccount(accountId);
   return acct ? `${SERVER_KEY}:${acct}` : SERVER_KEY;
 }
 
-function inviteKey(accountId?: string | null): string {
+export function invitesStorageKey(accountId?: string | null): string {
   const acct = resolveAccount(accountId);
   return acct ? `${INVITE_KEY}:${acct}` : INVITE_KEY;
 }
 
 export function migrateLegacyServersForAccount(accountId: string): void {
-  const namespacedServers = serverKey(accountId);
+  const namespacedServers = serversStorageKey(accountId);
   const rawLegacyServers = localStorage.getItem(SERVER_KEY);
   let migratedServerIds = new Set<string>();
   if (rawLegacyServers !== null) {
@@ -81,7 +81,7 @@ export function migrateLegacyServersForAccount(accountId: string): void {
     }
   }
 
-  const namespacedInvites = inviteKey(accountId);
+  const namespacedInvites = invitesStorageKey(accountId);
   const rawLegacyInvites = localStorage.getItem(INVITE_KEY);
   if (rawLegacyInvites !== null) {
     if (localStorage.getItem(namespacedInvites) === null) {
@@ -138,11 +138,11 @@ export function parseInviteCode(raw: string): string | null {
 }
 
 export function listServers(accountId?: string): ServerRecord[] {
-  return readJson<ServerRecord[]>(serverKey(accountId), []);
+  return readJson<ServerRecord[]>(serversStorageKey(accountId), []);
 }
 
 export function saveServers(servers: ServerRecord[], accountId?: string): void {
-  writeJson(serverKey(accountId), servers);
+  writeJson(serversStorageKey(accountId), servers);
 }
 
 export function getServer(serverId: string, accountId?: string): ServerRecord | null {
@@ -189,11 +189,11 @@ export function addChannelRecord(serverId: string, name: string, actor: AccountI
 }
 
 export function listInvites(accountId?: string): InviteRecord[] {
-  return readJson<InviteRecord[]>(inviteKey(accountId), []);
+  return readJson<InviteRecord[]>(invitesStorageKey(accountId), []);
 }
 
 export function saveInvites(invites: InviteRecord[], accountId?: string): void {
-  writeJson(inviteKey(accountId), invites);
+  writeJson(invitesStorageKey(accountId), invites);
 }
 
 export function createInviteRecord(serverId: string, createdBy: AccountId): InviteRecord {
