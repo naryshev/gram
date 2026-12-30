@@ -121,6 +121,8 @@ export function App({ runtime }: { runtime: AppRuntime }) {
           <Route path="/servers/:serverId/:channelId" element={<ServersPage />} />
           <Route path="/i/:code" element={<InvitePage />} />
           <Route path="/settings" element={<SettingsPage />} />
+          <Route path="/settings/:section" element={<SettingsPage />} />
+          <Route path="/settings/:section/:sub" element={<SettingsPage />} />
           <Route path="/devices" element={<DevicesPage />} />
           <Route path="/privacy" element={<PrivacyPage />} />
           <Route path="/terms" element={<TermsPage />} />

@@ -11,6 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import type { ChatBubble } from "../lib/chat-service.js";
 import { QUICK_REACTIONS } from "../lib/message-ux.js";
+import { GramIcon, type GramIconName } from "./GramIcons.js";
 import "./message-context-menu.css";
 
 /** Existing message type (ChatBubble). */
@@ -275,23 +276,23 @@ export function MessageContextMenu(props: MessageContextMenuProps) {
   const actions: Array<{
     id: string;
     label: string;
-    icon: string;
+    icon: GramIconName;
     handler?: (msg: Message) => void;
     danger?: boolean;
     hidden?: boolean;
     separatorBefore?: boolean;
   }> = [
-    { id: "reply", label: "Reply", icon: "↩", handler: onReply },
-    { id: "forward", label: "Forward", icon: "↪", handler: onForward },
-    { id: "select", label: "Select multiple", icon: "✓", handler: onSelectMultiple },
-    { id: "copy", label: "Copy", icon: "⧉", handler: onCopy },
-    { id: "edit", label: "Edit", icon: "✎", handler: onEdit, hidden: !mine },
-    { id: "info", label: "Info", icon: "ⓘ", handler: onInfo },
-    { id: "star", label: "Star", icon: "☆", handler: onStar },
+    { id: "reply", label: "Reply", icon: "reply", handler: onReply },
+    { id: "forward", label: "Forward", icon: "forward", handler: onForward },
+    { id: "select", label: "Select multiple", icon: "select", handler: onSelectMultiple },
+    { id: "copy", label: "Copy", icon: "copy", handler: onCopy },
+    { id: "edit", label: "Edit", icon: "edit", handler: onEdit, hidden: !mine },
+    { id: "info", label: "Info", icon: "info", handler: onInfo },
+    { id: "star", label: "Star", icon: "star", handler: onStar },
     {
       id: "delete",
       label: "Delete",
-      icon: "🗑",
+      icon: "delete",
       handler: onDelete ? (msg) => onDelete([msg]) : undefined,
       danger: true,
     },
@@ -405,7 +406,7 @@ export function MessageContextMenu(props: MessageContextMenuProps) {
               >
                 <span className="mcm-item-label">{action.label}</span>
                 <span className="mcm-item-icon" aria-hidden="true">
-                  {action.icon}
+                  <GramIcon name={action.icon} size={20} />
                 </span>
               </button>
             );
@@ -421,7 +422,7 @@ export function MessageContextMenu(props: MessageContextMenuProps) {
         >
           <span className="mcm-item-label">More…</span>
           <span className="mcm-item-icon" aria-hidden="true">
-            ⋯
+            <GramIcon name="more" size={20} />
           </span>
         </button>
         {moreOpen ? (

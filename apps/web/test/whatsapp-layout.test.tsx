@@ -164,7 +164,7 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     const runtime = composerRuntime();
     runtime.directoryTopic = null;
     runtime.apiUrl = "https://gram-api.example";
-    renderApp("/settings", runtime);
+    renderApp("/settings/devices", runtime);
     expect(await screen.findByRole("heading", { name: "Devices" })).toBeInTheDocument();
     expect(screen.queryByText(MISSING_DIRECTORY_NOTICE)).not.toBeInTheDocument();
   });

@@ -1,41 +1,840 @@
-import { MAX_DEVICES_PER_ACCOUNT, MAX_GROUP_ACCOUNTS } from "@gram/protocol";
-import { useRef, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import QRCode from "qrcode";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { connectWallet } from "../adapters/chain-wallet.js";
 import { DevicesPanel } from "../components/DevicesPanel.js";
-import { ThemeToggle } from "../components/ThemeToggle.js";
+import { GramIcon, type GramIconName } from "../components/GramIcons.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
+import { useGramSettings } from "../hooks/useGramSettings.js";
+import { useMobileThreadTransition } from "../hooks/useMobileThreadTransition.js";
 import {
-  MISSING_API_NOTICE,
-  MISSING_DIRECTORY_NOTICE,
-  MISSING_PROJECT_ID_NOTICE,
-} from "../lib/config.js";
-import { clearGramLocalData } from "../lib/keystore-idb.js";
+  clearAllChatCaches,
+  clearChatCache,
+  estimateStorage,
+  formatBytes,
+  listChatCaches,
+  type ChatCacheEntry,
+  type StorageEstimateSummary,
+} from "../lib/chat-storage.js";
+import { APP_ORIGIN, MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
+import { formatHandle } from "../lib/handles.js";
 import { resolveWalletProfile } from "../lib/profile.js";
+import { useSignedInWallets, type WalletAccountSummary } from "../lib/signed-in-wallets.js";
+import {
+  applyTheme,
+  persistTheme,
+  readStoredTheme,
+  type ThemePreference,
+} from "../lib/theme.js";
 import { useSession } from "../state/session.js";
-import "../styles/static-pages.css";
+import "../styles/settings-ios.css";
 
-function BackChevron() {
-  return (
-    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
-      <path fill="currentColor" d="M14.7 6.3 9 12l5.7 5.7-1.4 1.4L6.2 12l7.1-7.1 1.4 1.4Z" />
-    </svg>
+/** The existing Gram invite link (same link as New chat > Share invite link). */
+export const GRAM_INVITE_LINK = APP_ORIGIN + "/connect";
+
+type SectionId = "account" | "devices" | "chats" | "notifications" | "storage" | "help";
+
+const SECTIONS: Record<SectionId, string> = {
+  account: "Account",
+  devices: "Linked devices",
+  chats: "Chats",
+  notifications: "Notifications",
+  storage: "Storage and data",
+  help: "Help",
+};
+
+function isSection(value: string | undefined): value is SectionId {
+  return Boolean(value && value in SECTIONS);
+}
+
+function useIsMobile(): boolean {
+  const [mobile, setMobile] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(max-width: 767px)").matches,
   );
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 767px)");
+    const onChange = () => setMobile(media.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+  return mobile;
 }
 
 function messageOf(cause: unknown, fallback: string): string {
   return cause instanceof Error && cause.message ? cause.message : fallback;
 }
 
+/* ---------------------------------------------------------------- rows */
+
+function RowIcon({ name, tone }: { name: GramIconName; tone: string }) {
+  return (
+    <span className={"ios-row-icon ios-tone-" + tone} aria-hidden="true">
+      <GramIcon name={name} size={18} />
+    </span>
+  );
+}
+
+function Chevron() {
+  return <GramIcon name="chevron" size={16} className="ios-chevron" />;
+}
+
+function LinkRow({
+  to,
+  icon,
+  tone,
+  label,
+  value,
+  id,
+  detail,
+}: {
+  to: string;
+  icon: GramIconName;
+  tone: string;
+  label: string;
+  value?: string;
+  id?: string;
+  detail?: string;
+}) {
+  return (
+    <Link className="ios-row" to={to} id={id}>
+      <RowIcon name={icon} tone={tone} />
+      <span className="ios-row-text">
+        <span className="ios-row-label">{label}</span>
+        {detail ? <span className="ios-row-detail">{detail}</span> : null}
+      </span>
+      {value ? <span className="ios-row-value">{value}</span> : null}
+      <Chevron />
+    </Link>
+  );
+}
+
+function ButtonRow({
+  icon,
+  tone,
+  label,
+  onClick,
+  danger,
+  id,
+  trailing,
+  disabled,
+  buttonRef,
+}: {
+  icon: GramIconName;
+  tone: string;
+  label: string;
+  onClick: () => void;
+  danger?: boolean;
+  id?: string;
+  trailing?: ReactNode;
+  disabled?: boolean;
+  buttonRef?: (node: HTMLButtonElement | null) => void;
+}) {
+  return (
+    <button
+      ref={buttonRef}
+      className={"ios-row ios-row-button" + (danger ? " ios-row-danger" : "")}
+      type="button"
+      id={id}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      <RowIcon name={icon} tone={tone} />
+      <span className="ios-row-text">
+        <span className="ios-row-label">{label}</span>
+      </span>
+      {trailing}
+    </button>
+  );
+}
+
+function Toggle({
+  checked,
+  onChange,
+  label,
+  id,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  label: string;
+  id?: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={label}
+      id={id}
+      className={"ios-toggle" + (checked ? " is-on" : "")}
+      onClick={() => onChange(!checked)}
+    >
+      <span className="ios-toggle-knob" aria-hidden="true" />
+    </button>
+  );
+}
+
+function ToggleRow({
+  icon,
+  tone,
+  label,
+  checked,
+  onChange,
+  id,
+}: {
+  icon?: GramIconName;
+  tone?: string;
+  label: string;
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  id?: string;
+}) {
+  return (
+    <div className="ios-row ios-row-static" id={id}>
+      {icon ? <RowIcon name={icon} tone={tone ?? "gold"} /> : null}
+      <span className="ios-row-text">
+        <span className="ios-row-label">{label}</span>
+      </span>
+      <Toggle checked={checked} onChange={onChange} label={label} />
+    </div>
+  );
+}
+
+function Group({ title, footer, children }: { title?: string; footer?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="ios-group-wrap">
+      {title ? <h2 className="ios-group-title">{title}</h2> : null}
+      <div className="ios-group">{children}</div>
+      {footer ? <p className="ios-group-footer">{footer}</p> : null}
+    </section>
+  );
+}
+
+function ConfirmBar({
+  message,
+  confirmLabel,
+  onConfirm,
+  onCancel,
+}: {
+  message: string;
+  confirmLabel: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div className="ios-confirm" role="alertdialog" aria-label={message}>
+      <p>{message}</p>
+      <div className="ios-confirm-actions">
+        <button type="button" className="ios-confirm-cancel" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="button" className="ios-confirm-danger" onClick={onConfirm} autoFocus>
+          {confirmLabel}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- search */
+
+interface SearchEntry {
+  label: string;
+  path: string[];
+  to: string;
+  keywords?: string;
+}
+
+const SEARCH_INDEX: SearchEntry[] = [
+  { label: "Account", path: ["Settings"], to: "/settings/account" },
+  { label: "Wallet ID", path: ["Settings", "Account"], to: "/settings/account#wallet-id", keywords: "account 0.0.x copy" },
+  { label: "Signed-in wallets", path: ["Settings", "Account"], to: "/settings/account#wallets" },
+  { label: "Linked devices", path: ["Settings"], to: "/settings/devices", keywords: "manage devices" },
+  { label: "Chats", path: ["Settings"], to: "/settings/chats" },
+  { label: "Theme", path: ["Settings", "Chats"], to: "/settings/chats#theme", keywords: "appearance light dark system" },
+  { label: "Enter to send", path: ["Settings", "Chats"], to: "/settings/chats#enter-to-send", keywords: "keyboard" },
+  { label: "Clear all chats", path: ["Settings", "Chats"], to: "/settings/chats#clear-chats" },
+  { label: "Notifications", path: ["Settings"], to: "/settings/notifications" },
+  { label: "Message notifications", path: ["Settings", "Notifications"], to: "/settings/notifications#message-notifications", keywords: "show notifications badges" },
+  { label: "Group notifications", path: ["Settings", "Notifications"], to: "/settings/notifications#group-notifications", keywords: "show notifications badges" },
+  { label: "Storage and data", path: ["Settings"], to: "/settings/storage" },
+  { label: "Manage storage", path: ["Settings", "Storage and data"], to: "/settings/storage/manage" },
+  { label: "Upload quality", path: ["Settings", "Storage and data"], to: "/settings/storage#upload-quality", keywords: "hd standard photos" },
+  { label: "Help", path: ["Settings"], to: "/settings/help", keywords: "privacy policy terms" },
+  { label: "Invite a friend", path: ["Settings"], to: "/settings#invite", keywords: "share link" },
+  { label: "QR code", path: ["Settings"], to: "/settings#qr", keywords: "invite" },
+];
+
+export function filterSettingsSearch(query: string): SearchEntry[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [];
+  return SEARCH_INDEX.filter((entry) =>
+    (entry.label + " " + entry.path.join(" ") + " " + (entry.keywords ?? "")).toLowerCase().includes(needle),
+  );
+}
+
+/* ---------------------------------------------------------------- QR sheet */
+
+function QrSheet({ link, accountId, onClose }: { link: string; accountId: string; onClose: () => void }) {
+  const [svg, setSvg] = useState("");
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    QRCode.toString(link, { type: "svg", margin: 1, errorCorrectionLevel: "M", color: { dark: "#2b1238", light: "#ffffff" } })
+      .then((markup) => {
+        if (!cancelled) setSvg(markup);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [link]);
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  async function share() {
+    if (typeof navigator.share === "function") {
+      try {
+        await navigator.share({ title: "Gram invite", text: "Chat with me on Gram", url: link });
+        return;
+      } catch {
+        // Fall back to copying.
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  return createPortal(
+    <div className="ios-sheet-layer" onClick={onClose}>
+      <div
+        className="ios-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Your Gram QR code"
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="ios-sheet-grabber" aria-hidden="true" />
+        <h2>Your Gram QR code</h2>
+        <p className="ios-sheet-sub">{accountId}</p>
+        <div
+          className="ios-qr"
+          role="img"
+          aria-label={"QR code for " + link}
+          dangerouslySetInnerHTML={{ __html: svg }}
+        />
+        <p className="ios-sheet-link">{link}</p>
+        <button type="button" className="ios-sheet-primary" onClick={() => void share()}>
+          <GramIcon name="share" size={18} />
+          {copied ? "Invite link copied" : "Share invite link"}
+        </button>
+        <button type="button" className="ios-sheet-close" onClick={onClose} autoFocus>
+          Done
+        </button>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+/* ---------------------------------------------------------------- root */
+
+function ProfileCard({ onQr }: { onQr: () => void }) {
+  const session = useSession((state) => state.session);
+  const profiles = useSession((state) => state.profiles);
+  if (!session) return null;
+  const profile = profiles[session.accountId];
+  const name = profile?.displayName?.trim() ? formatHandle(profile.displayName.trim()) : session.accountId;
+  const initial = (profile?.displayName?.trim() || session.accountId.slice(-2)).slice(0, 1).toUpperCase();
+  return (
+    <div className="ios-group ios-profile-card">
+      <Link className="ios-row ios-profile-main" to="/settings/account">
+        <span className="ios-profile-avatar" aria-hidden="true">
+          {profile?.avatarUrl ? <img src={profile.avatarUrl} alt="" /> : initial}
+        </span>
+        <span className="ios-row-text">
+          <span className="ios-profile-name">{name}</span>
+          <span className="ios-row-detail">
+            {session.accountId}
+            {session.walletName ? " · " + session.walletName : ""}
+          </span>
+        </span>
+        <Chevron />
+      </Link>
+      <button type="button" className="ios-qr-button" aria-label="Show QR code" onClick={onQr} id="qr">
+        <GramIcon name="qr" size={20} />
+      </button>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------- subpages */
+
+function AccountPage({ onLogOut, logoutPending, logoutError }: { onLogOut: () => void; logoutPending: boolean; logoutError: string }) {
+  const session = useSession((state) => state.session);
+  const wallets = useSignedInWallets();
+  const [copied, setCopied] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState("");
+
+  if (!session) {
+    return <p className="ios-group-footer">Log in to see your account.</p>;
+  }
+
+  async function copyId() {
+    try {
+      await navigator.clipboard.writeText(session!.accountId);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  async function run(id: string, action: (id: string) => Promise<void>) {
+    setBusyId(id);
+    setError("");
+    try {
+      await action(id);
+    } catch (cause) {
+      setError(messageOf(cause, "Could not update accounts."));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return (
+    <>
+      <Group title="Wallet">
+        <div className="ios-row ios-row-static" id="wallet-id">
+          <RowIcon name="account" tone="plum" />
+          <span className="ios-row-text">
+            <span className="ios-row-label">{session.accountId}</span>
+            <span className="ios-row-detail">
+              Hedera account{session.walletName ? " · " + session.walletName : ""}
+            </span>
+          </span>
+          <button type="button" className="ios-inline-btn" onClick={() => void copyId()} aria-label="Copy wallet ID">
+            <GramIcon name={copied ? "check" : "copy"} size={18} />
+            <span>{copied ? "Copied" : "Copy"}</span>
+          </button>
+        </div>
+      </Group>
+
+      <Group title="Signed-in wallets" footer={wallets.multiAccount ? undefined : "Account switching arrives with multi-account support."}>
+        <div id="wallets" className="ios-wallet-list">
+          {wallets.accounts.map((account: WalletAccountSummary) => {
+            const label = account.displayName?.trim() ? formatHandle(account.displayName.trim()) : account.accountId;
+            return (
+              <div className="ios-row ios-row-static ios-wallet-row" key={account.accountId}>
+                <span className="ios-profile-avatar ios-wallet-avatar" aria-hidden="true">
+                  {account.avatarUrl ? <img src={account.avatarUrl} alt="" /> : label.slice(0, 1).toUpperCase()}
+                </span>
+                <span className="ios-row-text">
+                  <span className="ios-row-label">{label}</span>
+                  <span className="ios-row-detail">
+                    {account.accountId}
+                    {account.status === "needs-sign-in" ? " · Needs sign-in" : ""}
+                  </span>
+                </span>
+                {account.isActive ? (
+                  <span className="ios-active-check" role="img" aria-label="Active account">
+                    <GramIcon name="check" size={18} />
+                  </span>
+                ) : null}
+                {wallets.multiAccount ? (
+                  <span className="ios-wallet-actions">
+                    {!account.isActive ? (
+                      <button
+                        type="button"
+                        className="ios-inline-btn"
+                        disabled={busyId === account.accountId}
+                        onClick={() => void run(account.accountId, wallets.switchAccount)}
+                      >
+                        {account.status === "needs-sign-in" ? "Sign in" : "Switch"}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="ios-inline-btn ios-inline-danger"
+                      disabled={busyId === account.accountId}
+                      onClick={() => void run(account.accountId, wallets.signOut)}
+                    >
+                      Sign out
+                    </button>
+                  </span>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+        {wallets.multiAccount ? (
+          <ButtonRow icon="plus" tone="gold" label="Add account" onClick={() => void run("add", () => wallets.addAccount())} />
+        ) : null}
+      </Group>
+      {error ? (
+        <p className="hint err" role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      {!wallets.multiAccount || wallets.accounts.length <= 1 ? (
+        <Group>
+          <ButtonRow
+            icon="logout"
+            tone="red"
+            label={logoutPending ? "Logging out…" : "Log out"}
+            danger
+            disabled={logoutPending}
+            onClick={onLogOut}
+          />
+        </Group>
+      ) : null}
+      {logoutError ? (
+        <p className="hint err" role="alert">
+          {logoutError}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function ChatsSettingsPage() {
+  const session = useSession((state) => state.session);
+  const accountId = session?.accountId ?? null;
+  const { settings, update } = useGramSettings(accountId);
+  const [theme, setTheme] = useState<ThemePreference>(() => readStoredTheme());
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [cleared, setCleared] = useState(false);
+
+  function chooseTheme(next: ThemePreference) {
+    setTheme(next);
+    applyTheme(next);
+    persistTheme(next);
+  }
+
+  function clearAll() {
+    if (!accountId) return;
+    clearAllChatCaches(accountId);
+    const state = useSession.getState();
+    for (const key of Object.keys(state.threads)) state.setThread(key, []);
+    setConfirmClear(false);
+    setCleared(true);
+  }
+
+  const options: Array<{ value: ThemePreference; label: string }> = [
+    { value: "system", label: "System" },
+    { value: "light", label: "Light" },
+    { value: "dark", label: "Dark" },
+  ];
+
+  return (
+    <>
+      <Group title="Display">
+        <div className="ios-row ios-row-static" id="theme">
+          <RowIcon name="theme" tone="plum" />
+          <span className="ios-row-text">
+            <span className="ios-row-label">Theme</span>
+          </span>
+        </div>
+        <div className="ios-segmented" role="radiogroup" aria-label="Theme">
+          {options.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              role="radio"
+              aria-checked={theme === option.value}
+              className={"ios-segment" + (theme === option.value ? " is-selected" : "")}
+              onClick={() => chooseTheme(option.value)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      </Group>
+      <Group footer="On desktop, pressing Enter sends your message. Turn this off to keep Enter from sending.">
+        <ToggleRow
+          icon="keyboard"
+          tone="blue"
+          label="Enter to send"
+          checked={settings.enterToSend}
+          onChange={(next) => update({ enterToSend: next })}
+          id="enter-to-send"
+        />
+      </Group>
+      {accountId ? (
+        <Group footer="Removes cached messages for every chat of this account on this device. Your chats stay in the list and reload from the network.">
+          {confirmClear ? (
+            <ConfirmBar
+              message="Clear all chats on this device?"
+              confirmLabel="Clear all chats"
+              onConfirm={clearAll}
+              onCancel={() => setConfirmClear(false)}
+            />
+          ) : (
+            <ButtonRow
+              icon="delete"
+              tone="red"
+              label="Clear all chats"
+              danger
+              id="clear-chats"
+              onClick={() => {
+                setCleared(false);
+                setConfirmClear(true);
+              }}
+            />
+          )}
+        </Group>
+      ) : null}
+      {cleared ? (
+        <p className="ios-group-footer" role="status">
+          All chats were cleared on this device.
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function NotificationsPage() {
+  const session = useSession((state) => state.session);
+  const { settings, update } = useGramSettings(session?.accountId ?? null);
+  return (
+    <>
+      <Group title="Message notifications" footer="Controls unread badges for direct messages.">
+        <ToggleRow
+          icon="chats"
+          tone="green"
+          label="Show notifications"
+          checked={settings.messageNotifications}
+          onChange={(next) => update({ messageNotifications: next })}
+          id="message-notifications"
+        />
+      </Group>
+      <Group title="Group notifications" footer="Controls unread badges for groups.">
+        <ToggleRow
+          icon="bell"
+          tone="gold"
+          label="Show notifications"
+          checked={settings.groupNotifications}
+          onChange={(next) => update({ groupNotifications: next })}
+          id="group-notifications"
+        />
+      </Group>
+    </>
+  );
+}
+
+function useChatNames(): (threadKey: string) => string {
+  const profiles = useSession((state) => state.profiles);
+  const groups = useSession((state) => state.groups);
+  const session = useSession((state) => state.session);
+  return (threadKey: string) => {
+    if (session && threadKey === session.accountId) return "Saved notes";
+    if (threadKey.startsWith("group:")) {
+      const id = threadKey.slice("group:".length);
+      return groups.find((group) => group.id === id)?.name || "Group";
+    }
+    const name = profiles[threadKey]?.displayName?.trim();
+    return name ? formatHandle(name) : threadKey;
+  };
+}
+
+function StoragePage() {
+  const session = useSession((state) => state.session);
+  const { settings, update } = useGramSettings(session?.accountId ?? null);
+  const choices: Array<{ value: "standard" | "hd"; label: string; detail: string }> = [
+    { value: "standard", label: "Standard", detail: "Photos are resized to 1600 px and compressed" },
+    { value: "hd", label: "HD", detail: "Photos are sent at original quality" },
+  ];
+  return (
+    <>
+      <Group>
+        <LinkRow to="/settings/storage/manage" icon="storage" tone="green" label="Manage storage" />
+      </Group>
+      <Group title="Upload quality" footer="Applies to photos you send as attachments.">
+        <div id="upload-quality" role="radiogroup" aria-label="Upload quality">
+          {choices.map((choice) => (
+            <button
+              key={choice.value}
+              type="button"
+              role="radio"
+              aria-checked={settings.uploadQuality === choice.value}
+              className="ios-row ios-row-button"
+              onClick={() => update({ uploadQuality: choice.value })}
+            >
+              <span className="ios-row-text">
+                <span className="ios-row-label">{choice.label}</span>
+                <span className="ios-row-detail">{choice.detail}</span>
+              </span>
+              {settings.uploadQuality === choice.value ? (
+                <span className="ios-active-check" aria-hidden="true">
+                  <GramIcon name="check" size={18} />
+                </span>
+              ) : null}
+            </button>
+          ))}
+        </div>
+      </Group>
+    </>
+  );
+}
+
+function ManageStoragePage() {
+  const session = useSession((state) => state.session);
+  const accountId = session?.accountId ?? null;
+  const nameFor = useChatNames();
+  const [estimate, setEstimate] = useState<StorageEstimateSummary | null>(null);
+  const [entries, setEntries] = useState<ChatCacheEntry[]>([]);
+  const [pending, setPending] = useState<string | null>(null);
+  const [status, setStatus] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    void estimateStorage().then((result) => {
+      if (!cancelled) setEstimate(result);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [entries]);
+
+  useEffect(() => {
+    setEntries(accountId ? listChatCaches(accountId) : []);
+  }, [accountId]);
+
+  function clearOne(threadKey: string) {
+    if (!accountId) return;
+    clearChatCache(accountId, threadKey);
+    useSession.getState().setThread(threadKey, []);
+    setEntries(listChatCaches(accountId));
+    setPending(null);
+    setStatus("Cleared cached messages for " + nameFor(threadKey) + ".");
+    void estimateStorage().then(setEstimate);
+  }
+
+  const usage = estimate?.usage ?? 0;
+  const quota = estimate?.quota ?? 0;
+  const pct = quota > 0 ? Math.min(100, Math.max(1, (usage / quota) * 100)) : 0;
+
+  return (
+    <>
+      <Group title="Storage">
+        <div className="ios-storage-summary">
+          {estimate?.supported ? (
+            <>
+              <div className="ios-storage-legend">
+                <span>
+                  <i className="ios-dot ios-dot-used" /> Used <b>{formatBytes(usage)}</b>
+                </span>
+                <span>
+                  <i className="ios-dot" /> Free <b>{formatBytes(Math.max(0, quota - usage))}</b>
+                </span>
+              </div>
+              <div
+                className="ios-storage-bar"
+                role="meter"
+                aria-label="Storage used"
+                aria-valuemin={0}
+                aria-valuemax={quota}
+                aria-valuenow={usage}
+              >
+                <span style={{ width: pct + "%" }} />
+              </div>
+            </>
+          ) : (
+            <p className="ios-row-detail">Storage estimates are not available in this browser.</p>
+          )}
+        </div>
+      </Group>
+      <Group title="Chats" footer="Sizes are the cached messages stored on this device for each chat.">
+        {entries.length === 0 ? (
+          <p className="ios-empty">No cached chats on this device.</p>
+        ) : (
+          entries.map((entry) => (
+            <div key={entry.threadKey}>
+              <div className="ios-row ios-row-static">
+                <RowIcon name={entry.threadKey.startsWith("group:") ? "invite" : "chats"} tone="blue" />
+                <span className="ios-row-text">
+                  <span className="ios-row-label">{nameFor(entry.threadKey)}</span>
+                  <span className="ios-row-detail">
+                    {entry.messages} {entry.messages === 1 ? "message" : "messages"}
+                  </span>
+                </span>
+                <span className="ios-row-value">{formatBytes(entry.bytes)}</span>
+                <button
+                  type="button"
+                  className="ios-inline-btn ios-inline-danger"
+                  aria-label={"Clear " + nameFor(entry.threadKey)}
+                  onClick={() => setPending(entry.threadKey)}
+                >
+                  Clear
+                </button>
+              </div>
+              {pending === entry.threadKey ? (
+                <ConfirmBar
+                  message={"Clear cached messages for " + nameFor(entry.threadKey) + "?"}
+                  confirmLabel="Clear chat"
+                  onConfirm={() => clearOne(entry.threadKey)}
+                  onCancel={() => setPending(null)}
+                />
+              ) : null}
+            </div>
+          ))
+        )}
+      </Group>
+      {status ? (
+        <p className="ios-group-footer" role="status">
+          {status}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function HelpPage() {
+  return (
+    <>
+      <Group title="About Gram" footer="Gram is beta, unaudited software. Zero cookies, zero trackers, and non-custodial Hedera mainnet wallet connections.">
+        <a className="ios-row" href="https://usegram.app" target="_blank" rel="noopener noreferrer">
+          <RowIcon name="help" tone="blue" />
+          <span className="ios-row-text">
+            <span className="ios-row-label">usegram.app</span>
+          </span>
+          <GramIcon name="external" size={16} className="ios-chevron" />
+        </a>
+      </Group>
+      <Group title="Legal">
+        <LinkRow to="/privacy" icon="doc" tone="plum" label="Privacy Policy" />
+        <LinkRow to="/terms" icon="doc" tone="plum" label="Terms & Conditions" />
+      </Group>
+    </>
+  );
+}
+
+/* ---------------------------------------------------------------- page */
+
 export function SettingsPage() {
   const runtime = useRuntime();
   const navigate = useNavigate();
+  const location = useLocation();
+  const params = useParams();
+  const mobile = useIsMobile();
   const session = useSession((state) => state.session);
-  const profiles = useSession((state) => state.profiles);
   const setSession = useSession((state) => state.setSession);
   const setProfile = useSession((state) => state.setProfile);
   const reset = useSession((state) => state.reset);
-  const [cleared, setCleared] = useState(false);
+  const [query, setQuery] = useState("");
+  const [qrOpen, setQrOpen] = useState(false);
+  const [inviteStatus, setInviteStatus] = useState("");
   const [loginPending, setLoginPending] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [logoutPending, setLogoutPending] = useState(false);
@@ -44,8 +843,37 @@ export function SettingsPage() {
   const loginRef = useRef<HTMLButtonElement | HTMLAnchorElement | null>(null);
   const configured = Boolean(runtime.projectId);
 
-  const profile = session ? profiles[session.accountId] : null;
-  const displayName = profile?.displayName?.trim() || null;
+  const parts = location.pathname.split("/").filter(Boolean);
+  const sectionParam = parts[1] ?? params.section;
+  const section: SectionId | null = isSection(sectionParam) ? sectionParam : null;
+  const manageStorage = section === "storage" && parts[2] === "manage";
+  const subOpen = section !== null;
+
+  const parentPath = manageStorage ? "/settings/storage" : "/settings";
+  const transition = useMobileThreadTransition({
+    mobile,
+    threadOpen: subOpen,
+    pathname: location.pathname,
+    onNavigateBack: () => navigate(parentPath),
+  });
+  const overlayMounted = mobile && (subOpen || transition.phase === "exiting");
+  const lastSection = useRef<SectionId | null>(null);
+  if (section) lastSection.current = section;
+  const shownSection = section ?? lastSection.current;
+
+  // Scroll to and briefly highlight a row targeted by search (#anchor).
+  useEffect(() => {
+    const hash = location.hash.replace(/^#/, "");
+    if (!hash) return;
+    const timer = window.setTimeout(() => {
+      const target = document.getElementById(hash);
+      if (!target) return;
+      target.scrollIntoView?.({ block: "center" });
+      target.classList.add("ios-row-highlight");
+      window.setTimeout(() => target.classList.remove("ios-row-highlight"), 1600);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [location.hash, location.pathname]);
 
   async function logIn() {
     setLoginPending(true);
@@ -60,7 +888,7 @@ export function SettingsPage() {
       setProfile(next.accountId, resolved);
       await runtime.chat.ensureReady(next, { explicitDeviceLink: true });
       await runtime.chat.openSelf();
-      navigate(`/chats/${next.accountId}`);
+      navigate("/chats/" + next.accountId);
     } catch (cause) {
       setLoginError(messageOf(cause, "Wallet connection failed."));
     } finally {
@@ -74,211 +902,269 @@ export function SettingsPage() {
     setLogoutPending(true);
     setLogoutError("");
     setAccountStatus("");
-    // Immediately clear every chat, group, pending request, token, and UI state so
-    // nothing from the previous wallet remains visible while the relay disconnects.
     runtime.chat.disconnect();
     reset();
     try {
-      // A WalletConnect relay/network error must never block logout.
       await activeSession.disconnect();
     } catch {
       // Local state was already cleared above.
     } finally {
-      setCleared(false);
-      setLogoutError("");
-      setAccountStatus("You are logged out on this browser.");
-      // Move focus to the Log in control that replaces Log out.
-      requestAnimationFrame(() => loginRef.current?.focus());
       setLogoutPending(false);
+      setAccountStatus("You are logged out on this browser.");
+      requestAnimationFrame(() => loginRef.current?.focus());
     }
   }
 
-  return (
-    <div className="settings-page stage-stack">
-      <header className="settings-header">
-        <div className="settings-title-row">
-          <Link className="icon-btn settings-back" to="/chats" aria-label="Back to chats">
-            <BackChevron />
-          </Link>
-          <h1>Settings</h1>
-        </div>
-        <p className="settings-lede">
-          Account, appearance, devices, and local data for Gram on Hedera mainnet.
-        </p>
-      </header>
+  async function inviteFriend() {
+    if (typeof navigator.share === "function") {
+      try {
+        await navigator.share({ title: "Gram", text: "Chat with me on Gram", url: GRAM_INVITE_LINK });
+        return;
+      } catch {
+        // Fall through to copy.
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(GRAM_INVITE_LINK);
+      setInviteStatus("Invite link copied");
+    } catch {
+      setInviteStatus(GRAM_INVITE_LINK);
+    }
+  }
 
-      <section className="card stack settings-card" aria-labelledby="settings-account-heading">
-        <h2 id="settings-account-heading">Account</h2>
-        {session ? (
-          <>
-            <div className="settings-account">
-              <div className="settings-account-id">
-                {displayName ? <strong className="settings-account-name">{displayName}</strong> : null}
-                <span className="settings-account-address">{session.accountId}</span>
-                {session.walletName ? (
-                  <small className="settings-account-wallet">Connected with {session.walletName}</small>
+  const results = useMemo(() => filterSettingsSearch(query), [query]);
+  const searching = query.trim().length > 0;
+
+  const root = (
+    <div className="settings-page ios-settings" data-settings-view="root">
+      <header className="ios-large-header">
+        <h1>Settings</h1>
+      </header>
+      <label className="ios-search">
+        <GramIcon name="search" size={18} />
+        <input
+          type="search"
+          placeholder="Search"
+          aria-label="Search settings"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      </label>
+
+      {searching ? (
+        <Group title="Results">
+          {results.length === 0 ? (
+            <p className="ios-empty">No results for “{query.trim()}”</p>
+          ) : (
+            <ul className="ios-search-results" aria-label="Settings search results">
+              {results.map((entry) => (
+                <li key={entry.to + entry.label}>
+                  <Link className="ios-row" to={entry.to} onClick={() => setQuery("")}>
+                    <RowIcon name="search" tone="gray" />
+                    <span className="ios-row-text">
+                      <span className="ios-row-label">{entry.label}</span>
+                      <span className="ios-row-detail">{entry.path.join(" › ")}</span>
+                    </span>
+                    <Chevron />
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Group>
+      ) : (
+        <>
+          {session ? (
+            <ProfileCard onQr={() => setQrOpen(true)} />
+          ) : (
+            <Group>
+              <div className="ios-login">
+                <p className="note">
+                  Log in with HashPack, Blade, or another Hedera wallet through WalletConnect. Gram accepts
+                  native <strong>0.0.x</strong> accounts on mainnet only.
+                </p>
+                {!configured ? (
+                  <p className="hint err" role="alert">
+                    {MISSING_PROJECT_ID_NOTICE}
+                  </p>
+                ) : null}
+                {configured ? (
+                  <button
+                    ref={(node) => {
+                      loginRef.current = node;
+                    }}
+                    className="btn"
+                    type="button"
+                    disabled={loginPending}
+                    aria-busy={loginPending || undefined}
+                    onClick={() => void logIn()}
+                  >
+                    <GramIcon name="login" size={18} />
+                    {loginPending ? "Connecting…" : "Log in"}
+                  </button>
+                ) : (
+                  <Link
+                    ref={(node) => {
+                      loginRef.current = node;
+                    }}
+                    className="btn"
+                    to="/connect"
+                  >
+                    Log in
+                  </Link>
+                )}
+                {loginError ? (
+                  <p className="hint err" role="alert">
+                    {loginError}
+                  </p>
                 ) : null}
               </div>
-              <button
-                className="ghost settings-logout"
-                type="button"
-                disabled={logoutPending}
-                aria-busy={logoutPending || undefined}
-                onClick={() => void logOut()}
-              >
-                {logoutPending ? "Logging out…" : "Log out"}
-              </button>
-            </div>
-            {logoutError ? (
-              <p className="hint err" role="alert">
-                {logoutError}
-              </p>
-            ) : null}
-          </>
-        ) : (
-          <>
-            <p className="note">
-              Log in with HashPack, Blade, or another Hedera wallet through WalletConnect.
-              Gram accepts native <strong>0.0.x</strong> accounts on mainnet only.
+            </Group>
+          )}
+          {accountStatus ? (
+            <p className="ios-group-footer" role="status">
+              {accountStatus}
             </p>
-            {!configured ? (
-              <p className="hint err" role="alert">
-                {MISSING_PROJECT_ID_NOTICE}
-              </p>
-            ) : null}
-            <div className="row settings-actions">
-              {configured ? (
-                <button
-                  ref={(node) => {
-                    loginRef.current = node;
-                  }}
-                  className="btn"
-                  type="button"
-                  disabled={loginPending}
-                  aria-busy={loginPending || undefined}
-                  onClick={() => void logIn()}
-                >
-                  {loginPending ? "Connecting…" : "Log in"}
-                </button>
-              ) : (
-                <Link
-                  ref={(node) => {
-                    loginRef.current = node;
-                  }}
-                  className="btn"
-                  to="/connect"
-                >
-                  Log in
-                </Link>
-              )}
+          ) : null}
+
+          {session ? (
+            <Group>
+              <LinkRow to="/settings/devices" icon="devices" tone="blue" label="Linked devices" />
+            </Group>
+          ) : null}
+
+          <Group>
+            {session ? <LinkRow to="/settings/account" icon="account" tone="plum" label="Account" /> : null}
+            <LinkRow to="/settings/chats" icon="chats" tone="green" label="Chats" />
+            <LinkRow to="/settings/notifications" icon="bell" tone="red" label="Notifications" />
+            <LinkRow to="/settings/storage" icon="storage" tone="gold" label="Storage and data" />
+          </Group>
+
+          <Group>
+            <LinkRow to="/settings/help" icon="help" tone="blue" label="Help" />
+            <ButtonRow
+              icon="invite"
+              tone="gold"
+              label="Invite a friend"
+              id="invite"
+              onClick={() => void inviteFriend()}
+              trailing={inviteStatus ? <span className="ios-row-value">{inviteStatus}</span> : null}
+            />
+          </Group>
+
+          {session ? (
+            <Group>
+              <ButtonRow
+                icon="logout"
+                tone="red"
+                label={logoutPending ? "Logging out…" : "Log out"}
+                danger
+                disabled={logoutPending}
+                onClick={() => void logOut()}
+              />
+            </Group>
+          ) : null}
+          {logoutError ? (
+            <p className="hint err" role="alert">
+              {logoutError}
+            </p>
+          ) : null}
+          <p className="ios-group-footer ios-beta-note">Gram is beta, unaudited software.</p>
+        </>
+      )}
+      {qrOpen && session ? (
+        <QrSheet link={GRAM_INVITE_LINK} accountId={session.accountId} onClose={() => setQrOpen(false)} />
+      ) : null}
+    </div>
+  );
+
+  const subTitle = manageStorage ? "Manage storage" : shownSection ? SECTIONS[shownSection] : "";
+  const backLabel = manageStorage ? "Storage and data" : "Settings";
+  const sub = shownSection ? (
+    <div className="settings-page ios-settings ios-subpage" data-settings-view={manageStorage ? "manage" : shownSection}>
+      <header className="ios-sub-header">
+        <button
+          type="button"
+          className="ios-back"
+          aria-label={"Back to " + backLabel}
+          onClick={(event: MouseEvent<HTMLButtonElement>) => {
+            if (!transition.triggerBack(event)) navigate(parentPath);
+          }}
+        >
+          <GramIcon name="back" size={22} />
+          <span>{backLabel}</span>
+        </button>
+        <h1>{subTitle}</h1>
+      </header>
+      {shownSection === "account" ? (
+        <AccountPage onLogOut={() => void logOut()} logoutPending={logoutPending} logoutError={logoutError} />
+      ) : null}
+      {shownSection === "devices" ? (
+        <div className="ios-devices">
+          <DevicesPanel />
+        </div>
+      ) : null}
+      {shownSection === "chats" ? <ChatsSettingsPage /> : null}
+      {shownSection === "notifications" ? <NotificationsPage /> : null}
+      {shownSection === "storage" ? (manageStorage ? <ManageStoragePage /> : <StoragePage />) : null}
+      {shownSection === "help" ? <HelpPage /> : null}
+    </div>
+  ) : null;
+
+  if (!mobile) {
+    return (
+      <div className="ios-settings-desktop">
+        <div className="ios-settings-desktop-list">{root}</div>
+        <div className="ios-settings-desktop-detail">
+          {sub ?? (
+            <div className="ios-settings-placeholder">
+              <GramIcon name="chats" size={40} />
+              <p>Select a setting</p>
             </div>
-            {loginError ? (
-              <p className="hint err" role="alert">
-                {loginError}
-              </p>
-            ) : configured ? (
-              <p className="hint">
-                Your wallet will ask you to approve the connection. Gram never asks for a recovery
-                phrase.
-              </p>
-            ) : (
-              <p className="hint">
-                WalletConnect is unavailable here. Open the Connect page for details.
-              </p>
-            )}
-          </>
-        )}
-        {accountStatus ? (
-          <p className="hint" role="status">
-            {accountStatus}
-          </p>
-        ) : null}
-      </section>
-
-      <section className="card stack settings-card" aria-labelledby="settings-appearance-heading">
-        <h2 id="settings-appearance-heading">Appearance</h2>
-        <div className="settings-row">
-          <p className="note">Switch between the light and dark Gram theme on this device.</p>
-          <ThemeToggle />
+          )}
         </div>
-      </section>
+      </div>
+    );
+  }
 
-      <DevicesPanel />
-
-      <section className="card stack settings-card" aria-labelledby="settings-data-heading">
-        <h2 id="settings-data-heading">Data &amp; Network</h2>
-        <p>
-          Gram is served at <strong>https://app.usegram.app</strong> and talks to Hedera mainnet.
-          Account IDs are native <strong>0.0.x</strong> only.
-        </p>
-        <p>
-          Groups hold up to {MAX_GROUP_ACCOUNTS} accounts. Each account can link up to{" "}
-          {MAX_DEVICES_PER_ACCOUNT} devices.
-        </p>
-        <p className="note">
-          Wallet profile names and pictures stay display-only and never replace the verified account
-          ID.
-        </p>
-        <p>
-          <Link className="btn" to="/devices">
-            Manage Devices
-          </Link>
-        </p>
-        {session && !runtime.projectId ? (
-          <p className="hint err" role="alert">
-            {MISSING_PROJECT_ID_NOTICE}
-          </p>
-        ) : null}
-        <div className="row settings-actions">
-          <button
-            className="ghost"
-            type="button"
-            onClick={() => {
-              runtime.chat.disconnect();
-              void (runtime.clearLocalData ? runtime.clearLocalData() : clearGramLocalData()).then(
-                () => {
-                  reset();
-                  setCleared(true);
-                },
-              );
+  return (
+    <div
+      className={
+        "ios-settings-stack" +
+        (overlayMounted ? " settings-sub-open settings-phase-" + transition.phase : "")
+      }
+    >
+      <div
+        className="ios-settings-root-layer"
+        ref={(node) => {
+          transition.underlayRef.current = node;
+        }}
+        aria-hidden={subOpen || undefined}
+        inert={subOpen || undefined}
+      >
+        {root}
+      </div>
+      {overlayMounted ? (
+        <>
+          <div
+            className="ios-settings-scrim"
+            aria-hidden="true"
+            ref={(node) => {
+              transition.scrimRef.current = node;
             }}
+          />
+          <div
+            className="ios-settings-overlay"
+            ref={(node) => {
+              transition.overlayRef.current = node;
+            }}
+            {...transition.overlayHandlers}
           >
-            Clear local Gram data
-          </button>
-        </div>
-        {cleared ? (
-          <p className="hint" role="status">
-            Local Gram data was cleared on this browser.
-          </p>
-        ) : null}
-        {!runtime.apiUrl ? (
-          <p className="hint" role="status">
-            {MISSING_API_NOTICE}
-          </p>
-        ) : (
-          <p className="note">Zero-fee relay API {runtime.apiUrl}</p>
-        )}
-        {!runtime.directoryTopic && !runtime.apiUrl ? (
-          <p className="hint err" role="alert">
-            {MISSING_DIRECTORY_NOTICE}
-          </p>
-        ) : runtime.directoryTopic ? (
-          <p className="note">Directory topic {runtime.directoryTopic}</p>
-        ) : null}
-      </section>
-      <footer className="card stack settings-card" aria-label="Legal">
-        <p className="note">
-          Gram is beta, unaudited software. Zero cookies, zero trackers, and non-custodial Hedera
-          mainnet wallet connections.
-        </p>
-        <div className="static-legal-links">
-          <Link to="/privacy">Privacy Policy</Link>
-          <Link to="/terms">Terms &amp; Conditions</Link>
-          <a href="https://usegram.app" target="_blank" rel="noopener noreferrer">
-            usegram.app
-          </a>
-        </div>
-      </footer>
+            {sub}
+          </div>
+        </>
+      ) : null}
     </div>
   );
 }
+

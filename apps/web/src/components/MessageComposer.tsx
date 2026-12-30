@@ -4,6 +4,9 @@ import { HbarPaymentStepper } from "./HbarPaymentStepper.js";
 import { assertAttachmentPlaintextSize } from "../lib/attachments.js";
 import { MISSING_BLOB_STORE_NOTICE } from "../lib/config.js";
 import { useShell } from "../state/shell.js";
+import { useSession } from "../state/session.js";
+import { readGramSettings } from "../lib/gram-settings.js";
+import { prepareAttachmentForUpload } from "../lib/chat-storage.js";
 
 type ComposerMode = "text" | "pay";
 
@@ -130,6 +133,7 @@ export function MessageComposer({
     const startedFor = conversationRef.current;
     setError(false);
     try {
+      file = await prepareAttachmentForUpload(file, useSession.getState().session?.accountId);
       assertAttachmentPlaintextSize(file.size);
       if (!runtime.chat.blobStoreConfigured()) {
         setError(true);
@@ -262,6 +266,11 @@ export function MessageComposer({
           />
           <input
             className="composer-input"
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+              if (!window.matchMedia("(min-width: 768px)").matches) return;
+              if (!readGramSettings(useSession.getState().session?.accountId).enterToSend) event.preventDefault();
+            }}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
             maxLength={280}

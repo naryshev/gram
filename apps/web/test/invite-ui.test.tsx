@@ -196,7 +196,7 @@ describe("invite landing and device UI", () => {
     const confirm = vi.fn(() => false);
     vi.stubGlobal("confirm", confirm);
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
-    renderApp("/settings", runtime);
+    renderApp("/settings/devices", runtime);
     const revokeButtons = await screen.findAllByRole("button", { name: "Revoke" });
     await user.click(revokeButtons[0]!);
     expect(confirm).toHaveBeenCalled();
@@ -205,7 +205,7 @@ describe("invite landing and device UI", () => {
   it("lists the current device separately from other bound devices", async () => {
     const { runtime } = runtimeWithInvite();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
-    renderApp("/settings", runtime);
+    renderApp("/settings/devices", runtime);
     expect(await screen.findByText("This device")).toBeInTheDocument();
     expect(screen.getByText("Linked device")).toBeInTheDocument();
     expect(screen.getByText(/2 active/)).toBeInTheDocument();

@@ -13,6 +13,8 @@ import {
 import { groupThreadKey, useSession } from "../state/session.js";
 import { useShell, type ChatListFilter } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
+import { badgeNotificationsEnabled } from "../lib/gram-settings.js";
+import { useGramSettings } from "../hooks/useGramSettings.js";
 import { SidebarSearchResults } from "./SidebarSearchResults.js";
 import { resolveSearchQuery } from "../lib/smart-search.js";
 import { VerifiedMark } from "./VerifiedMark.js";
@@ -155,6 +157,17 @@ export function formatThreadStamp(stamp: string): string {
   return new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
+function countBadge(
+  threadId: string,
+  selfId: string,
+  active: boolean,
+  threads: Record<string, ChatBubble[]>,
+  prefs: ThreadPrefsStore,
+): number {
+  if (!badgeNotificationsEnabled(selfId, threadId)) return 0;
+  return unreadCount(threadId, selfId, active, threads, prefs);
+}
+
 export function totalUnreadCount(
   selfId: string,
   pathname: string,
@@ -170,20 +183,20 @@ export function totalUnreadCount(
       ? pathname === `/groups/${threadId.slice("group:".length)}`
       : pathname === `/chats/${threadId}`;
     if (threadId === selfId && !prefs[threadId]?.markedUnread) continue;
-    total += unreadCount(threadId, selfId, active, threads, prefs);
+    total += countBadge(threadId, selfId, active, threads, prefs);
   }
   for (const groupId of groupIds) {
     const key = groupThreadKey(groupId);
     if (counted.has(key)) continue;
     counted.add(key);
-    total += unreadCount(key, selfId, pathname === `/groups/${groupId}`, threads, prefs);
+    total += countBadge(key, selfId, pathname === `/groups/${groupId}`, threads, prefs);
   }
   for (const [threadId, pref] of Object.entries(prefs)) {
     if (counted.has(threadId) || pref.deleted || !pref.markedUnread) continue;
     const active = threadId.startsWith("group:")
       ? pathname === `/groups/${threadId.slice("group:".length)}`
       : pathname === `/chats/${threadId}`;
-    total += unreadCount(threadId, selfId, active, threads, prefs);
+    total += countBadge(threadId, selfId, active, threads, prefs);
   }
   return total;
 }
@@ -445,7 +458,7 @@ function DmRow({
           </span>
           <span className="thread-row-bottom">
             <small>{preview}</small>
-            {unread > 0 ? <span className="unread-badge">{unread}</span> : null}
+            {unread > 0 && badgeNotificationsEnabled(selfId, accountId) ? <span className="unread-badge">{unread}</span> : null}
           </span>
         </span>
       </NavLink>
@@ -464,6 +477,8 @@ export function ConversationSidebar() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
+  // Re-render unread badges when the per-account notification settings change.
+  useGramSettings(session?.accountId ?? null);
   const threadActivity = useSession((state) => state.threadActivity);
   const profiles = useSession((state) => state.profiles);
   const threadPrefs = useSession((state) => state.threadPrefs);
@@ -668,7 +683,7 @@ export function ConversationSidebar() {
                       ? session.accountId
                       : savedPreview.preview}
                   </small>
-                  {savedUnread > 0 ? <span className="unread-badge">{savedUnread}</span> : null}
+                  {savedUnread > 0 && badgeNotificationsEnabled(session.accountId, session.accountId) ? <span className="unread-badge">{savedUnread}</span> : null}
                 </span>
               </span>
             </NavLink>
@@ -713,7 +728,7 @@ export function ConversationSidebar() {
                     <small>
                       {group.members.length} members · {preview}
                     </small>
-                    {unread > 0 ? <span className="unread-badge">{unread}</span> : null}
+                    {unread > 0 && badgeNotificationsEnabled(session.accountId, key) ? <span className="unread-badge">{unread}</span> : null}
                   </span>
                 </span>
               </NavLink>
