@@ -74,10 +74,14 @@ export async function prepareDevice(
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "account key is missing or unsupported");
   }
   const existingPk = await db.select().from(devices).where(eq(devices.devicePk, devicePk)).limit(1);
-  if (existingPk[0]) {
+  const isActiveSelfReauth =
+    existingPk[0] !== undefined &&
+    existingPk[0].account === account &&
+    existingPk[0].status === "active";
+  if (existingPk[0] && !isActiveSelfReauth) {
     throw new HttpError(409, ErrorCode.CONFLICT, "device signing key is already bound");
   }
-  if ((await activeDeviceCount(db, account)) >= MAX_DEVICES_PER_ACCOUNT) {
+  if (!isActiveSelfReauth && (await activeDeviceCount(db, account)) >= MAX_DEVICES_PER_ACCOUNT) {
     throw new HttpError(409, ErrorCode.DEVICE_LIMIT_REACHED, "account already has 5 active devices");
   }
   const deviceId = deviceIdFromPk(devicePk);
@@ -86,7 +90,7 @@ export async function prepareDevice(
     .from(devicePrepares)
     .where(and(eq(devicePrepares.account, account), eq(devicePrepares.devicePk, devicePk)))
     .limit(1);
-  let inboxTopic = prior[0]?.inboxTopic;
+  let inboxTopic = (isActiveSelfReauth ? existingPk[0]?.inboxTopic : undefined) ?? prior[0]?.inboxTopic;
   if (!inboxTopic || inboxTopic === "0.0.0") {
     inboxTopic = await runtime.relay.createTopic({
       memo: "gram/1 inbox",
@@ -250,6 +254,26 @@ export async function registerDevice(
         ...(existing[0].inboxTopic ? { inboxTopic: existing[0].inboxTopic } : {}),
       };
     }
+    if (existing[0].devicePk === devicePk) {
+      const reauthNow = new Date();
+      await db
+        .update(devices)
+        .set({
+          bindingText: input.text,
+          bindingSig: input.sig,
+          bindingKeyType: input.keyType,
+          expiresAt: new Date(parsed.expiresAt),
+          walletAuthAt: reauthNow,
+          lastAuthAt: reauthNow,
+          deviceLabel,
+        })
+        .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, parsed.deviceId)));
+      return {
+        sequence: existing[0].linkedSeq,
+        consensusTimestamp: existing[0].linkedConsensusTs,
+        ...(existing[0].inboxTopic ? { inboxTopic: existing[0].inboxTopic } : {}),
+      };
+    }
   }
   const resolvedInboxTopic = parsed.inboxTopic;
   const body = encodeKeyBindingBody({ v: 1, kt: input.keyType, text: input.text, sig: input.sig });
@@ -284,6 +308,8 @@ export async function registerDevice(
       bindingSig: input.sig,
       bindingKeyType: input.keyType,
       linkedAt: new Date(),
+      walletAuthAt: new Date(),
+      lastAuthAt: new Date(),
       expiresAt: new Date(parsed.expiresAt),
       linkedConsensusTs: submitted.consensusTimestamp,
       dirTopic: runtime.directoryTopic,
@@ -297,6 +323,8 @@ export async function registerDevice(
         bindingText: input.text,
         bindingSig: input.sig,
         bindingKeyType: input.keyType,
+        walletAuthAt: new Date(),
+        lastAuthAt: new Date(),
         expiresAt: new Date(parsed.expiresAt),
         linkedConsensusTs: submitted.consensusTimestamp,
         inboxTopic: resolvedInboxTopic,

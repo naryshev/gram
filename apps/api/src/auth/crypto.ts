@@ -37,8 +37,36 @@ export function verifyDeviceSignature(devicePk: string, text: string, sig: strin
   }
 }
 
-export function buildAuthText(nonce: string, exp: string): string {
-  return `gram auth v1\nnonce:${nonce}\nexp:${exp}`;
+export interface AuthChallengeBinding {
+  network?: "mainnet";
+  account: string;
+  deviceId: string;
+  origin?: string;
+}
+
+export function sanitizeAuthOrigin(rawOrigin: string | undefined): string | undefined {
+  if (!rawOrigin) return undefined;
+  const trimmed = rawOrigin.trim();
+  if (trimmed.length === 0 || trimmed.length > 256 || /[\r\n\s]/.test(trimmed)) return undefined;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return undefined;
+    return parsed.origin;
+  } catch {
+    return undefined;
+  }
+}
+
+export function buildAuthText(nonce: string, exp: string, binding?: AuthChallengeBinding): string {
+  const lines = ["gram auth v1", `nonce:${nonce}`, `exp:${exp}`];
+  if (binding) {
+    lines.push(`network:${binding.network ?? "mainnet"}`);
+    lines.push(`account:${binding.account}`);
+    lines.push(`device:${binding.deviceId}`);
+    const origin = sanitizeAuthOrigin(binding.origin);
+    if (origin) lines.push(`origin:${origin}`);
+  }
+  return lines.join("\n");
 }
 
 export function formatExp(date: Date): string {

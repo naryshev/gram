@@ -17,7 +17,9 @@ import { PrivacyPage } from "./pages/PrivacyPage.js";
 import { SettingsPage } from "./pages/SettingsPage.js";
 import { TermsPage } from "./pages/TermsPage.js";
 import { readStoredTokens } from "./lib/api-session.js";
+import { hasStoredDeviceForAccount } from "./lib/device-keys.js";
 import {
+  isAccountMarkedNeedsResign,
   readActiveAccountId,
   readStoredAccounts,
   sessionForStoredAccount,
@@ -83,12 +85,24 @@ export function App({ runtime }: { runtime: AppRuntime }) {
     void runtime.connector.restore().then(async (restored) => {
       if (cancelled) return;
       let candidate = restored;
+      let restoredFromDeviceKey = false;
       if (!candidate) {
         const activeId = readActiveAccountId();
         const stored = readStoredAccounts();
         const entry = activeId ? stored.find((item) => item.accountId === activeId) : null;
-        if (entry && readStoredTokens(entry.accountId)) {
-          candidate = sessionForStoredAccount(entry, runtime.connector);
+        if (entry) {
+          const hasSessionTokens = Boolean(readStoredTokens(entry.accountId));
+          if (hasSessionTokens) {
+            candidate = sessionForStoredAccount(entry, runtime.connector);
+          } else if (
+            entry.deviceLinked &&
+            !isAccountMarkedNeedsResign(entry.accountId) &&
+            (await hasStoredDeviceForAccount(entry.accountId))
+          ) {
+            if (cancelled) return;
+            candidate = sessionForStoredAccount(entry, runtime.connector);
+            restoredFromDeviceKey = true;
+          }
         }
       }
       if (!candidate || cancelled) return;
@@ -104,11 +118,15 @@ export function App({ runtime }: { runtime: AppRuntime }) {
           })
           .catch(() => {});
         if (!isSplashReleased()) {
-          // Device linking and relay authentication may prompt HashPack: wait for "Tap to enter".
+          // Wait for "Tap to enter" before running startup auth or navigation.
           await waitForSplashRelease();
           if (cancelled || useSession.getState().session !== session) return;
         }
-        await runtime.chat.ensureReady(session);
+        await runtime.chat.ensureReady(
+          session,
+          restoredFromDeviceKey ? { interactiveDeviceLink: false } : undefined,
+        );
+        if (!cancelled) useSession.getState().refreshAccounts();
         await runtime.chat.openSelf();
       } catch {
         // A stale or non-mainnet session stays disconnected.

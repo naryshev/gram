@@ -20,7 +20,11 @@ import {
   verifyRefreshToken,
 } from "./jwt.js";
 
-const CHALLENGE_TTL_MS = 5 * 60 * 1000;
+export const CHALLENGE_TTL_MS = 2 * 60 * 1000;
+/** Absolute cap: after 30 days since the last wallet signature, require wallet sign-in again. */
+export const WALLET_AUTH_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+/** Idle cap: after 14 days without device auth/refresh, require wallet sign-in again. */
+export const DEVICE_AUTH_IDLE_MAX_MS = 14 * 24 * 60 * 60 * 1000;
 
 export async function findDevice(db: Database, account: string, devicePk: string) {
   const rows = await db
@@ -43,10 +47,55 @@ export async function requireActiveDevice(db: Database, account: string, deviceP
   return device;
 }
 
-export async function issueChallenge(db: Database, account: string, devicePk: string) {
+export function assertDeviceAuthWindow(
+  device: {
+    walletAuthAt: Date | null;
+    lastAuthAt: Date | null;
+    linkedAt: Date | null;
+    expiresAt: Date | null;
+  },
+  nowMs = Date.now(),
+): void {
+  if (device.expiresAt && device.expiresAt.getTime() <= nowMs) {
+    throw new HttpError(
+      401,
+      ErrorCode.WALLET_REAUTH_REQUIRED,
+      "wallet sign-in has expired; sign in with your wallet again",
+    );
+  }
+  const walletAuthAt = device.walletAuthAt ?? device.linkedAt;
+  if (!walletAuthAt || nowMs - walletAuthAt.getTime() > WALLET_AUTH_MAX_AGE_MS) {
+    throw new HttpError(
+      401,
+      ErrorCode.WALLET_REAUTH_REQUIRED,
+      "wallet sign-in has expired; sign in with your wallet again",
+    );
+  }
+  const lastAuthAt = device.lastAuthAt ?? walletAuthAt;
+  if (nowMs - lastAuthAt.getTime() > DEVICE_AUTH_IDLE_MAX_MS) {
+    throw new HttpError(
+      401,
+      ErrorCode.WALLET_REAUTH_REQUIRED,
+      "wallet sign-in has expired; sign in with your wallet again",
+    );
+  }
+}
+
+export async function issueChallenge(
+  db: Database,
+  account: string,
+  devicePk: string,
+  origin?: string,
+) {
   const nonce = randomNonce();
   const expiresAt = new Date(Date.now() + CHALLENGE_TTL_MS);
-  const text = buildAuthText(nonce, formatExp(expiresAt));
+  const deviceId = deviceIdFromPk(devicePk);
+  const text = buildAuthText(nonce, formatExp(expiresAt), {
+    network: "mainnet",
+    account,
+    deviceId,
+    origin,
+  });
   await db.insert(authChallenges).values({
     nonce,
     account,
@@ -133,11 +182,26 @@ export async function exchangeToken(
   input: { account: string; devicePk: string; nonce: string; sig: string },
 ) {
   const challenge = await consumeChallenge(db, input.account, input.devicePk, input.nonce);
-  if (!verifyDeviceSignature(input.devicePk, challenge.text, input.sig)) {
-    throw new HttpError(401, ErrorCode.UNAUTHORIZED, "signature verification failed");
+  const sigOk = verifyDeviceSignature(input.devicePk, challenge.text, input.sig);
+  const device = await findDevice(db, input.account, input.devicePk);
+  // Return an identical 401 error for an unknown device and a wrong signature so
+  // unauthenticated callers cannot probe whether a devicePk is registered.
+  if (!sigOk || !device) {
+    throw new HttpError(401, ErrorCode.UNAUTHORIZED, "authentication failed");
   }
-  const device = await requireActiveDevice(db, input.account, input.devicePk);
+  if (device.status !== "active") {
+    throw new HttpError(
+      401,
+      ErrorCode.DEVICE_NOT_ACTIVE,
+      "device is not an active device of this account",
+    );
+  }
+  assertDeviceAuthWindow(device);
   const deviceId = device.deviceId || deviceIdFromPk(input.devicePk);
+  await db
+    .update(devices)
+    .set({ lastAuthAt: new Date() })
+    .where(and(eq(devices.account, input.account), eq(devices.deviceId, deviceId)));
   return issueTokens(db, jwtSecret, input.account, input.devicePk, deviceId);
 }
 
@@ -198,7 +262,8 @@ export async function refreshAccessToken(db: Database, jwtSecret: string, refres
     throw new HttpError(401, ErrorCode.UNAUTHORIZED, "refresh token is invalid");
   }
 
-  await requireActiveDevice(db, claims.account, claims.devicePk);
+  const device = await requireActiveDevice(db, claims.account, claims.devicePk);
+  assertDeviceAuthWindow(device);
 
   const newJti = randomNonce();
   const familyId = stored.familyId ?? stored.id;
@@ -220,6 +285,11 @@ export async function refreshAccessToken(db: Database, jwtSecret: string, refres
     await revokeTokenFamily(db, stored.account, stored.deviceId, familyId);
     throw new HttpError(401, ErrorCode.UNAUTHORIZED, "refresh token reuse detected");
   }
+
+  await db
+    .update(devices)
+    .set({ lastAuthAt: now })
+    .where(and(eq(devices.account, claims.account), eq(devices.deviceId, claims.deviceId)));
 
   const access = await signAccessToken(jwtSecret, {
     account: claims.account,

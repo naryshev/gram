@@ -54,6 +54,8 @@ export const devices = pgTable(
     revokeEnvelope: text("revoke_envelope"),
     revokedConsensusTs: text("revoked_consensus_ts"),
     dirTopic: text("dir_topic"),
+    walletAuthAt: timestamp("wallet_auth_at", { withTimezone: true }).defaultNow(),
+    lastAuthAt: timestamp("last_auth_at", { withTimezone: true }).defaultNow(),
   },
   (table) => [
     primaryKey({ columns: [table.account, table.deviceId] }),

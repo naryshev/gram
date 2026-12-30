@@ -51,7 +51,7 @@ import {
   purgeDeletedBubble,
   sentAtFromBubble,
 } from "./message-ux.js";
-import { clearAccountKeystore, clearAccountLocalData, markAccountNeedsResign } from "./multi-account.js";
+import { clearAccountKeystore, clearAccountLocalData, markAccountDeviceLinked, markAccountNeedsResign } from "./multi-account.js";
 import {
   assertAttachmentPlaintextSize,
   attachmentDescriptor,
@@ -752,6 +752,19 @@ export function createChatService(
     return false;
   }
 
+  function isWalletReauthRequiredError(cause: unknown): boolean {
+    return cause instanceof ApiError && cause.status === 401 && cause.code === "WALLET_REAUTH_REQUIRED";
+  }
+
+  function isDeviceAuthRejectedError(cause: unknown): boolean {
+    if (!(cause instanceof ApiError) || cause.status !== 401) return false;
+    return (
+      cause.code === "DEVICE_NOT_ACTIVE" ||
+      cause.code === "WALLET_REAUTH_REQUIRED" ||
+      cause.code === "UNAUTHORIZED"
+    );
+  }
+
   function formatAuthError(cause: unknown): Error {
     if (cause instanceof Error) {
       if (
@@ -786,17 +799,27 @@ export function createChatService(
       try {
         await api.authenticate(accountId, activeDevice);
       } catch (cause) {
-        // When POST /v1/auth/token rejects with 401 DEVICE_NOT_ACTIVE, this browser's
-        // local device key is not registered in /v1/directory/:account. Route through
-        // bindDeviceIfNeeded (bounded to 1 re-link attempt) instead of looping 401s.
-        if (!isDeviceNotActiveError(cause)) throw cause;
+        // When POST /v1/auth/token rejects with 401 (DEVICE_NOT_ACTIVE, WALLET_REAUTH_REQUIRED,
+        // or passive UNAUTHORIZED), mark the account as needing re-auth instead of looping 401s.
+        const needsWalletReauth = isWalletReauthRequiredError(cause);
+        const recoverable =
+          isDeviceNotActiveError(cause) ||
+          needsWalletReauth ||
+          (!interactive && isDeviceAuthRejectedError(cause));
+        if (!recoverable) throw cause;
         if (isStale(epoch, accountId) || apiSession !== api) throw cause;
-        deviceBindRequired = true; if (session) markAccountNeedsResign(session.accountId, true);
+        deviceBindRequired = true;
+        markAccountNeedsResign(accountId, true);
+        markAccountDeviceLinked(accountId, false);
         if (!interactive) {
           // Passive refresh must not wait on an interactive HashPack signature.
           throw new PassiveDeviceLinkRequired();
         }
-        activeDevice = await bindDeviceWithRevokeRecovery(current, epoch, interactive, explicit);
+        if (needsWalletReauth) {
+          await bindDeviceIfNeeded(current, activeDevice, true, explicit, true);
+        } else {
+          activeDevice = await bindDeviceWithRevokeRecovery(current, epoch, interactive, explicit);
+        }
         if (isStale(epoch, accountId) || apiSession !== api) return;
         await api.authenticate(accountId, activeDevice);
         relinked = true;
@@ -804,6 +827,8 @@ export function createChatService(
       if (isStale(epoch, accountId) || apiSession !== api) return;
       if (!api.tokens?.access) throw new Error(AUTH_FAILURE_MESSAGE);
       deviceBindRequired = false;
+      markAccountNeedsResign(accountId, false);
+      markAccountDeviceLinked(accountId, true);
       if (relinked) {
         try {
           const listed = await api.client.devicesList();
@@ -2203,13 +2228,14 @@ export function createChatService(
     device: StoredDevice,
     interactive = true,
     explicit = false,
+    forceWalletReauth = false,
   ): Promise<void> {
     const api = requireApi();
     const epoch = lifecycle;
     const own = await api.client.directoryGet(next.accountId);
     if (isStale(epoch, next.accountId)) return;
     const currentRow = own.devices.find((item) => item.deviceId === device.material.deviceId);
-    if (currentRow?.status === "active") {
+    if (!forceWalletReauth && currentRow?.status === "active") {
       if (pendingDeviceRegistration?.accountId === next.accountId) pendingDeviceRegistration = null;
       rememberDirectoryTopic(
         parseBindingText(currentRow.binding.text)?.dirTopic ?? currentRow.hcs.topicId,
@@ -2218,6 +2244,14 @@ export function createChatService(
       return;
     }
     if (currentRow?.status === "revoked") {
+      if (!interactive) {
+        if (!isStale(epoch, next.accountId)) {
+          deviceBindRequired = true;
+          markAccountNeedsResign(next.accountId, true);
+          markAccountDeviceLinked(next.accountId, false);
+        }
+        throw new PassiveDeviceLinkRequired();
+      }
       throw new Error("revoked-device");
     }
     // An approved signature is waiting to be registered: finish it without prompting.
@@ -2258,7 +2292,7 @@ export function createChatService(
       throw new Error(DEVICE_LINK_REQUIRED_MESSAGE);
     }
     const activeCount = own.devices.filter((item) => item.status === "active").length;
-    if (wouldExceedDeviceCap(activeCount, false)) {
+    if (!forceWalletReauth && wouldExceedDeviceCap(activeCount, false)) {
       throw new Error(DEVICE_LIMIT_NOTICE);
     }
     const prepared = await api.client.devicesPrepare({
@@ -2721,9 +2755,36 @@ export function createChatService(
           if (!interactiveDeviceLink && deviceBindRequired) {
             // Skip API auth: it can route DEVICE_NOT_ACTIVE back into interactive signing.
           } else {
-          await api.authenticate(next.accountId, storedDevice);
+          try {
+            await api.authenticate(next.accountId, storedDevice);
+          } catch (authCause) {
+            if (isStale(epoch, next.accountId) || apiSession !== api) return;
+            if (!isDeviceAuthRejectedError(authCause)) throw authCause;
+            deviceBindRequired = true;
+            markAccountNeedsResign(next.accountId, true);
+            markAccountDeviceLinked(next.accountId, false);
+            if (!interactiveDeviceLink) {
+              throw new PassiveDeviceLinkRequired();
+            }
+            if (isWalletReauthRequiredError(authCause)) {
+              await bindDeviceIfNeeded(
+                next,
+                storedDevice,
+                true,
+                readyOptions?.explicitDeviceLink === true,
+                true,
+              );
+              if (isStale(epoch, next.accountId) || apiSession !== api) return;
+              await api.authenticate(next.accountId, storedDevice);
+            } else {
+              throw authCause;
+            }
+          }
           if (isStale(epoch, next.accountId) || apiSession !== api) return;
           if (!api.tokens?.access) throw new Error(AUTH_FAILURE_MESSAGE);
+          deviceBindRequired = false;
+          markAccountNeedsResign(next.accountId, false);
+          markAccountDeviceLinked(next.accountId, true);
           // Auth succeeded: start realtime and pull friend requests + server groups right
           // away, in parallel, instead of queueing them behind devicesList,
           // key-package upload and directory sync (or the next poll tick).

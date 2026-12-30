@@ -25,6 +25,8 @@ export interface StoredAccountEntry {
   walletName?: string;
   displayName?: string | null;
   avatarUrl?: string | null;
+  /** True after this device's Ed25519 key successfully authenticated with the API (metadata only; never tokens or keys). */
+  deviceLinked?: boolean;
   addedAt: string;
   lastActiveAt: string;
 }
@@ -118,6 +120,7 @@ export function readStoredAccounts(): StoredAccountEntry[] {
         ...(typeof entry.walletName === "string" ? { walletName: entry.walletName } : {}),
         ...(entry.displayName !== undefined ? { displayName: entry.displayName } : {}),
         ...(entry.avatarUrl !== undefined ? { avatarUrl: entry.avatarUrl } : {}),
+        ...(entry.deviceLinked === true ? { deviceLinked: true } : {}),
         addedAt: typeof entry.addedAt === "string" ? entry.addedAt : new Date().toISOString(),
         lastActiveAt:
           typeof entry.lastActiveAt === "string" ? entry.lastActiveAt : new Date().toISOString(),
@@ -152,6 +155,7 @@ export function upsertStoredAccount(
     walletName: input.walletName ?? existing?.walletName,
     displayName: input.displayName !== undefined ? input.displayName : existing?.displayName,
     avatarUrl: input.avatarUrl !== undefined ? input.avatarUrl : existing?.avatarUrl,
+    ...(existing?.deviceLinked ? { deviceLinked: true } : {}),
     addedAt: existing?.addedAt ?? now,
     lastActiveAt: now,
   };
@@ -160,6 +164,21 @@ export function upsertStoredAccount(
     : [...current, nextEntry];
   writeStoredAccounts(next);
   return next;
+}
+
+export function markAccountDeviceLinked(accountId: string, linked: boolean): void {
+  const current = readStoredAccounts();
+  let changed = false;
+  const next = current.map((item) => {
+    if (item.accountId !== accountId) return item;
+    const prev = Boolean(item.deviceLinked);
+    if (prev === linked) return item;
+    changed = true;
+    if (linked) return { ...item, deviceLinked: true };
+    const { deviceLinked: _dropped, ...rest } = item;
+    return rest;
+  });
+  if (changed) writeStoredAccounts(next);
 }
 
 export function removeStoredAccount(accountId: string): StoredAccountEntry[] {
@@ -245,6 +264,12 @@ export function getAccountAuthStatus(
   if (!tokens) {
     // Active session connected in memory (e.g. when API URL is not configured) is signed in.
     if (options?.activeAccountId === accountId && options.hasActiveSession) {
+      return "signed-in";
+    }
+    // Persistent sign-in: an account with an active linked device key in IndexedDB
+    // re-mints a short-lived API token on launch/switch without prompting the wallet.
+    const stored = readStoredAccounts().find((item) => item.accountId === accountId);
+    if (stored?.deviceLinked) {
       return "signed-in";
     }
     return "needs-resign";

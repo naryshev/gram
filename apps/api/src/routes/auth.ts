@@ -36,7 +36,9 @@ export const authRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string }>
     },
     async (request) => {
       rateLimiter.hit(`challenge:${request.ip}`, 20, 60_000);
-      return issueChallenge(opts.db, request.body.account, request.body.devicePk);
+      rateLimiter.hit(`challenge-acct:${request.body.account}`, 20, 60_000);
+      const origin = typeof request.headers.origin === "string" ? request.headers.origin : undefined;
+      return issueChallenge(opts.db, request.body.account, request.body.devicePk, origin);
     },
   );
 
@@ -52,6 +54,7 @@ export const authRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string }>
       },
     },
     async (request) => {
+      rateLimiter.hit(`auth-token-acct:${request.body.account}`, 20, 60_000);
       const tokens = await exchangeToken(opts.db, opts.jwtSecret, request.body);
       return { access: tokens.access, refresh: tokens.refresh };
     },
