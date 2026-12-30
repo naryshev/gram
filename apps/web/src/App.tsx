@@ -26,6 +26,7 @@ import { resolveWalletProfile } from "./lib/profile.js";
 import { applyTheme, readStoredTheme } from "./lib/theme.js";
 import { useSession } from "./state/session.js";
 import { gateSessionUntilSplashRelease, isSplashReleased, waitForSplashRelease } from "./state/splash-release.js";
+import { markStartupEnd, markStartupStart } from "./lib/startup-timing.js";
 
 export function App({ runtime }: { runtime: AppRuntime }) {
   useEffect(() => {
@@ -87,9 +88,19 @@ export function App({ runtime }: { runtime: AppRuntime }) {
 
   useEffect(() => {
     let cancelled = false;
+    markStartupStart("session-restore");
     void runtime.connector.restore().then(async (restored) => {
       if (cancelled) return;
       let candidate = restored;
+      const activeId = readActiveAccountId();
+      if (candidate && activeId && candidate.accountId !== activeId) {
+        // WalletConnect can restore a different signer first when several wallets are
+        // paired. Keep the account Gram last had active so its self chat stays "You".
+        const entry = readStoredAccounts().find((item) => item.accountId === activeId);
+        if (entry) {
+          candidate = sessionForStoredAccount(entry, runtime.connector);
+        }
+      }
       if (!candidate) {
         const activeId = readActiveAccountId();
         const stored = readStoredAccounts();
@@ -98,6 +109,7 @@ export function App({ runtime }: { runtime: AppRuntime }) {
           candidate = sessionForStoredAccount(entry, runtime.connector);
         }
       }
+      markStartupEnd("session-restore", candidate?.accountId);
       if (!candidate || cancelled) return;
       try {
         const session = gateSessionUntilSplashRelease(assertMainnetSession(candidate));
