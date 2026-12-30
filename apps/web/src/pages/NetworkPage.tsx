@@ -24,6 +24,7 @@ import {
   type FriendBookmark,
 } from "../lib/friends.js";
 import { formatHandle } from "../lib/handles.js";
+import { openOrStartDm } from "../lib/pending-dms-store.js";
 import { viewProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
 import { useShell } from "../state/shell.js";
@@ -112,14 +113,12 @@ function WalletCard({
     onBusy(true);
     setStatus("");
     try {
-      const lookup = await runtime.chat.lookupWallet(wallet.account);
-      if (!lookup.gramDeviceActive) {
-        setStatus(lookup.status || `${wallet.account} has no verified Gram device binding.`);
+      const opened = await openOrStartDm(runtime.chat, ownerAccountId, wallet.account);
+      if (!opened.ok) {
+        setStatus(opened.message);
         return;
       }
-      const opened = await runtime.chat.openPeer(wallet.account);
-      setStatus(opened.status);
-      if (opened.topicId) navigate(`/chats/${wallet.account}`);
+      navigate(`/chats/${opened.accountId}`);
     } catch (cause) {
       setStatus(cause instanceof Error ? cause.message : "Could not open that chat.");
     } finally {
@@ -282,20 +281,19 @@ function WalletCard({
             </>
           ) : (
             <>
-              {wallet.onGram ? (
-                <button
-                  className="btn compact"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void messageWallet()}
-                >
-                  Message
-                </button>
-              ) : (
-                <button className="btn compact" type="button" onClick={() => void copyInvite()}>
+              <button
+                className="btn compact"
+                type="button"
+                disabled={busy}
+                onClick={() => void messageWallet()}
+              >
+                Message
+              </button>
+              {!wallet.onGram ? (
+                <button className="ghost compact" type="button" onClick={() => void copyInvite()}>
                   Invite
                 </button>
-              )}
+              ) : null}
               {relationship.kind === "friends" ? (
                 <button
                   className="ghost compact"
@@ -612,17 +610,16 @@ export function NetworkPage() {
 
   async function messageFriend(accountId: string) {
     setBusy(true);
+    setError(false);
+    setMessage("");
     try {
-      const lookup = await runtime.chat.lookupWallet(accountId);
-      if (!lookup.gramDeviceActive) {
+      const opened = await openOrStartDm(runtime.chat, current.accountId, accountId);
+      if (!opened.ok) {
         setError(true);
-        setMessage(lookup.status);
+        setMessage(opened.message);
         return;
       }
-      const opened = await runtime.chat.openPeer(accountId);
-      setError(!opened.topicId);
-      setMessage(opened.status);
-      if (opened.topicId) navigate(`/chats/${accountId}`);
+      navigate(`/chats/${opened.accountId}`);
     } catch (cause) {
       setError(true);
       setMessage(cause instanceof Error ? cause.message : "Could not open that chat.");

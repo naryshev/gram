@@ -7,6 +7,7 @@ export interface TextAppMessage {
   id: string;
   body: string;
   re: null;
+  sentAt?: string;
 }
 
 export interface PaymentAppMessage {
@@ -65,13 +66,22 @@ function pad128(text: string): Uint8Array {
   return out;
 }
 
-export function encodeTextMessage(body: string, id: string = crypto.randomUUID()): Uint8Array {
+export function encodeTextMessage(
+  body: string,
+  idOrOptions?: string | { id?: string; sentAt?: string },
+): Uint8Array {
+  const id =
+    typeof idOrOptions === "string"
+      ? idOrOptions
+      : (idOrOptions?.id ?? crypto.randomUUID());
+  const sentAt = typeof idOrOptions === "object" ? idOrOptions?.sentAt : undefined;
   const message: TextAppMessage = {
     v: 1,
     t: "text",
     id,
     body,
     re: null,
+    ...(sentAt ? { sentAt } : {}),
   };
   return pad128(JSON.stringify(message));
 }
@@ -163,6 +173,9 @@ export function decodeAppMessage(
         id: typeof value.id === "string" ? value.id : "",
         body: value.body,
         re: null,
+        ...(typeof value.sentAt === "string" && value.sentAt.length > 0
+          ? { sentAt: value.sentAt }
+          : {}),
       };
     }
     if (
@@ -255,4 +268,37 @@ export function decodeAppMessage(
     // Not JSON.
   }
   return { t: "text", body: text };
+}
+
+const PENDING_SENT_AT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+const PENDING_SENT_AT_FUTURE_SKEW_MS = 5 * 60 * 1000;
+const ISO_DATE_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function consensusTimestampToMs(consensusTimestamp: string | undefined): number | null {
+  if (!consensusTimestamp) return null;
+  const seconds = Number(consensusTimestamp.split(".")[0]);
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  return seconds * 1000;
+}
+
+/**
+ * Validate a sender-supplied sentAt carried inside an MLS text message.
+ * Must be an ISO-8601 date-time. Clamped to no later than the Hedera consensus
+ * time (+ small clock skew), and no earlier than 30 days before it (the pending
+ * DM TTL). Returns undefined for invalid values so the bubble falls back to the
+ * consensus timestamp.
+ */
+export function clampPendingSentAt(
+  sentAt: unknown,
+  consensusTimestamp: string | undefined,
+): string | undefined {
+  if (typeof sentAt !== "string" || !ISO_DATE_RE.test(sentAt)) return undefined;
+  const sent = Date.parse(sentAt);
+  if (!Number.isFinite(sent)) return undefined;
+  const consensusMs = consensusTimestampToMs(consensusTimestamp) ?? Date.now();
+  const upper = consensusMs + PENDING_SENT_AT_FUTURE_SKEW_MS;
+  const lower = consensusMs - PENDING_SENT_AT_MAX_AGE_MS;
+  const clamped = Math.min(upper, Math.max(lower, sent));
+  return clamped === sent ? sentAt : new Date(clamped).toISOString();
 }

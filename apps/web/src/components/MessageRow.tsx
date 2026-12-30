@@ -1,3 +1,4 @@
+import { useRuntime } from "./RuntimeProvider.js";
 import {
   useEffect,
   useRef,
@@ -67,6 +68,7 @@ export function MessageRow({
   selectionMode = false,
   selected = false,
   onToggleSelect,
+  onQueueRetried,
   children,
 }: {
   threadKey: string;
@@ -76,11 +78,13 @@ export function MessageRow({
   selectionMode?: boolean;
   selected?: boolean;
   onToggleSelect?: (msg: ChatBubble) => void;
+  onQueueRetried?: () => void;
   children: ReactNode;
 }) {
   const currentAccountId = useSession((state) => state.session?.accountId ?? null);
   const deleteMessage = useSession((state) => state.deleteMessage);
   const toggleReaction = useSession((state) => state.toggleReaction);
+  const runtime = useRuntime();
   const [menuOpen, setMenuOpen] = useState(false);
   const [pressing, setPressing] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -219,20 +223,55 @@ export function MessageRow({
     >
       {checkbox}
       <div className="message-row-content">
-        {sentStamp || editedStamp ? (
+        {sentStamp || editedStamp || message.pending ? (
           <div className="message-meta-line">
             {editedStamp ? (
               <span className="message-edited-meta" data-testid="message-edited-label">
                 Edited {editedStamp}
               </span>
-            ) : (
+            ) : sentStamp ? (
               <time
                 className="message-stamp"
                 dateTime={message.sentAt ?? message.consensusTimestamp}
               >
                 {sentStamp}
               </time>
-            )}
+            ) : null}
+            {message.pending ? (
+              <span
+                className="message-pending-clock"
+                role="img"
+                aria-label="Pending delivery"
+                title="Queued — will be delivered when they join Gram"
+              >
+                <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+                  <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  <path
+                    d="M8 4.5V8l2.4 1.5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </span>
+            ) : null}
+            {message.pending && message.queueFailed ? (
+              <span className="message-queue-failed" data-testid="pending-queue-failed">
+                <span>couldn&apos;t queue, retry</span>
+                <button
+                  type="button"
+                  className="message-queue-retry"
+                  data-testid="pending-queue-retry"
+                  onClick={() => {
+                    void runtime.chat.retryPendingDmQueue?.(threadKey).then(() => onQueueRetried?.());
+                  }}
+                >
+                  Retry
+                </button>
+              </span>
+            ) : null}
           </div>
         ) : null}
         <div className="message-row-body">

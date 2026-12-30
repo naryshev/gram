@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { NavLink } from "react-router";
+import { NavLink, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { EVM_ACCOUNT_MESSAGE } from "../lib/account.js";
 import {
@@ -10,6 +10,7 @@ import {
   type ExploreWalletView,
 } from "../lib/explore.js";
 import { formatHandle } from "../lib/handles.js";
+import { openOrStartDm } from "../lib/pending-dms-store.js";
 import { viewProfile } from "../lib/profile.js";
 import {
   SEARCH_DEBOUNCE_MS,
@@ -55,8 +56,12 @@ function SearchWalletAvatar({
 }
 
 export function SearchWalletRow({ wallet }: { wallet: ExploreWalletView }) {
+  const runtime = useRuntime();
+  const navigate = useNavigate();
+  const session = useSession((state) => state.session);
   const profile = useWalletProfile(wallet.account);
   const openProfileCard = useShell((state) => state.openProfileCard);
+  const [opening, setOpening] = useState(false);
   const view = viewProfile(
     wallet.account,
     profile.data ??
@@ -90,6 +95,27 @@ export function SearchWalletRow({ wallet }: { wallet: ExploreWalletView }) {
           <small>{wallet.account}</small>
         </span>
       </button>
+      {session && wallet.account !== session.accountId ? (
+        <button
+          className="ghost compact search-wallet-message"
+          type="button"
+          disabled={opening}
+          aria-label={`Message ${label}`}
+          onClick={() => {
+            void (async () => {
+              setOpening(true);
+              try {
+                const opened = await openOrStartDm(runtime.chat, session.accountId, wallet.account);
+                if (opened.ok) navigate(`/chats/${opened.accountId}`);
+              } finally {
+                setOpening(false);
+              }
+            })();
+          }}
+        >
+          Message
+        </button>
+      ) : null}
     </div>
   );
 }

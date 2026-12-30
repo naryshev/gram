@@ -293,3 +293,31 @@ export type {
 
 export { ApiError, createApiClient } from "./client.js";
 export type { ApiClient, ApiClientOptions } from "./client.js";
+
+export {
+  PENDING_DM_COUNT_MAX,
+  PENDING_DM_COUNT_MIN,
+  PENDING_DM_MAX_MESSAGES_PER_SENDER_DAY,
+  PENDING_DM_MAX_RECIPIENTS_PER_SENDER,
+  PENDING_DM_MAX_SENDERS_PER_RECIPIENT,
+  PENDING_DM_TOTAL_COUNT_CAP,
+  PENDING_DM_TTL_DAYS,
+  PendingDmDismissResponseSchema,
+  PendingDmFlushedResponseSchema,
+  PendingDmIdParamsSchema,
+  PendingDmIncomingSchema,
+  PendingDmOutgoingSchema,
+  PendingDmSenderParamsSchema,
+  PendingDmUpsertRequestSchema,
+  PendingDmUpsertResponseSchema,
+  PendingDmsListResponseSchema,
+} from "./pending-dms.js";
+export type {
+  PendingDmDismissResponse,
+  PendingDmFlushedResponse,
+  PendingDmIncoming,
+  PendingDmOutgoing,
+  PendingDmUpsertRequest,
+  PendingDmUpsertResponse,
+  PendingDmsListResponse,
+} from "./pending-dms.js";

@@ -3,6 +3,7 @@ import {
   bigint,
   boolean,
   customType,
+  index,
   integer,
   jsonb,
   pgTable,
@@ -321,3 +322,32 @@ export const walletDirectory = pgTable("wallet_directory", {
   lastActiveAt: timestamp("last_active_at", { withTimezone: true }),
   indexedAt: timestamp("indexed_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const pendingDms = pgTable(
+  "pending_dms",
+  {
+    id: text("id").primaryKey(),
+    senderAccount: text("sender_account").notNull(),
+    recipientAccount: text("recipient_account").notNull(),
+    messageCount: integer("message_count").notNull(),
+    firstAt: timestamp("first_at", { withTimezone: true }).notNull().defaultNow(),
+    lastAt: timestamp("last_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    flushedAt: timestamp("flushed_at", { withTimezone: true }),
+    dismissedAt: timestamp("dismissed_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("pending_dms_sender_recipient_uidx").on(table.senderAccount, table.recipientAccount),
+    index("pending_dms_expires_at_idx").on(table.expiresAt),
+  ],
+);
+
+export const pendingDmDailyUsage = pgTable(
+  "pending_dm_daily_usage",
+  {
+    senderAccount: text("sender_account").notNull(),
+    day: text("day").notNull(),
+    count: integer("count").notNull().default(0),
+  },
+  (table) => [primaryKey({ columns: [table.senderAccount, table.day] })],
+);

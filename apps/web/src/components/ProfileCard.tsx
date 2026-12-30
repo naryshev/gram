@@ -6,6 +6,7 @@ import { APP_ORIGIN } from "../lib/config.js";
 import { bookmarkFriend, relationshipForAccount, unbookmarkFriend } from "../lib/friends.js";
 import { formatHandle } from "../lib/handles.js";
 import { formatTinybars } from "../lib/hbar.js";
+import { openOrStartDm } from "../lib/pending-dms-store.js";
 import { viewProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
 import { useShell } from "../state/shell.js";
@@ -166,22 +167,32 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
     }
   }
 
-  async function openVerifiedDm(thenPay: boolean) {
-    if (!parsed.ok) return;
+  async function openDirectChat(thenPay: boolean) {
+    if (!parsed.ok || !session) return;
     setBusy(true);
     setStatus("");
     try {
-      const lookup = await runtime.chat.lookupWallet(parsed.accountId);
-      if (!lookup.gramDeviceActive) {
-        setStatus(lookup.status || `${parsed.accountId} has no verified Gram device binding.`);
+      if (thenPay) {
+        const lookup = await runtime.chat.lookupWallet(parsed.accountId);
+        if (!lookup.gramDeviceActive) {
+          setStatus(lookup.status || `${parsed.accountId} has no verified Gram device binding.`);
+          return;
+        }
+        const opened = await runtime.chat.openPeer(parsed.accountId);
+        setStatus(opened.status);
+        if (!opened.topicId) return;
+        onClose();
+        navigate(`/chats/${parsed.accountId}`);
+        requestPayment(parsed.accountId);
         return;
       }
-      const opened = await runtime.chat.openPeer(parsed.accountId);
-      setStatus(opened.status);
-      if (!opened.topicId) return;
+      const opened = await openOrStartDm(runtime.chat, session.accountId, parsed.accountId);
+      if (!opened.ok) {
+        setStatus(opened.message);
+        return;
+      }
       onClose();
-      navigate(`/chats/${parsed.accountId}`);
-      if (thenPay) requestPayment(parsed.accountId);
+      navigate(`/chats/${opened.accountId}`);
     } catch (cause) {
       setStatus(cause instanceof Error ? cause.message : "Could not open that chat.");
     } finally {
@@ -383,34 +394,32 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
                   </>
                 ) : (
                   <>
+                    <button
+                      className="btn compact"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void openDirectChat(false)}
+                    >
+                      Message
+                    </button>
                     {verified ? (
                       <button
-                        className="btn compact"
+                        className="ghost compact"
                         type="button"
                         disabled={busy}
-                        onClick={() => void openVerifiedDm(false)}
+                        onClick={() => void openDirectChat(true)}
                       >
-                        Message
+                        Send HBAR
                       </button>
                     ) : (
                       <button
-                        className="btn compact"
+                        className="ghost compact"
                         type="button"
                         onClick={() => void copyInvite()}
                       >
                         Invite
                       </button>
                     )}
-                    {verified ? (
-                      <button
-                        className="ghost compact"
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void openVerifiedDm(true)}
-                      >
-                        Send HBAR
-                      </button>
-                    ) : null}
                     {relationship.kind === "friends" ? (
                       <>
                         <span className="request-status-pill is-friend">Friends</span>

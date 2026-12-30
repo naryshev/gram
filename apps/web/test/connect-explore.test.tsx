@@ -297,7 +297,7 @@ describe("Connect networking hub", () => {
     expect(screen.queryByLabelText("Wallet 0.0.5678")).not.toBeInTheDocument();
   });
 
-  it("does not start a DM when Directory verification fails even if explore says onGram", async () => {
+  it("opens a pending DM (and does not call openPeer) when Directory verification fails even if explore says onGram", async () => {
     const user = userEvent.setup();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     const runtime = exploreRuntime();
@@ -329,7 +329,9 @@ describe("Connect networking hub", () => {
     await user.type(await screen.findByLabelText("Search wallets"), "0.0.5678");
     await screen.findByLabelText("Wallet 0.0.5678");
     await user.click(await screen.findByRole("button", { name: /^message$/i }));
-    expect(await screen.findByText(/no verified Gram device binding/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/0\.0\.5678 isn't on Gram yet — messages will be delivered when they join/i),
+    ).toBeInTheDocument();
     expect(openPeer).not.toHaveBeenCalled();
   });
 });
