@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import postgres from "postgres";
 import { describe, expect, it } from "vitest";
 import { DEV_DATABASE_URL } from "../src/config.js";
+import { migrate } from "../src/db/migrate.js";
 
 const migrationsDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -101,6 +102,66 @@ describe("0015_communities upgrade", () => {
     } finally {
       await sql.end({ timeout: 5 });
       await adminSql.unsafe(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+      await adminSql.end({ timeout: 5 });
+    }
+  });
+  it("applies only 0015 when 0000-0014 and 0016-0017 are already applied", async () => {
+    const baseUrl = process.env.DATABASE_URL ?? DEV_DATABASE_URL;
+    const dbName = "gram_upgrade_gap_0015_" + Date.now() + "_" + Math.floor(Math.random() * 10_000);
+    const url = databaseUrlWithDb(baseUrl, dbName);
+    const adminSql = postgres(baseUrl, { max: 1, onnotice: () => undefined });
+    await adminSql.unsafe('CREATE DATABASE "' + dbName + '"');
+    const sql = postgres(url, { max: 1, onnotice: () => undefined });
+
+    try {
+      await sql.unsafe(
+        "CREATE TABLE schema_migrations (id TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL DEFAULT now())",
+      );
+      const files = (await readdir(migrationsDir)).filter((f) => f.endsWith(".sql")).sort();
+      const alreadyApplied = files.filter(
+        (f) => f < "0015_" || f === "0016_pending_dms.sql" || f === "0017_pending_dm_dismiss.sql",
+      );
+      expect(alreadyApplied).toContain("0016_pending_dms.sql");
+      expect(alreadyApplied).toContain("0017_pending_dm_dismiss.sql");
+      for (const file of alreadyApplied) {
+        const body = await readFile(path.join(migrationsDir, file), "utf8");
+        await sql.begin(async (tx) => {
+          await tx.unsafe(body);
+          await tx.unsafe("INSERT INTO schema_migrations (id) VALUES ($1)", [file]);
+        });
+      }
+
+      await sql.unsafe(
+        "INSERT INTO servers (id, name, owner) VALUES ('gap-srv', 'Existing Server', '0.0.91001')",
+      );
+      await sql.unsafe(
+        "INSERT INTO pending_dms (id, sender_account, recipient_account, message_count, first_at, last_at, expires_at, dismissed_at) VALUES ('gap-dm', '0.0.91001', '0.0.91002', 1, now(), now(), now() + interval '1 day', now())",
+      );
+
+      const applied = await migrate(url);
+      expect(applied).toEqual(["0015_communities.sql"]);
+
+      const journal = await sql.unsafe<{ id: string }[]>("SELECT id FROM schema_migrations ORDER BY id");
+      expect(journal.map((row) => row.id)).toEqual(files);
+
+      const [srv] = await sql.unsafe(
+        "SELECT name, avatar, announcements_conversation_id, general_conversation_id FROM servers WHERE id = 'gap-srv'",
+      );
+      expect({ ...srv }).toEqual({
+        name: "Existing Server",
+        avatar: null,
+        announcements_conversation_id: null,
+        general_conversation_id: null,
+      });
+      const dms = await sql.unsafe(
+        "SELECT id, dismissed_at IS NOT NULL AS dismissed FROM pending_dms",
+      );
+      expect(dms.map((row) => ({ ...row }))).toEqual([{ id: "gap-dm", dismissed: true }]);
+
+      expect(await migrate(url)).toEqual([]);
+    } finally {
+      await sql.end({ timeout: 5 });
+      await adminSql.unsafe('DROP DATABASE IF EXISTS "' + dbName + '" WITH (FORCE)');
       await adminSql.end({ timeout: 5 });
     }
   });

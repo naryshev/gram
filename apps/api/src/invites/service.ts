@@ -724,9 +724,18 @@ export async function createServerGroup(
     }
     // C5: every initial member must be an active member of this community.
     const memberRows = await tx
-      .select({ account: serverMembers.account, status: serverMembers.status })
+      .select({ account: serverMembers.account, status: serverMembers.status, role: serverMembers.role })
       .from(serverMembers)
       .where(and(eq(serverMembers.serverId, serverId), inArray(serverMembers.account, unique)));
+    // Re-check the caller's role under the server lock: it may have changed since the initial check.
+    const caller = memberRows.find((row) => row.account === callerAccount);
+    if (
+      !caller ||
+      caller.status !== "member" ||
+      (caller.role !== "owner" && caller.role !== "admin")
+    ) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, ACCESS_DENIED_MESSAGE);
+    }
     const activeMembers = new Set(
       memberRows.filter((row) => row.status === "member").map((row) => row.account),
     );
