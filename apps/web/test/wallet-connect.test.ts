@@ -41,7 +41,10 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
         h.closeModalCalls += 1;
       },
     };
-    constructor() {
+    ctorArgs: unknown[];
+    signCalls: unknown[] = [];
+    constructor(...args: unknown[]) {
+      this.ctorArgs = args;
       h.instances.push(this);
     }
     async init() {
@@ -594,9 +597,12 @@ describe("wallet-connect signMessage response formats and iOS relay resume", () 
     h.connected = false;
     h.transportOpenCalls = 0;
     const pending = session.signMessage("bind");
-    await Promise.resolve();
+    // signMessage first reopens a suspended relay before sending the request.
+    await vi.waitFor(() => expect(h.transportOpenCalls).toBe(1));
+    await vi.waitFor(() => expect(resolveSign).not.toBeNull());
+    h.connected = false;
     setVisibility("hidden");
-    expect(h.transportOpenCalls).toBe(0);
+    expect(h.transportOpenCalls).toBe(1);
     setVisibility("visible");
     await vi.waitFor(() => expect(h.transportOpenCalls).toBeGreaterThan(0));
     resolveSign!({ signatureMap: "AQID" });
@@ -604,3 +610,79 @@ describe("wallet-connect signMessage response formats and iOS relay resume", () 
   });
 });
 
+
+describe("HashPack dApp metadata and hedera_signMessage payload", () => {
+  it("advertises Gram with the page origin and an absolute HTTPS PNG icon", async () => {
+    const { gramWalletConnectMetadata } = await import("../src/adapters/wallet-connect.js");
+    expect(gramWalletConnectMetadata("https://app.usegram.app")).toEqual({
+      name: "Gram",
+      description: "Wallet-to-wallet chat on Hedera mainnet",
+      url: "https://app.usegram.app",
+      icons: ["https://app.usegram.app/icon-512-v2.png"],
+    });
+    // No origin at all (non-browser) falls back to production.
+    expect(gramWalletConnectMetadata("").url).toBe("https://app.usegram.app");
+    expect(gramWalletConnectMetadata("null").url).toBe("https://app.usegram.app");
+    expect(gramWalletConnectMetadata("http://localhost:5173").url).toBe("http://localhost:5173");
+    for (const icon of gramWalletConnectMetadata().icons) {
+      expect(icon).toMatch(/^https:\/\/.+\.png$/);
+    }
+  });
+
+  it("passes that metadata to DAppConnector, including when a stored session is restored", async () => {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [{ topic: "s1" }];
+    await createWalletConnectConnector("project").restore();
+    const inst = h.instances.at(-1) as { ctorArgs: unknown[] };
+    expect(inst.ctorArgs[0]).toEqual({
+      name: "Gram",
+      description: "Wallet-to-wallet chat on Hedera mainnet",
+      url: window.location.origin,
+      icons: ["https://app.usegram.app/icon-512-v2.png"],
+    });
+    expect(inst.ctorArgs[3]).toContain("hedera_signMessage");
+    expect(inst.ctorArgs[5]).toEqual(["hedera:mainnet"]);
+  });
+
+  it("sends hedera_signMessage with signerAccountId hedera:mainnet:0.0.x and the plain-text message", async () => {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [{ topic: "s1" }];
+    h.account = "0.0.10857167";
+    const session = await createWalletConnectConnector("project").restore();
+    const inst = h.instances.at(-1) as { signMessage: (p: unknown) => Promise<unknown>; signCalls: unknown[] };
+    inst.signMessage = async (p: unknown) => {
+      inst.signCalls.push(p);
+      return { signatureMap: "AQID" };
+    };
+    const message = "gram: link device\nv: 1\nnetwork: mainnet\naccount: 0.0.10857167";
+    await session!.signMessage(message);
+    expect(inst.signCalls).toEqual([{ signerAccountId: "hedera:mainnet:0.0.10857167", message }]);
+    const sent = inst.signCalls[0] as { message: string };
+    expect(sent.message).toBe(message);
+    expect(sent.message.startsWith("gram: link device")).toBe(true);
+  });
+
+  it("maps a HashPack rejection and a timeout to clear retry messages", async () => {
+    const { describeSignFailure, WALLET_SIGN_REJECTED_MESSAGE, WALLET_SIGN_TIMEOUT_MESSAGE } =
+      await import("../src/adapters/wallet-connect.js");
+    expect(describeSignFailure(new Error("USER_REJECT")).message).toBe(WALLET_SIGN_REJECTED_MESSAGE);
+    expect(describeSignFailure(new Error("User rejected the request")).message).toBe(WALLET_SIGN_REJECTED_MESSAGE);
+    expect(describeSignFailure(new Error(WALLET_CONNECT_TIMEOUT_MESSAGE)).message).toBe(WALLET_SIGN_TIMEOUT_MESSAGE);
+    expect(describeSignFailure(new Error("Request expired")).message).toBe(WALLET_SIGN_TIMEOUT_MESSAGE);
+  });
+
+  it("does not send a sign request when the restored connector has no signer", async () => {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [{ topic: "s1" }];
+    const session = await createWalletConnectConnector("project").restore();
+    const inst = h.instances.at(-1) as { signers: unknown[]; signMessage: () => Promise<unknown>; signCalls: unknown[] };
+    inst.signers = [];
+    let called = 0;
+    inst.signMessage = async () => {
+      called += 1;
+      return "AQID";
+    };
+    await expect(session!.signMessage("gram: link device")).rejects.toThrow(/not ready/);
+    expect(called).toBe(0);
+  });
+});

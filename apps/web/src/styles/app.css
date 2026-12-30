@@ -5486,3 +5486,31 @@ select {
 .bubble-deleted .bubble-meta-time {
   margin-left: auto;
 }
+
+/* Device-link retry banner (HashPack sign rejected / timed out). */
+.device-link-retry {
+  position: fixed;
+  left: 50%;
+  bottom: calc(72px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(92vw, 520px);
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: var(--surface, #1c1c1e);
+  color: var(--text, #fff);
+  border: 1px solid var(--border, rgba(255, 255, 255, 0.12));
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  font-size: 14px;
+}
+.device-link-retry button {
+  flex: none;
+  border: 0;
+  border-radius: 10px;
+  padding: 8px 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
