@@ -15,6 +15,7 @@ export function ThreadHeader({
   profileLabel,
   selectionMode = false,
   onExitSelection,
+  backTo = "/chats",
 }: {
   avatar: ReactNode;
   title: ReactNode;
@@ -25,6 +26,7 @@ export function ThreadHeader({
   profileLabel?: string;
   selectionMode?: boolean;
   onExitSelection?: () => void;
+  backTo?: string;
 }) {
   const inspectorOpen = useShell((state) => state.inspectorOpen);
   const toggleInspector = useShell((state) => state.toggleInspector);
@@ -41,8 +43,8 @@ export function ThreadHeader({
       {!selectionMode ? (
         <Link
           className="icon-btn thread-back"
-          to="/chats"
-          aria-label="Back to chats"
+          to={backTo}
+          aria-label={backTo === "/chats" ? "Back to chats" : "Back"}
           onClick={(event) => {
             if (
               event.metaKey ||

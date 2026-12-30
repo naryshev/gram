@@ -5,52 +5,276 @@ import {
   InviteGetResponseSchema,
   InvitesCreateRequestSchema,
   InvitesRedeemResponseSchema,
+  ServerGroupCreateRequestSchema,
+  ServerGroupCreateResponseSchema,
+  ServerGroupJoinResponseSchema,
+  ServerGroupParamsSchema,
   ServerIdParamsSchema,
+  ServerInvitesListResponseSchema,
   ServerMemberParamsSchema,
   ServerSchema,
   ServersCreateRequestSchema,
   ServersInviteResponseSchema,
+  ServersListResponseSchema,
   ServersPendingResponseSchema,
   ServersRoleRequestSchema,
+  ServersUpdateRequestSchema,
 } from "@gram/api-client";
 import type { Database } from "../db/client.js";
+import type { ApiRuntime } from "../runtime.js";
 import { createAuthGuards } from "../auth/middleware.js";
 import {
+  attachGroupToServer,
   createInvite,
   createServer,
+  createServerGroup,
+  deleteServer,
+  detachGroupFromServer,
   getInvite,
   getServer,
+  getServerAvatar,
   joinInvite,
+  joinServerGroup,
+  leaveServer,
+  listServerInvites,
+  listServers,
   pendingMembers,
+  removeServerMember,
   setMemberRole,
+  updateServer,
 } from "../invites/service.js";
+import { conversationAvatarEtag } from "../conversations/avatar.js";
+import { ifNoneMatchSatisfied } from "../conversations/get-avatar.js";
 import { rateLimiter } from "../rate-limit.js";
 
-export const inviteRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string }> = async (
-  app,
-  opts,
-) => {
+const AVATAR_BODY_LIMIT = 64 * 1024;
+
+export const inviteRoutes: FastifyPluginAsync<{
+  db: Database;
+  runtime: ApiRuntime;
+  jwtSecret: string;
+}> = async (app, opts) => {
   const typed = app.withTypeProvider<ZodTypeProvider>();
   const guards = createAuthGuards(opts.db, opts.jwtSecret);
+
+  typed.get(
+    "/v1/servers",
+    {
+      preHandler: guards.requireAccess,
+      schema: { response: { 200: ServersListResponseSchema } },
+    },
+    async (request, reply) => {
+      rateLimiter.hit(`server-list:${request.device!.account}`, 60, 60_000);
+      reply.header("Cache-Control", "private, no-store");
+      reply.header("Vary", "Origin, Authorization");
+      return listServers(opts.db, request.device!.account);
+    },
+  );
 
   typed.post(
     "/v1/servers",
     {
+      bodyLimit: AVATAR_BODY_LIMIT,
       preHandler: guards.requireAccess,
       schema: { body: ServersCreateRequestSchema, response: { 200: ServerSchema } },
     },
     async (request) => {
       rateLimiter.hit(`server-create:${request.device!.account}`, 10, 60_000);
-      return createServer(opts.db, request.device!.account, request.body);
+      return createServer(opts.db, opts.runtime, request.device!.account, request.body);
     },
   );
 
   typed.get(
     "/v1/servers/:id",
-    { preHandler: guards.requireAccess, schema: { params: ServerIdParamsSchema } },
-    async (request) => {
+    {
+      preHandler: guards.requireAccess,
+      schema: { params: ServerIdParamsSchema, response: { 200: ServerSchema } },
+    },
+    async (request, reply) => {
       rateLimiter.hit(`server-get:${request.device!.account}`, 60, 60_000);
+      reply.header("Cache-Control", "private, no-store");
+      reply.header("Vary", "Origin, Authorization");
       return getServer(opts.db, request.params.id, request.device!.account);
+    },
+  );
+
+  typed.patch(
+    "/v1/servers/:id",
+    {
+      bodyLimit: AVATAR_BODY_LIMIT,
+      preHandler: guards.requireAccess,
+      schema: {
+        params: ServerIdParamsSchema,
+        body: ServersUpdateRequestSchema,
+        response: { 200: ServerSchema },
+      },
+    },
+    async (request) => {
+      rateLimiter.hit(`server-update:${request.device!.account}`, 30, 60_000);
+      return updateServer(opts.db, request.params.id, request.device!.account, request.body);
+    },
+  );
+
+  typed.delete(
+    "/v1/servers/:id",
+    {
+      preHandler: guards.requireAccess,
+      schema: { params: ServerIdParamsSchema },
+    },
+    async (request, reply) => {
+      rateLimiter.hit(`server-delete:${request.device!.account}`, 10, 60_000);
+      await deleteServer(opts.db, request.params.id, request.device!.account);
+      return reply.status(204).send();
+    },
+  );
+
+  typed.post(
+    "/v1/servers/:id/leave",
+    {
+      preHandler: guards.requireAccess,
+      schema: { params: ServerIdParamsSchema },
+    },
+    async (request, reply) => {
+      rateLimiter.hit(`server-leave:${request.device!.account}`, 20, 60_000);
+      await leaveServer(opts.db, request.params.id, request.device!.account);
+      return reply.status(204).send();
+    },
+  );
+
+  typed.delete(
+    "/v1/servers/:id/members/:account",
+    {
+      preHandler: guards.requireAccess,
+      schema: { params: ServerMemberParamsSchema },
+    },
+    async (request, reply) => {
+      rateLimiter.hit(`server-member-remove:${request.device!.account}`, 30, 60_000);
+      await removeServerMember(
+        opts.db,
+        request.params.id,
+        request.device!.account,
+        request.params.account,
+      );
+      return reply.status(204).send();
+    },
+  );
+
+  typed.get(
+    "/v1/servers/:id/avatar",
+    {
+      preHandler: guards.requireAccess,
+      schema: { params: ServerIdParamsSchema },
+    },
+    async (request, reply) => {
+      rateLimiter.hit(`server-avatar:${request.device!.account}`, 300, 60_000);
+      // Authorize before checking If-None-Match so non-members always get 403.
+      const result = await getServerAvatar(opts.db, request.params.id, request.device!.account);
+      const etag = conversationAvatarEtag(result.avatarHash);
+      reply.header("Cache-Control", "private, no-store");
+      reply.header("Vary", "Origin, Authorization");
+      reply.header("X-Content-Type-Options", "nosniff");
+      reply.header("Content-Security-Policy", "default-src 'none'");
+      reply.header("ETag", etag);
+      if (ifNoneMatchSatisfied(request.headers["if-none-match"], etag)) {
+        return reply.status(304).send();
+      }
+      return result;
+    },
+  );
+
+  typed.post(
+    "/v1/servers/:id/groups",
+    {
+      bodyLimit: AVATAR_BODY_LIMIT,
+      preHandler: guards.requireAccess,
+      schema: {
+        params: ServerIdParamsSchema,
+        body: ServerGroupCreateRequestSchema,
+        response: { 200: ServerGroupCreateResponseSchema },
+      },
+    },
+    async (request) => {
+      rateLimiter.hit(`server-group-create:${request.device!.account}`, 20, 60_000);
+      return createServerGroup(
+        opts.db,
+        opts.runtime,
+        request.params.id,
+        request.device!.account,
+        request.body,
+      );
+    },
+  );
+
+  typed.post(
+    "/v1/servers/:id/groups/:conversationId",
+    {
+      preHandler: guards.requireAccess,
+      schema: { params: ServerGroupParamsSchema },
+    },
+    async (request, reply) => {
+      rateLimiter.hit(`server-group-attach:${request.device!.account}`, 30, 60_000);
+      await attachGroupToServer(
+        opts.db,
+        request.params.id,
+        request.params.conversationId,
+        request.device!.account,
+      );
+      return reply.status(204).send();
+    },
+  );
+
+  typed.delete(
+    "/v1/servers/:id/groups/:conversationId",
+    {
+      preHandler: guards.requireAccess,
+      schema: { params: ServerGroupParamsSchema },
+    },
+    async (request, reply) => {
+      rateLimiter.hit(`server-group-detach:${request.device!.account}`, 30, 60_000);
+      await detachGroupFromServer(
+        opts.db,
+        request.params.id,
+        request.params.conversationId,
+        request.device!.account,
+      );
+      return reply.status(204).send();
+    },
+  );
+
+  typed.post(
+    "/v1/servers/:id/groups/:conversationId/join",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: ServerGroupParamsSchema,
+        response: { 200: ServerGroupJoinResponseSchema },
+      },
+    },
+    async (request) => {
+      rateLimiter.hit(`server-group-join:${request.device!.account}`, 30, 60_000);
+      return joinServerGroup(
+        opts.db,
+        request.params.id,
+        request.params.conversationId,
+        request.device!.account,
+      );
+    },
+  );
+
+  typed.get(
+    "/v1/servers/:id/invites",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: ServerIdParamsSchema,
+        response: { 200: ServerInvitesListResponseSchema },
+      },
+    },
+    async (request, reply) => {
+      rateLimiter.hit(`server-invites-list:${request.device!.account}`, 60, 60_000);
+      reply.header("Cache-Control", "private, no-store");
+      reply.header("Vary", "Origin, Authorization");
+      return listServerInvites(opts.db, request.params.id, request.device!.account);
     },
   );
 
@@ -62,7 +286,10 @@ export const inviteRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string 
     },
     async (request) => {
       rateLimiter.hit(`invite-create:${request.device!.account}`, 20, 60_000);
-      return createInvite(opts.db, request.device!.account, { serverId: request.params.id });
+      return createInvite(opts.db, request.device!.account, {
+        serverId: request.params.id,
+        autoApprove: true,
+      });
     },
   );
 
@@ -126,7 +353,7 @@ export const inviteRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string 
       preHandler: guards.requireAccess,
       schema: { params: ServerMemberParamsSchema, body: ServersRoleRequestSchema },
     },
-    async (request) => {
+    async (request, reply) => {
       await setMemberRole(
         opts.db,
         request.params.id,
@@ -134,6 +361,7 @@ export const inviteRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: string 
         request.params.account,
         request.body.role,
       );
+      return reply.status(204).send();
     },
   );
 };

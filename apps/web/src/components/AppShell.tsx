@@ -17,6 +17,7 @@ import { useShell, type ChatListFilter } from "../state/shell.js";
 import { ConversationSidebar, totalUnreadCount } from "./ConversationSidebar.js";
 import { SearchPill } from "./SearchPill.js";
 import { NewChatSheet } from "./NewChatSheet.js";
+import { NewCommunityFlow } from "./NewCommunityFlow.js";
 import { resolveSearchQuery } from "../lib/smart-search.js";
 import { AccountSwitcherList } from "./AccountSwitcherList.js";
 import { ProfileCardHost } from "./ProfileCard.js";
@@ -31,6 +32,7 @@ const FILTERS: Array<{ id: ChatListFilter; label: string }> = [
   { id: "unread", label: "Unread" },
   { id: "friends", label: "Friends" },
   { id: "groups", label: "Groups" },
+  { id: "communities", label: "Communities" },
   { id: "requests", label: "Requests" },
 ];
 
@@ -505,6 +507,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [mobile, setMobile] = useState(false);
   const [pendingPane, setPendingPane] = useState<MobilePane | null>(null);
   const [newChatOpen, setNewChatOpen] = useState(false);
+  const [newCommunityOpen, setNewCommunityOpen] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshStatus, setRefreshStatus] = useState("");
   const refreshingRef = useRef(false);
@@ -1261,7 +1264,15 @@ export function AppShell({ children }: { children: ReactNode }) {
       </p>
       <DeviceLinkRetryBanner />
       <ProfileCardHost />
-      <NewChatSheet open={newChatOpen && Boolean(session)} onClose={() => setNewChatOpen(false)} />
+      <NewChatSheet
+        open={newChatOpen && Boolean(session)}
+        onClose={() => setNewChatOpen(false)}
+        onOpenNewCommunity={() => setNewCommunityOpen(true)}
+      />
+      <NewCommunityFlow
+        open={newCommunityOpen && Boolean(session)}
+        onClose={() => setNewCommunityOpen(false)}
+      />
     </div>
   );
 }

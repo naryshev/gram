@@ -1,0 +1,107 @@
+import { readdir, readFile } from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import postgres from "postgres";
+import { describe, expect, it } from "vitest";
+import { DEV_DATABASE_URL } from "../src/config.js";
+
+const migrationsDir = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  "../migrations",
+);
+
+function databaseUrlWithDb(baseUrl: string, dbName: string): string {
+  const url = new URL(baseUrl);
+  url.pathname = `/${dbName}`;
+  return url.toString();
+}
+
+describe("0015_communities upgrade", () => {
+  it("applies cleanly on a DB migrated through 0014, is idempotent, and enforces constraints", async () => {
+    const baseUrl = process.env.DATABASE_URL ?? DEV_DATABASE_URL;
+    const dbName = `gram_upgrade_0015_${Date.now()}_${Math.floor(Math.random() * 10_000)}`;
+    const adminSql = postgres(baseUrl, { max: 1, onnotice: () => undefined });
+
+    await adminSql.unsafe(`CREATE DATABASE "${dbName}"`);
+    const sql = postgres(databaseUrlWithDb(baseUrl, dbName), { max: 1, onnotice: () => undefined });
+
+    try {
+      await sql`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          id TEXT PRIMARY KEY,
+          applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+      `;
+
+      const files = (await readdir(migrationsDir)).filter((f) => f.endsWith(".sql")).sort();
+      const pre0015 = files.filter((f) => f < "0015_");
+      expect(pre0015).toContain("0014_conversation_pending_and_avatar.sql");
+
+      for (const file of pre0015) {
+        const body = await readFile(path.join(migrationsDir, file), "utf8");
+        await sql.begin(async (tx) => {
+          await tx.unsafe(body);
+          await tx`INSERT INTO schema_migrations (id) VALUES (${file})`;
+        });
+      }
+
+      // Seed existing server, conversation, and invite before 0015
+      await sql`
+        INSERT INTO servers (id, name, owner)
+        VALUES ('pre-0015-srv', 'Legacy Server', '0.0.91001')
+      `;
+      await sql`
+        INSERT INTO conversations (id, topic_id, kind, server_id, created_by, name)
+        VALUES ('pre-0015-conv', '0.0.4000015', 'group', 'pre-0015-srv', '0.0.91001', 'General')
+      `;
+      await sql`
+        INSERT INTO invites (code, server_id, expires_at, created_by)
+        VALUES ('legacyinvitecode000015', 'pre-0015-srv', now() + interval '1 day', '0.0.91001')
+      `;
+
+      // Apply 0015 twice to verify idempotency
+      const mig0015 = await readFile(path.join(migrationsDir, "0015_communities.sql"), "utf8");
+      await sql.begin(async (tx) => {
+        await tx.unsafe(mig0015);
+        await tx`INSERT INTO schema_migrations (id) VALUES ('0015_communities.sql')`;
+      });
+      await sql.begin(async (tx) => {
+        await tx.unsafe(mig0015);
+      });
+
+      const [srv] = await sql`
+        SELECT avatar, announcements_conversation_id, general_conversation_id
+        FROM servers WHERE id = 'pre-0015-srv'
+      `;
+      expect(srv).toEqual({
+        avatar: null,
+        announcements_conversation_id: null,
+        general_conversation_id: null,
+      });
+
+      const [conv] = await sql`
+        SELECT is_announcement FROM conversations WHERE id = 'pre-0015-conv'
+      `;
+      expect(conv?.is_announcement).toBe(false);
+
+      const [inv] = await sql`
+        SELECT auto_approve FROM invites WHERE code = 'legacyinvitecode000015'
+      `;
+      expect(inv?.auto_approve).toBe(false);
+
+      // Avatar length constraint rejects > 55,000 chars
+      await expect(
+        sql`UPDATE servers SET avatar = ${"x".repeat(55_001)} WHERE id = 'pre-0015-srv'`,
+      ).rejects.toThrow();
+
+      // Description length constraint rejects > 500 chars
+      await expect(
+        sql`UPDATE servers SET description = ${"d".repeat(501)} WHERE id = 'pre-0015-srv'`,
+      ).rejects.toThrow();
+    } finally {
+      await sql.end({ timeout: 5 });
+      await adminSql.unsafe(`DROP DATABASE IF EXISTS "${dbName}" WITH (FORCE)`);
+      await adminSql.end({ timeout: 5 });
+    }
+  });
+});

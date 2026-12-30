@@ -47,7 +47,7 @@ describe("primary navigation", () => {
     groups.unmount();
 
     const servers = renderApp("/servers");
-    expect(await screen.findByRole("heading", { name: /server browser/i })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Communities" })).toBeInTheDocument();
     servers.unmount();
 
     renderApp("/i/abcdefghijklmnopqrstuv");

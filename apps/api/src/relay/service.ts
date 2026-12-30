@@ -7,7 +7,7 @@ import {
   decodeEnvelope,
 } from "@gram/protocol";
 import type { Database } from "../db/client.js";
-import { acl, conversationPendingMembers, conversations, devices, idempotency } from "../db/schema.js";
+import { acl, conversationPendingMembers, conversations, devices, idempotency, serverMembers } from "../db/schema.js";
 import { validateConversationAvatar } from "../conversations/avatar.js";
 import { HttpError } from "../errors.js";
 import { randomNonce } from "../auth/crypto.js";
@@ -493,6 +493,38 @@ export async function submitTopicMessage(
       .where(and(eq(acl.conversationId, info.conversation.id), eq(acl.account, caller.account)))
       .limit(1);
     if (!allowed[0]) throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
+    if (info.conversation.isAnnouncement) {
+      const aclAdmin = allowed[0].role === "owner" || allowed[0].role === "admin";
+      if (!aclAdmin) {
+        throw new HttpError(
+          403,
+          ErrorCode.FORBIDDEN,
+          "only community owners or admins can post announcements",
+        );
+      }
+      if (info.conversation.serverId) {
+        const srvMember = await db
+          .select({ role: serverMembers.role, status: serverMembers.status })
+          .from(serverMembers)
+          .where(
+            and(
+              eq(serverMembers.serverId, info.conversation.serverId),
+              eq(serverMembers.account, caller.account),
+            ),
+          )
+          .limit(1);
+        const srvAdmin =
+          srvMember[0]?.status === "member" &&
+          (srvMember[0].role === "owner" || srvMember[0].role === "admin");
+        if (!srvAdmin) {
+          throw new HttpError(
+            403,
+            ErrorCode.FORBIDDEN,
+            "only community owners or admins can post announcements",
+          );
+        }
+      }
+    }
     if (decoded.kind !== EnvelopeKind.MLS_APP && decoded.kind !== EnvelopeKind.MLS_COMMIT) {
       throw new HttpError(400, ErrorCode.INVALID_REQUEST, "conversation topics accept MLS_APP or MLS_COMMIT");
     }

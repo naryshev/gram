@@ -679,11 +679,29 @@ export function createFakeV1(options: { directoryTopic?: string; enableConversat
       return json({ ticket: "ticket-1", expires: new Date(Date.now() + 60000).toISOString() });
     }
 
+    if (method === "GET" && path === "/v1/servers") {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      return json({ servers: [] });
+    }
+
     if (method === "POST" && path === "/v1/servers") {
       if (!device) return error(401, "UNAUTHORIZED", "missing access token");
       const id = `server-${nextServer++}`;
       servers.add(id);
       return json({ id, name: body.name, owner: device.account });
+    }
+
+    const serverInviteMatch = path.match(/^\/v1\/servers\/([^/]+)\/invites$/);
+    if (method === "POST" && serverInviteMatch) {
+      if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const serverId = serverInviteMatch[1]!;
+      if (!servers.has(serverId)) {
+        return error(403, "FORBIDDEN", "access denied to community");
+      }
+      const code = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+      const expires = new Date(Date.now() + 86400000).toISOString();
+      invites.set(code, { serverId, conversationId: null, expires });
+      return json({ code, expires });
     }
 
     if (method === "GET" && path === "/v1/friend-requests") {
