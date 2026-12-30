@@ -695,6 +695,19 @@ export function ConversationSidebar() {
                       </span>
                     </span>
                   </NavLink>
+                  <button
+                    type="button"
+                    className="pending-incoming-dismiss"
+                    data-testid="pending-incoming-dismiss"
+                    aria-label={"Dismiss waiting messages from " + item.sender}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      void runtime.chat.dismissIncomingPendingDm?.(item.sender);
+                    }}
+                  >
+                    Dismiss
+                  </button>
                 </div>
               );
             })}

@@ -121,9 +121,11 @@ import type {
   FriendsRemoveResponse,
 } from "./friends.js";
 import {
+  PendingDmDismissResponseSchema,
   PendingDmFlushedResponseSchema,
   PendingDmUpsertResponseSchema,
   PendingDmsListResponseSchema,
+  type PendingDmDismissResponse,
   type PendingDmFlushedResponse,
   type PendingDmUpsertRequest,
   type PendingDmUpsertResponse,
@@ -261,6 +263,7 @@ export interface ApiClient {
   pendingDmsUpsert(body: PendingDmUpsertRequest): Promise<PendingDmUpsertResponse>;
   pendingDmsList(): Promise<PendingDmsListResponse>;
   pendingDmsFlushed(id: string): Promise<PendingDmFlushedResponse>;
+  pendingDmsDismissIncoming(sender: string): Promise<PendingDmDismissResponse>;
 }
 
 function joinUrl(baseUrl: string, path: string): string {
@@ -551,6 +554,10 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     pendingDmsFlushed: (id) =>
       request("POST", `/v1/pending-dms/${encodeURIComponent(id)}/flushed`, {
         schema: PendingDmFlushedResponseSchema,
+      }),
+    pendingDmsDismissIncoming: (sender) =>
+      request("POST", `/v1/pending-dms/incoming/${encodeURIComponent(sender)}/dismiss`, {
+        schema: PendingDmDismissResponseSchema,
       }),
     exploreServers: (query) => {
       const params = new URLSearchParams();

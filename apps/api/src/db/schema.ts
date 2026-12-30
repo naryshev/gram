@@ -334,6 +334,7 @@ export const pendingDms = pgTable(
     lastAt: timestamp("last_at", { withTimezone: true }).notNull().defaultNow(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     flushedAt: timestamp("flushed_at", { withTimezone: true }),
+    dismissedAt: timestamp("dismissed_at", { withTimezone: true }),
   },
   (table) => [
     uniqueIndex("pending_dms_sender_recipient_uidx").on(table.senderAccount, table.recipientAccount),

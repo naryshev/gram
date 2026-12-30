@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import {
   ErrorCode,
   PENDING_DM_COUNT_MAX,
@@ -9,6 +9,7 @@ import {
   PENDING_DM_TOTAL_COUNT_CAP,
   PENDING_DM_TTL_DAYS,
   isAccountId,
+  type PendingDmDismissResponse,
   type PendingDmFlushedResponse,
   type PendingDmIncoming,
   type PendingDmOutgoing,
@@ -16,7 +17,7 @@ import {
   type PendingDmsListResponse,
 } from "@gram/api-client";
 import type { Database } from "../db/client.js";
-import { devices, keyPackages, pendingDmDailyUsage, pendingDms } from "../db/schema.js";
+import { devices, keyPackages, pendingDms } from "../db/schema.js";
 import { HttpError } from "../errors.js";
 import { randomNonce } from "../auth/crypto.js";
 
@@ -78,6 +79,96 @@ function toOutgoing(
   };
 }
 
+type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+/**
+ * Serialize every quota decision that involves `sender` or `recipient`.
+ * Locks are taken in sorted key order so concurrent upserts that share either
+ * account cannot deadlock, and the count checks below see committed state.
+ */
+async function lockPendingDmAccounts(tx: Tx, sender: string, recipient: string): Promise<void> {
+  const keys = [`pending-dm:acct:${sender}`, `pending-dm:acct:${recipient}`].sort();
+  for (const key of keys) {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${key}, 0))`);
+  }
+}
+
+/**
+ * Atomically consume `count` of the sender's daily quota.
+ * The conditional ON CONFLICT update only succeeds while used + n <= cap, so
+ * concurrent requests cannot push the counter past the cap.
+ */
+async function consumeDailyQuota(
+  tx: Tx,
+  sender: string,
+  day: string,
+  count: number,
+): Promise<boolean> {
+  const rows = await tx.execute(sql`
+    INSERT INTO pending_dm_daily_usage (sender_account, day, count)
+    VALUES (${sender}, ${day}, ${count})
+    ON CONFLICT (sender_account, day) DO UPDATE
+      SET count = pending_dm_daily_usage.count + EXCLUDED.count
+      WHERE pending_dm_daily_usage.count + EXCLUDED.count <= ${PENDING_DM_MAX_MESSAGES_PER_SENDER_DAY}
+    RETURNING count
+  `);
+  return Array.isArray(rows) ? rows.length > 0 : false;
+}
+
+/**
+ * Recipient-cap policy (anti lock-out).
+ *
+ * A pending row is "related" when the sender and recipient already share a DM
+ * conversation or an accepted friendship. When a recipient already has
+ * PENDING_DM_MAX_SENDERS_PER_RECIPIENT active senders and a new sender arrives:
+ *   - evict the oldest active row whose sender is NOT related to the recipient,
+ *     and admit the new sender;
+ *   - if every active row is from a related sender, reject with 429.
+ * Related senders are therefore never evicted, and strangers who filled the
+ * inbox cannot keep a later sender out: the new sender simply replaces the
+ * oldest stranger. Eviction removes server metadata only; the evicted sender's
+ * client keeps its encrypted local queue and re-registers the row on its next
+ * sync, and still delivers once the recipient's KeyPackage appears.
+ */
+async function evictOldestUnrelatedSender(
+  tx: Tx,
+  recipient: string,
+  now: Date,
+): Promise<boolean> {
+  const rows = await tx.execute(sql`
+    DELETE FROM pending_dms
+    WHERE id = (
+      SELECT p.id
+      FROM pending_dms p
+      WHERE p.recipient_account = ${recipient}
+        AND p.flushed_at IS NULL
+        AND p.expires_at > ${now.toISOString()}::timestamptz
+        AND NOT EXISTS (
+          SELECT 1 FROM conversations c
+          WHERE c.kind = 'dm'
+            AND c.dm_pair_key = CASE
+              WHEN p.sender_account < p.recipient_account
+                THEN p.sender_account || ':' || p.recipient_account
+              ELSE p.recipient_account || ':' || p.sender_account
+            END
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM friend_requests f
+          WHERE f.status = 'accepted'
+            AND (
+              (f.from_account = p.sender_account AND f.to_account = p.recipient_account)
+              OR (f.from_account = p.recipient_account AND f.to_account = p.sender_account)
+            )
+        )
+      ORDER BY p.first_at ASC, p.id ASC
+      LIMIT 1
+      FOR UPDATE
+    )
+    RETURNING id
+  `);
+  return Array.isArray(rows) ? rows.length > 0 : false;
+}
+
 /**
  * Record or increment a metadata-only pending DM row for (sender, recipient).
  * Stores zero message content, zero IPs, and zero user agents.
@@ -101,19 +192,7 @@ export async function upsertPendingDm(
   const day = utcDay(now);
 
   const saved = await db.transaction(async (tx) => {
-    const usageRows = await tx
-      .select({ count: pendingDmDailyUsage.count })
-      .from(pendingDmDailyUsage)
-      .where(and(eq(pendingDmDailyUsage.senderAccount, sender), eq(pendingDmDailyUsage.day, day)))
-      .limit(1);
-    const usedToday = usageRows[0]?.count ?? 0;
-    if (usedToday + count > PENDING_DM_MAX_MESSAGES_PER_SENDER_DAY) {
-      throw new HttpError(
-        429,
-        ErrorCode.RATE_LIMITED,
-        "daily pending DM message limit exceeded",
-      );
-    }
+    await lockPendingDmAccounts(tx, sender, recipient);
 
     const existingRows = await tx
       .select()
@@ -123,35 +202,7 @@ export async function upsertPendingDm(
     const existing = existingRows[0];
     const isActive = Boolean(existing && existing.flushedAt === null && existing.expiresAt > now);
 
-    let row: {
-      id: string;
-      recipientAccount: string;
-      messageCount: number;
-      firstAt: Date;
-      lastAt: Date;
-      expiresAt: Date;
-    };
-
-    if (existing && isActive) {
-      const nextCount = Math.min(PENDING_DM_TOTAL_COUNT_CAP, existing.messageCount + count);
-      const updated = await tx
-        .update(pendingDms)
-        .set({
-          messageCount: nextCount,
-          lastAt: now,
-          expiresAt,
-        })
-        .where(eq(pendingDms.id, existing.id))
-        .returning({
-          id: pendingDms.id,
-          recipientAccount: pendingDms.recipientAccount,
-          messageCount: pendingDms.messageCount,
-          firstAt: pendingDms.firstAt,
-          lastAt: pendingDms.lastAt,
-          expiresAt: pendingDms.expiresAt,
-        });
-      row = updated[0]!;
-    } else {
+    if (!isActive) {
       const senderOpenRows = await tx
         .select({ total: sql<number>`count(*)::int` })
         .from(pendingDms)
@@ -181,13 +232,58 @@ export async function upsertPendingDm(
           ),
         );
       if ((recipientOpenRows[0]?.total ?? 0) >= PENDING_DM_MAX_SENDERS_PER_RECIPIENT) {
-        throw new HttpError(
-          429,
-          ErrorCode.RATE_LIMITED,
-          "recipient pending DM inbox is full",
-        );
+        const evicted = await evictOldestUnrelatedSender(tx, recipient, now);
+        if (!evicted) {
+          throw new HttpError(
+            429,
+            ErrorCode.RATE_LIMITED,
+            "recipient pending DM inbox is full",
+          );
+        }
       }
+    }
 
+    // Quota is consumed only after the caps pass, and rolls back with the transaction.
+    const consumed = await consumeDailyQuota(tx, sender, day, count);
+    if (!consumed) {
+      throw new HttpError(
+        429,
+        ErrorCode.RATE_LIMITED,
+        "daily pending DM message limit exceeded",
+      );
+    }
+
+    let row: {
+      id: string;
+      recipientAccount: string;
+      messageCount: number;
+      firstAt: Date;
+      lastAt: Date;
+      expiresAt: Date;
+    };
+
+    if (existing && isActive) {
+      const nextCount = Math.min(PENDING_DM_TOTAL_COUNT_CAP, existing.messageCount + count);
+      const updated = await tx
+        .update(pendingDms)
+        .set({
+          messageCount: nextCount,
+          lastAt: now,
+          expiresAt,
+          // New activity from the sender resurfaces a row the recipient dismissed.
+          dismissedAt: null,
+        })
+        .where(eq(pendingDms.id, existing.id))
+        .returning({
+          id: pendingDms.id,
+          recipientAccount: pendingDms.recipientAccount,
+          messageCount: pendingDms.messageCount,
+          firstAt: pendingDms.firstAt,
+          lastAt: pendingDms.lastAt,
+          expiresAt: pendingDms.expiresAt,
+        });
+      row = updated[0]!;
+    } else {
       const cappedCount = Math.min(PENDING_DM_TOTAL_COUNT_CAP, count);
       const freshId = randomNonce();
       const inserted = await tx
@@ -201,6 +297,7 @@ export async function upsertPendingDm(
           lastAt: now,
           expiresAt,
           flushedAt: null,
+          dismissedAt: null,
         })
         .onConflictDoUpdate({
           target: [pendingDms.senderAccount, pendingDms.recipientAccount],
@@ -211,6 +308,7 @@ export async function upsertPendingDm(
             lastAt: now,
             expiresAt,
             flushedAt: null,
+            dismissedAt: null,
           },
         })
         .returning({
@@ -224,14 +322,6 @@ export async function upsertPendingDm(
       row = inserted[0]!;
     }
 
-    await tx
-      .insert(pendingDmDailyUsage)
-      .values({ senderAccount: sender, day, count })
-      .onConflictDoUpdate({
-        target: [pendingDmDailyUsage.senderAccount, pendingDmDailyUsage.day],
-        set: { count: sql`${pendingDmDailyUsage.count} + ${count}` },
-      });
-
     return row;
   });
 
@@ -242,8 +332,11 @@ export async function upsertPendingDm(
 }
 
 /**
- * List outgoing pending DMs for `caller` (with computed `recipientReady`) and
- * incoming pending DM metadata strictly scoped to `caller` as recipient.
+ * List pending DMs for `caller`.
+ * - `outgoing`: the caller's own outgoing rows (rows where caller is the sender),
+ *   with computed `recipientReady`.
+ * - `incoming`: metadata {sender, count, firstAt} strictly scoped to `caller` as
+ *   recipient, excluding rows the recipient dismissed.
  */
 export async function listPendingDms(
   db: Database,
@@ -280,6 +373,7 @@ export async function listPendingDms(
         and(
           eq(pendingDms.recipientAccount, caller),
           isNull(pendingDms.flushedAt),
+          isNull(pendingDms.dismissedAt),
           gt(pendingDms.expiresAt, now),
         ),
       )
@@ -333,6 +427,40 @@ export async function markPendingDmFlushed(
 }
 
 /**
+ * Recipient-scoped dismiss: hides the waiting row from `sender` for `caller` only.
+ * Idempotent for an already dismissed row. Returns the same 404 whether there is
+ * no active row from that sender to the caller, the row expired, or it was flushed,
+ * so a caller cannot probe other recipients' pending rows.
+ */
+export async function dismissIncomingPendingDm(
+  db: Database,
+  caller: string,
+  sender: string,
+  now = new Date(),
+): Promise<PendingDmDismissResponse> {
+  if (!isAccountId(sender)) {
+    throw new HttpError(404, ErrorCode.NOT_FOUND, "pending DM not found");
+  }
+  const updated = await db
+    .update(pendingDms)
+    .set({ dismissedAt: sql`coalesce(${pendingDms.dismissedAt}, ${now.toISOString()}::timestamptz)` })
+    .where(
+      and(
+        eq(pendingDms.recipientAccount, caller),
+        eq(pendingDms.senderAccount, sender),
+        isNull(pendingDms.flushedAt),
+        gt(pendingDms.expiresAt, now),
+      ),
+    )
+    .returning({ id: pendingDms.id });
+
+  if (!updated[0]) {
+    throw new HttpError(404, ErrorCode.NOT_FOUND, "pending DM not found");
+  }
+  return { dismissed: true, sender };
+}
+
+/**
  * Bounded batched DELETE of expired pending_dms rows using the expires_at index,
  * plus pruning of old daily usage counters.
  */
@@ -353,6 +481,6 @@ export async function sweepExpiredPendingDms(
     RETURNING id
   `);
   const cutoffDay = utcDay(new Date(now.getTime() - 2 * DAY_MS));
-  await db.delete(pendingDmDailyUsage).where(lt(pendingDmDailyUsage.day, cutoffDay));
+  await db.execute(sql`DELETE FROM pending_dm_daily_usage WHERE day < ${cutoffDay}`);
   return Array.isArray(deleted) ? deleted.length : 0;
 }

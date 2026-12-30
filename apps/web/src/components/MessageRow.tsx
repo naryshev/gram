@@ -1,3 +1,4 @@
+import { useRuntime } from "./RuntimeProvider.js";
 import {
   useEffect,
   useRef,
@@ -67,6 +68,7 @@ export function MessageRow({
   selectionMode = false,
   selected = false,
   onToggleSelect,
+  onQueueRetried,
   children,
 }: {
   threadKey: string;
@@ -76,11 +78,13 @@ export function MessageRow({
   selectionMode?: boolean;
   selected?: boolean;
   onToggleSelect?: (msg: ChatBubble) => void;
+  onQueueRetried?: () => void;
   children: ReactNode;
 }) {
   const currentAccountId = useSession((state) => state.session?.accountId ?? null);
   const deleteMessage = useSession((state) => state.deleteMessage);
   const toggleReaction = useSession((state) => state.toggleReaction);
+  const runtime = useRuntime();
   const [menuOpen, setMenuOpen] = useState(false);
   const [pressing, setPressing] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -251,6 +255,21 @@ export function MessageRow({
                     strokeLinejoin="round"
                   />
                 </svg>
+              </span>
+            ) : null}
+            {message.pending && message.queueFailed ? (
+              <span className="message-queue-failed" data-testid="pending-queue-failed">
+                <span>couldn&apos;t queue, retry</span>
+                <button
+                  type="button"
+                  className="message-queue-retry"
+                  data-testid="pending-queue-retry"
+                  onClick={() => {
+                    void runtime.chat.retryPendingDmQueue?.(threadKey).then(() => onQueueRetried?.());
+                  }}
+                >
+                  Retry
+                </button>
               </span>
             ) : null}
           </div>

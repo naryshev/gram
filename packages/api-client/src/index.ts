@@ -302,15 +302,18 @@ export {
   PENDING_DM_MAX_SENDERS_PER_RECIPIENT,
   PENDING_DM_TOTAL_COUNT_CAP,
   PENDING_DM_TTL_DAYS,
+  PendingDmDismissResponseSchema,
   PendingDmFlushedResponseSchema,
   PendingDmIdParamsSchema,
   PendingDmIncomingSchema,
   PendingDmOutgoingSchema,
+  PendingDmSenderParamsSchema,
   PendingDmUpsertRequestSchema,
   PendingDmUpsertResponseSchema,
   PendingDmsListResponseSchema,
 } from "./pending-dms.js";
 export type {
+  PendingDmDismissResponse,
   PendingDmFlushedResponse,
   PendingDmIncoming,
   PendingDmOutgoing,

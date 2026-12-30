@@ -12,6 +12,12 @@ import { messageUxStorageKey } from "./message-ux.js";
 import { deleteKeystoreEntriesForAccount } from "./keystore-idb.js";
 import { clearMessageUx } from "./message-ux.js";
 import { parseAccountId } from "./account.js";
+import {
+  forgetPendingDmKey,
+  pendingDmFlushedMarkerKey,
+  pendingDmStorageKey,
+  pendingDmUpsertFailedKey,
+} from "./pending-dms.js";
 
 const ACCOUNTS_KEY = "gram-accounts-v1";
 const ACTIVE_ACCOUNT_KEY = "gram-active-account-v1";
@@ -55,6 +61,10 @@ export function perAccountStorageKeys(accountId: string): string[] {
     pendingGroupMembersStorageKey(accountId),
     messageUxStorageKey(accountId),
     pendingControlsStorageKey(accountId),
+    // Encrypted pending-DM queue ciphertext plus its per-account retry markers.
+    pendingDmStorageKey(accountId),
+    pendingDmFlushedMarkerKey(accountId),
+    pendingDmUpsertFailedKey(accountId),
   ];
 }
 
@@ -263,6 +273,18 @@ export async function clearAccountKeystore(accountId: string): Promise<void> {
     await deleteKeystoreEntriesForAccount(accountId);
   } catch {
     // Best effort: localStorage/session cleanup already ran.
+  }
+}
+
+/**
+ * Delete ONLY one account's pending-DM queue key (IndexedDB namespace
+ * "pending-dms:<account>") and its in-memory cache. Other accounts untouched.
+ */
+export async function clearAccountPendingDmKey(accountId: string): Promise<void> {
+  try {
+    await forgetPendingDmKey(accountId);
+  } catch {
+    // Best effort.
   }
 }
 

@@ -45,7 +45,7 @@ async function loadOrCreateAccountKey(accountId: AccountId): Promise<CryptoKey> 
   if (inflight) return inflight;
 
   const task = (async () => {
-    const store = indexedDbKeyStore(`pending-dms:${accountId}`);
+    const store = indexedDbKeyStore(pendingDmKeyNamespace(accountId));
     try {
       const existing = await store.getKey(KEY_SLOT);
       if (existing) {
@@ -122,19 +122,85 @@ function sanitizeQueueMap(raw: unknown): PendingDmQueueMap {
   return out;
 }
 
-function readRawEnvelope(accountId: AccountId): EncryptedEnvelope | null {
+type RawEnvelopeRead =
+  | { status: "missing" }
+  | { status: "corrupt" }
+  | { status: "ok"; envelope: EncryptedEnvelope };
+
+function readRawEnvelope(accountId: AccountId): RawEnvelopeRead {
+  if (typeof localStorage === "undefined") return { status: "missing" };
+  let raw: string | null;
   try {
-    if (typeof localStorage === "undefined") return null;
-    const raw = localStorage.getItem(pendingDmStorageKey(accountId));
-    if (!raw) return null;
+    raw = localStorage.getItem(pendingDmStorageKey(accountId));
+  } catch {
+    return { status: "missing" };
+  }
+  if (!raw) return { status: "missing" };
+  try {
     const parsed = JSON.parse(raw) as Partial<EncryptedEnvelope>;
     if (parsed.v !== 1 || typeof parsed.iv !== "string" || typeof parsed.ct !== "string") {
-      return null;
+      return { status: "corrupt" };
     }
-    return { v: 1, iv: parsed.iv, ct: parsed.ct };
+    return { status: "ok", envelope: { v: 1, iv: parsed.iv, ct: parsed.ct } };
   } catch {
-    return null;
+    return { status: "corrupt" };
   }
+}
+
+/** Thrown when the stored queue exists but cannot be decrypted. The ciphertext is left untouched. */
+export class PendingDmQueueLockedError extends Error {
+  readonly accountId: AccountId;
+  constructor(accountId: AccountId) {
+    super("Queued messages could not be decrypted on this device.");
+    this.name = "PendingDmQueueLockedError";
+    this.accountId = accountId;
+  }
+}
+
+export function isPendingDmQueueLockedError(cause: unknown): boolean {
+  return cause instanceof PendingDmQueueLockedError;
+}
+
+/** Accounts whose stored queue failed to decrypt (fail closed until it decrypts again). */
+const lockedAccounts = new Set<string>();
+const lockedListeners = new Set<() => void>();
+
+function setLocked(accountId: AccountId, locked: boolean): void {
+  const had = lockedAccounts.has(accountId);
+  if (had === locked) return;
+  if (locked) lockedAccounts.add(accountId);
+  else lockedAccounts.delete(accountId);
+  for (const listener of lockedListeners) listener();
+}
+
+export function isPendingDmQueueLocked(accountId: AccountId): boolean {
+  return lockedAccounts.has(accountId);
+}
+
+export function subscribePendingDmQueueLock(listener: () => void): () => void {
+  lockedListeners.add(listener);
+  return () => {
+    lockedListeners.delete(listener);
+  };
+}
+
+export function pendingDmKeyNamespace(accountId: AccountId): string {
+  return "pending-dms:" + accountId;
+}
+
+async function loadExistingAccountKey(accountId: AccountId): Promise<CryptoKey | null> {
+  const cached = memoryKeyCache.get(accountId);
+  if (cached) return cached;
+  try {
+    const existing = await indexedDbKeyStore(pendingDmKeyNamespace(accountId)).getKey(KEY_SLOT);
+    if (existing) {
+      memoryKeyCache.set(accountId, existing);
+      return existing;
+    }
+  } catch {
+    // Treat unreadable key storage as a missing key; fail closed below.
+  }
+  return null;
 }
 
 function writeRawEnvelope(accountId: AccountId, envelope: EncryptedEnvelope | null): void {
@@ -153,17 +219,26 @@ function writeRawEnvelope(accountId: AccountId, envelope: EncryptedEnvelope | nu
 
 /**
  * Load and decrypt all locally queued pending DM messages for `accountId`.
- * Returns an empty map if nothing is stored or decryption fails.
+ * Returns an empty map if nothing is stored.
+ * Fails closed: if stored data exists but cannot be decrypted (missing key,
+ * wrong key, corrupt envelope), throws PendingDmQueueLockedError and never
+ * modifies the stored ciphertext.
  */
 export async function loadPendingDmQueue(accountId: AccountId): Promise<PendingDmQueueMap> {
   if (!parseAccountId(accountId).ok) return {};
-  const envelope = readRawEnvelope(accountId);
-  if (!envelope) return {};
+  const read = readRawEnvelope(accountId);
+  if (read.status === "missing") {
+    setLocked(accountId, false);
+    return {};
+  }
   try {
-    const key = await loadOrCreateAccountKey(accountId);
+    if (read.status === "corrupt") throw new Error("corrupt envelope");
+    const envelope = read.envelope;
+    const key = await loadExistingAccountKey(accountId);
+    if (!key) throw new Error("missing key");
     const ivRaw = decodeBase64Url(envelope.iv);
     const ctRaw = decodeBase64Url(envelope.ct);
-    if (!ivRaw || !ctRaw || ivRaw.byteLength !== IV_BYTES) return {};
+    if (!ivRaw || !ctRaw || ivRaw.byteLength !== IV_BYTES) throw new Error("bad envelope");
     const ivBuf = new ArrayBuffer(ivRaw.byteLength);
     new Uint8Array(ivBuf).set(ivRaw);
     const ctBuf = new ArrayBuffer(ctRaw.byteLength);
@@ -174,7 +249,18 @@ export async function loadPendingDmQueue(accountId: AccountId): Promise<PendingD
       new Uint8Array(ctBuf),
     );
     const parsed = JSON.parse(new TextDecoder().decode(plain)) as { peers?: unknown };
+    setLocked(accountId, false);
     return sanitizeQueueMap(parsed.peers);
+  } catch {
+    setLocked(accountId, true);
+    throw new PendingDmQueueLockedError(accountId);
+  }
+}
+
+/** Best-effort read for display paths: empty map when locked (the lock state is reported separately). */
+export async function loadPendingDmQueueOrEmpty(accountId: AccountId): Promise<PendingDmQueueMap> {
+  try {
+    return await loadPendingDmQueue(accountId);
   } catch {
     return {};
   }
@@ -210,14 +296,46 @@ async function savePendingDmQueue(accountId: AccountId, map: PendingDmQueueMap):
 // Per-account write serialization so concurrent enqueues/removals never clobber each other.
 const accountLocks = new Map<string, Promise<unknown>>();
 
-function withAccountLock<T>(accountId: AccountId, fn: () => Promise<T>): Promise<T> {
-  const prev = accountLocks.get(accountId) ?? Promise.resolve();
+function withInTabLock<T>(
+  locks: Map<string, Promise<unknown>>,
+  key: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const prev = locks.get(key) ?? Promise.resolve();
   const next = prev.catch(() => undefined).then(fn);
-  accountLocks.set(accountId, next);
-  void next.finally(() => {
-    if (accountLocks.get(accountId) === next) accountLocks.delete(accountId);
+  locks.set(key, next);
+  void next.catch(() => undefined).finally(() => {
+    if (locks.get(key) === next) locks.delete(key);
   });
   return next;
+}
+
+/**
+ * Run `fn` while holding the named Web Lock (shared across tabs of this origin).
+ * Falls back to running `fn` directly where navigator.locks is unavailable;
+ * callers keep their in-tab serialization in that case.
+ */
+export async function withCrossTabLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+  const locks =
+    typeof navigator !== "undefined"
+      ? (navigator as Navigator & { locks?: LockManager }).locks
+      : undefined;
+  if (!locks || typeof locks.request !== "function") return fn();
+  return (await locks.request(name, async () => fn())) as T;
+}
+
+export function pendingDmQueueLockName(accountId: AccountId): string {
+  return "gram-pending-dms-queue:" + accountId;
+}
+
+export function pendingDmFlushLockName(accountId: AccountId, peer: AccountId): string {
+  return "gram-pending-dm-flush:" + accountId + ":" + peer;
+}
+
+function withAccountLock<T>(accountId: AccountId, fn: () => Promise<T>): Promise<T> {
+  return withInTabLock(accountLocks, accountId, () =>
+    withCrossTabLock(pendingDmQueueLockName(accountId), fn),
+  );
 }
 
 export async function enqueuePendingDmMessage(
@@ -288,6 +406,7 @@ export async function clearPendingDmPeer(
 export function pendingMessageToBubble(
   sender: AccountId,
   message: QueuedPendingMessage,
+  options?: { queueFailed?: boolean },
 ): ChatBubble {
   return {
     id: message.id,
@@ -295,7 +414,133 @@ export function pendingMessageToBubble(
     text: message.text,
     sentAt: message.sentAt,
     pending: true,
+    ...(options?.queueFailed ? { queueFailed: true } : {}),
   };
+}
+
+/**
+ * Sign-out cleanup for one account: drop its in-memory key and delete its
+ * IndexedDB key namespace ("pending-dms:<account>:aes-key"). The localStorage
+ * ciphertext is removed by clearAccountLocalData via pendingDmStorageKey.
+ */
+export async function forgetPendingDmKey(accountId: AccountId): Promise<void> {
+  memoryKeyCache.delete(accountId);
+  pendingKeyLoads.delete(accountId);
+  lockedAccounts.delete(accountId);
+  clearPendingFlushedMarkers(accountId);
+  clearPendingUpsertFailures(accountId);
+  try {
+    await indexedDbKeyStore(pendingDmKeyNamespace(accountId)).del(KEY_SLOT);
+  } catch {
+    // Best effort.
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Pending /flushed markers (C3): rows whose local queue was fully delivered but
+// whose POST /flushed call failed. Retried on the next sync. Per account.
+// ---------------------------------------------------------------------------
+
+const FLUSHED_MARKER_PREFIX = "gram-pending-dm-flushed:";
+
+export function pendingDmFlushedMarkerKey(accountId: AccountId): string {
+  return FLUSHED_MARKER_PREFIX + accountId;
+}
+
+export interface PendingFlushedMarker {
+  id: string;
+  peer: AccountId;
+}
+
+export function readPendingFlushedMarkers(accountId: AccountId): PendingFlushedMarker[] {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(pendingDmFlushedMarkerKey(accountId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is PendingFlushedMarker =>
+        Boolean(item) &&
+        typeof item === "object" &&
+        typeof (item as PendingFlushedMarker).id === "string" &&
+        typeof (item as PendingFlushedMarker).peer === "string" &&
+        parseAccountId((item as PendingFlushedMarker).peer).ok,
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writePendingFlushedMarkers(accountId: AccountId, markers: PendingFlushedMarker[]): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (markers.length === 0) localStorage.removeItem(pendingDmFlushedMarkerKey(accountId));
+    else localStorage.setItem(pendingDmFlushedMarkerKey(accountId), JSON.stringify(markers));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function addPendingFlushedMarker(accountId: AccountId, marker: PendingFlushedMarker): void {
+  const markers = readPendingFlushedMarkers(accountId).filter((m) => m.id !== marker.id);
+  markers.push(marker);
+  writePendingFlushedMarkers(accountId, markers);
+}
+
+export function removePendingFlushedMarker(accountId: AccountId, id: string): void {
+  writePendingFlushedMarkers(
+    accountId,
+    readPendingFlushedMarkers(accountId).filter((m) => m.id !== id),
+  );
+}
+
+export function clearPendingFlushedMarkers(accountId: AccountId): void {
+  writePendingFlushedMarkers(accountId, []);
+}
+
+// ---------------------------------------------------------------------------
+// Upsert failures (C4): peers whose server metadata upsert failed. Per account.
+// ---------------------------------------------------------------------------
+
+const UPSERT_FAILED_PREFIX = "gram-pending-dm-upsert-failed:";
+
+export function pendingDmUpsertFailedKey(accountId: AccountId): string {
+  return UPSERT_FAILED_PREFIX + accountId;
+}
+
+export function readPendingUpsertFailures(accountId: AccountId): AccountId[] {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = localStorage.getItem(pendingDmUpsertFailedKey(accountId));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((p): p is string => typeof p === "string" && parseAccountId(p).ok);
+  } catch {
+    return [];
+  }
+}
+
+export function setPendingUpsertFailure(accountId: AccountId, peer: AccountId, failed: boolean): void {
+  const current = new Set(readPendingUpsertFailures(accountId));
+  if (failed) current.add(peer);
+  else current.delete(peer);
+  try {
+    if (typeof localStorage === "undefined") return;
+    if (current.size === 0) localStorage.removeItem(pendingDmUpsertFailedKey(accountId));
+    else localStorage.setItem(pendingDmUpsertFailedKey(accountId), JSON.stringify([...current]));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function clearPendingUpsertFailures(accountId: AccountId): void {
+  try {
+    if (typeof localStorage !== "undefined") localStorage.removeItem(pendingDmUpsertFailedKey(accountId));
+  } catch {
+    // Ignore.
+  }
 }
 
 /** Test helper: drop cached in-memory CryptoKeys so tests can verify persistence/isolation. */

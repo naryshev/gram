@@ -445,6 +445,14 @@ export function ChatsPage() {
             selectionMode={msgActions.selectionMode}
             onExitSelection={msgActions.exitSelection}
           />
+          {pendingDms.queueLocked && peerId && !selfChat ? (
+            <div className="pending-dm-banner is-error" role="alert" data-testid="pending-queue-locked">
+              <span>
+                Queued messages on this device couldn&apos;t be decrypted. They were kept and not
+                overwritten.
+              </span>
+            </div>
+          ) : null}
           {incomingPending && visibleMessages.length === 0 ? (
             <div className="pending-dm-banner" role="status" data-testid="incoming-pending-banner">
               <span className="pending-dm-banner-icon" aria-hidden="true">
@@ -465,6 +473,16 @@ export function ChatsPage() {
                 {incomingPending.count === 1 ? "message" : "messages"} waiting from{" "}
                 {incomingPending.sender} — they&apos;ll appear when their device comes online.
               </span>
+              <button
+                type="button"
+                className="pending-dm-dismiss"
+                data-testid="incoming-pending-dismiss"
+                onClick={() => {
+                  void runtime.chat.dismissIncomingPendingDm?.(incomingPending.sender);
+                }}
+              >
+                Dismiss
+              </button>
             </div>
           ) : peerNotOnGram ? (
             <div className="pending-dm-banner" role="status" data-testid="pending-dm-banner">
@@ -503,6 +521,9 @@ export function ChatsPage() {
                   selectionMode={msgActions.selectionMode}
                   selected={msgActions.isSelected(message)}
                   onToggleSelect={msgActions.toggleSelect}
+                  onQueueRetried={() => {
+                    if (peerId) void runtime.chat.loadThread(peerId).then((rows) => setThread(peerId, rows));
+                  }}
                 >
                   {message.attachment ? (
                     <AttachmentBubble message={message} mine={mine} />

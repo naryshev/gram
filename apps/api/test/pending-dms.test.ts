@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import {
   PENDING_DM_COUNT_MAX,
@@ -13,6 +13,7 @@ import { cleanupEphemeralTables } from "../src/db/cleanup.js";
 import { pendingDmDailyUsage, pendingDms } from "../src/db/schema.js";
 import { sweepExpiredPendingDms, upsertPendingDm } from "../src/pending-dms/service.js";
 import { rateLimiter } from "../src/rate-limit.js";
+import { PENDING_DM_IP_WRITE_LIMIT } from "../src/routes/pending-dms.js";
 import { generateDevice, issueAccess, setupApi } from "./helpers.js";
 
 type Ctx = Awaited<ReturnType<typeof setupApi>>;
@@ -260,11 +261,19 @@ describe("Pending DMs API", () => {
       await upsertPendingDm(api().db, nextAccount(), popularRecipient, 1);
     }
     const extraSender = await session();
+    // Recipient cap policy: all 100 existing senders are unrelated strangers, so the
+    // oldest stranger is evicted and the new sender is admitted (no lock-out).
     const overSenders = await call(extraSender, "POST", "/v1/pending-dms", {
       recipient: popularRecipient,
       count: 1,
     });
-    expect(overSenders.statusCode).toBe(429);
+    expect(overSenders.statusCode).toBe(200);
+    const inbox = await api().db
+      .select()
+      .from(pendingDms)
+      .where(eq(pendingDms.recipientAccount, popularRecipient));
+    expect(inbox.length).toBe(PENDING_DM_MAX_SENDERS_PER_RECIPIENT);
+    expect(inbox.map((r) => r.senderAccount)).toContain(extraSender.account);
     expect(PENDING_DM_MAX_MESSAGES_PER_SENDER_DAY).toBe(200);
   });
 
@@ -337,4 +346,195 @@ describe("Pending DMs API", () => {
       .where(eq(pendingDmDailyUsage.day, "2020-01-01"));
     expect(oldUsage).toHaveLength(0);
   });
+
+  it("keeps every quota atomic under concurrent upserts (daily, sender recipients, recipient senders)", async () => {
+    // 1. Daily cap: 30 concurrent upserts of 50 = 1500 requested against 200/day.
+    const dailySender = nextAccount();
+    const dailyTarget = nextAccount();
+    const daily = await Promise.allSettled(
+      Array.from({ length: 30 }, () => upsertPendingDm(api().db, dailySender, dailyTarget, 50)),
+    );
+    const dailyOk = daily.filter((r) => r.status === "fulfilled").length;
+    expect(dailyOk).toBe(PENDING_DM_MAX_MESSAGES_PER_SENDER_DAY / PENDING_DM_COUNT_MAX);
+    const usage = await api().db
+      .select()
+      .from(pendingDmDailyUsage)
+      .where(eq(pendingDmDailyUsage.senderAccount, dailySender));
+    expect(usage[0]?.count).toBe(PENDING_DM_MAX_MESSAGES_PER_SENDER_DAY);
+    const dailyRow = await api().db
+      .select()
+      .from(pendingDms)
+      .where(eq(pendingDms.senderAccount, dailySender));
+    expect(dailyRow[0]?.messageCount).toBe(PENDING_DM_MAX_MESSAGES_PER_SENDER_DAY);
+
+    // 2. Per-sender open recipient cap: 60 concurrent distinct recipients against 50.
+    const fanoutSender = nextAccount();
+    const fanout = await Promise.allSettled(
+      Array.from({ length: 60 }, () => upsertPendingDm(api().db, fanoutSender, nextAccount(), 1)),
+    );
+    expect(fanout.filter((r) => r.status === "fulfilled").length).toBe(
+      PENDING_DM_MAX_RECIPIENTS_PER_SENDER,
+    );
+    const openRecipients = await api().db
+      .select()
+      .from(pendingDms)
+      .where(eq(pendingDms.senderAccount, fanoutSender));
+    expect(openRecipients.length).toBe(PENDING_DM_MAX_RECIPIENTS_PER_SENDER);
+
+    // 3. Per-recipient sender cap with every existing sender related (accepted friends),
+    //    so nothing is evictable: 10 concurrent new senders against a full inbox of 100.
+    const popular = nextAccount();
+    const related: string[] = [];
+    for (let i = 0; i < PENDING_DM_MAX_SENDERS_PER_RECIPIENT; i++) {
+      const s = nextAccount();
+      related.push(s);
+      await upsertPendingDm(api().db, s, popular, 1);
+      await api().sql.unsafe(
+        "INSERT INTO friend_requests (id, from_account, to_account, status) VALUES ($1, $2, $3, 'accepted')",
+        ["fr_" + s + "_" + popular, s, popular],
+      );
+    }
+    const extra = await Promise.allSettled(
+      Array.from({ length: 10 }, () => upsertPendingDm(api().db, nextAccount(), popular, 1)),
+    );
+    expect(extra.filter((r) => r.status === "fulfilled").length).toBe(0);
+    const inbox = await api().db
+      .select()
+      .from(pendingDms)
+      .where(eq(pendingDms.recipientAccount, popular));
+    expect(inbox.length).toBe(PENDING_DM_MAX_SENDERS_PER_RECIPIENT);
+    expect(new Set(inbox.map((r) => r.senderAccount))).toEqual(new Set(related));
+  });
+
+  it("recipient cap evicts the oldest unrelated sender instead of locking out new senders", async () => {
+    const recipient = nextAccount();
+    const friend = nextAccount();
+    await api().sql.unsafe(
+      "INSERT INTO friend_requests (id, from_account, to_account, status) VALUES ($1, $2, $3, 'accepted')",
+      ["fr_friend_" + recipient, friend, recipient],
+    );
+    // Friend is the oldest row; it must survive eviction.
+    await upsertPendingDm(api().db, friend, recipient, 1);
+    const strangers: string[] = [];
+    for (let i = 1; i < PENDING_DM_MAX_SENDERS_PER_RECIPIENT; i++) {
+      const s = nextAccount();
+      strangers.push(s);
+      await upsertPendingDm(api().db, s, recipient, 1);
+      await api().db
+        .update(pendingDms)
+        .set({ firstAt: new Date(Date.now() - (1000 - i) * 60_000) })
+        .where(and(eq(pendingDms.senderAccount, s), eq(pendingDms.recipientAccount, recipient)));
+    }
+    await api().db
+      .update(pendingDms)
+      .set({ firstAt: new Date(Date.now() - 5000 * 60_000) })
+      .where(and(eq(pendingDms.senderAccount, friend), eq(pendingDms.recipientAccount, recipient)));
+
+    const legitimate = nextAccount();
+    const res = await upsertPendingDm(api().db, legitimate, recipient, 1);
+    expect(res.pending.recipient).toBe(recipient);
+
+    const rows = await api().db
+      .select()
+      .from(pendingDms)
+      .where(eq(pendingDms.recipientAccount, recipient));
+    const senders = rows.map((r) => r.senderAccount);
+    expect(rows.length).toBe(PENDING_DM_MAX_SENDERS_PER_RECIPIENT);
+    expect(senders).toContain(friend);
+    expect(senders).toContain(legitimate);
+    expect(senders).not.toContain(strangers[0]);
+
+    // Concurrent new senders never push the inbox past the cap.
+    await Promise.allSettled(
+      Array.from({ length: 15 }, () => upsertPendingDm(api().db, nextAccount(), recipient, 1)),
+    );
+    const after = await api().db
+      .select()
+      .from(pendingDms)
+      .where(eq(pendingDms.recipientAccount, recipient));
+    expect(after.length).toBe(PENDING_DM_MAX_SENDERS_PER_RECIPIENT);
+    expect(after.map((r) => r.senderAccount)).toContain(friend);
+  });
+
+  it("limits pending DM writes per IP", async () => {
+    const ip = "198.51.100." + String(Math.floor(Math.random() * 200) + 1);
+    let limited = 0;
+    let ok = 0;
+    // session() resets the limiter, so create every sender up front.
+    const senders: Session[] = [];
+    for (let i = 0; i < PENDING_DM_IP_WRITE_LIMIT + 3; i++) senders.push(await session());
+    rateLimiter.reset();
+    for (const who of senders) {
+      const res = await api().app.inject({
+        method: "POST",
+        url: "/v1/pending-dms",
+        headers: { authorization: "Bearer " + who.access, "x-forwarded-for": ip },
+        payload: { recipient: nextAccount(), count: 1 },
+      });
+      if (res.statusCode === 429) limited += 1;
+      else if (res.statusCode === 200) ok += 1;
+    }
+    expect(ok).toBe(PENDING_DM_IP_WRITE_LIMIT);
+    expect(limited).toBe(3);
+
+    // A different IP is unaffected.
+    const other = await session();
+    const otherRes = await api().app.inject({
+      method: "POST",
+      url: "/v1/pending-dms",
+      headers: { authorization: "Bearer " + other.access, "x-forwarded-for": "203.0.113.77" },
+      payload: { recipient: nextAccount(), count: 1 },
+    });
+    expect(otherRes.statusCode).toBe(200);
+  });
+
+  it("lets the recipient dismiss an incoming waiting row with same-404 responses", async () => {
+    const alice = await session();
+    const bob = await session();
+    const carol = await session();
+    const up = await call(alice, "POST", "/v1/pending-dms", { recipient: bob.account, count: 2 });
+    expect(up.statusCode).toBe(200);
+
+    // Not the recipient (Carol) and the sender (Alice) get the same 404 as an unknown sender.
+    const byCarol = await call(carol, "POST", "/v1/pending-dms/incoming/" + alice.account + "/dismiss");
+    const byAlice = await call(alice, "POST", "/v1/pending-dms/incoming/" + bob.account + "/dismiss");
+    const unknown = await call(bob, "POST", "/v1/pending-dms/incoming/" + carol.account + "/dismiss");
+    expect(byCarol.statusCode).toBe(404);
+    expect(byAlice.statusCode).toBe(404);
+    expect(unknown.statusCode).toBe(404);
+    expect(byCarol.json()).toEqual(unknown.json());
+    expect(byAlice.json()).toEqual(unknown.json());
+    const unauth = await call(null, "POST", "/v1/pending-dms/incoming/" + alice.account + "/dismiss");
+    expect(unauth.statusCode).toBe(401);
+
+    const dismiss = await call(bob, "POST", "/v1/pending-dms/incoming/" + alice.account + "/dismiss");
+    expect(dismiss.statusCode).toBe(200);
+    expect(dismiss.json()).toEqual({ dismissed: true, sender: alice.account });
+
+    const bobList = PendingDmsListResponseSchema.parse((await call(bob, "GET", "/v1/pending-dms")).json());
+    expect(bobList.incoming).toHaveLength(0);
+    // Sender's outgoing row is untouched.
+    const aliceList = PendingDmsListResponseSchema.parse((await call(alice, "GET", "/v1/pending-dms")).json());
+    expect(aliceList.outgoing.map((r) => r.recipient)).toContain(bob.account);
+
+    // Idempotent while dismissed.
+    const again = await call(bob, "POST", "/v1/pending-dms/incoming/" + alice.account + "/dismiss");
+    expect(again.statusCode).toBe(200);
+
+    // New activity from the sender resurfaces the row.
+    await call(alice, "POST", "/v1/pending-dms", { recipient: bob.account, count: 1 });
+    const resurfaced = PendingDmsListResponseSchema.parse((await call(bob, "GET", "/v1/pending-dms")).json());
+    expect(resurfaced.incoming.map((r) => r.sender)).toContain(alice.account);
+  });
+
+  it("rejects unknown fields on pending DM request bodies", async () => {
+    const alice = await session();
+    const res = await call(alice, "POST", "/v1/pending-dms", {
+      recipient: nextAccount(),
+      count: 1,
+      plaintext: "should not be accepted",
+    });
+    expect(res.statusCode).toBe(400);
+  });
+
 });

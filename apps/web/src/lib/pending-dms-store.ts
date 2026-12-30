@@ -20,6 +20,8 @@ export interface PendingDmsSnapshot {
   outgoing: Record<AccountId, OutgoingPendingDmEntry>;
   incoming: PendingDmIncoming[];
   notOnGram: Record<AccountId, true>;
+  /** Stored encrypted queue exists but could not be decrypted (fail closed). */
+  queueLocked: boolean;
 }
 
 const EMPTY_SNAPSHOT: PendingDmsSnapshot = {
@@ -27,6 +29,7 @@ const EMPTY_SNAPSHOT: PendingDmsSnapshot = {
   outgoing: {},
   incoming: [],
   notOnGram: {},
+  queueLocked: false,
 };
 
 let snapshot: PendingDmsSnapshot = EMPTY_SNAPSHOT;
@@ -66,13 +69,28 @@ export function usePendingDms(accountId: AccountId | null | undefined): PendingD
 export function setPendingDmsAccount(accountId: AccountId | null): void {
   if (snapshot.accountId === accountId) return;
   snapshot = accountId
-    ? { accountId, outgoing: {}, incoming: [], notOnGram: {} }
+    ? { accountId, outgoing: {}, incoming: [], notOnGram: {}, queueLocked: false }
     : EMPTY_SNAPSHOT;
   emit();
 }
 
 export function resetPendingDmsStore(): void {
   snapshot = EMPTY_SNAPSHOT;
+  emit();
+}
+
+export function setPendingQueueLocked(accountId: AccountId, locked: boolean): void {
+  if (snapshot.accountId !== accountId) return;
+  if (snapshot.queueLocked === locked) return;
+  snapshot = { ...snapshot, queueLocked: locked };
+  emit();
+}
+
+export function removeIncomingPending(accountId: AccountId, sender: AccountId): void {
+  if (snapshot.accountId !== accountId) return;
+  const incoming = snapshot.incoming.filter((item) => item.sender !== sender);
+  if (incoming.length === snapshot.incoming.length) return;
+  snapshot = { ...snapshot, incoming };
   emit();
 }
 

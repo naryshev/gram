@@ -130,7 +130,9 @@ describe("Pending DMs & Message button everywhere", () => {
     // Account B cannot decrypt Account A's ciphertext even if transplanted into B's storage slot.
     const rawA = localStorage.getItem(pendingDmStorageKey("0.0.1111"))!;
     localStorage.setItem(pendingDmStorageKey("0.0.3333"), rawA);
-    expect(await loadPendingDmQueue("0.0.3333")).toEqual({});
+    // Fail closed: undecryptable data is reported as locked and left untouched.
+    await expect(loadPendingDmQueue("0.0.3333")).rejects.toThrow(/could not be decrypted/);
+    expect(localStorage.getItem(pendingDmStorageKey("0.0.3333"))).toBe(rawA);
 
     const queueA = await loadPendingDmQueue("0.0.1111");
     const queueB = await loadPendingDmQueue("0.0.2222");

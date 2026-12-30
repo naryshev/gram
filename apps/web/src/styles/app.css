@@ -5513,6 +5513,7 @@ select {
   padding: 8px 12px;
   font-weight: 600;
   cursor: pointer;
+}
 
 /* ── Pending DMs (message before join) ───────────────────────────────── */
 .pending-dm-banner {
@@ -5577,4 +5578,34 @@ select {
   color: var(--accent-strong, #0369a1);
   background: var(--surface-subtle, rgba(14, 165, 233, 0.12));
   flex-shrink: 0;
+}
+
+/* Pending DM security follow-up: retry, dismiss, decrypt-failure states */
+.message-queue-failed {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--danger, #b42318);
+}
+.message-queue-retry,
+.pending-dm-dismiss,
+.pending-incoming-dismiss {
+  border: 1px solid var(--border, rgba(15, 23, 42, 0.14));
+  background: transparent;
+  color: inherit;
+  border-radius: 999px;
+  font-size: 11px;
+  padding: 1px 8px;
+  cursor: pointer;
+}
+.pending-incoming-dismiss {
+  margin-right: 8px;
+  flex-shrink: 0;
+}
+.pending-dm-dismiss {
+  margin-left: auto;
+}
+.pending-dm-banner.is-error {
+  color: var(--danger, #b42318);
 }
