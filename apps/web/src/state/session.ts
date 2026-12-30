@@ -159,14 +159,15 @@ export const useSession = create<SessionState>((set, get) => ({
   },
   setProfile(accountId, profile) {
     if (!get().session) return;
-    const existingAccount = readStoredAccounts().find((entry) => entry.accountId === accountId);
+    const existingAccount =
+      profile && readStoredAccounts().find((entry) => entry.accountId === accountId);
     const accounts = existingAccount
       ? upsertStoredAccount({
           accountId: existingAccount.accountId,
           network: existingAccount.network,
           walletName: existingAccount.walletName,
-          displayName: profile?.displayName ?? null,
-          avatarUrl: profile?.avatarUrl ?? null,
+          ...(profile.displayName ? { displayName: profile.displayName } : {}),
+          ...(profile.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}),
         })
       : get().accounts;
     set((state) => ({

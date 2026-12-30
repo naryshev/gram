@@ -1,4 +1,5 @@
 import type { AccountId, Network } from "@gram/protocol";
+import { isHederaWalletSession, type HederaWalletSession } from "../adapters/hedera-session.js";
 import type { WalletConnector, WalletSession } from "../adapters/interfaces.js";
 import { assertMainnetSession } from "../adapters/chain-wallet.js";
 import { isJwtExpired, readStoredTokens, writeStoredTokens } from "./api-session.js";
@@ -267,24 +268,35 @@ export function clearAccountLocalData(accountId: string): void {
 export function sessionForStoredAccount(
   entry: StoredAccountEntry,
   connector: WalletConnector,
-): WalletSession {
+): HederaWalletSession {
   const live = getLiveWalletSession(entry.accountId);
-  if (live) return live;
+  if (live && isHederaWalletSession(live)) return live;
+
+  async function requireLive(): Promise<HederaWalletSession> {
+    const currentLive = getLiveWalletSession(entry.accountId);
+    if (currentLive && isHederaWalletSession(currentLive)) return currentLive;
+    const reconnected = assertMainnetSession(await connector.connect());
+    if (reconnected.accountId !== entry.accountId) {
+      throw new Error(
+        `Connected wallet ${reconnected.accountId} does not match ${entry.accountId}. Switch to ${entry.accountId} in your wallet and try again.`,
+      );
+    }
+    if (!isHederaWalletSession(reconnected)) {
+      throw new Error("Connected wallet cannot sign Hedera transactions.");
+    }
+    registerLiveWalletSession(reconnected);
+    return reconnected;
+  }
+
   return {
     accountId: entry.accountId,
     network: entry.network,
     walletName: entry.walletName,
     async signMessage(ascii: string) {
-      const currentLive = getLiveWalletSession(entry.accountId);
-      if (currentLive) return currentLive.signMessage(ascii);
-      const reconnected = assertMainnetSession(await connector.connect());
-      if (reconnected.accountId !== entry.accountId) {
-        throw new Error(
-          `Connected wallet ${reconnected.accountId} does not match ${entry.accountId}. Switch to ${entry.accountId} in your wallet and try again.`,
-        );
-      }
-      registerLiveWalletSession(reconnected);
-      return reconnected.signMessage(ascii);
+      return (await requireLive()).signMessage(ascii);
+    },
+    async executeTransaction(transactionBytes: Uint8Array) {
+      return (await requireLive()).executeTransaction(transactionBytes);
     },
     async disconnect() {
       const currentLive = getLiveWalletSession(entry.accountId);

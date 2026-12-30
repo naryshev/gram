@@ -59,8 +59,8 @@ describe("message context menu", () => {
     let dialog = await screen.findByRole("dialog", { name: "Message actions" });
     expect(within(dialog).getByRole("menuitem", { name: "Edit" })).toBeInTheDocument();
     expect(within(dialog).getByRole("menuitem", { name: "Reply" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("menuitem", { name: "Select multiple" })).toBeDisabled();
-    expect(within(dialog).getByRole("menuitem", { name: "Info" })).toBeDisabled();
+    expect(within(dialog).getByRole("menuitem", { name: "Select multiple" })).toBeEnabled();
+    expect(within(dialog).getByRole("menuitem", { name: "Info" })).toBeEnabled();
     expect(within(dialog).getByRole("menuitem", { name: "Forward" })).toBeDisabled();
     expect(within(dialog).getByRole("menuitem", { name: "Star" })).toBeDisabled();
     fireEvent.keyDown(document, { key: "Escape" });
