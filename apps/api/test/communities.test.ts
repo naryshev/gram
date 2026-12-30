@@ -395,6 +395,17 @@ describe("Communities API & Authz Isolation", () => {
       })
     ).json() as Server;
 
+    // Admin joins via community invite, then is promoted
+    const adminInvite = await ctx.app.inject({
+      method: "POST",
+      url: `/v1/servers/${comm.id}/invites`,
+      headers: { authorization: `Bearer ${owner.tokens.access}` },
+    });
+    await ctx.app.inject({
+      method: "POST",
+      url: `/v1/invites/${(adminInvite.json() as { code: string }).code}/join`,
+      headers: { authorization: `Bearer ${admin.tokens.access}` },
+    });
     // Promote admin
     await ctx.app.inject({
       method: "PUT",

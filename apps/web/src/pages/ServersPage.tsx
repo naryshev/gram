@@ -98,6 +98,8 @@ export function ServersPage() {
   const [addGroupOpen, setAddGroupOpen] = useState(false);
   const [deleteConfirmOpen, setDeleteConfirmOpen] = useState(false);
   const [inviteModalUrl, setInviteModalUrl] = useState<string | null>(null);
+  const [inviteModalCode, setInviteModalCode] = useState<string | null>(null);
+  const [inviteRevoked, setInviteRevoked] = useState(false);
   const [inviteCopied, setInviteCopied] = useState(false);
   const [statusMessage, setStatusMessage] = useState("");
   const [statusError, setStatusError] = useState(false);
@@ -369,6 +371,23 @@ export function ServersPage() {
     }
   }
 
+  async function handleRevokeInvite() {
+    if (!community || !inviteModalCode) return;
+    setBusyAction("revoke-invite");
+    setStatusMessage("");
+    setStatusError(false);
+    try {
+      await runtime.chat.revokeInvite?.(community.id, inviteModalCode);
+      setInviteRevoked(true);
+      setInviteCopied(false);
+    } catch (cause) {
+      setStatusError(true);
+      setStatusMessage(cause instanceof Error ? cause.message : "Could not revoke invite.");
+    } finally {
+      setBusyAction(null);
+    }
+  }
+
   async function handleCreateInvite() {
     if (!community) return;
     setMenuOpen(false);
@@ -376,8 +395,10 @@ export function ServersPage() {
     setStatusMessage("");
     setStatusError(false);
     try {
-      const { url } = await runtime.chat.createInvite(community.id);
+      const { invite, url } = await runtime.chat.createInvite(community.id);
       setInviteModalUrl(url);
+      setInviteModalCode(invite.code);
+      setInviteRevoked(false);
       setInviteCopied(false);
       try {
         await navigator.clipboard.writeText(url);
@@ -621,7 +642,23 @@ export function ServersPage() {
                   Dismiss
                 </button>
               </div>
-              <code className="community-invite-url">{inviteModalUrl}</code>
+              {inviteRevoked ? (
+                <p className="hint" role="status">
+                  This invite link has been revoked and can no longer be used.
+                </p>
+              ) : (
+                <code className="community-invite-url">{inviteModalUrl}</code>
+              )}
+              {isAdmin && inviteModalCode && !inviteRevoked ? (
+                <button
+                  type="button"
+                  className="btn ghost sm community-invite-revoke"
+                  disabled={busyAction === "revoke-invite"}
+                  onClick={() => void handleRevokeInvite()}
+                >
+                  Revoke invite link
+                </button>
+              ) : null}
             </div>
           ) : null}
 

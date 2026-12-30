@@ -166,6 +166,29 @@ export const InvitesCreateRequestSchema = z
   })
   .strict();
 
+export const COMMUNITY_INVITE_DEFAULT_TTL_SECONDS = 24 * 60 * 60;
+export const COMMUNITY_INVITE_MAX_TTL_SECONDS = 7 * 24 * 60 * 60;
+export const COMMUNITY_INVITE_DEFAULT_MAX_USES = 25;
+export const COMMUNITY_INVITE_MAX_USES_CAP = 100;
+
+/** Optional body for POST /v1/servers/:id/invites. Defaults: 24h expiry, 25 uses, autoApprove true. */
+export const ServerInviteCreateRequestSchema = z
+  .object({
+    expiresAt: z.string().min(1).optional(),
+    ttlSeconds: z.number().int().min(1).max(COMMUNITY_INVITE_MAX_TTL_SECONDS).optional(),
+    maxUses: z.number().int().min(1).max(COMMUNITY_INVITE_MAX_USES_CAP).optional(),
+    autoApprove: z.boolean().optional(),
+  })
+  .strict();
+
+export const ServerInviteParamsSchema = z
+  .object({
+    id: ServerIdSchema,
+    code: InviteCodeSchema,
+  })
+  .strict();
+
+
 export const InviteGetResponseSchema = z
   .object({
     code: InviteCodeSchema,
@@ -224,6 +247,7 @@ export type ServerGroupCreateResponse = z.infer<typeof ServerGroupCreateResponse
 export type ServerGroupJoinResponse = z.infer<typeof ServerGroupJoinResponseSchema>;
 export type ServersChannelCreateRequest = z.infer<typeof ServersChannelCreateRequestSchema>;
 export type ServersInviteResponse = z.infer<typeof ServersInviteResponseSchema>;
+export type ServerInviteCreateRequest = z.infer<typeof ServerInviteCreateRequestSchema>;
 export type InvitesCreateRequest = z.infer<typeof InvitesCreateRequestSchema>;
 export type InviteGetResponse = z.infer<typeof InviteGetResponseSchema>;
 export type ServerInvitesListResponse = z.infer<typeof ServerInvitesListResponseSchema>;

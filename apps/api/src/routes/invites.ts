@@ -11,6 +11,8 @@ import {
   ServerGroupParamsSchema,
   ServerIdParamsSchema,
   ServerInvitesListResponseSchema,
+  ServerInviteCreateRequestSchema,
+  ServerInviteParamsSchema,
   ServerMemberParamsSchema,
   ServerSchema,
   ServersCreateRequestSchema,
@@ -20,12 +22,15 @@ import {
   ServersRoleRequestSchema,
   ServersUpdateRequestSchema,
 } from "@gram/api-client";
+import { HttpError } from "../errors.js";
+import { ErrorCode } from "@gram/api-client";
 import type { Database } from "../db/client.js";
 import type { ApiRuntime } from "../runtime.js";
 import { createAuthGuards } from "../auth/middleware.js";
 import {
   attachGroupToServer,
   createInvite,
+  revokeServerInvite,
   createServer,
   createServerGroup,
   deleteServer,
@@ -282,14 +287,44 @@ export const inviteRoutes: FastifyPluginAsync<{
     "/v1/servers/:id/invites",
     {
       preHandler: guards.requireAccess,
-      schema: { params: ServerIdParamsSchema, response: { 200: ServersInviteResponseSchema } },
+      schema: {
+        params: ServerIdParamsSchema,
+        response: { 200: ServersInviteResponseSchema },
+      },
     },
     async (request) => {
       rateLimiter.hit(`invite-create:${request.device!.account}`, 20, 60_000);
-      return createInvite(opts.db, request.device!.account, {
-        serverId: request.params.id,
-        autoApprove: true,
-      });
+      // Body is optional (clients may POST with no body); validate it when present.
+      const raw = request.body ?? {};
+      const parsed = ServerInviteCreateRequestSchema.safeParse(raw);
+      if (!parsed.success) {
+        throw new HttpError(400, ErrorCode.INVALID_REQUEST, "invalid community invite options");
+      }
+      const body = parsed.data;
+      return createInvite(
+        opts.db,
+        request.device!.account,
+        { ...body, serverId: request.params.id },
+        { communityEndpoint: true },
+      );
+    },
+  );
+
+  typed.delete(
+    "/v1/servers/:id/invites/:code",
+    {
+      preHandler: guards.requireAccess,
+      schema: { params: ServerInviteParamsSchema },
+    },
+    async (request, reply) => {
+      rateLimiter.hit(`server-invite-revoke:${request.device!.account}`, 30, 60_000);
+      await revokeServerInvite(
+        opts.db,
+        request.params.id,
+        request.params.code,
+        request.device!.account,
+      );
+      return reply.status(204).send();
     },
   );
 

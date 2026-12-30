@@ -105,6 +105,7 @@ import type {
   ServersChannelCreateRequest,
   ServersCreateRequest,
   ServersInviteResponse,
+  ServerInviteCreateRequest,
   ServersListResponse,
   ServersPendingResponse,
   ServersRoleRequest,
@@ -273,7 +274,8 @@ export interface ApiClient {
     id: string,
     body: ServersChannelCreateRequest,
   ): Promise<z.infer<typeof ServersChannelCreateResponseSchema>>;
-  serversInvite(id: string): Promise<ServersInviteResponse>;
+  serversInvite(id: string, body?: ServerInviteCreateRequest): Promise<ServersInviteResponse>;
+  serversInviteRevoke(id: string, code: string): Promise<void>;
   invitesCreate(body: InvitesCreateRequest): Promise<ServersInviteResponse>;
   invitesGet(code: string): Promise<InviteGetResponse>;
   invitesJoin(code: string): Promise<InvitesRedeemResponse>;
@@ -550,10 +552,17 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         body,
         schema: ServersChannelCreateResponseSchema,
       }),
-    serversInvite: (id) =>
+    serversInvite: (id, body) =>
       request("POST", `/v1/servers/${encodeURIComponent(id)}/invites`, {
+        ...(body ? { body } : {}),
         schema: ServersInviteResponseSchema,
       }),
+    serversInviteRevoke: (id, code) =>
+      request(
+        "DELETE",
+        `/v1/servers/${encodeURIComponent(id)}/invites/${encodeURIComponent(code)}`,
+        { expectEmpty: true },
+      ),
     invitesCreate: (body) =>
       request("POST", "/v1/invites", { body, schema: ServersInviteResponseSchema }),
     invitesGet: (code) =>

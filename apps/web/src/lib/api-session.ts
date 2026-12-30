@@ -161,6 +161,7 @@ export function createGramApiSession(options: {
     serversGet: (id) => withRefresh(() => raw.serversGet(id)),
     serversChannelCreate: (id, body) => withRefresh(() => raw.serversChannelCreate(id, body)),
     serversInvite: (id) => withRefresh(() => raw.serversInvite(id)),
+    serversInviteRevoke: (id, code) => withRefresh(() => raw.serversInviteRevoke(id, code)),
     invitesCreate: (body) => withRefresh(() => raw.invitesCreate(body)),
     invitesJoin: (code) => withRefresh(() => raw.invitesJoin(code)),
     invitesRedeem: (code) => withRefresh(() => raw.invitesRedeem(code)),

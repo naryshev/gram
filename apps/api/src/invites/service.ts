@@ -712,6 +712,22 @@ export async function createServerGroup(
   const avatar =
     input.avatar !== undefined ? validateConversationAvatar(input.avatar) : null;
 
+  // C5: every initial member must be an active member of this community.
+  const memberRows = await db
+    .select({ account: serverMembers.account, status: serverMembers.status })
+    .from(serverMembers)
+    .where(and(eq(serverMembers.serverId, serverId), inArray(serverMembers.account, unique)));
+  const activeMembers = new Set(
+    memberRows.filter((row) => row.status === "member").map((row) => row.account),
+  );
+  if (unique.some((acct) => !activeMembers.has(acct))) {
+    throw new HttpError(
+      400,
+      ErrorCode.INVALID_REQUEST,
+      "every initial group member must be an active community member",
+    );
+  }
+
   const topicId = await runtime.relay.createTopic({ memo: "gram-community-group", submitKey: true });
   const conversationId = randomNonce();
 
@@ -830,6 +846,18 @@ export async function detachGroupFromServer(
         "cannot remove the community Announcements channel",
       );
     }
+    const serverRows = await tx
+      .select({ generalConversationId: servers.generalConversationId })
+      .from(servers)
+      .where(eq(servers.id, serverId))
+      .limit(1);
+    if (serverRows[0]?.generalConversationId === conversationId) {
+      throw new HttpError(
+        400,
+        ErrorCode.INVALID_REQUEST,
+        "cannot remove the community General group",
+      );
+    }
     await tx
       .update(conversations)
       .set({ serverId: null, channelId: null })
@@ -931,6 +959,39 @@ async function requireConversationAdmin(db: Database, conversationId: string, ac
   }
 }
 
+export const COMMUNITY_INVITE_DEFAULT_TTL_MS = 24 * 60 * 60 * 1000;
+export const COMMUNITY_INVITE_MAX_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const COMMUNITY_INVITE_DEFAULT_MAX_USES = 25;
+export const COMMUNITY_INVITE_MAX_USES_CAP = 100;
+
+function resolveCommunityInviteExpiry(
+  input: { expiresAt?: string; ttlSeconds?: number },
+  now = Date.now(),
+): Date {
+  let expiresAt: Date;
+  if (input.expiresAt) {
+    expiresAt = new Date(input.expiresAt);
+  } else if (input.ttlSeconds !== undefined) {
+    if (!Number.isInteger(input.ttlSeconds) || input.ttlSeconds <= 0) {
+      throw new HttpError(
+        400,
+        ErrorCode.INVALID_REQUEST,
+        "invite TTL must be a positive number of seconds",
+      );
+    }
+    expiresAt = new Date(now + input.ttlSeconds * 1000);
+  } else {
+    expiresAt = new Date(now + COMMUNITY_INVITE_DEFAULT_TTL_MS);
+  }
+  if (Number.isNaN(expiresAt.getTime()) || expiresAt.getTime() <= now) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "invite expiry must be in the future");
+  }
+  if (expiresAt.getTime() - now > COMMUNITY_INVITE_MAX_TTL_MS) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "community invite expiry cannot exceed 7 days");
+  }
+  return expiresAt;
+}
+
 export async function createInvite(
   db: Database,
   account: string,
@@ -942,13 +1003,41 @@ export async function createInvite(
     maxUses?: number;
     autoApprove?: boolean;
   },
+  options: { communityEndpoint?: boolean } = {},
 ) {
   if (!input.serverId && !input.conversationId) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "serverId or conversationId is required");
   }
   if (input.serverId) await requireServerAdmin(db, input.serverId, account);
   if (input.conversationId) await requireConversationAdmin(db, input.conversationId, account);
-  const expiresAt = resolveInviteExpiry(input);
+  const community = Boolean(options.communityEndpoint);
+  if (!community && input.autoApprove === true) {
+    throw new HttpError(
+      400,
+      ErrorCode.INVALID_REQUEST,
+      "autoApprove is only available on POST /v1/servers/:id/invites",
+    );
+  }
+  let expiresAt: Date;
+  let maxUses: number | null;
+  let autoApprove: boolean;
+  if (community) {
+    expiresAt = resolveCommunityInviteExpiry(input);
+    maxUses = input.maxUses ?? COMMUNITY_INVITE_DEFAULT_MAX_USES;
+    if (!Number.isInteger(maxUses) || maxUses < 1 || maxUses > COMMUNITY_INVITE_MAX_USES_CAP) {
+      throw new HttpError(
+        400,
+        ErrorCode.INVALID_REQUEST,
+        `maxUses must be between 1 and ${COMMUNITY_INVITE_MAX_USES_CAP}`,
+      );
+    }
+    // Community invites auto-approve by default; admins may require approval instead.
+    autoApprove = input.autoApprove !== false;
+  } else {
+    expiresAt = resolveInviteExpiry(input);
+    maxUses = input.maxUses ?? null;
+    autoApprove = false;
+  }
   const code = inviteCode();
   await db.insert(invites).values({
     code,
@@ -956,12 +1045,29 @@ export async function createInvite(
     conversationId: input.conversationId ?? null,
     expiresAt,
     createdBy: account,
-    maxUses: input.maxUses ?? null,
+    maxUses,
     uses: 0,
-    autoApprove: Boolean(input.autoApprove),
+    autoApprove,
   });
   const expires = expiresAt.toISOString();
   return { code, expires, expiresAt: expires };
+}
+
+export async function revokeServerInvite(
+  db: Database,
+  serverId: string,
+  code: string,
+  account: string,
+): Promise<void> {
+  await requireServerAdmin(db, serverId, account);
+  const updated = await db
+    .update(invites)
+    .set({ revokedAt: sql`COALESCE(${invites.revokedAt}, now())` })
+    .where(and(eq(invites.code, code), eq(invites.serverId, serverId)))
+    .returning({ code: invites.code });
+  if (updated.length === 0) {
+    throw new HttpError(404, ErrorCode.NOT_FOUND, "invite not found");
+  }
 }
 
 export async function listServerInvites(db: Database, serverId: string, account: string) {
@@ -1052,13 +1158,17 @@ export async function joinInvite(db: Database, account: string, code: string) {
     if (invite.expiresAt.getTime() <= Date.now()) {
       throw new HttpError(410, ErrorCode.INVITE_EXPIRED, "Invite link expired");
     }
+    let currentStatus: string | undefined;
     if (invite.serverId) {
+      // Serialize joins/rejoins for this community with leave/remove/role changes.
+      await tx.execute(sql`SELECT id FROM servers WHERE id = ${invite.serverId} FOR UPDATE`);
       const member = await tx
         .select()
         .from(serverMembers)
         .where(and(eq(serverMembers.serverId, invite.serverId), eq(serverMembers.account, account)))
         .limit(1);
-      if (member[0]?.status === "member") {
+      currentStatus = member[0]?.status;
+      if (currentStatus === "member") {
         return {
           serverId: invite.serverId,
           conversationId: invite.conversationId,
@@ -1072,10 +1182,68 @@ export async function joinInvite(db: Database, account: string, code: string) {
       .where(and(eq(inviteRedemptions.code, code), eq(inviteRedemptions.account, account)))
       .limit(1);
     if (existing[0]) {
+      if (!invite.serverId) {
+        return {
+          serverId: invite.serverId,
+          conversationId: invite.conversationId,
+          status: (invite.autoApprove ? "member" : "pending") as "member" | "pending",
+        };
+      }
+      if (currentStatus === "pending") {
+        // Still awaiting approval: report the real status instead of claiming membership.
+        if (!invite.autoApprove) {
+          return {
+            serverId: invite.serverId,
+            conversationId: invite.conversationId,
+            status: "pending" as const,
+          };
+        }
+        await tx
+          .update(serverMembers)
+          .set({ status: "member", role: "member" })
+          .where(
+            and(eq(serverMembers.serverId, invite.serverId), eq(serverMembers.account, account)),
+          );
+        await grantAnnouncementsAccessInTx(tx, invite.serverId, account, "member");
+        return {
+          serverId: invite.serverId,
+          conversationId: invite.conversationId,
+          status: "member" as const,
+        };
+      }
+      // C3: the account left or was removed after redeeming. Re-admit only if the invite
+      // is still valid, consuming another use; otherwise fail clearly.
+      const reclaimed = await tx.execute(sql`
+        UPDATE invites
+        SET uses = uses + 1
+        WHERE code = ${code}
+          AND revoked_at IS NULL
+          AND expires_at > now()
+          AND (max_uses IS NULL OR uses < max_uses)
+        RETURNING uses
+      `);
+      if ((reclaimed as unknown as Array<{ uses: number }>).length === 0) {
+        throw new HttpError(
+          410,
+          ErrorCode.INVITE_EXPIRED,
+          "invite has no remaining uses; ask a community admin for a new invite",
+        );
+      }
+      const rejoinStatus = invite.autoApprove ? ("member" as const) : ("pending" as const);
+      await tx
+        .insert(serverMembers)
+        .values({ serverId: invite.serverId, account, role: "member", status: rejoinStatus })
+        .onConflictDoUpdate({
+          target: [serverMembers.serverId, serverMembers.account],
+          set: { status: rejoinStatus, role: "member" },
+        });
+      if (invite.autoApprove) {
+        await grantAnnouncementsAccessInTx(tx, invite.serverId, account, "member");
+      }
       return {
         serverId: invite.serverId,
         conversationId: invite.conversationId,
-        status: (invite.autoApprove ? "member" : "pending") as "member" | "pending",
+        status: rejoinStatus,
       };
     }
     const claimed = await tx.execute(sql`
@@ -1133,27 +1301,61 @@ export async function setMemberRole(
   account: string,
   role: string,
 ) {
-  const actor = await requireServerAdmin(db, serverId, caller);
+  await requireServerAdmin(db, serverId, caller);
   const normalized = normalizeServerRole(role);
+  // Ownership transfer is out of scope: never create or reassign the owner role here.
+  if (normalized === "owner") {
+    throw new HttpError(
+      400,
+      ErrorCode.INVALID_REQUEST,
+      "the owner role cannot be assigned; ownership transfer is not supported",
+    );
+  }
   await db.transaction(async (tx) => {
+    // Serialize with leave/remove/delete and announcement posting.
+    const locked = await tx.execute(
+      sql`SELECT id FROM servers WHERE id = ${serverId} FOR UPDATE`,
+    );
+    if ((locked as unknown as Array<{ id: string }>).length === 0) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, ACCESS_DENIED_MESSAGE);
+    }
+    // Re-read the actor under the lock so a concurrent demotion is observed.
+    const actorRows = await tx
+      .select()
+      .from(serverMembers)
+      .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.account, caller)))
+      .limit(1);
+    const actor = actorRows[0];
+    if (!actor || actor.status !== "member" || (actor.role !== "owner" && actor.role !== "admin")) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, ACCESS_DENIED_MESSAGE);
+    }
     const target = await tx
       .select()
       .from(serverMembers)
       .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.account, account)))
       .limit(1);
-    if (normalized === "owner" && actor.role !== "owner") {
-      throw new HttpError(403, ErrorCode.FORBIDDEN, "only the owner may assign the owner role");
+    const existing = target[0];
+    // Only existing rows (active or pending) may be changed; never insert a new member here.
+    if (!existing || (existing.status !== "member" && existing.status !== "pending")) {
+      throw new HttpError(404, ErrorCode.NOT_FOUND, "member not found in community");
     }
-    if (target[0]?.role === "owner" && actor.role !== "owner") {
-      throw new HttpError(403, ErrorCode.FORBIDDEN, "only the owner may modify the owner role");
+    if (existing.role === "owner") {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, "the community owner role cannot be changed");
+    }
+    // Only the owner may demote an admin, unless an admin demotes themselves.
+    if (
+      existing.role === "admin" &&
+      normalized !== "admin" &&
+      actor.role !== "owner" &&
+      account !== caller
+    ) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, "only the owner can demote another admin");
     }
     await tx
-      .insert(serverMembers)
-      .values({ serverId, account, role: normalized, status: "member" })
-      .onConflictDoUpdate({
-        target: [serverMembers.serverId, serverMembers.account],
-        set: { role: normalized, status: "member" },
-      });
+      .update(serverMembers)
+      .set({ role: normalized, status: "member" })
+      .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.account, account)));
+    // The row now exists and is active (pending members are approved by this call).
     await grantAnnouncementsAccessInTx(tx, serverId, account, normalized);
   });
 }

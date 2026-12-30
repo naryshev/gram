@@ -458,6 +458,44 @@ async function waitForIdempotentResponse(
   throw new HttpError(409, ErrorCode.CONFLICT, "idempotent submit is still in flight");
 }
 
+type DbOrTx = Database | Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+/** C9: re-check announcement posting rights (ACL role + community role) on the given executor. */
+async function assertAnnouncementPoster(
+  db: DbOrTx,
+  conversation: { id: string; serverId: string | null },
+  account: string,
+): Promise<void> {
+  const denied = () =>
+    new HttpError(
+      403,
+      ErrorCode.FORBIDDEN,
+      "only community owners or admins can post announcements",
+    );
+  const allowed = await db
+    .select({ role: acl.role })
+    .from(acl)
+    .where(and(eq(acl.conversationId, conversation.id), eq(acl.account, account)))
+    .limit(1);
+  if (!allowed[0] || (allowed[0].role !== "owner" && allowed[0].role !== "admin")) throw denied();
+  if (conversation.serverId) {
+    const srvMember = await db
+      .select({ role: serverMembers.role, status: serverMembers.status })
+      .from(serverMembers)
+      .where(
+        and(
+          eq(serverMembers.serverId, conversation.serverId),
+          eq(serverMembers.account, account),
+        ),
+      )
+      .limit(1);
+    const srvAdmin =
+      srvMember[0]?.status === "member" &&
+      (srvMember[0].role === "owner" || srvMember[0].role === "admin");
+    if (!srvAdmin) throw denied();
+  }
+}
+
 export async function submitTopicMessage(
   db: Database,
   runtime: ApiRuntime,
@@ -549,7 +587,7 @@ export async function submitTopicMessage(
     }
   }
 
-  try {
+  const submitAndPersist = async () => {
     const submitted = await runtime.relay.submit(topicId, bytes, { maxChunks: 6 });
     await persistSubmit(db, runtime.relay, topicId, submitted.firstSeq, submitted.lastSeq);
     const response: SubmitResponse = {
@@ -579,6 +617,21 @@ export async function submitTopicMessage(
       payload: envelopeB64,
     });
     return response;
+  };
+
+  try {
+    if (info.kind === "conversation" && info.conversation.isAnnouncement && info.conversation.serverId) {
+      // C9: hold a share lock on the community row across the submit so a concurrent
+      // demotion/removal (which takes FOR UPDATE on the same row) cannot slip a post through.
+      const conversation = info.conversation;
+      const serverId = info.conversation.serverId;
+      return await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT id FROM servers WHERE id = ${serverId} FOR SHARE`);
+        await assertAnnouncementPoster(tx, conversation, caller.account);
+        return submitAndPersist();
+      });
+    }
+    return await submitAndPersist();
   } catch (error) {
     if (idempotencyKey) {
       await db

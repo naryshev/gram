@@ -396,6 +396,7 @@ export interface ChatService {
   createServer(name: string): Promise<ServerRecord>;
   createChannel(serverId: string, name: string): Promise<ServerRecord>;
   createInvite(serverId: string): Promise<{ invite: InviteRecord; url: string }>;
+  revokeInvite?(serverId: string, code: string): Promise<void>;
   createGroupInvite(groupId: string): Promise<{ invite: InviteRecord; url: string }>;
   lookupInvite(code: string): InviteRecord | null;
   lookupInviteRemote(code: string): Promise<InviteRecord | null>;
@@ -4832,6 +4833,13 @@ export function createChatService(
       }
       const invite = createInviteRecord(serverId, current.accountId);
       return { invite, url: inviteUrl(invite.code) };
+    },
+
+    async revokeInvite(serverId, code) {
+      requireSession();
+      if (apiSession) {
+        await explicitApiClient(apiSession).serversInviteRevoke(serverId, code);
+      }
     },
 
     async createGroupInvite(groupId) {
