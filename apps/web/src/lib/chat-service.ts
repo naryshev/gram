@@ -207,6 +207,7 @@ import {
 import type { ConversationAvatarResponse, ConversationSummary } from "@gram/api-client";
 import { apiErrorMessage, createGramApiSession, type GramApiSession } from "./api-session.js";
 import { createTopicSync, type TopicSync } from "./ws-sync.js";
+import { markStartupEnd, markStartupStart } from "./startup-timing.js";
 
 export interface MessageReaction {
   emoji: string;
@@ -246,6 +247,10 @@ export interface ChatBubble {
   pending?: boolean;
   /** Pending message whose server metadata upsert failed; UI offers retry. */
   queueFailed?: boolean;
+  /** Optimistic outgoing message not yet submitted. */
+  sending?: boolean;
+  /** Optimistic outgoing message that failed to send; UI offers tap to retry. */
+  sendFailed?: boolean;
 }
 
 export interface AddGroupMembersOptions {
@@ -327,6 +332,10 @@ export interface ChatService {
   hasActiveDm?(peer: AccountId): boolean;
   hasKnownDm?(peer: AccountId): boolean;
   ensureDmMls?(peer: AccountId): Promise<boolean>;
+  /** True when a text message to `peer` can be encrypted and submitted right now. */
+  isThreadReady?(peer: AccountId): boolean;
+  /** Resolves when the chat service finished startup (or failed); never rejects. */
+  whenReady?(): Promise<void>;
   sendHbar(peer: AccountId, tinybars: bigint): Promise<{ transactionId: string; tinybars: bigint }>;
   announcePayment(peer: AccountId, transactionId: string, tinybars: bigint): Promise<void>;
   pollInbox(options?: EnsureReadyOptions): Promise<AccountId[]>;
@@ -1407,6 +1416,15 @@ export function createChatService(
    */
   async function restoreSavedThreads(epoch: number, accountId: string): Promise<void> {
     const stale = () => isStale(epoch, accountId);
+    markStartupStart("mls-restore");
+    try {
+      await restoreSavedThreadsInner(epoch, accountId, stale);
+    } finally {
+      markStartupEnd("mls-restore");
+    }
+  }
+
+  async function restoreSavedThreadsInner(_epoch: number, accountId: string, stale: () => boolean): Promise<void> {
     const storedThreads = readAccountJson<Record<string, string>>(THREAD_KEY, accountId, {});
     const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, accountId, {});
     const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, accountId, {});
@@ -1418,6 +1436,10 @@ export function createChatService(
       if (stale()) return;
       if (!groups.has(group.id)) groups.set(group.id, group);
       jobs.push({ key: `group:${group.id}`, topicId: group.topicId });
+    }
+    // The thread the user has open is restored first.
+    if (priorityRestoreKey) {
+      jobs.sort((a, b) => Number(b.key === priorityRestoreKey) - Number(a.key === priorityRestoreKey));
     }
     await mapBounded(jobs, RESTORE_CONCURRENCY, async ({ key, topicId }) => {
       if (stale()) return;
@@ -2075,11 +2097,42 @@ export function createChatService(
     void peer;
   }
 
+  function cachedHistoryFor(accountId: string, peer: string): ChatBubble[] {
+    if (peer === accountId) return readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, accountId, []);
+    return cachedBubblesFor(accountId, peer).filter((bubble) => !isGroupPhotoBody(bubble.text));
+  }
+
   /** Load saved MLS state for a thread that exists only as a placeholder (mls: null). */
   async function restoreMlsIfMissing(key: string): Promise<void> {
-    const thread = threads.get(key);
+    let thread = threads.get(key);
+    if (!session) return;
+    if (!thread) {
+      // Saved thread not loaded into memory yet (restore still running): load it now
+      // so the opened thread does not wait behind the rest of the restore queue.
+      const accountId = session.accountId;
+      const stored = readAccountJson<Record<string, string>>(THREAD_KEY, accountId, {});
+      const topicId = stored[key];
+      if (!topicId) return;
+      const mls = await restoreThread(topicId);
+      if (session?.accountId !== accountId || threads.has(key)) {
+        thread = threads.get(key);
+        if (!thread || thread.mls) return;
+      } else {
+        const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, accountId, {});
+        const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, accountId, {});
+        threads.set(key, {
+          topicId,
+          mls,
+          cursor: cursors[topicId] ?? 0,
+          startedAt: starts[topicId] ?? nowConsensusTimestamp(),
+        });
+        return;
+      }
+    }
     if (!thread || thread.mls || !session) return;
+    const owner = session.accountId;
     const mls = await restoreThread(thread.topicId);
+    if (session?.accountId !== owner) return;
     const current = threads.get(key);
     if (mls && current && !current.mls && current.topicId === thread.topicId) {
       threads.set(key, { ...current, mls });
@@ -2380,11 +2433,15 @@ export function createChatService(
 
   function startRealtime(): void {
     if (!apiSession) return;
+    markStartupStart("realtime-connect");
     topicSync?.stop();
     topicSync = createTopicSync({
       client: apiSession.client,
       onEvent: () => {
         notifyRealtime();
+      },
+      onOpen: () => {
+        markStartupEnd("realtime-connect");
       },
     });
     topicSync.start(watchedTopics());
@@ -2797,6 +2854,8 @@ export function createChatService(
 
   const pendingDmFlushes = new Map<string, Promise<void>>();
   let lastPendingDmSyncAt = 0;
+  let readyPromise: Promise<void> | null = null;
+  let priorityRestoreKey: string | null = null;
 
   function pendingBubble(accountId: AccountId, peer: AccountId, item: QueuedPendingMessage): ChatBubble {
     const failed = readPendingUpsertFailures(accountId).includes(peer);
@@ -3119,12 +3178,10 @@ export function createChatService(
       };
   }
 
-  const service: ChatService = {
-    deviceLinkPending() {
-      return deviceBindRequired;
-    },
-
-    async ensureReady(next, readyOptions) {
+  async function ensureReadyInternal(
+    next: WalletSession,
+    readyOptions?: EnsureReadyOptions,
+  ): Promise<void> {
       const interactiveDeviceLink = readyOptions?.interactiveDeviceLink !== false;
       if (!isHederaWalletSession(next)) {
         throw new Error("Connected wallet cannot sign Hedera transactions.");
@@ -3214,6 +3271,8 @@ export function createChatService(
         const api = apiSession;
         try {
           try {
+            markStartupStart("device-link");
+            try {
             storedDevice = await bindDeviceWithRevokeRecovery(
             next,
             epoch,
@@ -3221,6 +3280,9 @@ export function createChatService(
             interactiveDeviceLink &&
               readyOptions?.explicitDeviceLink === true,
           );
+            } finally {
+              markStartupEnd("device-link");
+            }
           } catch (cause) {
             if (!(cause instanceof PassiveDeviceLinkRequired)) throw cause;
             if (isStale(epoch, next.accountId) || apiSession !== api) return;
@@ -3302,6 +3364,25 @@ export function createChatService(
       emitThreadPeers(next.accountId);
       topicSync?.update(watchedTopics());
       notifyRealtime();
+    }
+
+  const service: ChatService = {
+    deviceLinkPending() {
+      return deviceBindRequired;
+    },
+
+    async ensureReady(next, readyOptions) {
+      let settleReady: () => void = () => {};
+      readyPromise = new Promise<void>((resolve) => {
+        settleReady = resolve;
+      });
+      markStartupStart("ensure-ready");
+      try {
+        await ensureReadyInternal(next, readyOptions);
+      } finally {
+        markStartupEnd("ensure-ready", next.accountId);
+        settleReady();
+      }
     },
 
     async openSelf() {
@@ -3398,6 +3479,19 @@ export function createChatService(
       return Boolean(threads.get(peer)?.mls);
     },
 
+    isThreadReady(peer) {
+      if (!session || !engine) return false;
+      if (peer === session.accountId) {
+        // Self notes are stored locally; sendText creates MLS if needed. No relay token required.
+        return Boolean(engine);
+      }
+      return Boolean(threads.get(peer)?.mls);
+    },
+
+    whenReady() {
+      return readyPromise ?? Promise.resolve();
+    },
+
     async syncPendingDms() {
       const current = session;
       if (!current) return;
@@ -3485,8 +3579,18 @@ export function createChatService(
 
     async loadThread(peer, loadOptions) {
       const interactive = loadOptions?.interactiveDeviceLink !== false;
+      priorityRestoreKey = peer;
       const thread = threads.get(peer);
       const current = session;
+      if (engine && (!thread || !thread.mls)) {
+        // Lazy per-thread MLS restore for a placeholder left by the server sync,
+        // or for a saved thread the background restore has not reached yet.
+        await restoreMlsIfMissing(peer);
+      }
+      if (!engine && current) {
+        // Engine not created yet (cold start): show cached history instead of throwing.
+        return cachedHistoryFor(current.accountId, peer);
+      }
       if (!thread) {
         if (current && peer !== current.accountId && !peer.startsWith("group:")) {
           let queueMap: PendingDmQueueMap;
@@ -3507,10 +3611,19 @@ export function createChatService(
       const mls = requireEngine();
       if (!current) throw new Error("Connect a wallet first.");
       if (peer === current.accountId) {
-        return readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
+        markStartupStart("history-fetch");
+        const notes = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
+        markStartupEnd("history-fetch", peer);
+        return notes;
       }
       await syncDirectory();
-      const messages = await readTopic(thread.topicId, thread.cursor, interactive);
+      markStartupStart("history-fetch");
+      let messages: LedgerMessage[];
+      try {
+        messages = await readTopic(thread.topicId, thread.cursor, interactive);
+      } finally {
+        markStartupEnd("history-fetch", peer);
+      }
       let working: ChatBubble[] = cachedBubblesFor(current.accountId, peer).filter(
         (bubble) => !isGroupPhotoBody(bubble.text),
       );

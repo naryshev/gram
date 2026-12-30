@@ -9,6 +9,7 @@ export interface TopicSync {
 export function createTopicSync(options: {
   client: ApiClient;
   onEvent: () => void;
+  onOpen?: () => void;
   WebSocketImpl?: typeof WebSocket;
 }): TopicSync {
   const Socket = options.WebSocketImpl ?? (typeof WebSocket === "undefined" ? null : WebSocket);
@@ -48,6 +49,7 @@ export function createTopicSync(options: {
         if (stopped || socket !== next) return;
         attempt = 0;
         if (topics.length > 0) next.send(JSON.stringify({ sub: topics }));
+        options.onOpen?.();
       });
       next.addEventListener("message", (event) => {
         try {

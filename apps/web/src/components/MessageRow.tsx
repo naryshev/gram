@@ -1,4 +1,5 @@
 import { useRuntime } from "./RuntimeProvider.js";
+import { retryOutboxItem } from "../lib/send-outbox.js";
 import {
   useEffect,
   useRef,
@@ -223,7 +224,7 @@ export function MessageRow({
     >
       {checkbox}
       <div className="message-row-content">
-        {sentStamp || editedStamp || message.pending ? (
+        {sentStamp || editedStamp || message.pending || message.sending || message.sendFailed ? (
           <div className="message-meta-line">
             {editedStamp ? (
               <span className="message-edited-meta" data-testid="message-edited-label">
@@ -256,6 +257,24 @@ export function MessageRow({
                   />
                 </svg>
               </span>
+            ) : null}
+            {message.sending ? (
+              <span className="message-sending" data-testid="message-sending" role="status">
+                Sending…
+              </span>
+            ) : null}
+            {message.sendFailed && message.id ? (
+              <button
+                type="button"
+                className="message-send-failed"
+                data-testid="message-send-failed"
+                onClick={() => {
+                  const accountId = useSession.getState().session?.accountId;
+                  if (accountId && message.id) retryOutboxItem(runtime.chat, accountId, threadKey, message.id);
+                }}
+              >
+                Not sent — tap to retry
+              </button>
             ) : null}
             {message.pending && message.queueFailed ? (
               <span className="message-queue-failed" data-testid="pending-queue-failed">

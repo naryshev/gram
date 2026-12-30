@@ -878,7 +878,22 @@ async function dropStoredSessions(connector: ConnectorHandle): Promise<void> {
 }
 
 function existingSession(connector: ConnectorHandle): HederaWalletSession | null {
-  const signer = connector.signers?.[0];
+  const signers = connector.signers ?? [];
+  if (signers.length === 0) return null;
+  // Multi-account: "Add another wallet" keeps several WalletConnect signers. After a
+  // relaunch, restore the account Gram last had active, not whichever signer is first.
+  let active: string | null = null;
+  try {
+    const raw = localStorage.getItem("gram-active-account-v1");
+    const parsedActive = raw ? parseAccountId(raw) : null;
+    active = parsedActive?.ok ? parsedActive.accountId : null;
+  } catch {
+    active = null;
+  }
+  const preferred = active
+    ? signers.find((item) => matchesAccount(item.getAccountId().toString(), active))
+    : undefined;
+  const signer = preferred ?? signers[0];
   if (!signer) return null;
   const parsed = parseSignerAccountId(signer.getAccountId().toString());
   if (!parsed.ok) return null;

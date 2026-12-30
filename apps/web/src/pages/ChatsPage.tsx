@@ -17,6 +17,17 @@ import { paymentReceiptCopy } from "../components/ThreadInspector.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
 import { mergeChatBubbles } from "../lib/bubbles.js";
+import {
+  enqueueOutbox,
+  getOutboxSnapshot,
+  outboxBubble,
+  setOutboxAccount,
+  subscribeOutbox,
+  flushOutbox,
+  flushAllOutbox,
+  onOutboxDelivered,
+} from "../lib/send-outbox.js";
+import { useSyncExternalStore } from "react";
 import { formatHandle } from "../lib/handles.js";
 import { formatTinybars, parseHbarToTinybars } from "../lib/hbar.js";
 import {
@@ -197,15 +208,40 @@ export function ChatsPage() {
   const peerProfile = useWalletProfile(session && peerId ? peerId : undefined);
   const peerView = peerId ? viewProfile(peerId, peerProfile.data ?? null) : null;
   const messages = peerId ? (threads[peerId] ?? []) : [];
+  const outboxSnap = useSyncExternalStore(subscribeOutbox, getOutboxSnapshot, getOutboxSnapshot);
+
+  useEffect(() => {
+    if (!session) return;
+    setOutboxAccount(session.accountId);
+    flushAllOutbox(runtime.chat, session.accountId);
+    const offDelivered = onOutboxDelivered((peer, bubble) => {
+      if (useSession.getState().session?.accountId !== session.accountId) return;
+      const local = useSession.getState().threads[peer] ?? [];
+      setThread(peer, mergeChatBubbles(local.filter((m) => m.id !== bubble.id), [bubble]));
+    });
+    const offRealtime = runtime.chat.onRealtime(() => {
+      flushAllOutbox(runtime.chat, session.accountId);
+    });
+    return () => {
+      offDelivered();
+      offRealtime();
+    };
+  }, [runtime.chat, session, setThread]);
+
   const visibleMessages = useMemo(() => {
     const needle = threadQuery.trim().toLowerCase();
-    if (!needle) return messages;
-    return messages.filter((message) =>
+    const extra =
+      session && peerId && outboxSnap.accountId === session.accountId
+        ? (outboxSnap.items[peerId] ?? []).map((item) => outboxBubble(session.accountId, item))
+        : [];
+    const all = extra.length > 0 ? [...messages.filter((m) => !extra.some((e) => e.id === m.id)), ...extra] : messages;
+    if (!needle) return all;
+    return all.filter((message) =>
       `${message.text ?? ""} ${message.amount ?? ""} ${message.attachment?.name ?? ""}`
         .toLowerCase()
         .includes(needle),
     );
-  }, [messages, threadQuery]);
+  }, [messages, threadQuery, outboxSnap, peerId, session]);
   const selfChat = Boolean(session && peerId === session.accountId);
   const msgActions = useMessageActions(peerId || null, visibleMessages);
   const pendingDms = usePendingDms(session?.accountId);
@@ -279,6 +315,14 @@ export function ChatsPage() {
   }, [peerId, runtime.chat, session, splashReleased]);
 
   useEffect(() => {
+    if (!session || !peerId) return;
+    // Paint cached gram-bubbles / self notes as soon as the thread opens.
+    const cached = runtime.chat.cachedThreadBubbles()[peerId] ?? [];
+    const local = useSession.getState().threads[peerId] ?? [];
+    if (cached.length > 0 && local.length === 0) setThread(peerId, cached);
+  }, [peerId, runtime.chat, session, setThread]);
+
+  useEffect(() => {
     if (!session || !peerId || !splashReleased) return;
     let cancelled = false;
     const tick = async () => {
@@ -286,7 +330,9 @@ export function ChatsPage() {
       const loaded = await runtime.chat.loadThread(peerId);
       if (cancelled) return;
       if (peerId === session.accountId) {
-        setThread(peerId, loaded);
+        // Never blank a self chat that already shows cached notes.
+        const local = useSession.getState().threads[peerId] ?? [];
+        if (loaded.length > 0 || local.length === 0) setThread(peerId, loaded);
         return;
       }
       if (loaded.length > 0) {
@@ -373,31 +419,14 @@ export function ChatsPage() {
   }
 
   const current = session;
-
   async function sendText(text: string) {
     const target = peerId;
     if (!target) return;
-    if (target === current.accountId) {
-      await runtime.chat.sendText(target, text);
-      setThread(target, await runtime.chat.loadThread(target));
-      return;
-    }
-    if (!runtime.chat.hasActiveDm?.(target) && runtime.chat.sendPendingDm) {
-      // An existing DM whose MLS state is still a placeholder is not a "not on Gram" peer:
-      // restore the saved state and send normally instead of queueing a pending DM.
-      const known = Boolean(runtime.chat.hasKnownDm?.(target));
-      const restored = known ? Boolean(await runtime.chat.ensureDmMls?.(target)) : false;
-      if (!known || !restored) {
-        if (known) {
-          throw new Error("This chat is still loading on this device. Try again in a moment.");
-        }
-        const bubble = await runtime.chat.sendPendingDm(target, text);
-        appendMessage(target, bubble);
-        return;
-      }
-    }
-    const sent = await runtime.chat.sendText(target, text);
-    appendMessage(target, sent ?? { from: current.accountId, text });
+    // Optimistic send: show the bubble immediately and deliver it (in order) once the
+    // thread is ready. Never blocks the user with a "still loading" error.
+    setOutboxAccount(current.accountId);
+    enqueueOutbox(current.accountId, target, text);
+    void flushOutbox(runtime.chat, current.accountId, target);
   }
 
   async function sendPay(raw: string, target = peerId) {
@@ -446,7 +475,11 @@ export function ChatsPage() {
                 </div>
               )
             }
-            title={selfChat ? "You" : peerHandle}
+            title={
+              selfChat || (peerId && current.accountId === peerId) || routeAccount === current.accountId
+                ? "You"
+                : peerHandle
+            }
             subtitle={
               selfChat
                 ? current.accountId
