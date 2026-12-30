@@ -212,7 +212,7 @@ function filterAllows(
   if (filter === "all") return true;
   if (filter === "unread") return unread > 0;
   if (filter === "friends") return kind === "dm" && friend;
-  if (filter === "requests") return false;
+  if (filter === "requests" || filter === "communities") return false;
   return kind === "group";
 }
 
@@ -486,6 +486,7 @@ export function ConversationSidebar() {
   const threadPrefs = useSession((state) => state.threadPrefs);
   const groupSettings = useSession((state) => state.groupSettings);
   const sessionGroups = useSession((state) => state.groups);
+  const sessionCommunities = useSession((state) => state.communities);
   const friendRequests = useSession((state) => state.friendRequests);
   const pendingDms = usePendingDms(session?.accountId);
   const [requestsExpanded, setRequestsExpanded] = useState(true);
@@ -504,11 +505,10 @@ export function ConversationSidebar() {
     );
   }
 
-  const serversActive =
-    location.pathname.startsWith("/servers") || location.pathname.startsWith("/i/");
   const rawGroups = sessionGroups.length > 0 ? sessionGroups : runtime.chat.listGroups();
   const groups = rawGroups.filter((group) => group.kind === "group");
-  const servers = runtime.chat.listServers();
+  const communities =
+    sessionCommunities.length > 0 ? sessionCommunities : runtime.chat.listServers();
   const dmIdSet = new Set(
     Object.keys(threads).filter((id) => !id.startsWith("group:") && id !== session.accountId),
   );
@@ -521,50 +521,12 @@ export function ConversationSidebar() {
     return existing.filter((m) => !m.pending).length === 0;
   });
 
-  if (serversActive) {
-    return (
-      <div className="sidebar-scroll">
-        <nav className="stack" aria-label="Joined servers">
-          <strong>Your servers</strong>
-          {servers.length === 0 ? <p className="note">No servers yet.</p> : null}
-          {servers.map((server) => {
-            if (
-              !matchesQuery(search, server.name, ...server.channels.map((channel) => channel.name))
-            ) {
-              return null;
-            }
-            return (
-              <div key={server.id} className="stack">
-                <NavLink
-                  className="thread-row"
-                  to={`/servers/${server.id}`}
-                  aria-label={server.name}
-                >
-                  <ThreadAvatar label={server.name} />
-                  <span className="thread-row-copy">
-                    <b>{server.name}</b>
-                    <small>{server.channels.length} channels</small>
-                  </span>
-                </NavLink>
-                {server.channels.map((channel) => (
-                  <NavLink
-                    key={channel.id}
-                    className="thread-row channel"
-                    to={`/servers/${server.id}/${channel.id}`}
-                    aria-label={`#${channel.name}`}
-                  >
-                    <span className="thread-row-copy">
-                      <b>#{channel.name}</b>
-                    </span>
-                  </NavLink>
-                ))}
-              </div>
-            );
-          })}
-        </nav>
-      </div>
-    );
-  }
+  const visibleCommunities =
+    filter === "all" || filter === "communities"
+      ? communities.filter((community) =>
+          matchesQuery(search, community.name, community.description, "Community"),
+        )
+      : [];
 
   if (search.trim()) {
     return <SidebarSearchResults query={search} />;
@@ -758,6 +720,56 @@ export function ConversationSidebar() {
             />
           </div>
         ) : null}
+        {visibleCommunities.map((community) => {
+          const commActive =
+            location.pathname === `/servers/${community.id}` ||
+            location.pathname.startsWith(`/servers/${community.id}/`);
+          const groupCount = (community.groups ?? []).filter((g) => !g.isAnnouncement).length;
+          const validAvatar =
+            community.avatarDataUrl && isValidGroupAvatarDataUrl(community.avatarDataUrl)
+              ? community.avatarDataUrl
+              : null;
+          return (
+            <div
+              key={community.id}
+              className={`thread-row-item community-sidebar-row${commActive ? " is-active" : ""}`}
+            >
+              <NavLink
+                className="thread-row"
+                to={`/servers/${community.id}`}
+                aria-label={`${community.name} community`}
+              >
+                {validAvatar ? (
+                  <img
+                    className="avatar thread-avatar community-row-avatar"
+                    src={validAvatar}
+                    alt=""
+                  />
+                ) : community.icon ? (
+                  <div className="avatar thread-avatar community-row-avatar" aria-hidden="true">
+                    {community.icon}
+                  </div>
+                ) : (
+                  <div className="avatar thread-avatar community-row-avatar" aria-hidden="true">
+                    {community.name.slice(0, 1).toUpperCase()}
+                  </div>
+                )}
+                <span className="thread-row-copy">
+                  <span className="thread-row-top">
+                    <span className="thread-row-title">
+                      <b>{community.name}</b>
+                    </span>
+                  </span>
+                  <span className="thread-row-bottom">
+                    <small>
+                      Community{groupCount > 0 ? ` · ${groupCount} ${groupCount === 1 ? "group" : "groups"}` : ""}
+                    </small>
+                  </span>
+                </span>
+              </NavLink>
+            </div>
+          );
+        })}
         {visibleGroups.map((group) => {
           const key = groupThreadKey(group.id);
           const groupActive = location.pathname === `/groups/${group.id}`;
@@ -817,7 +829,7 @@ export function ConversationSidebar() {
             friendRequests={friendRequests}
           />
         ))}
-        {!savedVisible && visibleGroups.length === 0 && visibleDms.length === 0 && !(filter === "all" && incomingRequests.length > 0) ? (
+        {!savedVisible && visibleCommunities.length === 0 && visibleGroups.length === 0 && visibleDms.length === 0 && !(filter === "all" && incomingRequests.length > 0) ? (
           <p className="note">No conversations match this filter.</p>
         ) : null}
       </nav>

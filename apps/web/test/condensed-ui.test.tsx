@@ -59,7 +59,7 @@ describe("condensed Home, Connect, and wallet directory", () => {
 
   it("keeps /servers and /i/:code reachable when opened directly", async () => {
     const servers = renderApp("/servers", composerRuntime({ kind: "channel" }));
-    expect(await screen.findByRole("heading", { name: /server browser/i })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Communities" })).toBeInTheDocument();
     servers.unmount();
 
     renderApp("/i/abcdefghijklmnopqrstuv", composerRuntime());

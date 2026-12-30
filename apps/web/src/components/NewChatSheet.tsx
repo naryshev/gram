@@ -217,7 +217,26 @@ function ContactRow({
   );
 }
 
-export function NewChatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+function CommunityIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+      <path
+        fill="currentColor"
+        d="M12 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6Zm-6.5 1a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5Zm13 0a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5ZM7.5 19v-.7c0-2 2-3.5 4.5-3.5s4.5 1.5 4.5 3.5V19h-9ZM2 19v-.5c0-1.6 1.5-2.8 3.5-2.8.8 0 1.5.2 2.1.5-.8.8-1.3 1.7-1.3 2.8H2Zm15.7 0c0-1.1-.5-2-1.3-2.8.6-.3 1.3-.5 2.1-.5 2 0 3.5 1.2 3.5 2.8V19h-4.3Z"
+      />
+    </svg>
+  );
+}
+
+export function NewChatSheet({
+  open,
+  onClose,
+  onOpenNewCommunity,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onOpenNewCommunity?: () => void;
+}) {
   const runtime = useRuntime();
   const navigate = useNavigate();
   const session = useSession((state) => state.session);
@@ -515,6 +534,22 @@ export function NewChatSheet({ open, onClose }: { open: boolean; onClose: () => 
         <span className="new-chat-option-icon"><AddFriendIcon /></span>
         <span>Add friend</span>
       </button>
+      {onOpenNewCommunity ? (
+        <button
+          type="button"
+          className="new-chat-option new-chat-option-multiline"
+          onClick={() => {
+            onClose();
+            onOpenNewCommunity();
+          }}
+        >
+          <span className="new-chat-option-icon"><CommunityIcon /></span>
+          <span className="new-chat-option-copy">
+            <span>New community</span>
+            <small>Bring together topic-based groups</small>
+          </span>
+        </button>
+      ) : null}
       <button type="button" className="new-chat-option" onClick={() => void copyInvite()}>
         <span className="new-chat-option-icon"><LinkIcon /></span>
         <span>{inviteCopied ? "Invite link copied" : "Share invite link"}</span>

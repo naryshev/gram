@@ -277,7 +277,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
     runtime: resolved,
     config,
   });
-  await app.register(inviteRoutes, { db, jwtSecret: config.jwtSecret });
+  await app.register(inviteRoutes, { db, runtime: resolved, jwtSecret: config.jwtSecret });
   await app.register(wsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(exploreRoutes, { db, config, mirror: resolved.mirror });
   await app.register(friendRequestRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });

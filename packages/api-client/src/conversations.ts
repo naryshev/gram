@@ -249,6 +249,8 @@ export const ConversationSummarySchema = z
     updatedAt: z.iso.datetime(),
     messageCount: z.number().int().min(0).optional(),
     lastMessageAt: z.iso.datetime().nullable().optional(),
+    serverId: z.string().nullable().optional(),
+    isAnnouncement: z.boolean().optional(),
   })
   .strict();
 

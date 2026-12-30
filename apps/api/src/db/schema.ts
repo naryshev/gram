@@ -83,6 +83,7 @@ export const conversations = pgTable("conversations", {
   hiddenAt: timestamp("hidden_at", { withTimezone: true }),
   name: text("name"),
   avatar: text("avatar"),
+  isAnnouncement: boolean("is_announcement").notNull().default(false),
 });
 
 export const acl = pgTable(
@@ -126,10 +127,13 @@ export const servers = pgTable("servers", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
   icon: text("icon"),
+  avatar: text("avatar"),
   owner: text("owner").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   isPublic: boolean("is_public").notNull().default(false),
   description: text("description").notNull().default(""),
+  announcementsConversationId: text("announcements_conversation_id").references(() => conversations.id, { onDelete: "set null" }),
+  generalConversationId: text("general_conversation_id").references(() => conversations.id, { onDelete: "set null" }),
 });
 
 export const channels = pgTable("channels", {
@@ -165,6 +169,7 @@ export const invites = pgTable("invites", {
   uses: integer("uses").notNull().default(0),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  autoApprove: boolean("auto_approve").notNull().default(false),
 });
 
 export const inviteRedemptions = pgTable(

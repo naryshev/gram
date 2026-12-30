@@ -25,6 +25,8 @@ import {
   type FriendRequestsDeclineResponse,
   type FriendRequestsListResponse,
   type PendingDmOutgoing,
+  type Server as ApiServer,
+  type ServerAvatarResponse,
 } from "@gram/api-client";
 import type { ClientState } from "ts-mls";
 import type { HederaWalletSession } from "../adapters/hedera-session.js";
@@ -154,6 +156,7 @@ import {
   approvePendingMember,
   createInviteRecord,
   createServerRecord,
+  deleteServerRecord,
   getServer,
   inviteUrl,
   isServerAdmin,
@@ -162,6 +165,7 @@ import {
   lookupInvite,
   migrateLegacyServersForAccount,
   purgeLegacyServerKeys,
+  replaceServers,
   redeemInviteRecord,
   saveInvites,
   setActiveServerAccount,
@@ -359,9 +363,40 @@ export interface ChatService {
   apiConfigured(): boolean;
   relayNotice(): string | null;
   listServers(): ServerRecord[];
+  onCommunities?(listener: (communities: ServerRecord[]) => void): () => void;
+  refreshCommunities?(): Promise<ServerRecord[]>;
+  createCommunity?(input: {
+    name: string;
+    description?: string;
+    icon?: string | null;
+    avatar?: string | null;
+  }): Promise<ServerRecord>;
+  updateCommunity?(
+    serverId: string,
+    patch: {
+      name?: string;
+      description?: string;
+      icon?: string | null;
+      avatar?: string | null;
+    },
+  ): Promise<ServerRecord>;
+  deleteCommunity?(serverId: string): Promise<void>;
+  leaveCommunity?(serverId: string): Promise<void>;
+  createCommunityGroup?(
+    serverId: string,
+    name: string,
+    avatar?: string | null,
+  ): Promise<GroupRecord>;
+  attachGroupToCommunity?(serverId: string, groupId: string): Promise<void>;
+  detachGroupFromCommunity?(serverId: string, groupId: string): Promise<void>;
+  joinCommunityGroup?(
+    serverId: string,
+    groupId: string,
+  ): Promise<{ status: "member" | "pending" }>;
   createServer(name: string): Promise<ServerRecord>;
   createChannel(serverId: string, name: string): Promise<ServerRecord>;
   createInvite(serverId: string): Promise<{ invite: InviteRecord; url: string }>;
+  revokeInvite?(serverId: string, code: string): Promise<void>;
   createGroupInvite(groupId: string): Promise<{ invite: InviteRecord; url: string }>;
   lookupInvite(code: string): InviteRecord | null;
   lookupInviteRemote(code: string): Promise<InviteRecord | null>;
@@ -860,6 +895,7 @@ export function createChatService(
           // groups and new chats update without waiting for the next poll tick.
           void refreshFriendRequestsForEpoch(epoch, accountId, api, interactive).catch(() => {});
           void syncServerGroups(epoch, accountId, api, interactive).catch(() => {});
+          void syncServerCommunities(epoch, accountId, api, interactive).catch(() => {});
           void pollInboxInternal(interactive)
             .then(() => {
               if (isStale(epoch, accountId) || apiSession !== api) return;
@@ -1045,6 +1081,8 @@ export function createChatService(
   const completingPendingKeys = new Set<string>();
   /** Server avatars cached by account and content hash. In memory only. */
   const avatarCache = new Map<string, string>();
+  const communityAvatarCache = new Map<string, string>();
+  const communityListeners = new Set<(communities: ServerRecord[]) => void>();
   /** Groups for which the latest server list reported pending members authoritatively. */
   const serverPendingKnownGroups = new Set<string>();
   let avatarSyncRevision = 0;
@@ -1072,11 +1110,145 @@ export function createChatService(
     serverPendingKnownGroups.clear();
     completingPendingKeys.clear();
     avatarCache.clear();
+    communityAvatarCache.clear();
     avatarRevisionByGroup.clear();
   }
   /** Reassembly buffers for group photo parts received from other members. */
   const photoParts = new Map<string, Map<number, GroupPhotoPart>>();
   const groupListeners = new Set<(groups: GroupRecord[]) => void>();
+
+  function emitCommunities(): void {
+    const list = session ? listServers(session.accountId) : [];
+    for (const listener of communityListeners) listener(list);
+  }
+
+  function mapApiServerToRecord(
+    srv: ApiServer,
+    accountId: string,
+    avatarDataUrl: string | null | undefined,
+    existing?: ServerRecord,
+  ): ServerRecord {
+    const groupsList = srv.groups ?? existing?.groups ?? [];
+    const annGroup = groupsList.find((g) => g.isAnnouncement);
+    const channels = annGroup
+      ? [{ id: annGroup.id, name: annGroup.name ?? "Announcements", groupId: annGroup.id }]
+      : (existing?.channels ?? []);
+    const role = srv.role ?? existing?.role ?? (srv.owner === accountId ? "owner" : "member");
+    const admins = role === "owner" || role === "admin" ? [accountId] : (existing?.admins ?? []);
+    const members = existing?.members?.includes(accountId)
+      ? existing.members
+      : [...(existing?.members ?? []), accountId];
+    return {
+      id: srv.id,
+      name: srv.name,
+      description: srv.description ?? existing?.description ?? "",
+      icon: srv.icon ?? null,
+      avatarHash: srv.avatarHash ?? null,
+      avatarDataUrl:
+        avatarDataUrl !== undefined
+          ? avatarDataUrl
+          : srv.avatarHash === null
+            ? null
+            : (existing?.avatarDataUrl ?? null),
+      owner: srv.owner,
+      role,
+      memberCount: srv.memberCount ?? existing?.memberCount ?? members.length,
+      announcementsConversationId:
+        srv.announcementsConversationId ?? existing?.announcementsConversationId ?? null,
+      generalConversationId:
+        srv.generalConversationId ?? existing?.generalConversationId ?? null,
+      createdAt: srv.createdAt ?? existing?.createdAt,
+      groups: groupsList,
+      admins,
+      members,
+      pending: existing?.pending ?? [],
+      channels,
+    };
+  }
+
+  async function syncServerCommunities(
+    epoch: number,
+    accountId: string,
+    api: GramApiSession,
+    interactive = false,
+  ): Promise<ServerRecord[]> {
+    let listed: { servers: ApiServer[] };
+    try {
+      listed = interactive
+        ? await withApiAuth(() => api.client.serversList())
+        : await passiveClientCall<{ servers: ApiServer[] }>(api, "serversList");
+    } catch {
+      return listServers(accountId);
+    }
+    if (isStale(epoch, accountId) || apiSession !== api) return listServers(accountId);
+    const existingList = listServers(accountId);
+    const existingById = new Map(existingList.map((s) => [s.id, s]));
+    const resolvedAvatars = new Map<string, string | null>();
+    const needAvatar = listed.servers.filter(
+      (s) => typeof s.avatarHash === "string" && s.avatarHash.length > 0,
+    );
+    for (let offset = 0; offset < needAvatar.length; offset += 6) {
+      await Promise.all(
+        needAvatar.slice(offset, offset + 6).map(async (srv) => {
+          const hash = srv.avatarHash as string;
+          const cacheKey = avatarCacheKey(accountId, hash);
+          const cached = communityAvatarCache.get(cacheKey);
+          if (cached !== undefined) {
+            resolvedAvatars.set(srv.id, cached);
+            return;
+          }
+          const local = existingById.get(srv.id)?.avatarDataUrl ?? null;
+          const localHash = local ? await groupAvatarHash(local) : null;
+          if (isStale(epoch, accountId) || apiSession !== api) return;
+          if (local && localHash === hash && isValidGroupAvatarDataUrl(local)) {
+            communityAvatarCache.set(cacheKey, local);
+            resolvedAvatars.set(srv.id, local);
+            return;
+          }
+          try {
+            const options = localHash ? { ifNoneMatch: '"' + localHash + '"' } : {};
+            const fetched = interactive
+              ? await withApiAuth(() => api.client.serversAvatar(srv.id, options))
+              : await passiveClientCall<ServerAvatarResponse | null>(
+                  api,
+                  "serversAvatar",
+                  srv.id,
+                  options,
+                );
+            if (isStale(epoch, accountId) || apiSession !== api) return;
+            if (fetched === null) {
+              resolvedAvatars.set(srv.id, local);
+            } else if (fetched && fetched.serverId === srv.id) {
+              if (fetched.avatar === null) {
+                resolvedAvatars.set(srv.id, null);
+              } else if (isValidGroupAvatarDataUrl(fetched.avatar) && fetched.avatarHash) {
+                communityAvatarCache.set(
+                  avatarCacheKey(accountId, fetched.avatarHash),
+                  fetched.avatar,
+                );
+                resolvedAvatars.set(srv.id, fetched.avatar);
+              }
+            }
+          } catch {
+            // Keep local copy on transient failure.
+          }
+        }),
+      );
+      if (isStale(epoch, accountId) || apiSession !== api) return listServers(accountId);
+    }
+
+    const mapped = listed.servers.map((srv) =>
+      mapApiServerToRecord(
+        srv,
+        accountId,
+        srv.avatarHash ? resolvedAvatars.get(srv.id) : null,
+        existingById.get(srv.id),
+      ),
+    );
+    replaceServers(mapped, accountId);
+    emitCommunities();
+    return mapped;
+  }
   const threadPeerListeners = new Set<(peers: AccountId[]) => void>();
   const threadActivityListeners = new Set<(activity: Record<string, ThreadActivity>) => void>();
   const threadActivity = new Map<string, ThreadActivity>();
@@ -1278,6 +1450,7 @@ export function createChatService(
       writeAccountJson(GROUP_KEY, accountId, valid);
     }
     emitGroups();
+    emitCommunities();
     return [...groups.values()];
   }
 
@@ -1567,6 +1740,7 @@ export function createChatService(
       // The channels table stores bare names; the web client displays channels with '#'.
       const displayedServerName =
         serverName &&
+        !conv.isAnnouncement &&
         (conv.kind === "channel" || existing?.kind === "channel") &&
         !serverName.startsWith("#")
           ? `#${serverName}`
@@ -1665,7 +1839,13 @@ export function createChatService(
         const sameMembers =
           existing.members.length === conv.members.length &&
           existing.members.every((member, idx) => member === conv.members[idx]);
-        const next: GroupRecord = { ...existing, role: conv.role, members: [...conv.members] };
+        const next: GroupRecord = {
+          ...existing,
+          role: conv.role,
+          members: [...conv.members],
+          serverId: conv.serverId ?? existing.serverId,
+          isAnnouncement: conv.isAnnouncement ?? existing.isAnnouncement,
+        };
         if (Object.keys(removedMembers).length > 0) next.removedMembers = removedMembers;
         if (existing.pendingName !== undefined && serverValue !== existing.pendingName) {
           // A rename made on this device wins until the server list reflects it.
@@ -1701,6 +1881,8 @@ export function createChatService(
         const trackingChanged =
           removedChanged ||
           existing.role !== next.role ||
+          existing.serverId !== next.serverId ||
+          existing.isAnnouncement !== next.isAnnouncement ||
           !Object.prototype.hasOwnProperty.call(existing, "lastServerName") ||
           next.lastServerName !== existing.lastServerName ||
           next.pendingName !== existing.pendingName ||
@@ -4292,6 +4474,292 @@ export function createChatService(
       return session ? listServers(session.accountId) : [];
     },
 
+    onCommunities(listener) {
+      communityListeners.add(listener);
+      listener(session ? listServers(session.accountId) : []);
+      return () => {
+        communityListeners.delete(listener);
+      };
+    },
+
+    async refreshCommunities() {
+      const current = requireSession();
+      if (!apiSession) return listServers(current.accountId);
+      return syncServerCommunities(lifecycle, current.accountId, apiSession, true);
+    },
+
+    async createCommunity(input) {
+      const current = requireSession();
+      const trimmedName = input.name.trim();
+      if (!trimmedName) throw new Error("Community name is required.");
+      if (apiSession) {
+        const created = await withApiAuth(() =>
+          explicitApiClient(apiSession!).serversCreate({
+            name: trimmedName,
+            ...(input.description !== undefined ? { description: input.description } : {}),
+            ...(input.icon ? { icon: input.icon } : {}),
+            ...(input.avatar ? { avatar: input.avatar } : {}),
+          }),
+        );
+        if (input.avatar && created.avatarHash) {
+          communityAvatarCache.set(avatarCacheKey(current.accountId, created.avatarHash), input.avatar);
+        }
+        const record = mapApiServerToRecord(created, current.accountId, input.avatar ?? null);
+        upsertServer(record, current.accountId);
+        // Sync server groups so Announcements + General are immediately available locally.
+        await syncServerGroups(lifecycle, current.accountId, apiSession, true).catch(() => {});
+
+        emitCommunities();
+        return record;
+      }
+      // Offline/local fallback
+      const server = createServerRecord(trimmedName, current.accountId);
+      server.description = input.description ?? "";
+      server.icon = input.icon ?? null;
+      server.avatarDataUrl = input.avatar ?? null;
+      server.role = "owner";
+      server.memberCount = 1;
+      const ann = await this.createGroup("Announcements", []);
+      ann.kind = "channel";
+      ann.serverId = server.id;
+      ann.isAnnouncement = true;
+      ann.name = "Announcements";
+      groups.set(ann.id, ann);
+      const gen = await this.createGroup("General", []);
+      gen.kind = "group";
+      gen.serverId = server.id;
+      gen.isAnnouncement = false;
+      gen.name = "General";
+      groups.set(gen.id, gen);
+      persistGroups(current.accountId);
+      server.announcementsConversationId = ann.id;
+      server.generalConversationId = gen.id;
+      server.channels = [{ id: ann.id, name: "Announcements", groupId: ann.id }];
+      server.groups = [
+        {
+          id: ann.id,
+          topicId: ann.topicId,
+          name: "Announcements",
+          avatarHash: null,
+          isAnnouncement: true,
+          memberCount: 1,
+          isMember: true,
+          isPending: false,
+          role: "owner",
+        },
+        {
+          id: gen.id,
+          topicId: gen.topicId,
+          name: "General",
+          avatarHash: null,
+          isAnnouncement: false,
+          memberCount: 1,
+          isMember: true,
+          isPending: false,
+          role: "owner",
+        },
+      ];
+      upsertServer(server, current.accountId);
+      emitCommunities();
+      return server;
+    },
+
+    async updateCommunity(serverId, patch) {
+      const current = requireSession();
+      if (apiSession) {
+        const updated = await withApiAuth(() =>
+          explicitApiClient(apiSession!).serversUpdate(serverId, patch),
+        );
+        if (patch.avatar && updated.avatarHash) {
+          communityAvatarCache.set(avatarCacheKey(current.accountId, updated.avatarHash), patch.avatar);
+        }
+        const existing = getServer(serverId, current.accountId) ?? undefined;
+        const record = mapApiServerToRecord(
+          updated,
+          current.accountId,
+          patch.avatar !== undefined ? patch.avatar : undefined,
+          existing,
+        );
+        upsertServer(record, current.accountId);
+        emitCommunities();
+        return record;
+      }
+      const existing = getServer(serverId, current.accountId);
+      if (!existing) throw new Error("Community not found.");
+      const next: ServerRecord = {
+        ...existing,
+        ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+        ...(patch.description !== undefined ? { description: patch.description } : {}),
+        ...(patch.icon !== undefined ? { icon: patch.icon } : {}),
+        ...(patch.avatar !== undefined ? { avatarDataUrl: patch.avatar } : {}),
+      };
+      upsertServer(next, current.accountId);
+      emitCommunities();
+      return next;
+    },
+
+    async deleteCommunity(serverId) {
+      const current = requireSession();
+      if (apiSession) {
+        await withApiAuth(() => explicitApiClient(apiSession!).serversDelete(serverId));
+        deleteServerRecord(serverId, current.accountId);
+        await syncServerGroups(lifecycle, current.accountId, apiSession, true).catch(() => {});
+        emitCommunities();
+        return;
+      }
+      deleteServerRecord(serverId, current.accountId);
+      emitCommunities();
+    },
+
+    async leaveCommunity(serverId) {
+      const current = requireSession();
+      if (apiSession) {
+        await withApiAuth(() => explicitApiClient(apiSession!).serversLeave(serverId));
+        deleteServerRecord(serverId, current.accountId);
+        await syncServerGroups(lifecycle, current.accountId, apiSession, true).catch(() => {});
+        emitCommunities();
+        return;
+      }
+      deleteServerRecord(serverId, current.accountId);
+      emitCommunities();
+    },
+
+    async createCommunityGroup(serverId, name, avatar) {
+      const current = requireSession();
+      const trimmed = name.trim();
+      if (!trimmed) throw new Error("Group name is required.");
+      if (apiSession) {
+        const created = await withApiAuth(() =>
+          explicitApiClient(apiSession!).serversGroupCreate(serverId, {
+            name: trimmed,
+            ...(avatar ? { avatar } : {}),
+          }),
+        );
+        await Promise.all([
+          syncServerGroups(lifecycle, current.accountId, apiSession, true).catch(() => {}),
+          syncServerCommunities(lifecycle, current.accountId, apiSession, true).catch(() => {}),
+        ]);
+        const local = groups.get(created.conversationId);
+        if (local) return local;
+        const fallback: GroupRecord = {
+          id: created.conversationId,
+          name: created.name,
+          topicId: created.topicId,
+          owner: current.accountId,
+          members: [current.accountId],
+          kind: "group",
+          serverId,
+          role: "owner",
+        };
+        groups.set(fallback.id, fallback);
+        persistGroups(current.accountId);
+        return fallback;
+      }
+      const group = await this.createGroup(trimmed, []);
+      group.serverId = serverId;
+      groups.set(group.id, group);
+      persistGroups(current.accountId);
+      const srv = getServer(serverId, current.accountId);
+      if (srv) {
+        srv.groups = [
+          ...(srv.groups ?? []),
+          {
+            id: group.id,
+            topicId: group.topicId,
+            name: group.name,
+            avatarHash: null,
+            isAnnouncement: false,
+            memberCount: group.members.length,
+            isMember: true,
+            isPending: false,
+            role: "owner",
+          },
+        ];
+        upsertServer(srv, current.accountId);
+        emitCommunities();
+      }
+      return group;
+    },
+
+    async attachGroupToCommunity(serverId, groupId) {
+      const current = requireSession();
+      if (apiSession) {
+        await withApiAuth(() =>
+          explicitApiClient(apiSession!).serversGroupAttach(serverId, groupId),
+        );
+        await Promise.all([
+          syncServerGroups(lifecycle, current.accountId, apiSession, true).catch(() => {}),
+          syncServerCommunities(lifecycle, current.accountId, apiSession, true).catch(() => {}),
+        ]);
+        return;
+      }
+      const group = groups.get(groupId);
+      const srv = getServer(serverId, current.accountId);
+      if (group && srv) {
+        group.serverId = serverId;
+        groups.set(group.id, group);
+        persistGroups(current.accountId);
+        if (!(srv.groups ?? []).some((g) => g.id === group.id)) {
+          srv.groups = [
+            ...(srv.groups ?? []),
+            {
+              id: group.id,
+              topicId: group.topicId,
+              name: group.name,
+              avatarHash: null,
+              isAnnouncement: false,
+              memberCount: group.members.length,
+              isMember: true,
+              isPending: false,
+              role: "owner",
+            },
+          ];
+          upsertServer(srv, current.accountId);
+          emitCommunities();
+        }
+      }
+    },
+
+    async detachGroupFromCommunity(serverId, groupId) {
+      const current = requireSession();
+      if (apiSession) {
+        await withApiAuth(() =>
+          explicitApiClient(apiSession!).serversGroupDetach(serverId, groupId),
+        );
+        await Promise.all([
+          syncServerGroups(lifecycle, current.accountId, apiSession, true).catch(() => {}),
+          syncServerCommunities(lifecycle, current.accountId, apiSession, true).catch(() => {}),
+        ]);
+        return;
+      }
+      const srv = getServer(serverId, current.accountId);
+      if (srv) {
+        srv.groups = (srv.groups ?? []).filter((g) => g.id !== groupId);
+        upsertServer(srv, current.accountId);
+        emitCommunities();
+      }
+    },
+
+    async joinCommunityGroup(serverId, groupId) {
+      const current = requireSession();
+      if (apiSession) {
+        const result = await withApiAuth(() =>
+          explicitApiClient(apiSession!).serversGroupJoin(serverId, groupId),
+        );
+        await syncServerCommunities(lifecycle, current.accountId, apiSession, true).catch(() => {});
+        return { status: result.status };
+      }
+      const srv = getServer(serverId, current.accountId);
+      if (srv) {
+        srv.groups = (srv.groups ?? []).map((g) =>
+          g.id === groupId ? { ...g, isPending: true } : g,
+        );
+        upsertServer(srv, current.accountId);
+        emitCommunities();
+      }
+      return { status: "pending" };
+    },
+
     async createServer(name) {
       const current = requireSession();
       let backendId: string | undefined;
@@ -4352,7 +4820,7 @@ export function createChatService(
     async createInvite(serverId) {
       const current = requireSession();
       if (apiSession) {
-        const created = await explicitApiClient(apiSession).invitesCreate({ serverId });
+        const created = await explicitApiClient(apiSession).serversInvite(serverId);
         const invite: InviteRecord = {
           code: created.code,
           serverId,
@@ -4365,6 +4833,13 @@ export function createChatService(
       }
       const invite = createInviteRecord(serverId, current.accountId);
       return { invite, url: inviteUrl(invite.code) };
+    },
+
+    async revokeInvite(serverId, code) {
+      requireSession();
+      if (apiSession) {
+        await explicitApiClient(apiSession).serversInviteRevoke(serverId, code);
+      }
     },
 
     async createGroupInvite(groupId) {
@@ -4442,9 +4917,15 @@ export function createChatService(
               return { status: "member" as const, server: null, groupId };
             }
           }
+          if (redeemed.serverId && redeemed.status === "member") {
+            await Promise.all([
+              syncServerCommunities(lifecycle, current.accountId, apiSession, true).catch(() => {}),
+              syncServerGroups(lifecycle, current.accountId, apiSession, true).catch(() => {}),
+            ]);
+          }
           return {
             status: redeemed.status,
-            server: redeemed.serverId ? getServer(redeemed.serverId) : null,
+            server: redeemed.serverId ? getServer(redeemed.serverId, current.accountId) : null,
             groupId,
           };
         } catch (cause) {

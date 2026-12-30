@@ -6,8 +6,9 @@ import {
   decodeBase64Url,
   decodeEnvelope,
 } from "@gram/protocol";
-import type { Database } from "../db/client.js";
-import { acl, conversationPendingMembers, conversations, devices, idempotency } from "../db/schema.js";
+import type { Database, DbExecutor } from "../db/client.js";
+import type { HcsRelay } from "./types.js";
+import { acl, conversationPendingMembers, conversations, devices, idempotency, serverMembers } from "../db/schema.js";
 import { validateConversationAvatar } from "../conversations/avatar.js";
 import { HttpError } from "../errors.js";
 import { randomNonce } from "../auth/crypto.js";
@@ -458,6 +459,42 @@ async function waitForIdempotentResponse(
   throw new HttpError(409, ErrorCode.CONFLICT, "idempotent submit is still in flight");
 }
 
+/** C9: re-check announcement posting rights (ACL role + community role) on the given executor. */
+async function assertAnnouncementPoster(
+  db: DbExecutor,
+  conversation: { id: string; serverId: string | null },
+  account: string,
+): Promise<void> {
+  const denied = () =>
+    new HttpError(
+      403,
+      ErrorCode.FORBIDDEN,
+      "only community owners or admins can post announcements",
+    );
+  const allowed = await db
+    .select({ role: acl.role })
+    .from(acl)
+    .where(and(eq(acl.conversationId, conversation.id), eq(acl.account, account)))
+    .limit(1);
+  if (!allowed[0] || (allowed[0].role !== "owner" && allowed[0].role !== "admin")) throw denied();
+  if (conversation.serverId) {
+    const srvMember = await db
+      .select({ role: serverMembers.role, status: serverMembers.status })
+      .from(serverMembers)
+      .where(
+        and(
+          eq(serverMembers.serverId, conversation.serverId),
+          eq(serverMembers.account, account),
+        ),
+      )
+      .limit(1);
+    const srvAdmin =
+      srvMember[0]?.status === "member" &&
+      (srvMember[0].role === "owner" || srvMember[0].role === "admin");
+    if (!srvAdmin) throw denied();
+  }
+}
+
 export async function submitTopicMessage(
   db: Database,
   runtime: ApiRuntime,
@@ -493,6 +530,38 @@ export async function submitTopicMessage(
       .where(and(eq(acl.conversationId, info.conversation.id), eq(acl.account, caller.account)))
       .limit(1);
     if (!allowed[0]) throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
+    if (info.conversation.isAnnouncement) {
+      const aclAdmin = allowed[0].role === "owner" || allowed[0].role === "admin";
+      if (!aclAdmin) {
+        throw new HttpError(
+          403,
+          ErrorCode.FORBIDDEN,
+          "only community owners or admins can post announcements",
+        );
+      }
+      if (info.conversation.serverId) {
+        const srvMember = await db
+          .select({ role: serverMembers.role, status: serverMembers.status })
+          .from(serverMembers)
+          .where(
+            and(
+              eq(serverMembers.serverId, info.conversation.serverId),
+              eq(serverMembers.account, caller.account),
+            ),
+          )
+          .limit(1);
+        const srvAdmin =
+          srvMember[0]?.status === "member" &&
+          (srvMember[0].role === "owner" || srvMember[0].role === "admin");
+        if (!srvAdmin) {
+          throw new HttpError(
+            403,
+            ErrorCode.FORBIDDEN,
+            "only community owners or admins can post announcements",
+          );
+        }
+      }
+    }
     if (decoded.kind !== EnvelopeKind.MLS_APP && decoded.kind !== EnvelopeKind.MLS_COMMIT) {
       throw new HttpError(400, ErrorCode.INVALID_REQUEST, "conversation topics accept MLS_APP or MLS_COMMIT");
     }
@@ -517,9 +586,9 @@ export async function submitTopicMessage(
     }
   }
 
-  try {
-    const submitted = await runtime.relay.submit(topicId, bytes, { maxChunks: 6 });
-    await persistSubmit(db, runtime.relay, topicId, submitted.firstSeq, submitted.lastSeq);
+  const submitAndPersist = async (db: DbExecutor, relay: HcsRelay = runtime.relay) => {
+    const submitted = await relay.submit(topicId, bytes, { maxChunks: 6 });
+    await persistSubmit(db, relay, topicId, submitted.firstSeq, submitted.lastSeq);
     const response: SubmitResponse = {
       firstSeq: submitted.firstSeq,
       lastSeq: submitted.lastSeq,
@@ -547,6 +616,21 @@ export async function submitTopicMessage(
       payload: envelopeB64,
     });
     return response;
+  };
+
+  try {
+    if (info.kind === "conversation" && info.conversation.isAnnouncement && info.conversation.serverId) {
+      // C9: hold a share lock on the community row across the submit so a concurrent
+      // demotion/removal (which takes FOR UPDATE on the same row) cannot slip a post through.
+      const conversation = info.conversation;
+      const serverId = info.conversation.serverId;
+      return await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT id FROM servers WHERE id = ${serverId} FOR SHARE`);
+        await assertAnnouncementPoster(tx, conversation, caller.account);
+        return submitAndPersist(tx, runtime.relay.withDb?.(tx) ?? runtime.relay);
+      });
+    }
+    return await submitAndPersist(db);
   } catch (error) {
     if (idempotencyKey) {
       await db

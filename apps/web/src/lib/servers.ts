@@ -1,4 +1,5 @@
 import { encodeBase64Url, type AccountId } from "@gram/protocol";
+import type { ServerGroupSummary } from "@gram/api-client";
 import { parseAccountId } from "./account.js";
 import { APP_ORIGIN } from "./config.js";
 import { newConversationId } from "./groups.js";
@@ -14,7 +15,17 @@ export interface ChannelRecord {
 export interface ServerRecord {
   id: string;
   name: string;
+  description?: string;
+  icon?: string | null;
+  avatarHash?: string | null;
+  avatarDataUrl?: string | null;
   owner: AccountId;
+  role?: "owner" | "admin" | "member" | null;
+  memberCount?: number;
+  announcementsConversationId?: string | null;
+  generalConversationId?: string | null;
+  createdAt?: string;
+  groups?: ServerGroupSummary[];
   admins: AccountId[];
   members: AccountId[];
   pending: AccountId[];
@@ -275,4 +286,15 @@ export function approvePendingMember(
 
 export function isServerAdmin(server: ServerRecord, account: AccountId): boolean {
   return server.owner === account || server.admins.includes(account);
+}
+
+export function deleteServerRecord(serverId: string, accountId?: string | null): void {
+  const existing = listServers(accountId ?? undefined);
+  const next = existing.filter((item) => item.id !== serverId);
+  writeJson(serversStorageKey(accountId), next);
+}
+
+export function replaceServers(next: ServerRecord[], accountId?: string | null): ServerRecord[] {
+  writeJson(serversStorageKey(accountId), next);
+  return next;
 }

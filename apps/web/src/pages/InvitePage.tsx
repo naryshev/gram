@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router";
+import { Link, useNavigate, useParams } from "react-router";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { EVM_ACCOUNT_MESSAGE, parseAccountId } from "../lib/account.js";
 import { GROUP_INVITE_EXPIRED_COPY, isInviteExpired } from "../lib/group-invites.js";
@@ -8,6 +8,7 @@ import { useSession } from "../state/session.js";
 
 export function InvitePage() {
   const { code: rawCode } = useParams();
+  const navigate = useNavigate();
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const [message, setMessage] = useState("");
@@ -59,7 +60,11 @@ export function InvitePage() {
       }
       if (result.status === "member") {
         setPending(false);
-        setMessage("You are already a member of this server.");
+        if (result.server) {
+          navigate(`/servers/${result.server.id}`, { replace: true });
+          return;
+        }
+        setMessage("You are a member of this community.");
         return;
       }
       setMessage(

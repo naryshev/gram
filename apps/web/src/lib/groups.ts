@@ -12,6 +12,8 @@ export interface GroupRecord {
   kind: "group" | "channel";
   serverId?: string;
   channelId?: string;
+  /** True when this conversation is a community Announcements channel (admin-only posting). */
+  isAnnouncement?: boolean;
   /** Name last observed in GET /v1/conversations. */
   lastServerName?: string | null;
   /** Caller's role in this conversation from GET /v1/conversations. */

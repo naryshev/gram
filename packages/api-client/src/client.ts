@@ -97,18 +97,31 @@ import type {
   InvitesCreateRequest,
   InvitesRedeemResponse,
   Server,
+  ServerAvatarResponse,
+  ServerGroupCreateRequest,
+  ServerGroupCreateResponse,
+  ServerGroupJoinResponse,
+  ServerInvitesListResponse,
   ServersChannelCreateRequest,
   ServersCreateRequest,
   ServersInviteResponse,
+  ServerInviteCreateRequest,
+  ServersListResponse,
   ServersPendingResponse,
   ServersRoleRequest,
+  ServersUpdateRequest,
 } from "./servers.js";
 import {
   InviteGetResponseSchema,
   InvitesRedeemResponseSchema,
+  ServerAvatarResponseSchema,
+  ServerGroupCreateResponseSchema,
+  ServerGroupJoinResponseSchema,
+  ServerInvitesListResponseSchema,
   ServerSchema,
   ServersChannelCreateResponseSchema,
   ServersInviteResponseSchema,
+  ServersListResponseSchema,
   ServersPendingResponseSchema,
 } from "./servers.js";
 import { WsTicketResponseSchema } from "./ws.js";
@@ -237,13 +250,32 @@ export interface ApiClient {
   blobsGetUrl(blobId: string): string;
   pushSubscribe(body: PushSubscribeRequest): Promise<PushSubscribeResponse>;
   pushUnsubscribe(id: string): Promise<void>;
+  serversList(): Promise<ServersListResponse>;
   serversCreate(body: ServersCreateRequest): Promise<Server>;
   serversGet(id: string): Promise<Server>;
+  serversUpdate(id: string, body: ServersUpdateRequest): Promise<Server>;
+  serversDelete(id: string): Promise<void>;
+  serversLeave(id: string): Promise<void>;
+  serversRemoveMember(id: string, account: string): Promise<void>;
+  serversAvatar(id: string): Promise<ServerAvatarResponse>;
+  serversAvatar(
+    id: string,
+    options: { ifNoneMatch?: string },
+  ): Promise<ServerAvatarResponse | null>;
+  serversGroupCreate(
+    id: string,
+    body: ServerGroupCreateRequest,
+  ): Promise<ServerGroupCreateResponse>;
+  serversGroupAttach(id: string, conversationId: string): Promise<void>;
+  serversGroupDetach(id: string, conversationId: string): Promise<void>;
+  serversGroupJoin(id: string, conversationId: string): Promise<ServerGroupJoinResponse>;
+  serversInvitesList(id: string): Promise<ServerInvitesListResponse>;
   serversChannelCreate(
     id: string,
     body: ServersChannelCreateRequest,
   ): Promise<z.infer<typeof ServersChannelCreateResponseSchema>>;
-  serversInvite(id: string): Promise<ServersInviteResponse>;
+  serversInvite(id: string, body?: ServerInviteCreateRequest): Promise<ServersInviteResponse>;
+  serversInviteRevoke(id: string, code: string): Promise<void>;
   invitesCreate(body: InvitesCreateRequest): Promise<ServersInviteResponse>;
   invitesGet(code: string): Promise<InviteGetResponse>;
   invitesJoin(code: string): Promise<InvitesRedeemResponse>;
@@ -458,18 +490,79 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       request("POST", "/v1/push/subscriptions", { body, schema: PushSubscribeResponseSchema }),
     pushUnsubscribe: (id) =>
       request("DELETE", `/v1/push/subscriptions/${encodeURIComponent(id)}`, { expectEmpty: true }),
+    serversList: () =>
+      request("GET", "/v1/servers", { schema: ServersListResponseSchema }),
     serversCreate: (body) => request("POST", "/v1/servers", { body, schema: ServerSchema }),
     serversGet: (id) =>
       request("GET", `/v1/servers/${encodeURIComponent(id)}`, { schema: ServerSchema }),
+    serversUpdate: (id, body) =>
+      request("PATCH", `/v1/servers/${encodeURIComponent(id)}`, {
+        body,
+        schema: ServerSchema,
+      }),
+    serversDelete: (id) =>
+      request("DELETE", `/v1/servers/${encodeURIComponent(id)}`, { expectEmpty: true }),
+    serversLeave: (id) =>
+      request("POST", `/v1/servers/${encodeURIComponent(id)}/leave`, { expectEmpty: true }),
+    serversRemoveMember: (id, account) =>
+      request(
+        "DELETE",
+        `/v1/servers/${encodeURIComponent(id)}/members/${encodeURIComponent(account)}`,
+        { expectEmpty: true },
+      ),
+    serversAvatar: ((id: string, options?: { ifNoneMatch?: string }) =>
+      request<ServerAvatarResponse | null>(
+        "GET",
+        `/v1/servers/${encodeURIComponent(id)}/avatar`,
+        {
+          ...(options?.ifNoneMatch ? { headers: { "if-none-match": options.ifNoneMatch } } : {}),
+          schema: ServerAvatarResponseSchema,
+          notModifiedValue: null,
+        },
+      )) as ApiClient["serversAvatar"],
+    serversGroupCreate: (id, body) =>
+      request("POST", `/v1/servers/${encodeURIComponent(id)}/groups`, {
+        body,
+        schema: ServerGroupCreateResponseSchema,
+      }),
+    serversGroupAttach: (id, conversationId) =>
+      request(
+        "POST",
+        `/v1/servers/${encodeURIComponent(id)}/groups/${encodeURIComponent(conversationId)}`,
+        { expectEmpty: true },
+      ),
+    serversGroupDetach: (id, conversationId) =>
+      request(
+        "DELETE",
+        `/v1/servers/${encodeURIComponent(id)}/groups/${encodeURIComponent(conversationId)}`,
+        { expectEmpty: true },
+      ),
+    serversGroupJoin: (id, conversationId) =>
+      request(
+        "POST",
+        `/v1/servers/${encodeURIComponent(id)}/groups/${encodeURIComponent(conversationId)}/join`,
+        { schema: ServerGroupJoinResponseSchema },
+      ),
+    serversInvitesList: (id) =>
+      request("GET", `/v1/servers/${encodeURIComponent(id)}/invites`, {
+        schema: ServerInvitesListResponseSchema,
+      }),
     serversChannelCreate: (id, body) =>
       request("POST", `/v1/servers/${encodeURIComponent(id)}/channels`, {
         body,
         schema: ServersChannelCreateResponseSchema,
       }),
-    serversInvite: (id) =>
+    serversInvite: (id, body) =>
       request("POST", `/v1/servers/${encodeURIComponent(id)}/invites`, {
+        ...(body ? { body } : {}),
         schema: ServersInviteResponseSchema,
       }),
+    serversInviteRevoke: (id, code) =>
+      request(
+        "DELETE",
+        `/v1/servers/${encodeURIComponent(id)}/invites/${encodeURIComponent(code)}`,
+        { expectEmpty: true },
+      ),
     invitesCreate: (body) =>
       request("POST", "/v1/invites", { body, schema: ServersInviteResponseSchema }),
     invitesGet: (code) =>

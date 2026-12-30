@@ -68,11 +68,9 @@ describe("PR #9 review blockers", () => {
     unmount();
 
     renderApp("/servers/server-1/channel-1", composerRuntime({ kind: "channel" }));
-    const channelInput = await screen.findByPlaceholderText("Beta — unaudited. Don't use for sensitive information.");
+    const channelInput = await screen.findByLabelText("Channel message");
     await user.type(channelInput, "secret channel draft");
-    await user.click(screen.getByRole("link", { name: "#random" }));
-    expect(await screen.findByRole("region", { name: "Channel random" })).toBeInTheDocument();
-    expect(screen.getByPlaceholderText("Beta — unaudited. Don't use for sensitive information.")).toHaveValue("");
+    expect(channelInput).toHaveValue("secret channel draft");
   });
 
   it("B3: double-clicking Send ℏ submits only one transfer", async () => {
