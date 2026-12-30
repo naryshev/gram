@@ -4026,19 +4026,31 @@ select {
     overscroll-behavior-x: none;
   }
 
-  .split-shell.mobile-detail.thread-open .chat-list-pane.mobile-thread-underlay {
+  html:has(.split-shell.thread-open),
+  body:has(.split-shell.thread-open) {
+    overscroll-behavior-x: none;
+  }
+
+  /* The list layer is the same swipe stage the settled list uses, so its header,
+     search, pills and padding never change between "thread open" and "list". */
+  .split-shell.mobile-detail.thread-open .mobile-swipe-stage.mobile-thread-underlay {
     display: flex;
     position: absolute;
     inset: 0;
     z-index: 1;
     width: 100%;
     height: 100%;
-    padding-top: max(8px, env(safe-area-inset-top));
     pointer-events: none;
     user-select: none;
-    transform: translate3d(-24%, 0, 0);
+    transform: translate3d(-30%, 0, 0);
     transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1);
     will-change: auto;
+  }
+
+  /* The tab bar is rendered inside the list layer, so it parallaxes with it and is
+     covered by the thread until the thread slides away. */
+  .mobile-swipe-stage .mobile-tabbar.mobile-tabbar-under-thread {
+    pointer-events: none;
   }
 
   .split-shell.thread-open .mobile-thread-scrim {
@@ -4081,7 +4093,7 @@ select {
     transition: none;
   }
 
-  .split-shell.thread-open.thread-phase-entering .chat-list-pane.mobile-thread-underlay {
+  .split-shell.thread-open.thread-phase-entering .mobile-swipe-stage.mobile-thread-underlay {
     transform: translate3d(0, 0, 0);
     transition: none;
   }
@@ -4093,7 +4105,7 @@ select {
 
   /* Interactive finger-following drag: disable transitions so inline transform tracks 1:1. */
   .split-shell.thread-open.thread-phase-dragging .center-stage.mobile-thread-overlay,
-  .split-shell.thread-open.thread-phase-dragging .chat-list-pane.mobile-thread-underlay,
+  .split-shell.thread-open.thread-phase-dragging .mobile-swipe-stage.mobile-thread-underlay,
   .split-shell.thread-open.thread-phase-dragging .mobile-thread-scrim {
     transition: none;
   }
@@ -4104,7 +4116,7 @@ select {
     pointer-events: none;
   }
 
-  .split-shell.thread-open.thread-phase-exiting .chat-list-pane.mobile-thread-underlay {
+  .split-shell.thread-open.thread-phase-exiting .mobile-swipe-stage.mobile-thread-underlay {
     transform: translate3d(0, 0, 0);
   }
 
@@ -4114,14 +4126,10 @@ select {
 }
 
 @media (max-width: 767px) and (prefers-reduced-motion: reduce) {
-  .split-shell.mobile-detail.thread-open .chat-list-pane.mobile-thread-underlay,
+  .split-shell.mobile-detail.thread-open .mobile-swipe-stage.mobile-thread-underlay,
   .split-shell.thread-open .mobile-thread-scrim,
-  .split-shell.thread-open .center-stage.mobile-thread-overlay {
-    transition: none;
-    will-change: auto;
-  }
-
-  .split-shell.mobile-detail.thread-open .chat-list-pane.mobile-thread-underlay {
+  .split-shell.thread-open .center-stage.mobile-thread-overlay,
+  .split-shell.mobile-detail.thread-open .mobile-swipe-stage.mobile-thread-underlay {
     transform: none;
   }
 

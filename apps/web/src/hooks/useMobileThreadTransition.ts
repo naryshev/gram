@@ -9,7 +9,7 @@ const DRAG_INTENT_RATIO = 1.25;
 const SWIPE_COMMIT_RATIO = 0.32;
 const SWIPE_COMMIT_VELOCITY = 0.45; // px/ms
 const SWIPE_FLICK_MIN_PX = 24;
-const UNDERLAY_PARALLAX_PCT = 24;
+const UNDERLAY_PARALLAX_PCT = 30;
 
 interface DragState {
   pointerId: number;
