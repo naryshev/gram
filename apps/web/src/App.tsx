@@ -17,9 +17,14 @@ import { PrivacyPage } from "./pages/PrivacyPage.js";
 import { SettingsPage } from "./pages/SettingsPage.js";
 import { TermsPage } from "./pages/TermsPage.js";
 import { resolveWalletProfile } from "./lib/profile.js";
+import { applyTheme, readStoredTheme } from "./lib/theme.js";
 import { useSession } from "./state/session.js";
+import { gateSessionUntilSplashRelease, isSplashReleased, waitForSplashRelease } from "./state/splash-release.js";
 
 export function App({ runtime }: { runtime: AppRuntime }) {
+  useEffect(() => {
+    applyTheme(readStoredTheme());
+  }, []);
   const setSession = useSession((state) => state.setSession);
   const setProfile = useSession((state) => state.setProfile);
   const setGroups = useSession((state) => state.setGroups);
@@ -72,7 +77,7 @@ export function App({ runtime }: { runtime: AppRuntime }) {
     void runtime.connector.restore().then(async (restored) => {
       if (!restored || cancelled) return;
       try {
-        const session = assertMainnetSession(restored);
+        const session = gateSessionUntilSplashRelease(assertMainnetSession(restored));
         setSession(session);
         // Profile lookup (external HashPack API, no timeout) must not delay chat startup.
         void resolveWalletProfile(session.accountId, runtime.profileProviders)
@@ -82,6 +87,11 @@ export function App({ runtime }: { runtime: AppRuntime }) {
             }
           })
           .catch(() => {});
+        if (!isSplashReleased()) {
+          // Device linking and relay authentication may prompt HashPack: wait for "Tap to enter".
+          await waitForSplashRelease();
+          if (cancelled || useSession.getState().session !== session) return;
+        }
         await runtime.chat.ensureReady(session);
         await runtime.chat.openSelf();
       } catch {

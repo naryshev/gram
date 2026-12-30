@@ -1,6 +1,6 @@
 /* Gram landing page palette — deep plum dark mode, warm cream light companion, sunny yellow CTA, coral & violet accents. */
 :root {
-  color-scheme: light dark;
+  color-scheme: light;
   accent-color: var(--cta);
   --sky: light-dark(#fff4cc, #190820);
   --sun: light-dark(#fff1b0, #ff8b7e);
@@ -110,4 +110,12 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
+}
+
+:root[data-theme-system] {
+  color-scheme: light dark;
+}
+
+html {
+  background-color: var(--canvas);
 }

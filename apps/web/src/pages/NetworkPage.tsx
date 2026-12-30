@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router";
 import { FriendRequestInlineForm } from "../components/FriendRequestInlineForm.js";
 import { NewGroupChatCard } from "../components/NewGroupChatCard.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
+import { useSplashRelease } from "../state/splash-release.js";
 import { VerifiedMark } from "../components/VerifiedMark.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { APP_ORIGIN } from "../lib/config.js";
@@ -579,10 +580,11 @@ export function NetworkPage() {
     // runSearch closes over the latest runtime; re-run only when the query changes.
   }, [query, apiUrl, session]);
 
+  const splashReleased = useSplashRelease((state) => state.splashReleased);
   useEffect(() => {
-    if (!session || !runtime.chat.apiConfigured()) return;
+    if (!session || !splashReleased || !runtime.chat.apiConfigured()) return;
     void runtime.chat.refreshFriendRequests().catch(() => {});
-  }, [runtime.chat, session]);
+  }, [runtime.chat, session, splashReleased]);
 
   useEffect(() => {
     return () => {

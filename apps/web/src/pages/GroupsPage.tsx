@@ -6,6 +6,7 @@ import { ThreadAvatar } from "../components/ConversationSidebar.js";
 import { MessageComposer } from "../components/MessageComposer.js";
 import { MessageRow } from "../components/MessageRow.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
+import { useSplashRelease } from "../state/splash-release.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
 import { GroupInvitePanel } from "../components/GroupInvitePanel.js";
 import { resolveGroupDisplay } from "../lib/group-settings.js";
@@ -49,8 +50,9 @@ export function GroupsPage() {
       .includes(needle);
   });
 
+  const splashReleased = useSplashRelease((state) => state.splashReleased);
   useEffect(() => {
-    if (!session || !group) return;
+    if (!session || !group || !splashReleased) return;
     let cancelled = false;
     const key = groupThreadKey(group.id);
     const tick = async () => {
@@ -64,7 +66,7 @@ export function GroupsPage() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [group, mergeThread, runtime.chat, session]);
+  }, [group, mergeThread, runtime.chat, session, splashReleased]);
 
   const memberCount = group?.members.length ?? 0;
 
