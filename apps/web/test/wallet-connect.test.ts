@@ -686,3 +686,124 @@ describe("HashPack dApp metadata and hedera_signMessage payload", () => {
     expect(called).toBe(0);
   });
 });
+
+describe("device-link retry: signer restore, relay reconnect, visibility", () => {
+  async function restoredSession() {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [{ topic: "s1" }];
+    const restored = await createWalletConnectConnector("project").restore();
+    expect(restored).not.toBeNull();
+    return restored!;
+  }
+
+  it("waits for a slowly restored signer instead of failing with 'not ready'", async () => {
+    const session = await restoredSession();
+    const inst = h.instances.at(-1) as { signers: unknown[]; signMessage: () => Promise<unknown> };
+    const saved = inst.signers;
+    inst.signers = [];
+    let calls = 0;
+    inst.signMessage = async () => {
+      calls += 1;
+      return { signatureMap: "AQID" };
+    };
+    setTimeout(() => {
+      inst.signers = saved;
+    }, 300);
+    await expect(session.signMessage("gram: link device")).resolves.toEqual({ signatureMapB64url: "AQID" });
+    expect(calls).toBe(1);
+  });
+
+  it("still reports 'not ready' when no signer ever appears, without sending a request", async () => {
+    const { SIGNER_RESTORE_WAIT_MS } = await import("../src/adapters/wallet-connect.js");
+    const session = await restoredSession();
+    const inst = h.instances.at(-1) as { signers: unknown[] };
+    inst.signers = [];
+    let calls = 0;
+    (inst as unknown as { signMessage: () => Promise<unknown> }).signMessage = async () => {
+      calls += 1;
+      return "AQID";
+    };
+    const started = Date.now();
+    await expect(session.signMessage("gram: link device")).rejects.toThrow(/not ready/);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(SIGNER_RESTORE_WAIT_MS - 50);
+    expect(calls).toBe(0);
+  }, 10_000);
+
+  it("keeps a pending signature alive across hide/show and a relay disconnect then reconnect", async () => {
+    const session = await restoredSession();
+    const inst = h.instances.at(-1) as { signMessage: () => Promise<unknown> };
+    let resolveSign: ((v: unknown) => void) | null = null;
+    let calls = 0;
+    inst.signMessage = () => {
+      calls += 1;
+      return new Promise((resolve) => {
+        resolveSign = resolve;
+      });
+    };
+    const pending = session.signMessage("gram: link device");
+    await vi.waitFor(() => expect(resolveSign).not.toBeNull());
+    // User switches to HashPack: page hidden, relay socket suspended.
+    setVisibility("hidden");
+    h.connected = false;
+    // User returns: relay reconnects, approval arrives.
+    setVisibility("visible");
+    await vi.waitFor(() => expect(h.transportOpenCalls).toBeGreaterThan(0));
+    resolveSign!({ signatureMap: "AQID" });
+    await expect(pending).resolves.toEqual({ signatureMapB64url: "AQID" });
+    expect(calls).toBe(1);
+  });
+
+  it("does not time out a signature while the page is hidden in HashPack past 120s", async () => {
+    vi.useFakeTimers();
+    const session = await restoredSession();
+    const inst = h.instances.at(-1) as { signMessage: () => Promise<unknown> };
+    let resolveSign: ((v: unknown) => void) | null = null;
+    inst.signMessage = () =>
+      new Promise((resolve) => {
+        resolveSign = resolve;
+      });
+    let outcome = "pending";
+    const pending = session.signMessage("gram: link device").then(
+      () => (outcome = "resolved"),
+      () => (outcome = "rejected"),
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    setVisibility("hidden");
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(outcome).toBe("pending");
+    setVisibility("visible");
+    resolveSign!({ signatureMap: "AQID" });
+    await pending;
+    expect(outcome).toBe("resolved");
+  });
+
+  it("builds a HashPack deep link, falling back to the universal link", async () => {
+    const { hashPackDeepLink, HASHPACK_APP_LINK } = await import("../src/adapters/wallet-connect.js");
+    localStorage.removeItem("WALLETCONNECT_DEEPLINK_CHOICE");
+    expect(hashPackDeepLink(null)).toBe(HASHPACK_APP_LINK);
+    expect(
+      hashPackDeepLink({
+        signers: [],
+        walletConnectClient: {
+          session: {
+            getAll: () => [{ topic: "s", peer: { metadata: { redirect: { universal: "https://link.hashpack.app" } } } }],
+          },
+        },
+      } as never),
+    ).toBe("https://link.hashpack.app");
+  });
+});
+
+describe("fresh pairing from Reconnect wallet", () => {
+  it("drops an existing session and opens a new pairing", async () => {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [{ topic: "stale" }];
+    const connector = createWalletConnectConnector("project");
+    await connector.restore();
+    expect(h.openModalCalls).toBe(0);
+    const next = await connector.reconnect!();
+    expect(next.accountId).toBe(h.account);
+    expect(h.openModalCalls).toBe(1);
+    expect(h.deletedSessions).toContain("stale");
+  });
+});

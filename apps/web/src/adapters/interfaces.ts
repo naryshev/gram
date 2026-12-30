@@ -19,6 +19,8 @@ export interface WalletSession {
 
 export interface WalletConnector {
   connect(): Promise<WalletSession>;
+  /** Drop the current WalletConnect session and start a fresh pairing. */
+  reconnect?(): Promise<WalletSession>;
   restore(): Promise<WalletSession | null>;
 }
 
