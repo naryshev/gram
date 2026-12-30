@@ -2,8 +2,13 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ThreadAvatar } from "../components/ConversationSidebar.js";
+import { DeleteMessagesSheet } from "../components/DeleteMessagesSheet.js";
 import { MessageComposer } from "../components/MessageComposer.js";
+import { MessageEditBar } from "../components/MessageEditBar.js";
+import { MessageInfoDialog } from "../components/MessageInfoDialog.js";
 import { MessageRow } from "../components/MessageRow.js";
+import { SelectionBar } from "../components/SelectionBar.js";
+import { useMessageActions } from "../hooks/useMessageActions.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useSplashRelease } from "../state/splash-release.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
@@ -197,6 +202,7 @@ export function ChatsPage() {
     );
   }, [messages, threadQuery]);
   const selfChat = Boolean(session && peerId === session.accountId);
+  const msgActions = useMessageActions(peerId || null, visibleMessages);
 
   useEffect(() => {
     if (!session) return;
@@ -325,12 +331,12 @@ export function ChatsPage() {
   async function sendText(text: string) {
     const target = peerId;
     if (!target) return;
-    await runtime.chat.sendText(target, text);
+    const sent = await runtime.chat.sendText(target, text);
     if (target === current.accountId) {
       setThread(target, await runtime.chat.loadThread(target));
       return;
     }
-    appendMessage(target, { from: current.accountId, text });
+    appendMessage(target, sent ?? { from: current.accountId, text });
   }
 
   async function sendPay(raw: string, target = peerId) {
@@ -388,6 +394,8 @@ export function ChatsPage() {
             verified={!selfChat}
             profileAccountId={selfChat ? undefined : peerId}
             profileLabel={selfChat ? undefined : peerHandle}
+            selectionMode={msgActions.selectionMode}
+            onExitSelection={msgActions.exitSelection}
           />
           <div className="log" role="log" tabIndex={0} aria-label="Messages">
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>
@@ -399,6 +407,10 @@ export function ChatsPage() {
                   threadKey={peerId}
                   message={message}
                   mine={mine}
+                  actions={msgActions.callbacks}
+                  selectionMode={msgActions.selectionMode}
+                  selected={msgActions.isSelected(message)}
+                  onToggleSelect={msgActions.toggleSelect}
                 >
                   {message.attachment ? (
                     <AttachmentBubble message={message} mine={mine} />
@@ -413,35 +425,62 @@ export function ChatsPage() {
               );
             })}
           </div>
-          <MessageComposer
-            key={peerId}
-            conversationId={peerId}
-            placeholder={selfChat ? "Message yourself" : "Type a message"}
-            inputAriaLabel="Message"
-            disabled={!peerId}
-            allowPayment={!selfChat}
-            paymentDisabledHint={selfChat ? "Open a DM to send HBAR" : undefined}
-            balanceTinybars={balanceTinybars}
-            onSendText={sendText}
-            onSendAttachment={async (file, onProgress) => {
-              const target = peerId;
-              if (!target) return;
-              const sent = await runtime.chat.sendAttachment(
-                { kind: "dm", peer: target },
-                file,
-                onProgress,
-              );
-              appendMessage(target, sent);
-            }}
-            onSendPayment={
-              selfChat
-                ? undefined
-                : async (raw) => {
-                    const target = peerId;
-                    if (!target) return;
-                    await sendPay(raw, target);
-                  }
-            }
+          {msgActions.editingMessage ? (
+            <MessageEditBar
+              message={msgActions.editingMessage}
+              busy={msgActions.editBusy}
+              error={msgActions.actionError}
+              onCancel={msgActions.cancelEdit}
+              onSave={msgActions.saveEdit}
+            />
+          ) : msgActions.selectionMode ? (
+            <SelectionBar
+              count={msgActions.selectedMessages.length}
+              onDelete={msgActions.openDeleteSelected}
+            />
+          ) : (
+            <MessageComposer
+              key={peerId}
+              conversationId={peerId}
+              placeholder={selfChat ? "Message yourself" : "Type a message"}
+              inputAriaLabel="Message"
+              disabled={!peerId}
+              allowPayment={!selfChat}
+              paymentDisabledHint={selfChat ? "Open a DM to send HBAR" : undefined}
+              balanceTinybars={balanceTinybars}
+              onSendText={sendText}
+              onSendAttachment={async (file, onProgress) => {
+                const target = peerId;
+                if (!target) return;
+                const sent = await runtime.chat.sendAttachment(
+                  { kind: "dm", peer: target },
+                  file,
+                  onProgress,
+                );
+                appendMessage(target, sent);
+              }}
+              onSendPayment={
+                selfChat
+                  ? undefined
+                  : async (raw) => {
+                      const target = peerId;
+                      if (!target) return;
+                      await sendPay(raw, target);
+                    }
+              }
+            />
+          )}
+          <DeleteMessagesSheet
+            messages={msgActions.deleteSheetMessages}
+            canDeleteForEveryone={msgActions.canDeleteSheetForEveryone}
+            busy={msgActions.deleteBusy}
+            onDeleteForEveryone={msgActions.confirmDeleteForEveryone}
+            onDeleteForMe={msgActions.confirmDeleteForMe}
+            onClose={msgActions.closeDeleteSheet}
+          />
+          <MessageInfoDialog
+            message={msgActions.infoMessage}
+            onClose={msgActions.closeInfo}
           />
         </section>
       ) : (

@@ -115,7 +115,7 @@ describe("message action menu, tombstones, timestamps, and reactions", () => {
     expect(css).toMatch(/\.message-row\.me \.message-stamp \{[^}]*text-align:\s*right/);
   });
 
-  it("replaces a deleted message with a 0.0.account tombstone and deletion timestamp", async () => {
+  it("replaces a deleted message with an in-place placeholder and original timestamp", async () => {
     const user = userEvent.setup();
     seedThread();
     renderApp("/chats/0.0.5678", composerRuntime());
@@ -124,17 +124,19 @@ describe("message action menu, tombstones, timestamps, and reactions", () => {
     const row = outgoing.closest(".message-row") as HTMLElement;
     await user.click(within(row).getByRole("button", { name: "Message actions" }));
     await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+    await user.click(await screen.findByRole("button", { name: "Delete for me" }));
 
     expect(screen.queryByText("yo")).not.toBeInTheDocument();
-    const tombstone = await screen.findByText("0.0.1234 deleted a message");
-    expect(tombstone).toHaveClass("message-tombstone-copy");
-    const deleted = tombstone.closest(".message-tombstone") as HTMLElement;
-    expect(within(deleted).getByText(/\d{1,2}:\d{2}/)).toHaveClass("message-tombstone-stamp");
+    const placeholder = await screen.findByText("🚫 You deleted this message");
+    expect(placeholder).toHaveClass("bubble-deleted-copy");
+    const deleted = placeholder.closest(".message-row") as HTMLElement;
+    expect(deleted).toHaveClass("is-deleted");
+    expect(deleted).toHaveClass("me");
+    expect(within(deleted).getByText(/\d{1,2}:\d{2}/)).toHaveClass("bubble-meta-time");
     expect(within(deleted).queryByRole("button", { name: "Message actions" })).not.toBeInTheDocument();
-    expect(css).toMatch(/\.message-tombstone \{[^}]*align-self:\s*center/);
   });
 
-  it("persists deleted state so a later thread reload keeps the tombstone", async () => {
+  it("persists deleted state so a later thread reload keeps the in-place placeholder", async () => {
     const user = userEvent.setup();
     seedThread();
     renderApp("/chats/0.0.5678", composerRuntime());
@@ -145,7 +147,8 @@ describe("message action menu, tombstones, timestamps, and reactions", () => {
       }),
     );
     await user.click(screen.getByRole("menuitem", { name: "Delete" }));
-    await screen.findByText("0.0.1234 deleted a message");
+    await user.click(await screen.findByRole("button", { name: "Delete for me" }));
+    await screen.findByText("🚫 You deleted this message");
 
     const stored = readMessageUx("0.0.1234");
     const key = messageKey({ from: "0.0.1234", text: "yo", id: "msg-yo" });
@@ -158,7 +161,7 @@ describe("message action menu, tombstones, timestamps, and reactions", () => {
       { from: "0.0.5678", text: "hey", id: "msg-hey", sentAt: "2026-12-27T20:16:00.000Z" },
     ]);
     await waitFor(() => {
-      expect(screen.getByText("0.0.1234 deleted a message")).toBeInTheDocument();
+      expect(screen.getByText("🚫 You deleted this message")).toBeInTheDocument();
     });
     expect(screen.queryByText("yo")).not.toBeInTheDocument();
   });

@@ -28,7 +28,30 @@ export interface AttachAppMessage {
   caption?: string;
 }
 
-export type GramAppMessage = TextAppMessage | PaymentAppMessage | AttachAppMessage;
+export interface EditAppMessage {
+  v: 1;
+  t: "edit";
+  id: string;
+  targetId: string;
+  rev: number;
+  body: string;
+  editedAt: string;
+}
+
+export interface DeleteAppMessage {
+  v: 1;
+  t: "delete";
+  id: string;
+  targetId: string;
+  deletedAt: string;
+}
+
+export type GramAppMessage =
+  | TextAppMessage
+  | PaymentAppMessage
+  | AttachAppMessage
+  | EditAppMessage
+  | DeleteAppMessage;
 
 function pad128(text: string): Uint8Array {
   const raw = new TextEncoder().encode(text);
@@ -39,18 +62,59 @@ function pad128(text: string): Uint8Array {
   return out;
 }
 
-export function encodeTextMessage(body: string): Uint8Array {
+export function encodeTextMessage(body: string, id: string = crypto.randomUUID()): Uint8Array {
   const message: TextAppMessage = {
     v: 1,
     t: "text",
-    id: crypto.randomUUID(),
+    id,
     body,
     re: null,
   };
   return pad128(JSON.stringify(message));
 }
 
-export function encodeAttachMessage(message: Omit<AttachAppMessage, "v" | "t" | "id"> & { id?: string }): Uint8Array {
+export function encodeEditMessage(input: {
+  targetId: string;
+  rev: number;
+  body: string;
+  editedAt?: string;
+  id?: string;
+}): Uint8Array {
+  if (!input.targetId) throw new Error("Edit control message requires targetId.");
+  if (!Number.isInteger(input.rev) || input.rev < 1) {
+    throw new Error("Edit revision must be a positive integer.");
+  }
+  const message: EditAppMessage = {
+    v: 1,
+    t: "edit",
+    id: input.id ?? crypto.randomUUID(),
+    targetId: input.targetId,
+    rev: input.rev,
+    body: input.body,
+    editedAt: input.editedAt ?? new Date().toISOString(),
+  };
+  return pad128(JSON.stringify(message));
+}
+
+export function encodeDeleteMessage(input: {
+  targetId: string;
+  deletedAt?: string;
+  id?: string;
+}): Uint8Array {
+  if (!input.targetId) throw new Error("Delete control message requires targetId.");
+  const message: DeleteAppMessage = {
+    v: 1,
+    t: "delete",
+    id: input.id ?? crypto.randomUUID(),
+    targetId: input.targetId,
+    deletedAt: input.deletedAt ?? new Date().toISOString(),
+  };
+  return pad128(JSON.stringify(message));
+}
+
+export function encodeAttachMessage(
+  message: Omit<AttachAppMessage, "v" | "t" | "id"> & { id?: string },
+): Uint8Array {
   const payload: AttachAppMessage = {
     v: 1,
     t: "attach",
@@ -67,24 +131,72 @@ export function encodeAttachMessage(message: Omit<AttachAppMessage, "v" | "t" | 
   return pad128(JSON.stringify(payload));
 }
 
-export function encodePaymentMessage(transactionId: string, tinybars: bigint): Uint8Array {
+export function encodePaymentMessage(
+  transactionId: string,
+  tinybars: bigint,
+  id: string = crypto.randomUUID(),
+): Uint8Array {
   const message: PaymentAppMessage = {
     v: 1,
     t: "hbar",
-    id: crypto.randomUUID(),
+    id,
     transactionId,
     tinybars: tinybars.toString(),
   };
   return pad128(JSON.stringify(message));
 }
 
-export function decodeAppMessage(bytes: Uint8Array): GramAppMessage | { t: "text"; body: string } | null {
+export function decodeAppMessage(
+  bytes: Uint8Array,
+): GramAppMessage | { t: "text"; body: string } | null {
   const text = new TextDecoder().decode(bytes).trim();
   if (text.length === 0) return null;
   try {
     const value = JSON.parse(text) as Partial<GramAppMessage>;
     if (value.v === 1 && value.t === "text" && typeof value.body === "string") {
-      return { v: 1, t: "text", id: typeof value.id === "string" ? value.id : "", body: value.body, re: null };
+      return {
+        v: 1,
+        t: "text",
+        id: typeof value.id === "string" ? value.id : "",
+        body: value.body,
+        re: null,
+      };
+    }
+    if (
+      value.v === 1 &&
+      value.t === "edit" &&
+      typeof value.targetId === "string" &&
+      value.targetId.length > 0 &&
+      typeof value.rev === "number" &&
+      Number.isInteger(value.rev) &&
+      value.rev >= 1 &&
+      typeof value.body === "string" &&
+      typeof value.editedAt === "string"
+    ) {
+      return {
+        v: 1,
+        t: "edit",
+        id: typeof value.id === "string" ? value.id : "",
+        targetId: value.targetId,
+        rev: value.rev,
+        body: value.body,
+        editedAt: value.editedAt,
+      };
+    }
+    if (
+      value.v === 1 &&
+      value.t === "delete" &&
+      typeof value.targetId === "string" &&
+      value.targetId.length > 0 &&
+      typeof value.deletedAt === "string"
+    ) {
+      return {
+        v: 1,
+        t: "delete",
+        id: typeof value.id === "string" ? value.id : "",
+        targetId: value.targetId,
+        deletedAt: value.deletedAt,
+      };
     }
     if (
       value.v === 1 &&

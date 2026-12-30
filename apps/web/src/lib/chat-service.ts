@@ -33,9 +33,24 @@ import { parseAccountId } from "./account.js";
 import {
   decodeAppMessage,
   encodeAttachMessage,
+  encodeDeleteMessage,
+  encodeEditMessage,
   encodePaymentMessage,
   encodeTextMessage,
 } from "./app-message.js";
+import {
+  applyDeleteToBubbles,
+  applyEditToBubbles,
+  bufferPendingControl,
+  drainPendingControls,
+} from "./message-control.js";
+import {
+  messageKey,
+  persistMessageUx,
+  purgeDeletedBubble,
+  sentAtFromBubble,
+} from "./message-ux.js";
+import { clearAccountLocalData, markAccountNeedsResign } from "./multi-account.js";
 import {
   assertAttachmentPlaintextSize,
   attachmentDescriptor,
@@ -171,6 +186,13 @@ export interface SystemEventMeta {
   text: string;
 }
 
+export interface MessageEditRevision {
+  rev: number;
+  text: string;
+  editedAt: string;
+  consensusTimestamp?: string;
+}
+
 export interface ChatBubble {
   from: AccountId;
   text?: string;
@@ -179,9 +201,13 @@ export interface ChatBubble {
   attachment?: AttachDesc;
   id?: string;
   sentAt?: string;
+  editedAt?: string;
+  editRev?: number;
+  editHistory?: MessageEditRevision[];
   deleted?: boolean;
   deletedAt?: string;
   deletedBy?: AccountId;
+  deletedScope?: "everyone" | "me";
   reactions?: MessageReaction[];
   systemEvent?: SystemEventMeta;
 }
@@ -254,7 +280,10 @@ export interface ChatService {
   openPeer(peer: AccountId): Promise<{ topicId: string | null; status: string }>;
   lookupWallet(raw: string): Promise<WalletLookup>;
   loadThread(peer: AccountId, options?: EnsureReadyOptions): Promise<ChatBubble[]>;
-  sendText(peer: AccountId, text: string): Promise<void>;
+  sendText(peer: AccountId, text: string, id?: string): Promise<ChatBubble | void>;
+  editMessage?(threadKey: string, target: ChatBubble, newText: string): Promise<ChatBubble>;
+  deleteMessageForEveryone?(threadKey: string, target: ChatBubble): Promise<ChatBubble>;
+  deleteMessageForMe?(threadKey: string, target: ChatBubble): ChatBubble;
   sendHbar(peer: AccountId, tinybars: bigint): Promise<{ transactionId: string; tinybars: bigint }>;
   announcePayment(peer: AccountId, transactionId: string, tinybars: bigint): Promise<void>;
   pollInbox(options?: EnsureReadyOptions): Promise<AccountId[]>;
@@ -282,7 +311,7 @@ export interface ChatService {
   removeGroupMember(groupId: string, account: string): Promise<GroupRecord>;
   leaveGroup(groupId: string): Promise<void>;
   loadGroupThread(groupId: string, options?: EnsureReadyOptions): Promise<ChatBubble[]>;
-  sendGroupText(groupId: string, text: string): Promise<void>;
+  sendGroupText(groupId: string, text: string, id?: string): Promise<ChatBubble | void>;
   sendAttachment(
     target: { kind: "dm"; peer: AccountId } | { kind: "group"; groupId: string },
     file: File,
@@ -323,6 +352,10 @@ export interface ChatService {
   declineFriendRequest(id: string): Promise<FriendRequestsDeclineResponse>;
   removeFriend(account: AccountId): Promise<void>;
   disconnect(): void;
+  /** Detach the active account without revoking its stored tokens (for account switching). */
+  detachAccount?(): void;
+  /** Sign out a single account, revoking its tokens and clearing only its local caches. */
+  signOutAccount?(accountId: AccountId): void;
   onRealtime(listener: () => void): () => void;
   onGroups(listener: (groups: GroupRecord[]) => void): () => void;
   /**
@@ -756,7 +789,7 @@ export function createChatService(
         // bindDeviceIfNeeded (bounded to 1 re-link attempt) instead of looping 401s.
         if (!isDeviceNotActiveError(cause)) throw cause;
         if (isStale(epoch, accountId) || apiSession !== api) throw cause;
-        deviceBindRequired = true;
+        deviceBindRequired = true; if (session) markAccountNeedsResign(session.accountId, true);
         if (!interactive) {
           // Passive refresh must not wait on an interactive HashPack signature.
           throw new PassiveDeviceLinkRequired();
@@ -1046,6 +1079,8 @@ export function createChatService(
   }
 
   function bubbleIdentity(bubble: ChatBubble): string {
+    if (bubble.id) return `id:${bubble.id}`;
+    if (bubble.consensusTimestamp) return `ts:${bubble.consensusTimestamp}|${bubble.from}`;
     return [
       bubble.consensusTimestamp ?? "",
       bubble.from,
@@ -1055,17 +1090,45 @@ export function createChatService(
     ].join("|");
   }
 
-  /** Append decrypted bubbles to this account's cached history (deduplicated). */
+  function writeCachedBubblesForThread(accountId: string, key: string, list: ChatBubble[]): void {
+    if (key === accountId) {
+      writeAccountJson(SELF_BUBBLE_KEY, accountId, list.slice(-MAX_CACHED_BUBBLES));
+      return;
+    }
+    const stored = readCachedBubbles(accountId);
+    stored[key] = list.slice(-MAX_CACHED_BUBBLES);
+    writeAccountJson(BUBBLE_KEY, accountId, stored);
+  }
+
+  /** Append decrypted bubbles to this account's cached history (deduplicated, preserving edits/deletes). */
   function rememberBubbles(accountId: string, key: string, bubbles: ChatBubble[]): void {
     if (bubbles.length === 0 || key === accountId) return;
     const stored = readCachedBubbles(accountId);
     const list = [...(stored[key] ?? [])];
-    const seen = new Set(list.map(bubbleIdentity));
     let changed = false;
     for (const bubble of bubbles) {
-      const id = bubbleIdentity(bubble);
-      if (seen.has(id)) continue;
-      seen.add(id);
+      const idx = list.findIndex(
+        (existing) =>
+          (bubble.id && existing.id && existing.id === bubble.id) ||
+          (bubble.consensusTimestamp &&
+            existing.consensusTimestamp &&
+            existing.consensusTimestamp === bubble.consensusTimestamp) ||
+          bubbleIdentity(existing) === bubbleIdentity(bubble),
+      );
+      if (idx >= 0) {
+        const existing = list[idx]!;
+        if (existing.deleted && !bubble.deleted) continue;
+        if (bubble.deleted && !existing.deleted) {
+          list[idx] = bubble;
+          changed = true;
+          continue;
+        }
+        if ((bubble.editRev ?? 0) > (existing.editRev ?? 0)) {
+          list[idx] = bubble;
+          changed = true;
+        }
+        continue;
+      }
       list.push(bubble);
       changed = true;
     }
@@ -2170,7 +2233,7 @@ export function createChatService(
             // Server rejected the stored binding (e.g. expired prepare): drop it.
             pendingDeviceRegistration = null;
           }
-          deviceBindRequired = true;
+          deviceBindRequired = true; if (session) markAccountNeedsResign(session.accountId, true);
         }
         throw cause;
       }
@@ -2183,13 +2246,13 @@ export function createChatService(
     }
     if (!interactive) {
       // Passive refresh must not open HashPack signMessage. Leave linking pending.
-      if (!isStale(epoch, next.accountId)) deviceBindRequired = true;
+      if (!isStale(epoch, next.accountId)) deviceBindRequired = true; if (session) markAccountNeedsResign(session.accountId, true);
       throw new PassiveDeviceLinkRequired();
     }
     if (deviceLinkCoolingDown(epoch, next.accountId) && !explicit) {
       // The user already rejected / failed the HashPack prompt. Background ticks,
       // polling, re-renders and mount restores must not re-prompt in a loop.
-      if (!isStale(epoch, next.accountId)) deviceBindRequired = true;
+      if (!isStale(epoch, next.accountId)) deviceBindRequired = true; if (session) markAccountNeedsResign(session.accountId, true);
       throw new Error(DEVICE_LINK_REQUIRED_MESSAGE);
     }
     const activeCount = own.devices.filter((item) => item.status === "active").length;
@@ -2211,7 +2274,7 @@ export function createChatService(
       signed = await next.signMessage(prepared.template);
     } catch (cause) {
       if (!isStale(epoch, next.accountId)) {
-        deviceBindRequired = true;
+        deviceBindRequired = true; if (session) markAccountNeedsResign(session.accountId, true);
         deviceLinkRejected = { epoch, accountId: next.accountId };
       }
       if (cause instanceof Error && /signature Gram could not normalize/i.test(cause.message)) {
@@ -2231,7 +2294,7 @@ export function createChatService(
       await registerApprovedBinding(api, approved);
     } catch (cause) {
       if (!isStale(epoch, next.accountId)) {
-        deviceBindRequired = true;
+        deviceBindRequired = true; if (session) markAccountNeedsResign(session.accountId, true);
         if (cause instanceof ApiError && pendingDeviceRegistration === approved) {
           pendingDeviceRegistration = null;
         }
@@ -2599,7 +2662,11 @@ export function createChatService(
         resetDirectoryState();
         topicSync?.stop();
         topicSync = null;
-        apiSession?.clear();
+        if (switchingAccount) {
+          apiSession?.detach();
+        } else {
+          apiSession?.clear();
+        }
         freshApiSession();
         activeDirectoryTopic = directoryTopic;
         inboxTopic = null;
@@ -2805,7 +2872,31 @@ export function createChatService(
       }
       await syncDirectory();
       const messages = await readTopic(thread.topicId, thread.cursor, interactive);
-      const bubbles: ChatBubble[] = [];
+      let working: ChatBubble[] = cachedBubblesFor(current.accountId, peer).filter(
+        (bubble) => !isGroupPhotoBody(bubble.text),
+      );
+      const newBubbles: ChatBubble[] = [];
+      let controlsMutated = false;
+
+      const persistControlMutation = (updated: ChatBubble) => {
+        if (updated.deleted) {
+          persistMessageUx(current.accountId, peer, updated, {
+            deleted: true,
+            deletedAt: updated.deletedAt,
+            deletedBy: updated.deletedBy,
+            deletedScope: updated.deletedScope ?? "everyone",
+          });
+        } else if (updated.editRev) {
+          persistMessageUx(current.accountId, peer, updated, {
+            text: updated.text,
+            editedAt: updated.editedAt,
+            editRev: updated.editRev,
+            editHistory: updated.editHistory,
+            reactions: updated.reactions,
+          });
+        }
+      };
+
       for (const message of messages) {
         thread.cursor = Math.max(thread.cursor, message.lastSeq);
         if (!thread.mls) continue;
@@ -2815,6 +2906,47 @@ export function createChatService(
           if (!decoded.plaintext || !decoded.sender) continue;
           const app = decodeAppMessage(decoded.plaintext);
           if (!app) continue;
+          if (app.t === "edit" && "targetId" in app) {
+            const applied = applyEditToBubbles(
+              working,
+              app,
+              decoded.sender,
+              message.consensusTimestamp,
+            );
+            if (applied.status === "applied" && applied.updated) {
+              working = applied.bubbles;
+              controlsMutated = true;
+              persistControlMutation(applied.updated);
+            } else if (applied.status === "not-found") {
+              bufferPendingControl(current.accountId, peer, {
+                kind: "edit",
+                sender: decoded.sender,
+                targetId: app.targetId,
+                rev: app.rev,
+                body: app.body,
+                at: app.editedAt,
+                consensusTimestamp: message.consensusTimestamp,
+              });
+            }
+            continue;
+          }
+          if (app.t === "delete" && "targetId" in app) {
+            const applied = applyDeleteToBubbles(working, app, decoded.sender);
+            if (applied.status === "applied" && applied.updated) {
+              working = applied.bubbles;
+              controlsMutated = true;
+              persistControlMutation(applied.updated);
+            } else if (applied.status === "not-found") {
+              bufferPendingControl(current.accountId, peer, {
+                kind: "delete",
+                sender: decoded.sender,
+                targetId: app.targetId,
+                at: app.deletedAt,
+                consensusTimestamp: message.consensusTimestamp,
+              });
+            }
+            continue;
+          }
           if (app.t === "hbar" && "transactionId" in app) {
             const receipt = await mirror.getTransaction(app.transactionId);
             const tinybars = BigInt(app.tinybars);
@@ -2839,20 +2971,26 @@ export function createChatService(
               paymentMatchesTransfer(receipt, from, to, tinybars)
             ) {
               rememberPayment(own, redemptionKey);
-              bubbles.push({
+              const payBubble: ChatBubble = {
+                ...(app.id ? { id: app.id } : {}),
                 from,
                 amount: formatTinybars(tinybars),
                 consensusTimestamp: message.consensusTimestamp,
-              });
+              };
+              newBubbles.push(payBubble);
+              working = [...working, payBubble];
             }
             continue;
           }
           if (app.t === "attach" && "blob" in app) {
-            bubbles.push({
+            const attachBubble: ChatBubble = {
+              ...(app.id ? { id: app.id } : {}),
               from: decoded.sender,
               attachment: app,
               consensusTimestamp: message.consensusTimestamp,
-            });
+            };
+            newBubbles.push(attachBubble);
+            working = [...working, attachBubble];
             continue;
           }
           if ("body" in app && isGroupPhotoBody(app.body)) {
@@ -2863,34 +3001,48 @@ export function createChatService(
               app.body,
               message.consensusTimestamp,
             );
-            if (notice) bubbles.push(notice);
+            if (notice) {
+              newBubbles.push(notice);
+              working = [...working, notice];
+            }
             continue;
           }
           if ("body" in app) {
-            bubbles.push({
+            const appId = "id" in app && app.id ? app.id : undefined;
+            const textBubble: ChatBubble = {
+              ...(appId ? { id: appId } : {}),
               from: decoded.sender,
               text: app.body,
               consensusTimestamp: message.consensusTimestamp,
-            });
+            };
+            newBubbles.push(textBubble);
+            working = [...working, textBubble];
           }
         } catch {
           // Skip envelopes this device cannot decrypt yet.
         }
       }
       await persistThread(peer, thread);
-      if (session?.accountId !== current.accountId) return bubbles;
+      if (session?.accountId !== current.accountId) return working;
+      const drained = drainPendingControls(current.accountId, peer, working);
+      if (drained.mutated.length > 0) {
+        working = drained.bubbles;
+        controlsMutated = true;
+        for (const updated of drained.mutated) {
+          persistControlMutation(updated);
+        }
+      }
       // Messages already read before a reload are behind the saved cursor and cannot be
       // decrypted again (MLS state ratcheted forward), so keep a local history cache.
-      rememberBubbles(current.accountId, peer, bubbles);
-      const cached = cachedBubblesFor(current.accountId, peer).filter(
-        (bubble) => !isGroupPhotoBody(bubble.text),
-      );
-      if (cached.length === 0) return bubbles;
-      const seen = new Set(cached.map(bubbleIdentity));
-      return [...cached, ...bubbles.filter((bubble) => !seen.has(bubbleIdentity(bubble)))];
+      if (controlsMutated) {
+        writeCachedBubblesForThread(current.accountId, peer, working);
+      } else if (newBubbles.length > 0) {
+        rememberBubbles(current.accountId, peer, newBubbles);
+      }
+      return working;
     },
 
-    async sendText(peer, text) {
+    async sendText(peer, text, id) {
       const current = requireSession();
       if (peer === current.accountId) {
         const existing = threads.get(peer);
@@ -2905,7 +3057,8 @@ export function createChatService(
       assertLocalDeviceActive();
       const mls = requireEngine();
       const previous = thread.mls;
-      const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text));
+      const msgId = id ?? crypto.randomUUID();
+      const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text, msgId));
       thread.mls = encrypted.state;
       try {
         if (peer === current.accountId) {
@@ -2918,8 +3071,9 @@ export function createChatService(
             lastSeq,
           });
           writeLocalSelfNotes(current.accountId, notes);
+          const sentBubble: ChatBubble = { id: msgId, from: current.accountId, text, consensusTimestamp };
           const bubbles = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
-          bubbles.push({ from: current.accountId, text, consensusTimestamp });
+          bubbles.push(sentBubble);
           writeAccountJson(SELF_BUBBLE_KEY, current.accountId, bubbles);
           if (apiSession && isRemoteTopicId(thread.topicId)) {
             try {
@@ -2939,17 +3093,198 @@ export function createChatService(
           }
         } else {
           const posted = await submitEnvelope(thread.topicId, encrypted.envelope, true);
+          const sentBubble: ChatBubble = {
+            id: msgId,
+            from: current.accountId,
+            text,
+            consensusTimestamp: posted.consensusTimestamp,
+          };
           if (session?.accountId === current.accountId) {
-            rememberBubbles(current.accountId, peer, [
-              { from: current.accountId, text, consensusTimestamp: posted.consensusTimestamp },
-            ]);
+            rememberBubbles(current.accountId, peer, [sentBubble]);
           }
+          await persistThread(peer, thread);
+          return sentBubble;
         }
         await persistThread(peer, thread);
       } catch (cause) {
         thread.mls = previous;
         throw cause;
       }
+    },
+
+    async editMessage(threadKey, target, newText) {
+      const current = requireSession();
+      const trimmed = newText.trim();
+      if (!trimmed) throw new Error("Message cannot be empty.");
+      if (target.from !== current.accountId) {
+        throw new Error("Only the original sender can edit this message.");
+      }
+      if (target.deleted || target.systemEvent) {
+        throw new Error("Deleted messages cannot be edited.");
+      }
+      const targetId = messageKey(target);
+      const nextRev = (target.editRev ?? 0) + 1;
+      const editedAt = new Date().toISOString();
+      const thread = threads.get(threadKey);
+      let controlTs: string | undefined;
+      if (thread?.mls) {
+        await syncDirectory();
+        assertLocalDeviceActive();
+        const mls = requireEngine();
+        const previous = thread.mls;
+        const encrypted = await mls.encryptBytes(
+          thread.mls,
+          encodeEditMessage({ targetId, rev: nextRev, body: trimmed, editedAt }),
+        );
+        thread.mls = encrypted.state;
+        try {
+          if (threadKey === current.accountId) {
+            if (apiSession && isRemoteTopicId(thread.topicId)) {
+              try {
+                const posted = await submitEnvelope(thread.topicId, encrypted.envelope, true);
+                controlTs = posted.consensusTimestamp;
+              } catch {
+                // Keep local self-chat edit even if relay submit fails.
+              }
+            }
+          } else {
+            const posted = await submitEnvelope(thread.topicId, encrypted.envelope, true);
+            controlTs = posted.consensusTimestamp;
+          }
+          await persistThread(threadKey, thread);
+        } catch (cause) {
+          thread.mls = previous;
+          throw cause;
+        }
+      }
+      const existingList =
+        threadKey === current.accountId
+          ? readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, [])
+          : cachedBubblesFor(current.accountId, threadKey);
+      const baseList = existingList.some((item) => messageKey(item) === targetId)
+        ? existingList
+        : [...existingList, target];
+      const applied = applyEditToBubbles(
+        baseList,
+        { targetId, rev: nextRev, body: trimmed, editedAt },
+        current.accountId,
+        controlTs,
+      );
+      const updated = applied.updated ?? {
+        ...target,
+        text: trimmed,
+        editedAt,
+        editRev: nextRev,
+        editHistory: [
+          ...(target.editHistory ?? [
+            { rev: 0, text: target.text ?? "", editedAt: sentAtFromBubble(target) },
+          ]),
+          { rev: nextRev, text: trimmed, editedAt, ...(controlTs ? { consensusTimestamp: controlTs } : {}) },
+        ],
+      };
+      if (session?.accountId === current.accountId) {
+        writeCachedBubblesForThread(current.accountId, threadKey, applied.bubbles);
+        persistMessageUx(current.accountId, threadKey, updated, {
+          text: updated.text,
+          editedAt: updated.editedAt,
+          editRev: updated.editRev,
+          editHistory: updated.editHistory,
+          reactions: updated.reactions,
+        });
+      }
+      return updated;
+    },
+
+    async deleteMessageForEveryone(threadKey, target) {
+      const current = requireSession();
+      if (target.from !== current.accountId) {
+        throw new Error("Only the original sender can delete this message for everyone.");
+      }
+      const targetId = messageKey(target);
+      const deletedAt = new Date().toISOString();
+      const thread = threads.get(threadKey);
+      if (thread?.mls) {
+        await syncDirectory();
+        assertLocalDeviceActive();
+        const mls = requireEngine();
+        const previous = thread.mls;
+        const encrypted = await mls.encryptBytes(
+          thread.mls,
+          encodeDeleteMessage({ targetId, deletedAt }),
+        );
+        thread.mls = encrypted.state;
+        try {
+          if (threadKey === current.accountId) {
+            if (apiSession && isRemoteTopicId(thread.topicId)) {
+              try {
+                await submitEnvelope(thread.topicId, encrypted.envelope, true);
+              } catch {
+                // Keep local self-chat tombstone even if relay submit fails.
+              }
+            }
+          } else {
+            await submitEnvelope(thread.topicId, encrypted.envelope, true);
+          }
+          await persistThread(threadKey, thread);
+        } catch (cause) {
+          thread.mls = previous;
+          throw cause;
+        }
+      }
+      const existingList =
+        threadKey === current.accountId
+          ? readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, [])
+          : cachedBubblesFor(current.accountId, threadKey);
+      const applied = applyDeleteToBubbles(
+        existingList,
+        { targetId, deletedAt },
+        current.accountId,
+      );
+      const updated =
+        applied.updated ??
+        purgeDeletedBubble(target, {
+          deletedAt,
+          deletedBy: current.accountId,
+          deletedScope: "everyone",
+        });
+      if (session?.accountId === current.accountId) {
+        if (applied.status === "applied") {
+          writeCachedBubblesForThread(current.accountId, threadKey, applied.bubbles);
+        }
+        persistMessageUx(current.accountId, threadKey, updated, {
+          deleted: true,
+          deletedAt,
+          deletedBy: current.accountId,
+          deletedScope: "everyone",
+        });
+      }
+      return updated;
+    },
+
+    deleteMessageForMe(threadKey, target) {
+      const current = requireSession();
+      const targetId = messageKey(target);
+      const deletedAt = new Date().toISOString();
+      const updated = purgeDeletedBubble(target, {
+        deletedAt,
+        deletedBy: current.accountId,
+        deletedScope: "me",
+      });
+      const existingList =
+        threadKey === current.accountId
+          ? readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, [])
+          : cachedBubblesFor(current.accountId, threadKey);
+      const nextList = existingList.map((item) =>
+        messageKey(item) === targetId ? updated : item,
+      );
+      writeCachedBubblesForThread(current.accountId, threadKey, nextList);
+      persistMessageUx(current.accountId, threadKey, updated, {
+        deleted: true,
+        deletedAt,
+        deletedBy: current.accountId,
+        deletedScope: "me",
+      });
+      return updated;
     },
 
     async sendHbar(peer, tinybars) {
@@ -3426,23 +3761,26 @@ export function createChatService(
       return this.loadThread(`group:${groupId}`, groupOptions);
     },
 
-    async sendGroupText(groupId, text) {
+    async sendGroupText(groupId, text, id) {
       const thread = threads.get(`group:${groupId}`);
       if (!thread?.mls) throw new Error("Open the group after both wallets are ready.");
       await syncDirectory();
       assertLocalDeviceActive();
       const mls = requireEngine();
       const previous = thread.mls;
-      const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text));
+      const msgId = id ?? crypto.randomUUID();
+      const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text, msgId));
       thread.mls = encrypted.state;
       try {
         const posted = await submitEnvelope(thread.topicId, encrypted.envelope, true);
-        if (session) {
-          rememberBubbles(session.accountId, `group:${groupId}`, [
-            { from: session.accountId, text, consensusTimestamp: posted.consensusTimestamp },
-          ]);
+        const sentBubble: ChatBubble | undefined = session
+          ? { id: msgId, from: session.accountId, text, consensusTimestamp: posted.consensusTimestamp }
+          : undefined;
+        if (session && sentBubble) {
+          rememberBubbles(session.accountId, `group:${groupId}`, [sentBubble]);
         }
         await persistThread(`group:${groupId}`, thread);
+        return sentBubble;
       } catch (cause) {
         thread.mls = previous;
         throw cause;
@@ -3726,6 +4064,68 @@ export function createChatService(
       emitThreadActivity();
       emitFriendRequests(EMPTY_FRIEND_REQUESTS);
       notifyRealtime();
+    },
+
+    detachAccount() {
+      lifecycle += 1;
+      authInFlight = null;
+      bindInFlight = null;
+      pendingDeviceRegistration = null;
+      deviceLinkRejected = null;
+      deviceBindRequired = false;
+      topicSync?.stop();
+      topicSync = null;
+      apiSession?.detach();
+      session = null;
+      engine = null;
+      storedDevice = null;
+      inboxTopic = null;
+      activeDirectoryTopic = directoryTopic;
+      watchedAccounts.clear();
+      threads.clear();
+      groups.clear();
+      threadActivity.clear();
+      clearGroupSyncMemory();
+      resetDirectoryState();
+      setActiveServerAccount(null);
+      emitGroups();
+      emitEmptyThreadPeers();
+      emitThreadActivity();
+      emitFriendRequests(EMPTY_FRIEND_REQUESTS);
+      notifyRealtime();
+    },
+
+    signOutAccount(accountId) {
+      const isCurrent = session?.accountId === accountId;
+      apiSession?.clearAccount(accountId);
+      clearAccountLocalData(accountId);
+      if (isCurrent) {
+        lifecycle += 1;
+        authInFlight = null;
+        bindInFlight = null;
+        pendingDeviceRegistration = null;
+        deviceLinkRejected = null;
+        deviceBindRequired = false;
+        topicSync?.stop();
+        topicSync = null;
+        session = null;
+        engine = null;
+        storedDevice = null;
+        inboxTopic = null;
+        activeDirectoryTopic = directoryTopic;
+        watchedAccounts.clear();
+        threads.clear();
+        groups.clear();
+        threadActivity.clear();
+        clearGroupSyncMemory();
+        resetDirectoryState();
+        setActiveServerAccount(null);
+        emitGroups();
+        emitEmptyThreadPeers();
+        emitThreadActivity();
+        emitFriendRequests(EMPTY_FRIEND_REQUESTS);
+        notifyRealtime();
+      }
     },
 
     onRealtime(listener) {

@@ -17,6 +17,16 @@ export interface GramApiSession {
   tokens: TokenPair | null;
   authenticate(account: string, device: StoredDevice): Promise<TokenPair>;
   refresh(): Promise<string>;
+  /**
+   * Detach the active account from memory without deleting or revoking its
+   * persisted tokens (used when switching between signed-in accounts).
+   */
+  detach(): void;
+  /**
+   * Revoke and delete persisted tokens for one specific account without
+   * disturbing other accounts' stored tokens.
+   */
+  clearAccount(targetAccount: string): void;
   clear(): void;
 }
 
@@ -28,11 +38,11 @@ export class StaleAuthError extends Error {
   }
 }
 
-function tokenKey(account: string): string {
+export function tokenKey(account: string): string {
   return `gram-api-tokens:${account}`;
 }
 
-function readStoredTokens(account: string): TokenPair | null {
+export function readStoredTokens(account: string): TokenPair | null {
   try {
     const raw = sessionStorage.getItem(tokenKey(account));
     if (!raw) return null;
@@ -46,12 +56,31 @@ function readStoredTokens(account: string): TokenPair | null {
   return null;
 }
 
-function writeStoredTokens(account: string, tokens: TokenPair | null): void {
+export function writeStoredTokens(account: string, tokens: TokenPair | null): void {
   if (!tokens) {
     sessionStorage.removeItem(tokenKey(account));
     return;
   }
   sessionStorage.setItem(tokenKey(account), JSON.stringify(tokens));
+}
+
+/**
+ * Inspect a JWT's `exp` claim (without verifying its signature) to detect
+ * locally expired tokens for account-switcher status display. Non-JWT opaque
+ * tokens return `false` (not expired locally).
+ */
+export function isJwtExpired(token: string, nowMs = Date.now()): boolean {
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+  try {
+    const b64 = parts[1]!.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const decoded = JSON.parse(atob(padded)) as { exp?: unknown };
+    if (typeof decoded.exp !== "number" || !Number.isFinite(decoded.exp)) return false;
+    return decoded.exp * 1000 <= nowMs;
+  } catch {
+    return false;
+  }
 }
 
 export function createGramApiSession(options: {
@@ -61,7 +90,7 @@ export function createGramApiSession(options: {
   let account: string | null = null;
   let tokens: TokenPair | null = null;
   let refreshInFlight: Promise<string> | null = null;
-  // Bumped by clear() and whenever authenticate() targets a different account, so
+  // Bumped by clear(), detach(), and whenever authenticate() targets a different account, so
   // an authenticate()/refresh() that was in flight for a previous account or a
   // logged-out session can never write its tokens back afterwards.
   let epoch = 0;
@@ -82,6 +111,16 @@ export function createGramApiSession(options: {
       await session.refresh();
       return run();
     }
+  }
+
+  function revokeRefreshToken(refreshToken: string | undefined): void {
+    if (!refreshToken) return;
+    const fetchImpl = options.fetch ?? fetch;
+    const base = options.baseUrl.replace(/\/$/, "");
+    void fetchImpl(`${base}/v1/auth/logout`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${refreshToken}`, accept: "application/json" },
+    }).catch(() => undefined);
   }
 
   const client: ApiClient = {
@@ -190,6 +229,25 @@ export function createGramApiSession(options: {
       refreshInFlight = pending;
       return refreshInFlight;
     },
+    detach() {
+      epoch += 1;
+      tokens = null;
+      account = null;
+      refreshInFlight = null;
+    },
+    clearAccount(targetAccount) {
+      const stored = readStoredTokens(targetAccount);
+      const isCurrent = account === targetAccount;
+      const refreshToken = (isCurrent ? tokens?.refresh : undefined) ?? stored?.refresh;
+      writeStoredTokens(targetAccount, null);
+      if (isCurrent) {
+        epoch += 1;
+        tokens = null;
+        account = null;
+        refreshInFlight = null;
+      }
+      revokeRefreshToken(refreshToken);
+    },
     clear() {
       epoch += 1;
       const refreshToken = tokens?.refresh;
@@ -197,14 +255,7 @@ export function createGramApiSession(options: {
       tokens = null;
       account = null;
       refreshInFlight = null;
-      if (refreshToken) {
-        const fetchImpl = options.fetch ?? fetch;
-        const base = options.baseUrl.replace(/\/$/, "");
-        void fetchImpl(`${base}/v1/auth/logout`, {
-          method: "POST",
-          headers: { authorization: `Bearer ${refreshToken}`, accept: "application/json" },
-        }).catch(() => undefined);
-      }
+      revokeRefreshToken(refreshToken);
     },
   };
 

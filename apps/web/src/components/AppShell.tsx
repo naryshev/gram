@@ -18,6 +18,7 @@ import { ConversationSidebar, totalUnreadCount } from "./ConversationSidebar.js"
 import { SearchPill } from "./SearchPill.js";
 import { NewChatSheet } from "./NewChatSheet.js";
 import { resolveSearchQuery } from "../lib/smart-search.js";
+import { AccountSwitcherList } from "./AccountSwitcherList.js";
 import { ProfileCardHost } from "./ProfileCard.js";
 import { ProfileFooter } from "./ProfileFooter.js";
 import { useRuntime } from "./RuntimeProvider.js";
@@ -174,6 +175,7 @@ function MobileMoreMenu({
           <div className="mobile-more-status">
             <HeaderAuthStatus />
           </div>
+          <AccountSwitcherList onClose={() => setOpen(false)} />
           <button
             type="button"
             className={`mobile-more-item refresh-btn${refreshing ? " is-refreshing" : ""}`}
@@ -187,6 +189,55 @@ function MobileMoreMenu({
             </span>
             <span>{refreshing ? "Refreshing…" : "Refresh"}</span>
           </button>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Desktop top-left ••• menu: holds the multi-account switcher without duplicating desktop header controls. */
+function DesktopAccountMenu() {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+
+  useEffect(() => {
+    if (!open) return;
+    function onPointer(event: PointerEvent) {
+      if (!wrapRef.current?.contains(event.target as Node)) setOpen(false);
+    }
+    function onKey(event: globalThis.KeyboardEvent) {
+      if (event.key === "Escape") {
+        setOpen(false);
+        triggerRef.current?.focus();
+      }
+    }
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  return (
+    <div className="mobile-more-wrap" ref={wrapRef}>
+      <button
+        ref={triggerRef}
+        type="button"
+        className="icon-btn desktop-more-btn"
+        aria-label="Accounts menu"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <MoreIcon />
+      </button>
+      {open ? (
+        <div id={menuId} className="mobile-more-menu" role="dialog" aria-label="Accounts">
+          <AccountSwitcherList onClose={() => setOpen(false)} />
         </div>
       ) : null}
     </div>
@@ -1134,7 +1185,10 @@ export function AppShell({ children }: { children: ReactNode }) {
             >
               {!mobile ? (
                 <div className="chat-list-header">
-                  <h1 className="chat-list-title">Chats</h1>
+                  <div className="chat-list-header-left">
+                    <DesktopAccountMenu />
+                    <h1 className="chat-list-title">Chats</h1>
+                  </div>
                   <div className="chat-list-header-actions">
                     <HeaderAuthStatus />
                     <RefreshButton refreshing={refreshing} onRefresh={onRefresh} />

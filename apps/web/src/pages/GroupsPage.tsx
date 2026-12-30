@@ -3,8 +3,13 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ThreadAvatar } from "../components/ConversationSidebar.js";
+import { DeleteMessagesSheet } from "../components/DeleteMessagesSheet.js";
 import { MessageComposer } from "../components/MessageComposer.js";
+import { MessageEditBar } from "../components/MessageEditBar.js";
+import { MessageInfoDialog } from "../components/MessageInfoDialog.js";
 import { MessageRow } from "../components/MessageRow.js";
+import { SelectionBar } from "../components/SelectionBar.js";
+import { useMessageActions } from "../hooks/useMessageActions.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useSplashRelease } from "../state/splash-release.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
@@ -70,6 +75,8 @@ export function GroupsPage() {
 
   const memberCount = group?.members.length ?? 0;
 
+  const msgActions = useMessageActions(group ? groupThreadKey(group.id) : null, visibleBubbles);
+
   if (!session) {
     return (
       <section className="card stack">
@@ -118,6 +125,8 @@ export function GroupsPage() {
             avatar={<ThreadAvatar imageUrl={display.avatarDataUrl} label={display.name} />}
             title={display.name}
             subtitle={subtitle}
+            selectionMode={msgActions.selectionMode}
+            onExitSelection={msgActions.exitSelection}
           />
           <div className="log" role="log" tabIndex={0} aria-label="Group messages">
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>
@@ -130,6 +139,10 @@ export function GroupsPage() {
                 threadKey={threadKey}
                 message={bubble}
                 mine={bubble.from === current.accountId}
+                actions={msgActions.callbacks}
+                selectionMode={msgActions.selectionMode}
+                selected={msgActions.isSelected(bubble)}
+                onToggleSelect={msgActions.toggleSelect}
               >
                 {bubble.attachment ? (
                   <AttachmentBubble message={bubble} mine={bubble.from === current.accountId} />
@@ -141,28 +154,55 @@ export function GroupsPage() {
               </MessageRow>
             ))}
           </div>
-          <MessageComposer
-            key={group.id}
-            conversationId={group.id}
-            placeholder="Type a message"
-            inputAriaLabel="Group message"
-            disabled={busy}
-            allowPayment={false}
-            balanceTinybars={null}
-            onSendText={async (text) => {
-              const target = group.id;
-              await runtime.chat.sendGroupText(target, text);
-              appendMessage(groupThreadKey(target), { from: current.accountId, text });
-            }}
-            onSendAttachment={async (file, onProgress) => {
-              const target = group.id;
-              const sent = await runtime.chat.sendAttachment(
-                { kind: "group", groupId: target },
-                file,
-                onProgress,
-              );
-              appendMessage(groupThreadKey(target), sent);
-            }}
+          {msgActions.editingMessage ? (
+            <MessageEditBar
+              message={msgActions.editingMessage}
+              busy={msgActions.editBusy}
+              error={msgActions.actionError}
+              onCancel={msgActions.cancelEdit}
+              onSave={msgActions.saveEdit}
+            />
+          ) : msgActions.selectionMode ? (
+            <SelectionBar
+              count={msgActions.selectedMessages.length}
+              onDelete={msgActions.openDeleteSelected}
+            />
+          ) : (
+            <MessageComposer
+              key={group.id}
+              conversationId={group.id}
+              placeholder="Type a message"
+              inputAriaLabel="Group message"
+              disabled={busy}
+              allowPayment={false}
+              balanceTinybars={null}
+              onSendText={async (text) => {
+                const target = group.id;
+                const sent = await runtime.chat.sendGroupText(target, text);
+                appendMessage(groupThreadKey(target), sent ?? { from: current.accountId, text });
+              }}
+              onSendAttachment={async (file, onProgress) => {
+                const target = group.id;
+                const sent = await runtime.chat.sendAttachment(
+                  { kind: "group", groupId: target },
+                  file,
+                  onProgress,
+                );
+                appendMessage(groupThreadKey(target), sent);
+              }}
+            />
+          )}
+          <DeleteMessagesSheet
+            messages={msgActions.deleteSheetMessages}
+            canDeleteForEveryone={msgActions.canDeleteSheetForEveryone}
+            busy={msgActions.deleteBusy}
+            onDeleteForEveryone={msgActions.confirmDeleteForEveryone}
+            onDeleteForMe={msgActions.confirmDeleteForMe}
+            onClose={msgActions.closeDeleteSheet}
+          />
+          <MessageInfoDialog
+            message={msgActions.infoMessage}
+            onClose={msgActions.closeInfo}
           />
         </section>
       </div>
