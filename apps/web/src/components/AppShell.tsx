@@ -360,8 +360,12 @@ const MobileTabBar = forwardRef<
     hrefFor: (pane: MobilePane) => string;
     unreadTotal: number;
     initialProgress: number;
+    underThread?: boolean;
   }
->(function MobileTabBar({ activePane, pendingPane, hrefFor, unreadTotal, initialProgress }, ref) {
+>(function MobileTabBar(
+  { activePane, pendingPane, hrefFor, unreadTotal, initialProgress, underThread = false },
+  ref,
+) {
   const session = useSession((state) => state.session);
   const profile = useWalletProfile(session?.accountId);
   const [imageFailed, setImageFailed] = useState(false);
@@ -380,8 +384,10 @@ const MobileTabBar = forwardRef<
   return (
     <nav
       ref={ref}
-      className="mobile-tabbar"
+      className={`mobile-tabbar${underThread ? " mobile-tabbar-under-thread" : ""}`}
       aria-label="Mobile navigation"
+      aria-hidden={underThread || undefined}
+      inert={underThread || undefined}
       data-testid="mobile-tabbar"
       style={{ "--tab-progress": initialProgress } as import("react").CSSProperties}
     >
@@ -486,6 +492,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   const youActive = settingsActive;
   const mobileSwipeMode =
     mobile && !threadOpen && (isListHome(location.pathname) || connectActive || youActive);
+  // Keep the Chats list (header, search, pills, scroll position) and the tab bar mounted
+  // in their final list layout underneath an open thread, so back transitions reveal the
+  // real list instead of a thread-open layout that reflows when the pop completes.
+  const mobileListUnderThread = mobile && threadOpen;
+  const mobileListMounted = mobileSwipeMode || mobileListUnderThread;
   const activePane: MobilePane = connectActive ? "connect" : youActive ? "you" : "chats";
   const activePaneIndex = MOBILE_PANES.indexOf(activePane);
   const tabbarRef = useRef<HTMLElement | null>(null);
@@ -1047,8 +1058,15 @@ export function AppShell({ children }: { children: ReactNode }) {
             <ProfileFooter />
           </div>
         </nav>
-        {mobileSwipeMode ? (
-          <main id="main-stage" tabIndex={-1} className="mobile-swipe-stage">
+        {mobileListMounted ? (
+          <main
+            id={mobileListUnderThread ? undefined : "main-stage"}
+            tabIndex={-1}
+            ref={mobileListUnderThread ? mobileThread.underlayRef : undefined}
+            className={`mobile-swipe-stage${mobileListUnderThread ? " mobile-thread-underlay" : ""}`}
+            aria-hidden={mobileListUnderThread || undefined}
+            inert={mobileListUnderThread || undefined}
+          >
             <div
               ref={swipeTrackRef}
               className="mobile-swipe-track"
@@ -1089,8 +1107,20 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </div>
               </section>
             </div>
+            {mobileListMounted ? (
+              <MobileTabBar
+                ref={tabbarRef}
+                underThread={mobileListUnderThread}
+                activePane={activePane}
+                pendingPane={pendingPane}
+                hrefFor={paneHref}
+                unreadTotal={unreadTotal}
+                initialProgress={activePaneIndex}
+              />
+            ) : null}
           </main>
-        ) : (
+        ) : null}
+        {mobileListMounted ? null : (
           <>
             <aside
               ref={mobileThread.active ? mobileThread.underlayRef : undefined}
@@ -1145,6 +1175,26 @@ export function AppShell({ children }: { children: ReactNode }) {
             </MobileThreadContext.Provider>
           </>
         )}
+        {mobileListUnderThread ? (
+          <>
+            <div
+              ref={mobileThread.scrimRef}
+              className="mobile-thread-scrim"
+              aria-hidden="true"
+            />
+            <MobileThreadContext.Provider value={mobileThread.triggerBack}>
+              <main
+                id="main-stage"
+                ref={mobileThread.overlayRef}
+                tabIndex={-1}
+                className="center-stage mobile-thread-overlay"
+                {...mobileThread.overlayHandlers}
+              >
+                {children}
+              </main>
+            </MobileThreadContext.Provider>
+          </>
+        ) : null}
         {canInspect && inspectorOpen ? <ThreadInspector /> : null}
       </div>
       <p className="sr-only refresh-live" role="status" aria-live="polite">
@@ -1152,16 +1202,6 @@ export function AppShell({ children }: { children: ReactNode }) {
       </p>
       <ProfileCardHost />
       <NewChatSheet open={newChatOpen && Boolean(session)} onClose={() => setNewChatOpen(false)} />
-      {mobileSwipeMode ? (
-        <MobileTabBar
-          ref={tabbarRef}
-          activePane={activePane}
-          pendingPane={pendingPane}
-          hrefFor={paneHref}
-          unreadTotal={unreadTotal}
-          initialProgress={activePaneIndex}
-        />
-      ) : null}
     </div>
   );
 }
