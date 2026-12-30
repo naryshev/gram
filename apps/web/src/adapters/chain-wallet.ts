@@ -1,5 +1,6 @@
 import { parseAccountId } from "../lib/account.js";
 import type { WalletConnector, WalletSession } from "./interfaces.js";
+import { isSplashReleased, waitForSplashRelease } from "../state/splash-release.js";
 
 /** Reject a session whose account is not native `0.0.<num>` on mainnet. */
 export function assertMainnetSession(session: WalletSession): WalletSession {
@@ -14,5 +15,6 @@ export function assertMainnetSession(session: WalletSession): WalletSession {
 }
 
 export async function connectWallet(connector: WalletConnector): Promise<WalletSession> {
+  if (!isSplashReleased()) await waitForSplashRelease();
   return assertMainnetSession(await connector.connect());
 }

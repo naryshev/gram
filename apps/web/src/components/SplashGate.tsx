@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { holdForSplash, releaseSplash } from "../state/splash-release.js";
 import { useLocation, useNavigate } from "react-router";
 import { useRuntime } from "./RuntimeProvider.js";
 import { useSession } from "../state/session.js";
@@ -69,6 +70,13 @@ export function SplashGate({ children }: { children: ReactNode }) {
   const [check, setCheck] = useState<CheckState>(session ? "signed-in" : "pending");
   const tappedRef = useRef(false);
 
+  const initialVisible = useRef(visible);
+  useLayoutEffect(() => {
+    // Layout effects finish before any passive effect, including App's restore.
+    if (initialVisible.current && !tappedRef.current) holdForSplash();
+    else releaseSplash();
+  }, []);
+
   useEffect(() => {
     // Mark on first paint so reloads within the tab and later mounts skip it.
     if (visible) markShown();
@@ -98,10 +106,12 @@ export function SplashGate({ children }: { children: ReactNode }) {
 
   const enter = useCallback(
     (state: CheckState) => {
+      tappedRef.current = true;
       const here = location.pathname;
       const deepLink = here !== "/" && here !== "/chats";
       if (state === "signed-out" && !deepLink) navigate("/connect", { replace: true });
       else if (state === "signed-in" && here === "/") navigate("/chats", { replace: true });
+      releaseSplash();
       const finish = () => setVisible(false);
       if (prefersReducedMotion()) {
         finish();

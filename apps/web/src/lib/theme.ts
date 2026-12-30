@@ -7,21 +7,46 @@ export function readStoredTheme(): ThemePreference {
     const stored = localStorage.getItem(THEME_STORAGE_KEY);
     if (stored === "light" || stored === "dark" || stored === "system") return stored;
   } catch {
-    // Private mode or blocked storage: fall through to system.
+    // Private mode or blocked storage: fall through to light.
   }
-  return "system";
+  return "light";
+}
+
+let stopSystemWatch: (() => void) | null = null;
+
+function updateMetadata(preference: ThemePreference): void {
+  const root = document.documentElement;
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+  if (meta) meta.content = preference === "system" ? "light dark" : preference;
+  const dark =
+    preference === "dark" ||
+    (preference === "system" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const color = dark ? "#190820" : "#fff4cc";
+  root.style.backgroundColor = color;
+  const themeColor = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (themeColor) themeColor.content = color;
 }
 
 export function applyTheme(preference: ThemePreference): void {
   const root = document.documentElement;
-  const meta = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]');
+  stopSystemWatch?.();
+  stopSystemWatch = null;
   if (preference === "light" || preference === "dark") {
     root.setAttribute("data-theme", preference);
-    if (meta) meta.content = preference;
+    root.removeAttribute("data-theme-system");
   } else {
     root.removeAttribute("data-theme");
-    if (meta) meta.content = "light dark";
+    root.setAttribute("data-theme-system", "");
+    if (typeof window.matchMedia === "function") {
+      const media = window.matchMedia("(prefers-color-scheme: dark)");
+      const onChange = () => updateMetadata("system");
+      media.addEventListener?.("change", onChange);
+      stopSystemWatch = () => media.removeEventListener?.("change", onChange);
+    }
   }
+  updateMetadata(preference);
 }
 
 export function resolvedTheme(preference: ThemePreference): "light" | "dark" {

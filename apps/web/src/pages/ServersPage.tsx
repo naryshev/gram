@@ -10,6 +10,7 @@ import { IdentityChip } from "../components/IdentityChip.js";
 import { MessageRow } from "../components/MessageRow.js";
 import { MessageComposer } from "../components/MessageComposer.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
+import { useSplashRelease } from "../state/splash-release.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
@@ -94,8 +95,9 @@ export function ServersPage() {
     };
   }, [runtime.apiUrl, session]);
 
+  const splashReleased = useSplashRelease((state) => state.splashReleased);
   useEffect(() => {
-    if (!session || !group) return;
+    if (!session || !group || !splashReleased) return;
     let cancelled = false;
     const key = groupThreadKey(group.id);
     const tick = async () => {
@@ -108,7 +110,7 @@ export function ServersPage() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [group, mergeThread, runtime.chat, session]);
+  }, [group, mergeThread, runtime.chat, session, splashReleased]);
 
   if (!session) {
     return (

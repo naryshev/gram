@@ -5,6 +5,7 @@ import { ThreadAvatar } from "../components/ConversationSidebar.js";
 import { MessageComposer } from "../components/MessageComposer.js";
 import { MessageRow } from "../components/MessageRow.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
+import { useSplashRelease } from "../state/splash-release.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
 import { useMobileThreadBack } from "../components/MobileThreadContext.js";
 import { paymentReceiptCopy } from "../components/ThreadInspector.js";
@@ -208,8 +209,9 @@ export function ChatsPage() {
     };
   }, [runtime.mirror, session]);
 
+  const splashReleased = useSplashRelease((state) => state.splashReleased);
   useEffect(() => {
-    if (!session) return;
+    if (!session || !splashReleased) return;
     let cancelled = false;
     // May run before ensureReady() created the engine; App retries after startup.
     void runtime.chat.openSelf().catch(() => null).then((opened) => {
@@ -222,10 +224,10 @@ export function ChatsPage() {
     return () => {
       cancelled = true;
     };
-  }, [navigate, openThread, requestId, routeAccount, runtime.chat, session]);
+  }, [navigate, openThread, requestId, routeAccount, runtime.chat, session, splashReleased]);
 
   useEffect(() => {
-    if (!session || !peerId) return;
+    if (!session || !peerId || !splashReleased) return;
     let cancelled = false;
     const tick = async () => {
       await runtime.chat.pollInbox();
@@ -250,7 +252,7 @@ export function ChatsPage() {
       window.clearInterval(timer);
       unsubscribe();
     };
-  }, [peerId, runtime.chat, session, setThread]);
+  }, [peerId, runtime.chat, session, setThread, splashReleased]);
 
   if (requestId) {
     if (!session) {

@@ -11,6 +11,7 @@ import { ConnectPage } from "../pages/ConnectPage.js";
 import { SettingsPage } from "../pages/SettingsPage.js";
 import { NetworkPage } from "../pages/NetworkPage.js";
 import { groupThreadKey, useSession } from "../state/session.js";
+import { isSplashReleased } from "../state/splash-release.js";
 import { useShell, type ChatListFilter } from "../state/shell.js";
 import { ConversationSidebar, totalUnreadCount } from "./ConversationSidebar.js";
 import { SearchPill } from "./SearchPill.js";
@@ -616,6 +617,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
     const commitPane = (pane: MobilePane) => {
       setPendingPane(null);
+      if (!isSplashReleased()) return;
       if (programmaticScrollRef.current) return;
       if (pane === activePane) return;
       if (pane === "connect" && !connectActive) {

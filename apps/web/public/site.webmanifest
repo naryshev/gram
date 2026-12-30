@@ -4,8 +4,8 @@
   "description": "Zero-fee end-to-end encrypted messaging and native HBAR transfers on Hedera mainnet.",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#2b1238",
-  "theme_color": "#2b1238",
+  "background_color": "#fff4cc",
+  "theme_color": "#fff4cc",
   "icons": [
     {
       "src": "/icon-192-v2.png",
