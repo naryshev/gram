@@ -54,14 +54,14 @@ describe("message action menu, tombstones, timestamps, and reactions", () => {
     const actions = within(row as HTMLElement).getByRole("button", { name: "Message actions" });
     expect(actions).toHaveTextContent("⋯");
     expect(actions).not.toHaveTextContent("⋮");
-    expect(actions).toHaveAttribute("aria-haspopup", "menu");
+    expect(actions).toHaveAttribute("aria-haspopup", "dialog");
     const incoming = within(screen.getByRole("log", { name: "Messages" }))
       .getByText("hey")
       .closest(".message-row") as HTMLElement;
     expect(within(incoming).getByRole("button", { name: "Message actions" })).toHaveTextContent("⋯");
 
     await user.click(actions);
-    const menu = await screen.findByRole("menu", { name: "Message actions" });
+    const menu = await screen.findByRole("dialog", { name: "Message actions" });
     for (const emoji of QUICK_REACTIONS) {
       expect(within(menu).getByRole("button", { name: `React with ${emoji}` })).toBeInTheDocument();
     }
@@ -78,14 +78,18 @@ describe("message action menu, tombstones, timestamps, and reactions", () => {
       name: "Message actions",
     });
     await user.click(actions);
-    expect(screen.getByRole("menu", { name: "Message actions" })).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Message actions" })).toBeInTheDocument();
     await user.keyboard("{Escape}");
-    expect(screen.queryByRole("menu", { name: "Message actions" })).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Message actions" })).not.toBeInTheDocument();
+    });
 
     await user.click(actions);
-    expect(screen.getByRole("menu", { name: "Message actions" })).toBeInTheDocument();
-    await user.click(screen.getByRole("log", { name: "Messages" }));
-    expect(screen.queryByRole("menu", { name: "Message actions" })).not.toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: "Message actions" })).toBeInTheDocument();
+    await user.click(screen.getByTestId("mcm-backdrop"));
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog", { name: "Message actions" })).not.toBeInTheDocument();
+    });
   });
 
   it("keeps the action button keyboard reachable without shifting layout", async () => {

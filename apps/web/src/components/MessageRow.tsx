@@ -1,12 +1,55 @@
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import type { ChatBubble } from "../lib/chat-service.js";
 import {
-  formatMessageClock,
-  QUICK_REACTIONS,
-  sentAtFromBubble,
-  tombstoneCopy,
-} from "../lib/message-ux.js";
+  useEffect,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
+import type { ChatBubble } from "../lib/chat-service.js";
+import { formatMessageClock, sentAtFromBubble, tombstoneCopy } from "../lib/message-ux.js";
+import { clearReplyQuote, setReplyQuote, useReplyQuote } from "../lib/reply-quote.js";
 import { useSession } from "../state/session.js";
+import { copyMessageText, MessageContextMenu } from "./MessageContextMenu.js";
+
+const LONG_PRESS_MS = 400;
+const LONG_PRESS_MOVE_PX = 10;
+
+function ReplyQuoteBanner({ threadKey, owner }: { threadKey: string; owner: ChatBubble }) {
+  const stored = useReplyQuote(threadKey);
+  const quote =
+    stored && (stored.message === owner || (owner.id !== undefined && stored.message.id === owner.id))
+      ? stored
+      : null;
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!quote) {
+      setHost(null);
+      return;
+    }
+    const composer = document.querySelector<HTMLElement>(".composer");
+    if (!composer || !composer.parentElement) return;
+    const slot = document.createElement("div");
+    slot.className = "reply-quote-slot";
+    composer.parentElement.insertBefore(slot, composer);
+    setHost(slot);
+    return () => slot.remove();
+  }, [quote]);
+  if (!quote || !host) return null;
+  const who = quote.message.from;
+  return createPortal(
+    <div className="reply-quote-banner" role="status" aria-label="Replying to message">
+      <div>
+        <strong>Replying to {who}</strong>
+        <span>{quote.message.text ?? (quote.message.amount ? `${quote.message.amount} HBAR` : "Attachment")}</span>
+      </div>
+      <button type="button" aria-label="Cancel reply" onClick={() => clearReplyQuote()}>
+        ×
+      </button>
+    </div>,
+    host,
+  );
+}
 
 export function MessageRow({
   threadKey,
@@ -22,33 +65,61 @@ export function MessageRow({
   const deleteMessage = useSession((state) => state.deleteMessage);
   const toggleReaction = useSession((state) => state.toggleReaction);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [pressing, setPressing] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
-  const menuId = useId();
+  const bubbleRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const pressTimer = useRef<number | null>(null);
+  const pressStart = useRef<{ x: number; y: number } | null>(null);
+  const longPressed = useRef(false);
   const reactions = message.reactions?.filter((reaction) => reaction.accounts.length > 0) ?? [];
   const stamp = formatMessageClock(message.deleted ? message.deletedAt : sentAtFromBubble(message));
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const first = wrapRef.current?.querySelector<HTMLElement>(
-      '[role="menuitem"], [data-reaction]',
-    );
-    first?.focus();
-    function onPointer(event: PointerEvent) {
-      if (!wrapRef.current?.contains(event.target as Node)) setMenuOpen(false);
+  const clearPress = () => {
+    if (pressTimer.current !== null) {
+      window.clearTimeout(pressTimer.current);
+      pressTimer.current = null;
     }
-    function onKey(event: globalThis.KeyboardEvent) {
-      if (event.key === "Escape") {
-        setMenuOpen(false);
-        wrapRef.current?.querySelector<HTMLElement>(".message-actions")?.focus();
+    pressStart.current = null;
+    setPressing(false);
+  };
+
+  useEffect(() => () => clearPress(), []);
+
+  const openMenu = (trigger: HTMLElement | null) => {
+    triggerRef.current = trigger;
+    setMenuOpen(true);
+  };
+
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (event.pointerType === "mouse") return; // desktop uses right-click or the ⋯ button
+    longPressed.current = false;
+    pressStart.current = { x: event.clientX, y: event.clientY };
+    setPressing(true);
+    pressTimer.current = window.setTimeout(() => {
+      pressTimer.current = null;
+      longPressed.current = true;
+      setPressing(false);
+      try {
+        navigator.vibrate?.(12);
+      } catch {
+        // Vibration is optional.
       }
+      openMenu(bubbleRef.current);
+    }, LONG_PRESS_MS);
+  };
+
+  const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const start = pressStart.current;
+    if (!start) return;
+    if (
+      Math.abs(event.clientX - start.x) > LONG_PRESS_MOVE_PX ||
+      Math.abs(event.clientY - start.y) > LONG_PRESS_MOVE_PX
+    ) {
+      clearPress();
     }
-    document.addEventListener("pointerdown", onPointer);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("pointerdown", onPointer);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [menuOpen]);
+  };
 
   if (message.systemEvent) {
     return (
@@ -68,73 +139,18 @@ export function MessageRow({
     );
   }
 
-  function onMenuKey(event: KeyboardEvent<HTMLDivElement>) {
-    const items = [
-      ...(wrapRef.current?.querySelectorAll<HTMLElement>('[data-reaction], [role="menuitem"]') ??
-        []),
-    ];
-    if (items.length === 0) return;
-    const index = items.findIndex((item) => item === document.activeElement);
-    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-      event.preventDefault();
-      items[(index + 1) % items.length]?.focus();
-    }
-    if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-      event.preventDefault();
-      items[(index - 1 + items.length) % items.length]?.focus();
-    }
-  }
-
   const actions = (
     <div className="message-actions-wrap" ref={wrapRef}>
       <button
         className="message-actions"
         type="button"
         aria-label="Message actions"
-        aria-haspopup="menu"
+        aria-haspopup="dialog"
         aria-expanded={menuOpen}
-        aria-controls={menuOpen ? menuId : undefined}
-        onClick={() => setMenuOpen((open) => !open)}
+        onClick={(event) => openMenu(event.currentTarget)}
       >
         ⋯
       </button>
-      {menuOpen ? (
-        <div
-          className={`message-menu${mine ? " me" : ""}`}
-          id={menuId}
-          role="menu"
-          aria-label="Message actions"
-          onKeyDown={onMenuKey}
-        >
-          <div className="message-menu-reactions" role="group" aria-label="Quick reactions">
-            {QUICK_REACTIONS.map((emoji) => (
-              <button
-                key={emoji}
-                type="button"
-                data-reaction=""
-                aria-label={`React with ${emoji}`}
-                onClick={() => {
-                  toggleReaction(threadKey, message, emoji);
-                  setMenuOpen(false);
-                }}
-              >
-                {emoji}
-              </button>
-            ))}
-          </div>
-          <button
-            className="message-menu-delete"
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              deleteMessage(threadKey, message);
-              setMenuOpen(false);
-            }}
-          >
-            Delete
-          </button>
-        </div>
-      ) : null}
     </div>
   );
 
@@ -149,7 +165,27 @@ export function MessageRow({
       ) : null}
       <div className="message-row-body">
         {mine ? actions : null}
-        <div className="message-bubble-wrap">
+        <div
+          className={`message-bubble-wrap${pressing ? " mcm-pressing" : ""}`}
+          ref={bubbleRef}
+          onPointerDown={onPointerDown}
+          onPointerMove={onPointerMove}
+          onPointerUp={clearPress}
+          onPointerCancel={clearPress}
+          onPointerLeave={clearPress}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            clearPress();
+            openMenu(bubbleRef.current);
+          }}
+          onClickCapture={(event) => {
+            if (longPressed.current) {
+              event.preventDefault();
+              event.stopPropagation();
+              longPressed.current = false;
+            }
+          }}
+        >
           {children}
           {reactions.length > 0 ? (
             <div className="reaction-cluster" aria-label="Message reactions">
@@ -170,6 +206,23 @@ export function MessageRow({
         </div>
         {mine ? null : actions}
       </div>
+      {menuOpen ? (
+        <MessageContextMenu
+          message={message}
+          anchor={bubbleRef.current?.querySelector<HTMLElement>(".bubble, .pay-receipt") ?? bubbleRef.current}
+          mine={mine}
+          returnFocus={triggerRef.current}
+          onClose={() => setMenuOpen(false)}
+          onReply={(msg) => setReplyQuote(threadKey, msg)}
+          onCopy={(msg) => void copyMessageText(msg)}
+          onReact={(msg, emoji) => toggleReaction(threadKey, msg, emoji)}
+          onDelete={(msgs) => {
+            for (const msg of msgs) deleteMessage(threadKey, msg);
+          }}
+          moreDetails={stamp ? <time dateTime={message.sentAt ?? message.consensusTimestamp}>Sent {stamp}</time> : undefined}
+        />
+      ) : null}
+      <ReplyQuoteBanner threadKey={threadKey} owner={message} />
     </div>
   );
 }
