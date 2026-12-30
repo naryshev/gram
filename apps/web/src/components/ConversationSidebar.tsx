@@ -1,3 +1,4 @@
+import { deletedPlaceholderCopy } from "../lib/message-ux.js";
 import { NavLink, useLocation, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import type { FriendRequest, FriendRequestsListResponse } from "@gram/api-client";
@@ -115,7 +116,7 @@ function previewFor(
   }
   if (last.deleted)
     return {
-      preview: `${last.deletedBy ?? last.from} deleted a message`,
+      preview: deletedPlaceholderCopy(last, selfId),
       stamp: last.deletedAt ?? stamp,
     };
   if (last.amount)

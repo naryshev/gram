@@ -189,16 +189,6 @@ export function MessageRow({
               ) : null}
             </div>
           </div>
-          {!selectionMode && actions?.onInfo ? (
-            <button
-              type="button"
-              className="message-actions"
-              aria-label="Message info"
-              onClick={() => actions.onInfo?.(message)}
-            >
-              ⋯
-            </button>
-          ) : null}
         </div>
       </div>
     );

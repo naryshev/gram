@@ -4922,15 +4922,15 @@ select {
   flex-direction: column;
   gap: 2px;
   padding: 6px 12px;
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid var(--violet);
   border-radius: 8px;
-  background: var(--surface-2);
+  background: var(--panel);
   font-size: 0.82rem;
 }
 
 .edit-bar-label {
   font-weight: 600;
-  color: var(--accent);
+  color: var(--violet);
 }
 
 .edit-bar-original {
@@ -4961,14 +4961,14 @@ select {
 }
 
 .edit-bar-cancel {
-  border: 1.5px solid var(--line-strong, var(--line));
-  background: var(--surface);
+  border: 1.5px solid var(--card-border);
+  background: var(--elevated);
   color: var(--ink);
 }
 
 .edit-bar-save {
   border: none;
-  background: var(--accent);
+  background: var(--violet);
   color: #ffffff;
 }
 
@@ -5009,12 +5009,12 @@ select {
   gap: 10px;
   font-style: italic;
   color: var(--muted);
-  background: var(--surface-2);
+  background: var(--panel);
   border: 1px solid var(--line);
 }
 
 .bubble-deleted.me {
-  background: color-mix(in srgb, var(--accent) 14%, var(--surface));
+  background: color-mix(in srgb, var(--violet) 14%, var(--elevated));
   color: var(--muted);
 }
 
@@ -5043,7 +5043,7 @@ select {
 
 .message-menu-item:hover,
 .message-menu-item:focus-visible {
-  background: var(--surface-2);
+  background: var(--panel);
 }
 
 /* --- Multi-select mode (ref 08) --- */
@@ -5075,19 +5075,19 @@ select {
 }
 
 .selection-checkbox.is-selected {
-  border-color: var(--accent);
-  background: var(--accent);
+  border-color: var(--violet);
+  background: var(--violet);
 }
 
 .selection-exit-btn {
   border-radius: 999px;
-  background: var(--surface-2);
+  background: var(--panel);
   font-weight: 600;
 }
 
 .selection-bar-wrap {
   padding: 10px 14px calc(12px + env(safe-area-inset-bottom, 0px));
-  background: var(--surface);
+  background: var(--elevated);
   border-top: 1px solid var(--line);
 }
 
@@ -5097,7 +5097,7 @@ select {
   justify-content: space-between;
   padding: 10px 16px;
   border-radius: 999px;
-  background: var(--surface-2);
+  background: var(--panel);
   border: 1px solid var(--line);
   box-shadow: 0 4px 16px rgba(15, 23, 42, 0.08);
 }
@@ -5147,7 +5147,7 @@ select {
 .message-info-dialog {
   width: 100%;
   max-width: 420px;
-  background: var(--surface);
+  background: var(--elevated);
   color: var(--ink);
   border-radius: 22px;
   padding: 18px 16px calc(18px + env(safe-area-inset-bottom, 0px));
@@ -5178,7 +5178,7 @@ select {
   height: 32px;
   border-radius: 999px;
   border: none;
-  background: var(--surface-2);
+  background: var(--panel);
   color: var(--ink);
   cursor: pointer;
   display: inline-flex;
@@ -5192,7 +5192,7 @@ select {
   border-radius: 14px;
   overflow: hidden;
   border: 1px solid var(--line);
-  background: var(--surface-2);
+  background: var(--panel);
 }
 
 .delete-sheet-option {
@@ -5224,7 +5224,7 @@ select {
   padding: 12px 16px;
   border-radius: 14px;
   border: 1px solid var(--line);
-  background: var(--surface);
+  background: var(--elevated);
   color: var(--ink);
   font-size: 0.95rem;
   font-weight: 600;
@@ -5237,7 +5237,7 @@ select {
   margin: 0;
   padding: 10px 12px;
   border-radius: 12px;
-  background: var(--surface-2);
+  background: var(--panel);
 }
 
 .message-info-meta > div {
@@ -5276,7 +5276,7 @@ select {
 .message-info-revision {
   padding: 10px 12px;
   border-radius: 12px;
-  background: var(--surface-2);
+  background: var(--panel);
   border: 1px solid var(--line);
 }
 
@@ -5312,7 +5312,7 @@ select {
   min-width: 270px;
   max-width: min(330px, 88vw);
   z-index: 50;
-  background: var(--surface);
+  background: var(--elevated);
   border: 1px solid var(--line);
   border-radius: 16px;
   padding: 8px;
@@ -5346,7 +5346,7 @@ select {
 }
 
 .account-switcher-row.is-active {
-  background: color-mix(in srgb, var(--accent) 10%, var(--surface-2));
+  background: color-mix(in srgb, var(--violet) 10%, var(--panel));
 }
 
 .account-switcher-pick {
@@ -5367,7 +5367,7 @@ select {
   width: 34px;
   height: 34px;
   border-radius: 999px;
-  background: var(--surface-2);
+  background: var(--panel);
   border: 1px solid var(--line);
   display: inline-flex;
   align-items: center;
@@ -5427,7 +5427,7 @@ select {
 
 .account-switcher-signout {
   border: 1px solid var(--line);
-  background: var(--surface);
+  background: var(--elevated);
   color: var(--muted);
   border-radius: 8px;
   padding: 4px 8px;
@@ -5444,5 +5444,34 @@ select {
 
 .account-switcher-add {
   font-weight: 600;
-  color: var(--accent);
+  color: var(--violet);
+}
+
+/* Edit bar sits where the composer does: same padding, and the input may shrink so ✓ stays visible. */
+.pane .edit-bar-shell {
+  padding: 6px 14px 14px;
+  padding-bottom: max(14px, env(safe-area-inset-bottom));
+  background: var(--canvas);
+}
+
+.edit-bar-input {
+  min-width: 0;
+}
+
+.edit-bar-save {
+  background: var(--cta);
+  color: var(--btnt, #ffffff);
+}
+
+.bubble-deleted {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.bubble-deleted-copy {
+  white-space: nowrap;
+}
+
+.bubble-deleted .bubble-meta-time {
+  margin-left: auto;
 }
