@@ -6,7 +6,8 @@ import {
   decodeBase64Url,
   decodeEnvelope,
 } from "@gram/protocol";
-import type { Database } from "../db/client.js";
+import type { Database, DbExecutor } from "../db/client.js";
+import type { HcsRelay } from "./types.js";
 import { acl, conversationPendingMembers, conversations, devices, idempotency, serverMembers } from "../db/schema.js";
 import { validateConversationAvatar } from "../conversations/avatar.js";
 import { HttpError } from "../errors.js";
@@ -458,11 +459,9 @@ async function waitForIdempotentResponse(
   throw new HttpError(409, ErrorCode.CONFLICT, "idempotent submit is still in flight");
 }
 
-type DbOrTx = Database | Parameters<Parameters<Database["transaction"]>[0]>[0];
-
 /** C9: re-check announcement posting rights (ACL role + community role) on the given executor. */
 async function assertAnnouncementPoster(
-  db: DbOrTx,
+  db: DbExecutor,
   conversation: { id: string; serverId: string | null },
   account: string,
 ): Promise<void> {
@@ -587,9 +586,9 @@ export async function submitTopicMessage(
     }
   }
 
-  const submitAndPersist = async () => {
-    const submitted = await runtime.relay.submit(topicId, bytes, { maxChunks: 6 });
-    await persistSubmit(db, runtime.relay, topicId, submitted.firstSeq, submitted.lastSeq);
+  const submitAndPersist = async (db: DbExecutor, relay: HcsRelay = runtime.relay) => {
+    const submitted = await relay.submit(topicId, bytes, { maxChunks: 6 });
+    await persistSubmit(db, relay, topicId, submitted.firstSeq, submitted.lastSeq);
     const response: SubmitResponse = {
       firstSeq: submitted.firstSeq,
       lastSeq: submitted.lastSeq,
@@ -628,10 +627,10 @@ export async function submitTopicMessage(
       return await db.transaction(async (tx) => {
         await tx.execute(sql`SELECT id FROM servers WHERE id = ${serverId} FOR SHARE`);
         await assertAnnouncementPoster(tx, conversation, caller.account);
-        return submitAndPersist();
+        return submitAndPersist(tx, runtime.relay.withDb?.(tx) ?? runtime.relay);
       });
     }
-    return await submitAndPersist();
+    return await submitAndPersist(db);
   } catch (error) {
     if (idempotencyKey) {
       await db

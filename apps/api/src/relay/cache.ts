@@ -1,11 +1,11 @@
 import { and, asc, eq, gt } from "drizzle-orm";
 import { reassembleChunks, type RawChunk } from "@gram/ledger";
 import { encodeBase64Url, type LedgerMessage } from "@gram/protocol";
-import type { Database } from "../db/client.js";
+import type { Database, DbExecutor } from "../db/client.js";
 import { hcsCache } from "../db/schema.js";
 import type { HcsRelay } from "./types.js";
 
-export async function cacheChunks(db: Database, chunks: readonly RawChunk[]): Promise<void> {
+export async function cacheChunks(db: DbExecutor, chunks: readonly RawChunk[]): Promise<void> {
   if (chunks.length === 0) return;
   await db
     .insert(hcsCache)
@@ -67,7 +67,7 @@ export function resetChunkIndex(): void {
 }
 
 export async function persistSubmit(
-  db: Database,
+  db: DbExecutor,
   relay: HcsRelay,
   topicId: string,
   firstSeq: number,

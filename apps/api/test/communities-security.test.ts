@@ -1,3 +1,5 @@
+import { EnvelopeKind, encodeBase64Url, encodeEnvelope } from "@gram/protocol";
+import { PostgresMessageRelay } from "../src/relay/postgres-relay.js";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { eq, and } from "drizzle-orm";
 import type { Server } from "@gram/api-client";
@@ -8,11 +10,20 @@ import {
   conversationPendingMembers,
   conversations,
   invites,
+  relayTopics,
   serverMembers,
 } from "../src/db/schema.js";
 
 const VALID_PNG_DATA_URL =
   "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+
+function withTimeout<T>(promise: Promise<T>, ms = 15000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("concurrent requests timed out")), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 
 describe("Communities security review fixes (PR #62)", () => {
   let ctx: Awaited<ReturnType<typeof setupApi>>;
@@ -527,4 +538,138 @@ describe("Communities security review fixes (PR #62)", () => {
     }
     expect(pick(denied.headers).nosniff ?? "nosniff").toBe("nosniff");
   });
+  it("R2-1: 25 concurrent announcement posts complete without exhausting the connection pool", async () => {
+    const owner = await createUser();
+    const c = await createCommunity(owner);
+    const topicId = c.groups!.find((g) => g.isAnnouncement)!.topicId!;
+    const envelope = encodeBase64Url(
+      encodeEnvelope({ ver: 1, kind: EnvelopeKind.MLS_APP, offchain: false, body: new Uint8Array([1, 2, 3, 4]) }),
+    );
+    // Use the Postgres relay, which (like production) needs database connections itself.
+    const originalRelay = ctx.runtime.relay;
+    await ctx.db.insert(relayTopics).values({ topicId });
+    ctx.runtime.relay = new PostgresMessageRelay(ctx.db, { mirrorUrl: "http://127.0.0.1:1" });
+    try {
+      const results = await withTimeout(
+        Promise.all(
+          Array.from({ length: 25 }, (_, i) =>
+            ctx.app.inject({
+              method: "POST",
+              url: "/v1/topics/" + topicId + "/messages",
+              headers: i % 2 === 0 ? { ...owner.auth, "idempotency-key": "r2-announcement-" + i } : owner.auth,
+              payload: { envelope },
+            }),
+          ),
+        ),
+      );
+      expect(results.map((r) => r.statusCode)).toEqual(Array(25).fill(200));
+      const after = await withTimeout(
+        ctx.app.inject({ method: "GET", url: "/v1/servers/" + c.id, headers: owner.auth }),
+        5000,
+      );
+      expect(after.statusCode).toBe(200);
+    } finally {
+      ctx.runtime.relay = originalRelay;
+    }
+  }, 25000);
+
+  it("lock ordering: concurrent role changes, announcement posts, joins and leaves do not deadlock", async () => {
+    const owner = await createUser();
+    const admin = await createUser();
+    const leaver = await createUser();
+    const c = await createCommunity(owner);
+    const inv = await communityInvite(owner, c.id, { maxUses: 100 });
+    const code = (inv.json() as { code: string }).code;
+    await join(admin, code);
+    await join(leaver, code);
+    const topicId = c.groups!.find((g) => g.isAnnouncement)!.topicId!;
+    const envelope = encodeBase64Url(
+      encodeEnvelope({ ver: 1, kind: EnvelopeKind.MLS_APP, offchain: false, body: new Uint8Array([1, 2, 3, 4]) }),
+    );
+    const post = (user: User) =>
+      ctx.app.inject({
+        method: "POST",
+        url: "/v1/topics/" + topicId + "/messages",
+        headers: user.auth,
+        payload: { envelope },
+      });
+
+    for (let round = 0; round < 5; round++) {
+      rateLimiter.reset();
+      const results = await withTimeout(
+        Promise.all([
+          setRole(owner, c.id, admin.account, "admin"),
+          post(owner),
+          post(admin),
+          ctx.app.inject({ method: "POST", url: "/v1/servers/" + c.id + "/leave", headers: leaver.auth }),
+          ctx.app.inject({
+            method: "POST",
+            url: "/v1/servers/" + c.id + "/groups",
+            headers: owner.auth,
+            payload: { name: "Round " + round, members: [admin.account] },
+          }),
+          setRole(owner, c.id, leaver.account, round % 2 === 0 ? "admin" : "member"),
+        ]),
+      );
+      results.push(await join(leaver, code));
+      for (const r of results) {
+        expect([200, 204, 403, 404], r.statusCode + " " + r.body).toContain(r.statusCode);
+      }
+      expect(results[0]!.statusCode).toBe(204);
+      expect(results[1]!.statusCode).toBe(200);
+      expect((await setRole(owner, c.id, admin.account, "member")).statusCode).toBe(204);
+    }
+  }, 30000);
+
+  it("revoke: non-admins get an identical 403 body for foreign and unknown communities", async () => {
+    const owner = await createUser();
+    const member = await createUser();
+    const stranger = await createUser();
+    const c = await createCommunity(owner);
+    await joinAsMember(member, owner, c.id);
+    const code = ((await communityInvite(owner, c.id)).json() as { code: string }).code;
+    for (const user of [member, stranger]) {
+      const foreign = await ctx.app.inject({
+        method: "DELETE",
+        url: "/v1/servers/" + c.id + "/invites/" + code,
+        headers: user.auth,
+      });
+      const unknown = await ctx.app.inject({
+        method: "DELETE",
+        url: "/v1/servers/nonexistentcommunity0/invites/" + code,
+        headers: user.auth,
+      });
+      expect(foreign.statusCode).toBe(403);
+      expect(unknown.statusCode).toBe(403);
+      expect(foreign.body).toBe(unknown.body);
+    }
+    const [row] = await ctx.db.select().from(invites).where(eq(invites.code, code));
+    expect(row?.revokedAt).toBeNull();
+  });
+
+  it("attach: rejects a legacy channel conversation that is not an Announcements channel", async () => {
+    const owner = await createUser();
+    const c = await createCommunity(owner);
+    const g = (
+      await ctx.app.inject({
+        method: "POST",
+        url: "/v1/groups",
+        headers: owner.auth,
+        payload: { members: [owner.account], name: "Legacy channel" },
+      })
+    ).json() as { conversationId: string };
+    await ctx.db
+      .update(conversations)
+      .set({ kind: "channel", isAnnouncement: false })
+      .where(eq(conversations.id, g.conversationId));
+    const res = await ctx.app.inject({
+      method: "POST",
+      url: "/v1/servers/" + c.id + "/groups/" + g.conversationId,
+      headers: owner.auth,
+    });
+    expect(res.statusCode).toBe(400);
+    const [row] = await ctx.db.select().from(conversations).where(eq(conversations.id, g.conversationId));
+    expect(row?.serverId).toBeNull();
+  });
+
 });

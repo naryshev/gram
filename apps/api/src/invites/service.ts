@@ -712,26 +712,32 @@ export async function createServerGroup(
   const avatar =
     input.avatar !== undefined ? validateConversationAvatar(input.avatar) : null;
 
-  // C5: every initial member must be an active member of this community.
-  const memberRows = await db
-    .select({ account: serverMembers.account, status: serverMembers.status })
-    .from(serverMembers)
-    .where(and(eq(serverMembers.serverId, serverId), inArray(serverMembers.account, unique)));
-  const activeMembers = new Set(
-    memberRows.filter((row) => row.status === "member").map((row) => row.account),
-  );
-  if (unique.some((acct) => !activeMembers.has(acct))) {
-    throw new HttpError(
-      400,
-      ErrorCode.INVALID_REQUEST,
-      "every initial group member must be an active community member",
-    );
-  }
-
   const topicId = await runtime.relay.createTopic({ memo: "gram-community-group", submitKey: true });
   const conversationId = randomNonce();
 
   await db.transaction(async (tx) => {
+    const locked = await tx.execute(
+      sql`SELECT id FROM servers WHERE id = ${serverId} FOR UPDATE`,
+    );
+    if ((locked as unknown as Array<{ id: string }>).length === 0) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, ACCESS_DENIED_MESSAGE);
+    }
+    // C5: every initial member must be an active member of this community.
+    const memberRows = await tx
+      .select({ account: serverMembers.account, status: serverMembers.status })
+      .from(serverMembers)
+      .where(and(eq(serverMembers.serverId, serverId), inArray(serverMembers.account, unique)));
+    const activeMembers = new Set(
+      memberRows.filter((row) => row.status === "member").map((row) => row.account),
+    );
+    if (unique.some((acct) => !activeMembers.has(acct))) {
+      throw new HttpError(
+        400,
+        ErrorCode.INVALID_REQUEST,
+        "every initial group member must be an active community member",
+      );
+    }
+
     await tx.insert(conversations).values({
       id: conversationId,
       topicId,

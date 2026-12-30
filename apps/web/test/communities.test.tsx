@@ -262,4 +262,47 @@ describe("Communities UI", () => {
     expect(screen.getAllByText("Hiking Club").length).toBeGreaterThan(0);
     expect(screen.queryByText("Standalone Chat")).toBeNull();
   });
+  it("lets an admin revoke an invite link and does not offer revoke to a plain member", async () => {
+    const community = makeCommunity({ role: "admin" });
+      const setup = (account: typeof OWNER_ACCOUNT | typeof MEMBER_ACCOUNT, initial: ServerRecord) => {
+      const runtime = composerRuntime();
+      runtime.chat.listServers = () => [initial];
+      runtime.chat.onCommunities = (listener) => {
+        listener([initial]);
+        return () => {};
+      };
+      runtime.chat.createInvite = vi.fn(async () => ({
+        invite: {
+          code: "invite-revoke-test",
+          serverId: initial.id,
+          createdBy: account,
+          createdAt: "2026-12-30T10:00:00.000Z",
+          expiresAt: "2026-12-31T10:00:00.000Z",
+        },
+        url: "https://example.test/i/invite-revoke-test",
+      }));
+      useSession.getState().setSession(createMemorySession({ accountId: account }));
+      useSession.getState().setCommunities([initial]);
+      renderApp(runtime, ["/servers/comm-1"]);
+      return runtime;
+    };
+
+    const runtime = setup(OWNER_ACCOUNT, community);
+    const revoke = vi.fn(async () => {});
+    runtime.chat.revokeInvite = revoke;
+    fireEvent.click(await screen.findByRole("button", { name: "Community options" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Invite" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Revoke invite link" }));
+    await waitFor(() => expect(revoke).toHaveBeenCalledWith("comm-1", "invite-revoke-test"));
+    expect(await screen.findByText("This invite link has been revoked and can no longer be used.")).toBeTruthy();
+    expect(screen.queryByText("https://example.test/i/invite-revoke-test")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Revoke invite link" })).toBeNull();
+
+    cleanup();
+
+    setup(MEMBER_ACCOUNT, makeCommunity({ role: "member" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Community options" }));
+    expect(screen.queryByRole("menuitem", { name: "Invite" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Revoke invite link" })).toBeNull();
+  });
 });

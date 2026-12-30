@@ -291,10 +291,10 @@ export function isServerAdmin(server: ServerRecord, account: AccountId): boolean
 export function deleteServerRecord(serverId: string, accountId?: string | null): void {
   const existing = listServers(accountId ?? undefined);
   const next = existing.filter((item) => item.id !== serverId);
-  writeJson(serverKey(accountId), next);
+  writeJson(serversStorageKey(accountId), next);
 }
 
 export function replaceServers(next: ServerRecord[], accountId?: string | null): ServerRecord[] {
-  writeJson(serverKey(accountId), next);
+  writeJson(serversStorageKey(accountId), next);
   return next;
 }

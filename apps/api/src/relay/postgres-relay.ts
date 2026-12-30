@@ -1,7 +1,7 @@
 import { and, asc, eq, gt, sql } from "drizzle-orm";
 import { splitChunks, type AccountKey, type RawChunk } from "@gram/ledger";
 import { MAX_CHUNKS, type Bytes, type TopicId } from "@gram/protocol";
-import type { Database } from "../db/client.js";
+import type { DbExecutor } from "../db/client.js";
 import { hcsCache, relayState, relayTopics } from "../db/schema.js";
 import { fetchMirrorAccountKey } from "./mirror-account.js";
 import type { HcsRelay, SubmitResult } from "./types.js";
@@ -55,14 +55,21 @@ function isUniqueViolation(error: unknown): boolean {
 }
 
 export class PostgresMessageRelay implements HcsRelay {
-  private readonly db: Database;
+  private readonly db: DbExecutor;
   private readonly mirrorUrl: string;
   private readonly lookupAccountKey: ((account: string) => Promise<AccountKey>) | undefined;
 
-  constructor(db: Database, options: PostgresMessageRelayOptions) {
+  constructor(db: DbExecutor, options: PostgresMessageRelayOptions) {
     this.db = db;
     this.mirrorUrl = options.mirrorUrl;
     this.lookupAccountKey = options.lookupAccountKey;
+  }
+
+  withDb(db: DbExecutor): HcsRelay {
+    return new PostgresMessageRelay(db, {
+      mirrorUrl: this.mirrorUrl,
+      ...(this.lookupAccountKey ? { lookupAccountKey: this.lookupAccountKey } : {}),
+    });
   }
 
   async createTopic(options: {
