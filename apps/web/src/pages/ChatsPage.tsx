@@ -19,6 +19,11 @@ import { parseAccountId } from "../lib/account.js";
 import { mergeChatBubbles } from "../lib/bubbles.js";
 import { formatHandle } from "../lib/handles.js";
 import { formatTinybars, parseHbarToTinybars } from "../lib/hbar.js";
+import {
+  markPeerNotOnGram,
+  setPendingDmsAccount,
+  usePendingDms,
+} from "../lib/pending-dms-store.js";
 import { viewProfile } from "../lib/profile.js";
 import type { FriendRequest } from "@gram/api-client";
 import { VerifiedMark } from "../components/VerifiedMark.js";
@@ -203,6 +208,19 @@ export function ChatsPage() {
   }, [messages, threadQuery]);
   const selfChat = Boolean(session && peerId === session.accountId);
   const msgActions = useMessageActions(peerId || null, visibleMessages);
+  const pendingDms = usePendingDms(session?.accountId);
+  const outgoingPending = peerId && !selfChat ? pendingDms.outgoing[peerId] : undefined;
+  const incomingPending =
+    peerId && !selfChat
+      ? pendingDms.incoming.find((item) => item.sender === peerId)
+      : undefined;
+  const hasActiveDm = Boolean(peerId && !selfChat && runtime.chat.hasActiveDm?.(peerId));
+  const peerNotOnGram = Boolean(
+    peerId &&
+      !selfChat &&
+      !hasActiveDm &&
+      (pendingDms.notOnGram[peerId] || Boolean(outgoingPending)),
+  );
 
   useEffect(() => {
     if (!session) return;
@@ -231,6 +249,30 @@ export function ChatsPage() {
       cancelled = true;
     };
   }, [navigate, openThread, requestId, routeAccount, runtime.chat, session, splashReleased]);
+
+  useEffect(() => {
+    if (!session || !peerId || !splashReleased || peerId === session.accountId) return;
+    if (runtime.chat.hasActiveDm?.(peerId)) return;
+    let cancelled = false;
+    setPendingDmsAccount(session.accountId);
+    void runtime.chat
+      .lookupWallet(peerId)
+      .then(async (lookup) => {
+        if (cancelled) return;
+        if (!lookup.gramDeviceActive) {
+          markPeerNotOnGram(session.accountId, peerId, true);
+          return;
+        }
+        const opened = await runtime.chat.openPeer(peerId);
+        if (!cancelled) markPeerNotOnGram(session.accountId, peerId, !opened.topicId);
+      })
+      .catch(() => {
+        if (!cancelled) markPeerNotOnGram(session.accountId, peerId, true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [peerId, runtime.chat, session, splashReleased]);
 
   useEffect(() => {
     if (!session || !peerId || !splashReleased) return;
@@ -331,11 +373,17 @@ export function ChatsPage() {
   async function sendText(text: string) {
     const target = peerId;
     if (!target) return;
-    const sent = await runtime.chat.sendText(target, text);
     if (target === current.accountId) {
+      await runtime.chat.sendText(target, text);
       setThread(target, await runtime.chat.loadThread(target));
       return;
     }
+    if (!runtime.chat.hasActiveDm?.(target) && runtime.chat.sendPendingDm) {
+      const bubble = await runtime.chat.sendPendingDm(target, text);
+      appendMessage(target, bubble);
+      return;
+    }
+    const sent = await runtime.chat.sendText(target, text);
     appendMessage(target, sent ?? { from: current.accountId, text });
   }
 
@@ -391,12 +439,56 @@ export function ChatsPage() {
                 ? current.accountId
                 : `${peerView.accountId} · ${balanceTinybars === null ? "…" : `${formatTinybars(balanceTinybars)} ℏ`}`
             }
-            verified={!selfChat}
+            verified={!selfChat && !peerNotOnGram}
             profileAccountId={selfChat ? undefined : peerId}
             profileLabel={selfChat ? undefined : peerHandle}
             selectionMode={msgActions.selectionMode}
             onExitSelection={msgActions.exitSelection}
           />
+          {incomingPending && visibleMessages.length === 0 ? (
+            <div className="pending-dm-banner" role="status" data-testid="incoming-pending-banner">
+              <span className="pending-dm-banner-icon" aria-hidden="true">
+                <svg viewBox="0 0 16 16" width="15" height="15" focusable="false">
+                  <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  <path
+                    d="M8 4.5V8l2.4 1.5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </span>
+              <span>
+                {incomingPending.count}{" "}
+                {incomingPending.count === 1 ? "message" : "messages"} waiting from{" "}
+                {incomingPending.sender} — they&apos;ll appear when their device comes online.
+              </span>
+            </div>
+          ) : peerNotOnGram ? (
+            <div className="pending-dm-banner" role="status" data-testid="pending-dm-banner">
+              <span className="pending-dm-banner-icon" aria-hidden="true">
+                <svg viewBox="0 0 16 16" width="15" height="15" focusable="false">
+                  <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  <path
+                    d="M8 4.5V8l2.4 1.5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </span>
+              <span>
+                {peerId} isn&apos;t on Gram yet — messages will be delivered when they join.
+                {outgoingPending && outgoingPending.serverCount > outgoingPending.localMessages.length
+                  ? ` (${outgoingPending.serverCount} pending)`
+                  : ""}
+              </span>
+            </div>
+          ) : null}
           <div className="log" role="log" tabIndex={0} aria-label="Messages">
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>
             {visibleMessages.map((message, index) => {

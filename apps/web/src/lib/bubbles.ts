@@ -24,6 +24,7 @@ function mergeTwoBubbles(existing: ChatBubble, incoming: ChatBubble): ChatBubble
     (incoming.editHistory?.length ?? 0) > (existing.editHistory?.length ?? 0)
       ? incoming.editHistory
       : existing.editHistory;
+  const stillPending = Boolean(existing.pending) && Boolean(incoming.pending);
   return {
     ...incoming,
     id: existing.id ?? incoming.id,
@@ -34,6 +35,7 @@ function mergeTwoBubbles(existing: ChatBubble, incoming: ChatBubble): ChatBubble
     editRev: Math.max(existingRev, incomingRev) || undefined,
     ...(editHistory ? { editHistory } : {}),
     reactions: existing.reactions ?? incoming.reactions,
+    pending: stillPending,
   };
 }
 

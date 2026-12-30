@@ -5,6 +5,7 @@ import type { FriendRequest, FriendRequestsListResponse } from "@gram/api-client
 import { isFriendWithState } from "../lib/friends.js";
 import { isValidGroupAvatarDataUrl, resolveGroupDisplay } from "../lib/group-settings.js";
 import { formatHandle } from "../lib/handles.js";
+import { usePendingDms } from "../lib/pending-dms-store.js";
 import { viewProfile } from "../lib/profile.js";
 import {
   isThreadDeleted,
@@ -486,6 +487,7 @@ export function ConversationSidebar() {
   const groupSettings = useSession((state) => state.groupSettings);
   const sessionGroups = useSession((state) => state.groups);
   const friendRequests = useSession((state) => state.friendRequests);
+  const pendingDms = usePendingDms(session?.accountId);
   const [requestsExpanded, setRequestsExpanded] = useState(true);
   const setThreadMarkedUnread = useSession((state) => state.setThreadMarkedUnread);
   const searchRaw = useShell((state) => state.search);
@@ -507,9 +509,17 @@ export function ConversationSidebar() {
   const rawGroups = sessionGroups.length > 0 ? sessionGroups : runtime.chat.listGroups();
   const groups = rawGroups.filter((group) => group.kind === "group");
   const servers = runtime.chat.listServers();
-  const dmIds = Object.keys(threads).filter(
-    (id) => !id.startsWith("group:") && id !== session.accountId,
+  const dmIdSet = new Set(
+    Object.keys(threads).filter((id) => !id.startsWith("group:") && id !== session.accountId),
   );
+  for (const peer of Object.keys(pendingDms.outgoing)) {
+    if (peer !== session.accountId) dmIdSet.add(peer);
+  }
+  const dmIds = [...dmIdSet];
+  const waitingIncoming = pendingDms.incoming.filter((item) => {
+    const existing = threads[item.sender] ?? [];
+    return existing.filter((m) => !m.pending).length === 0;
+  });
 
   if (serversActive) {
     return (
@@ -650,6 +660,44 @@ export function ConversationSidebar() {
                 ))}
               </div>
             ) : null}
+          </section>
+        ) : null}
+        {filter === "all" && waitingIncoming.length > 0 ? (
+          <section
+            className="pending-incoming-section"
+            aria-label="Waiting messages"
+            data-testid="pending-incoming-section"
+          >
+            {waitingIncoming.map((item) => {
+              const handle = formatHandle(viewProfile(item.sender, profiles[item.sender] ?? null).displayName);
+              const waitingCopy = `${item.count} ${item.count === 1 ? "message" : "messages"} waiting from ${item.sender}`;
+              return (
+                <div
+                  key={`incoming-${item.sender}`}
+                  className={`thread-row-item${location.pathname === `/chats/${item.sender}` ? " is-active" : ""}`}
+                >
+                  <NavLink
+                    className="thread-row"
+                    to={`/chats/${item.sender}`}
+                    aria-label={waitingCopy}
+                  >
+                    <ThreadAvatar accountId={item.sender} label={handle} />
+                    <span className="thread-row-copy">
+                      <span className="thread-row-top">
+                        <span className="thread-row-title">
+                          <b>{handle}</b>
+                        </span>
+                        <span className="pending-incoming-pill">Waiting</span>
+                      </span>
+                      <span className="thread-row-bottom">
+                        <small>{waitingCopy}</small>
+                        <span className="unread-badge">{item.count}</span>
+                      </span>
+                    </span>
+                  </NavLink>
+                </div>
+              );
+            })}
           </section>
         ) : null}
         {savedVisible ? (

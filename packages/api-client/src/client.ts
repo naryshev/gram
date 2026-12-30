@@ -121,6 +121,15 @@ import type {
   FriendsRemoveResponse,
 } from "./friends.js";
 import {
+  PendingDmFlushedResponseSchema,
+  PendingDmUpsertResponseSchema,
+  PendingDmsListResponseSchema,
+  type PendingDmFlushedResponse,
+  type PendingDmUpsertRequest,
+  type PendingDmUpsertResponse,
+  type PendingDmsListResponse,
+} from "./pending-dms.js";
+import {
   FriendRequestsAcceptResponseSchema,
   FriendRequestsCreateResponseSchema,
   FriendRequestsDeclineResponseSchema,
@@ -249,6 +258,9 @@ export interface ApiClient {
   friendRequestsAccept(id: string): Promise<FriendRequestsAcceptResponse>;
   friendRequestsDecline(id: string): Promise<FriendRequestsDeclineResponse>;
   friendsRemove(account: string): Promise<FriendsRemoveResponse>;
+  pendingDmsUpsert(body: PendingDmUpsertRequest): Promise<PendingDmUpsertResponse>;
+  pendingDmsList(): Promise<PendingDmsListResponse>;
+  pendingDmsFlushed(id: string): Promise<PendingDmFlushedResponse>;
 }
 
 function joinUrl(baseUrl: string, path: string): string {
@@ -526,6 +538,19 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     friendsRemove: (account) =>
       request("DELETE", `/v1/friends/${encodeURIComponent(account)}`, {
         schema: FriendsRemoveResponseSchema,
+      }),
+    pendingDmsUpsert: (body) =>
+      request("POST", "/v1/pending-dms", {
+        body,
+        schema: PendingDmUpsertResponseSchema,
+      }),
+    pendingDmsList: () =>
+      request("GET", "/v1/pending-dms", {
+        schema: PendingDmsListResponseSchema,
+      }),
+    pendingDmsFlushed: (id) =>
+      request("POST", `/v1/pending-dms/${encodeURIComponent(id)}/flushed`, {
+        schema: PendingDmFlushedResponseSchema,
       }),
     exploreServers: (query) => {
       const params = new URLSearchParams();

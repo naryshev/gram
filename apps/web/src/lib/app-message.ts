@@ -7,6 +7,7 @@ export interface TextAppMessage {
   id: string;
   body: string;
   re: null;
+  sentAt?: string;
 }
 
 export interface PaymentAppMessage {
@@ -65,13 +66,22 @@ function pad128(text: string): Uint8Array {
   return out;
 }
 
-export function encodeTextMessage(body: string, id: string = crypto.randomUUID()): Uint8Array {
+export function encodeTextMessage(
+  body: string,
+  idOrOptions?: string | { id?: string; sentAt?: string },
+): Uint8Array {
+  const id =
+    typeof idOrOptions === "string"
+      ? idOrOptions
+      : (idOrOptions?.id ?? crypto.randomUUID());
+  const sentAt = typeof idOrOptions === "object" ? idOrOptions?.sentAt : undefined;
   const message: TextAppMessage = {
     v: 1,
     t: "text",
     id,
     body,
     re: null,
+    ...(sentAt ? { sentAt } : {}),
   };
   return pad128(JSON.stringify(message));
 }
@@ -163,6 +173,9 @@ export function decodeAppMessage(
         id: typeof value.id === "string" ? value.id : "",
         body: value.body,
         re: null,
+        ...(typeof value.sentAt === "string" && value.sentAt.length > 0
+          ? { sentAt: value.sentAt }
+          : {}),
       };
     }
     if (

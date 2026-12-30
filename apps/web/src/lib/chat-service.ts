@@ -90,6 +90,20 @@ import {
   replaceGroupSettingsName,
 } from "./group-settings.js";
 import {
+  enqueuePendingDmMessage,
+  loadPendingDmQueue,
+  pendingMessageToBubble,
+  removePendingDmMessages,
+} from "./pending-dms.js";
+import {
+  clearOutgoingPendingForPeer,
+  markPeerNotOnGram,
+  recordOutgoingPendingMessage,
+  setLocalPendingQueueSnapshot,
+  setPendingDmsAccount,
+  setServerPendingDmsSnapshot,
+} from "./pending-dms-store.js";
+import {
   addPendingGroupMember,
   clearPendingGroupForAccount,
   markPendingGroupMemberSynced,
@@ -211,6 +225,7 @@ export interface ChatBubble {
   deletedScope?: "everyone" | "me";
   reactions?: MessageReaction[];
   systemEvent?: SystemEventMeta;
+  pending?: boolean;
 }
 
 export interface AddGroupMembersOptions {
@@ -285,6 +300,9 @@ export interface ChatService {
   editMessage?(threadKey: string, target: ChatBubble, newText: string): Promise<ChatBubble>;
   deleteMessageForEveryone?(threadKey: string, target: ChatBubble): Promise<ChatBubble>;
   deleteMessageForMe?(threadKey: string, target: ChatBubble): ChatBubble;
+  sendPendingDm?(peer: AccountId, text: string): Promise<ChatBubble>;
+  syncPendingDms?(): Promise<void>;
+  hasActiveDm?(peer: AccountId): boolean;
   sendHbar(peer: AccountId, tinybars: bigint): Promise<{ transactionId: string; tinybars: bigint }>;
   announcePayment(peer: AccountId, transactionId: string, tinybars: bigint): Promise<void>;
   pollInbox(options?: EnsureReadyOptions): Promise<AccountId[]>;
@@ -2513,6 +2531,9 @@ export function createChatService(
         void maintainKeyPackages(epoch, current.accountId);
         void retryPendingGroupMembersInternal(epoch, current.accountId);
       }
+      if (session && apiSession) {
+        void syncPendingDmsInternal(lifecycle, session.accountId, apiSession, false);
+      }
       return opened;
   }
 
@@ -2548,6 +2569,129 @@ export function createChatService(
       } finally {
         openingSelf = null;
       }
+  }
+
+
+  const pendingDmFlushes = new Map<string, Promise<void>>();
+  let lastPendingDmSyncAt = 0;
+
+  async function flushPendingDmForPeer(
+    epoch: number,
+    accountId: AccountId,
+    peer: AccountId,
+    serverId: string | null,
+  ): Promise<void> {
+    const key = `${accountId}:${peer}`;
+    const existingFlush = pendingDmFlushes.get(key);
+    if (existingFlush) return existingFlush;
+
+    const task = (async () => {
+      if (isStale(epoch, accountId)) return;
+      const queueMap = await loadPendingDmQueue(accountId);
+      if (isStale(epoch, accountId)) return;
+      const queued = queueMap[peer] ?? [];
+      if (queued.length === 0) {
+        // Queue lives on another device of the sender; do not call /flushed from here.
+        return;
+      }
+
+      const opened = await openPeerInternal(peer, false);
+      if (isStale(epoch, accountId) || !opened.topicId) return;
+      const thread = threads.get(peer);
+      if (!thread?.mls) return;
+      await syncDirectory();
+      if (isStale(epoch, accountId)) return;
+      assertLocalDeviceActive();
+      const mls = requireEngine();
+
+      const sentIds: string[] = [];
+      const deliveredBubbles: ChatBubble[] = [];
+      for (const item of queued) {
+        if (isStale(epoch, accountId)) break;
+        const previous = thread.mls;
+        const encrypted = await mls.encryptBytes(
+          thread.mls,
+          encodeTextMessage(item.text, { id: item.id, sentAt: item.sentAt }),
+        );
+        thread.mls = encrypted.state;
+        try {
+          await submitEnvelope(thread.topicId, encrypted.envelope, false);
+          await persistThread(peer, thread);
+          sentIds.push(item.id);
+          deliveredBubbles.push({
+            id: item.id,
+            from: accountId,
+            text: item.text,
+            sentAt: item.sentAt,
+            pending: false,
+          });
+        } catch {
+          thread.mls = previous;
+          break;
+        }
+      }
+
+      if (sentIds.length === 0) return;
+      rememberBubbles(accountId, peer, deliveredBubbles);
+      const remaining = await removePendingDmMessages(accountId, peer, sentIds);
+      if (isStale(epoch, accountId)) return;
+
+      if (remaining.length === 0) {
+        if (serverId && apiSession) {
+          try {
+            await apiSession.client.pendingDmsFlushed(serverId);
+          } catch (cause) {
+            // 404 is expected if another tab/device already marked it flushed.
+            if (!(cause instanceof ApiError && cause.status === 404)) {
+              // Best-effort; next sync will reconcile.
+            }
+          }
+        }
+        clearOutgoingPendingForPeer(accountId, peer, []);
+      } else {
+        clearOutgoingPendingForPeer(accountId, peer, remaining);
+      }
+      emitThreadPeers(accountId);
+      notifyRealtime();
+    })();
+
+    pendingDmFlushes.set(key, task);
+    try {
+      await task;
+    } finally {
+      if (pendingDmFlushes.get(key) === task) pendingDmFlushes.delete(key);
+    }
+  }
+
+  async function syncPendingDmsInternal(
+    epoch: number,
+    accountId: AccountId,
+    api: GramApiSession | null,
+    force = false,
+  ): Promise<void> {
+    if (isStale(epoch, accountId)) return;
+    const now = Date.now();
+    if (!force && now - lastPendingDmSyncAt < 3500) return;
+    lastPendingDmSyncAt = now;
+
+    const localQueue = await loadPendingDmQueue(accountId);
+    if (isStale(epoch, accountId)) return;
+    setLocalPendingQueueSnapshot(accountId, localQueue);
+
+    if (!api || !api.tokens?.access) return;
+    try {
+      const listed = await api.client.pendingDmsList();
+      if (isStale(epoch, accountId) || apiSession !== api) return;
+      setServerPendingDmsSnapshot(accountId, listed.outgoing, listed.incoming);
+
+      const readyPeers = listed.outgoing.filter((row) => row.recipientReady);
+      for (const row of readyPeers) {
+        if (isStale(epoch, accountId)) return;
+        await flushPendingDmForPeer(epoch, accountId, row.recipient, row.id).catch(() => {});
+      }
+    } catch {
+      // Do not fail startup/poll/refresh if pending-dms endpoint is unavailable.
+    }
   }
 
   async function openPeerInternal(
@@ -2652,10 +2796,18 @@ export function createChatService(
         emitGroups();
         emitEmptyThreadPeers();
         emitThreadActivity();
+        pendingDmFlushes.clear();
+        lastPendingDmSyncAt = 0;
         emitFriendRequests(EMPTY_FRIEND_REQUESTS);
       }
       const epoch = lifecycle;
       session = next;
+      setPendingDmsAccount(next.accountId);
+      void loadPendingDmQueue(next.accountId)
+        .then((queue) => {
+          if (!isStale(epoch, next.accountId)) setLocalPendingQueueSnapshot(next.accountId, queue);
+        })
+        .catch(() => {});
       if (switchingAccount || !engine) {
         threads.clear();
         groups.clear();
@@ -2734,6 +2886,8 @@ export function createChatService(
             }),
             // Pull groups created on other devices (never throws).
             syncServerGroups(epoch, next.accountId, api, interactiveDeviceLink),
+            // Pull pending DM metadata and flush any newly ready recipients.
+            syncPendingDmsInternal(epoch, next.accountId, api, true),
           ]);
           const deviceSync = (async () => {
             // Replenish this device's KeyPackage after every successful login, even if
@@ -2860,15 +3014,69 @@ export function createChatService(
     },
 
     async openPeer(peer) {
-      return openPeerInternal(peer, false);
+      const result = await openPeerInternal(peer, false);
+      if (session && result.topicId) {
+        markPeerNotOnGram(session.accountId, peer, false);
+      }
+      return result;
+    },
+
+    hasActiveDm(peer) {
+      return Boolean(threads.get(peer)?.mls);
+    },
+
+    async syncPendingDms() {
+      const current = session;
+      if (!current) return;
+      await syncPendingDmsInternal(lifecycle, current.accountId, apiSession, true);
+    },
+
+    async sendPendingDm(peer, text) {
+      const current = requireSession();
+      const parsed = parseAccountId(peer);
+      if (!parsed.ok) throw new Error(parsed.message);
+      if (parsed.accountId === current.accountId) {
+        throw new Error("Cannot queue a pending DM to yourself.");
+      }
+      const epoch = lifecycle;
+      const queued = await enqueuePendingDmMessage(current.accountId, parsed.accountId, text);
+      let serverRow = null;
+      if (apiSession?.tokens?.access) {
+        try {
+          const res = await apiSession.client.pendingDmsUpsert({
+            recipient: parsed.accountId,
+            count: 1,
+          });
+          serverRow = res.pending;
+        } catch {
+          // Local encrypted queue is persisted; server metadata syncs on next online attempt.
+        }
+      }
+      if (!isStale(epoch, current.accountId)) {
+        recordOutgoingPendingMessage(current.accountId, parsed.accountId, queued, serverRow);
+        if (serverRow?.recipientReady) {
+          void flushPendingDmForPeer(epoch, current.accountId, parsed.accountId, serverRow.id);
+        }
+      }
+      return pendingMessageToBubble(current.accountId, queued);
     },
 
     async loadThread(peer, loadOptions) {
       const interactive = loadOptions?.interactiveDeviceLink !== false;
       const thread = threads.get(peer);
-      if (!thread) return [];
+      const current = session;
+      if (!thread) {
+        if (current && peer !== current.accountId && !peer.startsWith("group:")) {
+          const queueMap = await loadPendingDmQueue(current.accountId);
+          const pendingList = queueMap[peer] ?? [];
+          if (pendingList.length > 0) {
+            return pendingList.map((item) => pendingMessageToBubble(current.accountId, item));
+          }
+        }
+        return [];
+      }
       const mls = requireEngine();
-      const current = requireSession();
+      if (!current) throw new Error("Connect a wallet first.");
       if (peer === current.accountId) {
         return readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
       }
@@ -3025,6 +3233,7 @@ export function createChatService(
             );
             const textBubble: ChatBubble = {
               ...(appId ? { id: appId } : {}),
+              ...("sentAt" in app && app.sentAt ? { sentAt: app.sentAt } : {}),
               from: decoded.sender,
               text: app.body,
               consensusTimestamp: message.consensusTimestamp,
@@ -4071,6 +4280,9 @@ export function createChatService(
       threadActivity.clear();
       clearGroupSyncMemory();
       resetDirectoryState();
+      pendingDmFlushes.clear();
+      lastPendingDmSyncAt = 0;
+      setPendingDmsAccount(null);
       setActiveServerAccount(null);
       purgeLegacyUnnamespacedKeys();
       emitGroups();
@@ -4241,6 +4453,7 @@ export function createChatService(
       if (isStale(epoch, accountId)) return;
       await maintainKeyPackages(epoch, accountId);
       await retryPendingGroupMembersInternal(epoch, accountId);
+      await syncPendingDmsInternal(epoch, accountId, apiSession, true);
       if (isStale(epoch, accountId)) return;
       emitGroups();
       notifyRealtime();

@@ -219,20 +219,40 @@ export function MessageRow({
     >
       {checkbox}
       <div className="message-row-content">
-        {sentStamp || editedStamp ? (
+        {sentStamp || editedStamp || message.pending ? (
           <div className="message-meta-line">
             {editedStamp ? (
               <span className="message-edited-meta" data-testid="message-edited-label">
                 Edited {editedStamp}
               </span>
-            ) : (
+            ) : sentStamp ? (
               <time
                 className="message-stamp"
                 dateTime={message.sentAt ?? message.consensusTimestamp}
               >
                 {sentStamp}
               </time>
-            )}
+            ) : null}
+            {message.pending ? (
+              <span
+                className="message-pending-clock"
+                role="img"
+                aria-label="Pending delivery"
+                title="Queued — will be delivered when they join Gram"
+              >
+                <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+                  <circle cx="8" cy="8" r="6.25" fill="none" stroke="currentColor" strokeWidth="1.5" />
+                  <path
+                    d="M8 4.5V8l2.4 1.5"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </span>
+            ) : null}
           </div>
         ) : null}
         <div className="message-row-body">

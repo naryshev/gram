@@ -23,6 +23,7 @@ import {
 } from "../lib/explore.js";
 import { bookmarkFriend, mergedFriendsList, relationshipForAccount } from "../lib/friends.js";
 import { formatHandle } from "../lib/handles.js";
+import { openOrStartDm } from "../lib/pending-dms-store.js";
 import { viewProfile } from "../lib/profile.js";
 import { SEARCH_DEBOUNCE_MS } from "../lib/sidebar-search.js";
 import {
@@ -394,24 +395,13 @@ export function NewChatSheet({ open, onClose }: { open: boolean; onClose: () => 
     setBusy(true);
     setStatus("");
     try {
-      if (accountId === session.accountId) {
-        await runtime.chat.openSelf();
-        onClose();
-        navigate(`/chats/${accountId}`);
+      const opened = await openOrStartDm(runtime.chat, session.accountId, accountId);
+      if (!opened.ok) {
+        setStatus(opened.message);
         return;
       }
-      const lookup = await runtime.chat.lookupWallet(accountId);
-      if (!lookup.gramDeviceActive) {
-        setStatus(lookup.status || `${accountId} has no verified Gram device binding.`);
-        return;
-      }
-      const opened = await runtime.chat.openPeer(accountId);
-      if (opened.topicId) {
-        onClose();
-        navigate(`/chats/${accountId}`);
-      } else {
-        setStatus(opened.status);
-      }
+      onClose();
+      navigate(`/chats/${opened.accountId}`);
     } catch (cause) {
       setStatus(cause instanceof Error ? cause.message : "Could not open that chat.");
     } finally {
@@ -759,27 +749,15 @@ export function NewChatSheet({ open, onClose }: { open: boolean; onClose: () => 
                 <h3 className="new-chat-section-label">More</h3>
                 <div className="new-chat-card" role="group" aria-label="More options">
                   {resolved && !resolvedListed ? (
-                    resolved.onGram || resolvedRelationship?.kind === "friends" ? (
-                      <button
-                        type="button"
-                        className="new-chat-option"
-                        disabled={busy}
-                        onClick={() => void openDm(resolved.account)}
-                      >
-                        <span className="new-chat-option-icon"><MessageIcon /></span>
-                        <span>Message {resolvedLabel}</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="new-chat-option"
-                        disabled={busy}
-                        onClick={() => startAddFriend(resolved.account)}
-                      >
-                        <span className="new-chat-option-icon"><AddFriendIcon /></span>
-                        <span>Add {resolvedLabel}</span>
-                      </button>
-                    )
+                    <button
+                      type="button"
+                      className="new-chat-option"
+                      disabled={busy}
+                      onClick={() => void openDm(resolved.account)}
+                    >
+                      <span className="new-chat-option-icon"><MessageIcon /></span>
+                      <span>Message {resolvedLabel}</span>
+                    </button>
                   ) : null}
                   {resolved && composing === resolved.account ? (
                     <FriendRequestInlineForm

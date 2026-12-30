@@ -234,7 +234,7 @@ describe("Profile Cards", () => {
     const row = await screen.findByLabelText("Wallet 0.0.8888");
     await user.click(within(row).getByRole("button", { name: /open profile for 0\.0\.8888/i }));
     const dialog = await openDialog();
-    expect(within(dialog).queryByRole("button", { name: "Message" })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Message" })).toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "Send HBAR" })).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Invite" }));
     expect(writeText).toHaveBeenCalledWith(`${APP_ORIGIN}/connect`);

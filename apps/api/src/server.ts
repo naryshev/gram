@@ -19,6 +19,7 @@ import { blobRoutes } from "./routes/blobs.js";
 import { deviceRoutes } from "./routes/devices.js";
 import { exploreRoutes } from "./routes/explore.js";
 import { friendRequestRoutes } from "./routes/friend-requests.js";
+import { pendingDmRoutes } from "./routes/pending-dms.js";
 import { inviteRoutes } from "./routes/invites.js";
 import { keyPackageRoutes } from "./routes/keypackages.js";
 import { topicRoutes } from "./routes/topics.js";
@@ -280,6 +281,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   await app.register(wsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(exploreRoutes, { db, config, mirror: resolved.mirror });
   await app.register(friendRequestRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
+  await app.register(pendingDmRoutes, { db, jwtSecret: config.jwtSecret });
 
   const cleanupWorker = new EphemeralCleanupWorker(db, config.cleanupIntervalMs);
   cleanupWorker.start();

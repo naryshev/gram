@@ -1,5 +1,6 @@
 import { lt, lte, or } from "drizzle-orm";
 import type { Database } from "./client.js";
+import { sweepExpiredPendingDms } from "../pending-dms/service.js";
 import {
   authChallenges,
   devicePrepares,
@@ -17,6 +18,7 @@ export interface CleanupCounts {
   devicePrepares: number;
   refreshTokens: number;
   idempotency: number;
+  pendingDms: number;
 }
 
 export async function cleanupEphemeralTables(
@@ -26,7 +28,7 @@ export async function cleanupEphemeralTables(
   const idempotencyCutoff = new Date(now.getTime() - IDEMPOTENCY_TTL_MS);
   const revokedCutoff = new Date(now.getTime() - REVOKED_TOKEN_RETENTION_MS);
 
-  const [challenges, tickets, prepares, tokens, idemp] = await Promise.all([
+  const [challenges, tickets, prepares, tokens, idemp, sweptPendingDms] = await Promise.all([
     db
       .delete(authChallenges)
       .where(lte(authChallenges.expiresAt, now))
@@ -47,6 +49,7 @@ export async function cleanupEphemeralTables(
       .delete(idempotency)
       .where(lt(idempotency.createdAt, idempotencyCutoff))
       .returning({ id: idempotency.key }),
+    sweepExpiredPendingDms(db, now),
   ]);
 
   return {
@@ -55,6 +58,7 @@ export async function cleanupEphemeralTables(
     devicePrepares: prepares.length,
     refreshTokens: tokens.length,
     idempotency: idemp.length,
+    pendingDms: sweptPendingDms,
   };
 }
 
