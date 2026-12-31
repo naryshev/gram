@@ -224,7 +224,7 @@ import {
   markChatStateSynced,
 } from "./chat-state-sync.js";
 import type { ChatThreadStatePatch, ClientSettings } from "@gram/api-client";
-import { updateThreadPrefs } from "./thread-prefs.js";
+import { readThreadPrefs, updateThreadPrefs } from "./thread-prefs.js";
 
 
 export interface MessageReaction {
@@ -485,7 +485,7 @@ export interface ChatService {
   signOutAccount?(accountId: AccountId): Promise<void>;
   onRealtime(listener: () => void): () => void;
   /** Push one chat-list change (delete, clear, read/unread, mute) to this account's other devices. */
-  syncThreadState?(threadKey: string, patch: ChatThreadStatePatch): Promise<void>;
+  syncThreadState?(threadKey: string, patch: ChatThreadStatePatch): Promise<boolean | void>;
   /** Push allow-listed Settings values to this account's other devices. */
   syncClientSettings?(patch: ClientSettings): Promise<void>;
   /** Highest sequence currently known for a chat, used as the "Clear chat" cutoff. */
@@ -2811,18 +2811,40 @@ export function createChatService(
     return head;
   }
 
-  async function pushThreadState(threadKey: string, patch: ChatThreadStatePatch): Promise<void> {
+  const threadStateWrites = new Map<string, Promise<boolean>>();
+
+  async function pushThreadState(threadKey: string, patch: ChatThreadStatePatch): Promise<boolean> {
     const current = session;
     const api = apiSession;
-    if (!current || !api?.tokens?.access) return;
+    if (!current || !api?.tokens?.access) return false;
     const epoch = lifecycle;
     const accountId = current.accountId;
+    const key = JSON.stringify([epoch, accountId, threadKey]);
+    const previous = threadStateWrites.get(key);
+    const send = async (): Promise<boolean> => {
+      if (isStale(epoch, accountId) || apiSession !== api) return false;
+      try {
+        const outgoing = { ...patch };
+        if (typeof outgoing.readUpTo === "number") {
+          outgoing.readUpTo = Math.max(
+            outgoing.readUpTo,
+            readThreadPrefs(accountId)[threadKey]?.readUpTo ?? 0,
+          );
+        }
+        await api.client.chatStateThreadUpdate(threadKey, outgoing);
+        return !isStale(epoch, accountId) && apiSession === api;
+      } catch {
+        // Offline or rejected: keep the local change; the next sync uploads it if the server has no row.
+        return false;
+      }
+    };
+    const write = previous ? previous.then(send, send) : send();
+    threadStateWrites.set(key, write);
     try {
-      await api.client.chatStateThreadUpdate(threadKey, patch);
-    } catch {
-      // Offline or rejected: keep the local change; the next sync uploads it if the server has no row.
+      return await write;
+    } finally {
+      if (threadStateWrites.get(key) === write) threadStateWrites.delete(key);
     }
-    if (isStale(epoch, accountId) || apiSession !== api) return;
   }
 
   async function syncChatStateInternal(): Promise<void> {
@@ -4524,6 +4546,7 @@ export function createChatService(
               rememberPayment(own, redemptionKey);
               const payId = acceptPayloadMessageId(working, app.id, from, message.consensusTimestamp);
               const payBubble: ChatBubble = {
+                sequence: message.lastSeq,
                 ...(payId ? { id: payId } : {}),
                 from,
                 amount: formatTinybars(tinybars),
@@ -4542,6 +4565,7 @@ export function createChatService(
               message.consensusTimestamp,
             );
             const attachBubble: ChatBubble = {
+              sequence: message.lastSeq,
               ...(attachId ? { id: attachId } : {}),
               from: decoded.sender,
               attachment: app,

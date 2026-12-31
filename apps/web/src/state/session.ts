@@ -1,19 +1,41 @@
 import type { ChatThreadStatePatch } from "@gram/api-client";
 
-type ThreadStatePusher = (threadKey: string, patch: ChatThreadStatePatch) => void;
+type ThreadStatePusher = (
+  threadKey: string,
+  patch: ChatThreadStatePatch,
+) => Promise<boolean | void> | void;
 let threadStatePusher: ThreadStatePusher | null = null;
 
 /** Registered by the app so chat-list actions reach the account's other devices. */
 export function setThreadStatePusher(pusher: ThreadStatePusher | null): void {
+  if (!pusher) flushAllReadSyncs();
   threadStatePusher = pusher;
+}
+
+function sendReadState(accountId: string, threadKey: string, patch: ChatThreadStatePatch) {
+  if (useSession.getState().session?.accountId !== accountId) return;
+  return threadStatePusher?.(threadKey, patch);
 }
 
 function pushThreadState(threadKey: string, patch: ChatThreadStatePatch): void {
   try {
+    const accountId = useSession.getState().session?.accountId;
+    const queued = accountId ? takePendingRead(accountId, threadKey) : null;
+    if (accountId && queued) {
+      const merged = { ...currentReadPatch(accountId, threadKey), ...patch };
+      watchReadWrite(accountId, threadKey, threadStatePusher?.(threadKey, merged), queued.revision);
+      return;
+    }
     threadStatePusher?.(threadKey, patch);
   } catch {
     // Sync failures must not break the local action.
   }
+}
+
+export function scheduleThreadReadSync(accountId: string, threadKey: string): void {
+  if (!threadStatePusher) return;
+  if (!/^(0\.0\.[0-9]{1,19}|group:[A-Za-z0-9_-]{1,128})$/.test(threadKey)) return;
+  queueReadSync(accountId, threadKey, (key, patch) => sendReadState(accountId, key, patch));
 }
 
 import { create } from "zustand";
@@ -27,6 +49,15 @@ import type { GroupRecord } from "../lib/groups.js";
 import type { ServerRecord } from "../lib/servers.js";
 import { useShell } from "./shell.js";
 import { mergeChatBubbles } from "../lib/bubbles.js";
+import { newestSequence, unsequencedReadIds } from "../lib/read-state.js";
+import {
+  currentReadPatch,
+  flushAllReadSyncs,
+  nextReadRevision,
+  queueReadSync,
+  takePendingRead,
+  watchReadWrite,
+} from "../lib/read-sync.js";
 import {
   createGroupSystemEventBubble,
   persistGroupSettings,
@@ -55,6 +86,7 @@ import {
 import {
   readThreadPrefs,
   updateThreadPrefs,
+  type ThreadPrefsRecord,
   type ThreadPrefsStore,
 } from "../lib/thread-prefs.js";
 
@@ -94,6 +126,7 @@ interface SessionState {
   toggleReaction(peer: AccountId, message: ChatBubble, emoji: string): void;
   setThreadMuted(threadKey: string, muted: boolean): void;
   setThreadMarkedUnread(threadKey: string, markedUnread: boolean): void;
+  markThreadRead(threadKey: string, clearManual?: boolean): void;
   deleteThread(threadKey: string): void;
   updateGroupSettings(
     groupId: string,
@@ -215,6 +248,7 @@ export const useSession = create<SessionState>((set, get) => ({
       threads: state.threads[peer] ? state.threads : { ...state.threads, [peer]: [] },
       ...(nextPrefs ? { threadPrefs: nextPrefs } : {}),
     }));
+    get().markThreadRead(peer);
   },
   setThread(peer, messages) {
     const accountId = get().session?.accountId;
@@ -320,18 +354,54 @@ export const useSession = create<SessionState>((set, get) => ({
   setThreadMarkedUnread(threadKey, markedUnread) {
     const accountId = get().session?.accountId;
     if (!accountId) return;
-    const naturalPeerMessages = (get().threads[threadKey] ?? []).filter(
-      (message) => message.from !== accountId && !message.systemEvent,
-    ).length;
+    if (!markedUnread) {
+      get().markThreadRead(threadKey, true);
+      return;
+    }
+    const revision = nextReadRevision();
     const nextPrefs = updateThreadPrefs(accountId, threadKey, {
-      markedUnread,
-      readUpTo: markedUnread ? undefined : naturalPeerMessages,
+      markedUnread: true,
+      readPending: revision,
     });
     set({ threadPrefs: nextPrefs });
-    pushThreadState(threadKey, {
-      markedUnread,
-      readUpTo: markedUnread ? null : naturalPeerMessages,
-    });
+    try {
+      takePendingRead(accountId, threadKey);
+      watchReadWrite(
+        accountId,
+        threadKey,
+        threadStatePusher?.(threadKey, currentReadPatch(accountId, threadKey)),
+        revision,
+      );
+    } catch {
+      // Sync failures must not break the local action.
+    }
+  },
+  markThreadRead(threadKey, clearManual = true) {
+    const accountId = get().session?.accountId;
+    if (!accountId) return;
+    const messages = get().threads[threadKey] ?? [];
+    const pref = readThreadPrefs(accountId)[threadKey] ?? {};
+    const newest = newestSequence(messages);
+    const previous = typeof pref.readUpTo === "number" ? pref.readUpTo : undefined;
+    const readUpTo = Math.max(previous ?? 0, newest);
+    const unsequenced = unsequencedReadIds(messages, accountId);
+    const previousUnsequenced = pref.readUnsequenced ?? [];
+    const changedUnsequenced = JSON.stringify(unsequenced) !== JSON.stringify(previousUnsequenced);
+    const clearFlag = clearManual && Boolean(pref.markedUnread);
+    const hasPeerMessages = messages.some((m) => m.from !== accountId && !m.systemEvent);
+    const initialRead = previous === undefined && hasPeerMessages;
+    if (!clearFlag && !initialRead && previous === readUpTo && !changedUnsequenced) return;
+    if (!clearFlag && messages.length === 0) return;
+
+    const serverChanged = clearFlag || initialRead || readUpTo > (previous ?? -1);
+    const patch: Partial<ThreadPrefsRecord> = {};
+    if (newest > 0 || previous !== undefined || hasPeerMessages) patch.readUpTo = readUpTo;
+    if (clearFlag) patch.markedUnread = false;
+    if (unsequenced.length > 0 || previousUnsequenced.length > 0) patch.readUnsequenced = unsequenced;
+    if (serverChanged) patch.readPending = nextReadRevision();
+    const nextPrefs = updateThreadPrefs(accountId, threadKey, patch);
+    set({ threadPrefs: nextPrefs });
+    if (serverChanged) scheduleThreadReadSync(accountId, threadKey);
   },
   deleteThread(threadKey) {
     const accountId = get().session?.accountId;

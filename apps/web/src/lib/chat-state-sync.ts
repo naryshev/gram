@@ -6,6 +6,13 @@ import {
   type GramSettings,
 } from "./gram-settings.js";
 import { readThreadPrefs, writeThreadPrefs, type ThreadPrefsRecord } from "./thread-prefs.js";
+import { nextReadRevision } from "./read-sync.js";
+
+let retryReadSync: ((accountId: string) => void) | null = null;
+
+export function setReadSyncRetry(retry: ((accountId: string) => void) | null): void {
+  retryReadSync = retry;
+}
 
 export const CHAT_STATE_EVENT = "gram-chat-state-applied";
 
@@ -86,8 +93,17 @@ export function applyServerChatState(accountId: string, state: ChatStateResponse
       markedUnread: row.markedUnread,
       clearedUpToSeq: Math.max(current.clearedUpToSeq ?? 0, row.clearedUpToSeq),
     };
-    if (row.readUpTo === null) delete next.readUpTo;
-    else next.readUpTo = row.readUpTo;
+    // Reading only moves forward, even when a snapshot predates a debounced write.
+    const localRead = current.readUpTo;
+    if (typeof localRead === "number" || typeof row.readUpTo === "number") {
+      next.readUpTo = Math.max(localRead ?? 0, row.readUpTo ?? 0);
+    }
+    if (current.readPending !== undefined) {
+      next.markedUnread = Boolean(current.markedUnread);
+    }
+    if (typeof localRead === "number" && localRead > (row.readUpTo ?? 0) && next.readPending === undefined) {
+      next.readPending = nextReadRevision();
+    }
     if (row.muted === null) delete next.muted;
     else next.muted = row.muted;
     if (JSON.stringify(current) !== JSON.stringify(next)) {
@@ -108,6 +124,7 @@ export function applyServerChatState(accountId: string, state: ChatStateResponse
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent(CHAT_STATE_EVENT, { detail: accountId }));
   }
+  retryReadSync?.(accountId);
 }
 
 export function clearedUpToSeq(accountId: string, threadKey: string): number {

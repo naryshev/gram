@@ -14,6 +14,7 @@ import {
   type ThreadPrefsStore,
 } from "../lib/thread-prefs.js";
 import { groupThreadKey, useSession } from "../state/session.js";
+import { unreadMessages } from "../lib/read-state.js";
 import { useShell, type ChatListFilter } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { TypingIndicator } from "./TypingIndicator.js";
@@ -145,8 +146,7 @@ export function unreadCount(
   ).length;
   if (pref?.markedUnread) return Math.max(1, natural);
   if (active) return 0;
-  if (typeof pref?.readUpTo === "number") return Math.max(0, natural - pref.readUpTo);
-  return natural;
+  return unreadMessages(threads[threadId] ?? [], selfId, pref);
 }
 
 export function formatThreadStamp(stamp: string): string {
@@ -428,7 +428,6 @@ function DmRow({
   friendRequests: FriendRequestsListResponse;
 }) {
   const profile = useWalletProfile(accountId);
-  const setThreadMarkedUnread = useSession((state) => state.setThreadMarkedUnread);
   const view = viewProfile(accountId, profile.data ?? null);
   const handle = formatHandle(view.displayName);
   const location = useLocation();
@@ -447,7 +446,7 @@ function DmRow({
         to={`/chats/${accountId}`}
         aria-label={handle}
         onClick={() => {
-          if (threadPrefs[accountId]?.markedUnread) setThreadMarkedUnread(accountId, false);
+          useSession.getState().markThreadRead(accountId);
         }}
       >
         <ThreadAvatar accountId={accountId} label={handle} />
@@ -494,7 +493,6 @@ export function ConversationSidebar() {
   const friendRequests = useSession((state) => state.friendRequests);
   const pendingDms = usePendingDms(session?.accountId);
   const [requestsExpanded, setRequestsExpanded] = useState(true);
-  const setThreadMarkedUnread = useSession((state) => state.setThreadMarkedUnread);
   const searchRaw = useShell((state) => state.search);
   const searchAutoPrefix = useShell((state) => state.searchAutoPrefix);
   // An untouched auto-inserted "0.0." is not a query, so the normal list stays visible.
@@ -707,9 +705,7 @@ export function ConversationSidebar() {
               to={`/chats/${session.accountId}`}
               aria-label="You"
               onClick={() => {
-                if (threadPrefs[session.accountId]?.markedUnread) {
-                  setThreadMarkedUnread(session.accountId, false);
-                }
+                useSession.getState().markThreadRead(session.accountId);
               }}
             >
               <ThreadAvatar accountId={session.accountId} label="You" />
@@ -809,7 +805,7 @@ export function ConversationSidebar() {
                 to={`/groups/${group.id}`}
                 aria-label={display.name}
                 onClick={() => {
-                  if (threadPrefs[key]?.markedUnread) setThreadMarkedUnread(key, false);
+                  useSession.getState().markThreadRead(key);
                 }}
               >
                 <ThreadAvatar imageUrl={display.avatarDataUrl} label={display.name} />

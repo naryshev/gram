@@ -24,8 +24,10 @@ import {
 } from "./lib/multi-account.js";
 import { resolveWalletProfile } from "./lib/profile.js";
 import { applyTheme, readStoredTheme } from "./lib/theme.js";
-import { setThreadStatePusher, useSession } from "./state/session.js";
-import { CHAT_STATE_EVENT, dropClearedBubbles } from "./lib/chat-state-sync.js";
+import { scheduleThreadReadSync, setThreadStatePusher, useSession } from "./state/session.js";
+import { CHAT_STATE_EVENT, dropClearedBubbles, setReadSyncRetry } from "./lib/chat-state-sync.js";
+import { flushAllReadSyncs, hasQueuedReadSync } from "./lib/read-sync.js";
+import { ThreadReadTracker } from "./components/ThreadReadTracker.js";
 import { setClientSettingsPusher } from "./hooks/useGramSettings.js";
 import { readThreadPrefs } from "./lib/thread-prefs.js";
 import { gateSessionUntilSplashRelease, isSplashReleased, waitForSplashRelease } from "./state/splash-release.js";
@@ -55,9 +57,16 @@ export function App({ runtime }: { runtime: AppRuntime }) {
   }, [runtime, setGroups]);
 
   useEffect(() => {
-    setThreadStatePusher((threadKey, patch) => {
-      void runtime.chat.syncThreadState?.(threadKey, patch);
+    setThreadStatePusher((threadKey, patch) => runtime.chat.syncThreadState?.(threadKey, patch));
+    setReadSyncRetry((accountId) => {
+      for (const [threadKey, pref] of Object.entries(readThreadPrefs(accountId))) {
+        if (pref.readPending !== undefined && !hasQueuedReadSync(accountId, threadKey)) {
+          scheduleThreadReadSync(accountId, threadKey);
+        }
+      }
     });
+    const flushReads = () => flushAllReadSyncs();
+    window.addEventListener("pagehide", flushReads);
     setClientSettingsPusher((patch) => {
       void runtime.chat.syncClientSettings?.(patch);
     });
@@ -76,6 +85,8 @@ export function App({ runtime }: { runtime: AppRuntime }) {
     };
     window.addEventListener(CHAT_STATE_EVENT, apply);
     return () => {
+      setReadSyncRetry(null);
+      window.removeEventListener("pagehide", flushReads);
       setThreadStatePusher(null);
       setClientSettingsPusher(null);
       window.removeEventListener(CHAT_STATE_EVENT, apply);
@@ -173,6 +184,7 @@ export function App({ runtime }: { runtime: AppRuntime }) {
     <RuntimeProvider runtime={runtime}>
       <SplashGate>
       <AppShell>
+        <ThreadReadTracker />
         <Routes>
           <Route path="/" element={<ChatsPage />} />
           <Route path="/connect" element={<ConnectPage />} />
