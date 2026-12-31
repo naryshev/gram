@@ -176,22 +176,31 @@ describe("Targeted community invites security round 3", () => {
     return (res.json() as { code: string }).code;
   }
 
-  it("R2-B1: an old untargeted link readmits a kicked user but does not clear the kick", async () => {
+  it("R2-B1: a kick blocks old targeted and untargeted links; a new admin link still works", async () => {
     const { owner, member, c, groupId } = await setupGroup();
     const oldTargeted = await targeted(owner, c.id, groupId);
     const oldUntargeted = await untargeted(owner, c.id);
     expect((await redeem(member, oldTargeted)).json()).toMatchObject({ targetGroup: "pending" });
     expect((await call(owner, "DELETE", URL_MEMBER(c.id, member.account))).statusCode).toBe(204);
 
-    const readmitted = await redeem(member, oldUntargeted);
-    expect(readmitted.statusCode).toBe(200);
-    expect(await communityStatus(c.id, member.account)).toBe("member");
+    const deniedUntargeted = await redeem(member, oldUntargeted);
+    expect(deniedUntargeted.statusCode).toBe(410);
+    expect(await communityStatus(c.id, member.account)).toBe(null);
     expect(await kicks(c.id, member.account)).toHaveLength(1);
 
     const denied = await redeem(member, oldTargeted);
     expect(denied.statusCode).toBe(410);
     expect(denied.json()).toMatchObject({ error: { code: "INVITE_REVOKED" } });
+    expect(deniedUntargeted.json()).toEqual(denied.json());
     expect(await pending(groupId, member.account)).toHaveLength(0);
+
+    const fresh = await untargeted(owner, c.id);
+    const readmitted = await redeem(member, fresh);
+    expect(readmitted.statusCode).toBe(200);
+    expect(readmitted.json()).toMatchObject({ status: "member" });
+    expect(await communityStatus(c.id, member.account)).toBe("member");
+    expect(await kicks(c.id, member.account)).toHaveLength(1);
+    expect((await redeem(member, oldTargeted)).statusCode).toBe(410);
   });
 
   it("R2-B1: admin approval clears the community kick, and direct re-add clears the group removal", async () => {

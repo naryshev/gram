@@ -1635,17 +1635,16 @@ export async function joinInvite(db: Database, account: string, code: string) {
         throw new HttpError(410, ErrorCode.INVITE_EXPIRED, "Invite link expired");
       }
 
-      // B2: a joiner kicked from this community after the invite was created cannot use it.
-      if (found.targetConversationId) {
-        const kick = await tx
-          .select({ removedAt: serverRemovals.removedAt })
-          .from(serverRemovals)
-          .where(
-            and(eq(serverRemovals.serverId, invite.serverId), eq(serverRemovals.account, account)),
-          )
-          .limit(1);
-        if (kick[0] && kick[0].removedAt.getTime() > found.createdAt.getTime()) throw revoked();
-      }
+      // A joiner kicked from this community after the invite was created cannot use it.
+      // This applies to every community invite, targeted or untargeted.
+      const kick = await tx
+        .select({ removedAt: serverRemovals.removedAt })
+        .from(serverRemovals)
+        .where(
+          and(eq(serverRemovals.serverId, invite.serverId), eq(serverRemovals.account, account)),
+        )
+        .limit(1);
+      if (kick[0] && kick[0].removedAt.getTime() > found.createdAt.getTime()) throw revoked();
 
       const member = await tx
         .select()
