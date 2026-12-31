@@ -1246,10 +1246,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <div className="chat-list-header">
                   <div className="chat-list-header-left">
                     <h1 className="chat-list-title">Chats</h1>
+                    <RefreshButton refreshing={refreshing} onRefresh={onRefresh} />
                   </div>
                   <div className="chat-list-header-actions">
                     <DesktopAccountMenu />
-                    <RefreshButton refreshing={refreshing} onRefresh={onRefresh} />
                     {session ? (
                       <button
                         type="button"

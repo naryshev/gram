@@ -63,6 +63,31 @@
   --scrollbar-thumb: light-dark(#2b123840, #5b3173);
   --scrollbar-track: transparent;
 
+  /* Button tokens: compact visuals; larger targets only on coarse pointers */
+  --button-target-min: 24px;
+  --button-target-touch: 44px;
+  --button-icon-size-sm: 32px;
+  --button-icon-size: 34px;
+  --button-icon-size-lg: 36px;
+  --button-icon-glyph: 18px;
+  --button-height: 34px;
+  --button-height-sm: 28px;
+  --button-pill-height: 26px;
+  --button-padding: 4px 12px;
+  --button-padding-sm: 4px 10px;
+  --button-padding-touch: 8px 16px;
+  --button-pill-padding: 0 10px;
+  --button-radius: 999px;
+  --button-radius-icon: 50%;
+  --button-radius-sm: 10px;
+  --button-gap: 4px;
+  --button-gap-icon: 6px;
+  --button-font-size: 14px;
+  --button-hover-bg: color-mix(in srgb, var(--ink) 8%, transparent);
+  --button-active-bg: color-mix(in srgb, var(--ink) 14%, transparent);
+  --button-hover-filter: brightness(1.12);
+  --button-focus-ring: 2px solid var(--ink);
+
   /* Motion tokens (MWG physics-based spring easing with cubic-bezier fallback) */
   --dur-fast: 140ms;
   --dur-med: 220ms;

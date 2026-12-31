@@ -778,3 +778,40 @@ a.ios-row:active,
     transition: none;
   }
 }
+
+/* Compact Settings action buttons */
+:is(.ios-qr-button) {
+  padding: 0;
+  width: var(--button-icon-size-lg);
+  height: var(--button-icon-size-lg);
+  border-radius: var(--button-radius-sm);
+}
+:is(.ios-inline-btn) {
+  min-height: var(--button-height-sm);
+  padding: var(--button-padding-sm);
+  border-radius: var(--button-radius-sm);
+  font-size: var(--button-font-size);
+}
+:is(.ios-confirm-actions button, .ios-sheet-primary, .ios-sheet-close) {
+  min-height: var(--button-height);
+  padding: var(--button-padding);
+  border-radius: var(--button-radius-sm);
+  font-size: var(--button-font-size);
+}
+:is(.ios-segment) {
+  min-height: var(--button-height-sm);
+  padding: var(--button-padding-sm);
+}
+:is(.ios-back) {
+  min-height: var(--button-height);
+  font-size: var(--button-font-size);
+}
+:is(.ios-toggle, .ios-row, .ios-segment, .ios-back, .ios-qr-button, .ios-inline-btn, .ios-sheet-primary, .ios-sheet-close, .ios-confirm-actions button):focus-visible {
+  outline: var(--button-focus-ring);
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  :is(.ios-inline-btn, .ios-confirm-actions button, .ios-sheet-primary, .ios-sheet-close, .ios-segment, .ios-back) {
+    min-height: var(--button-target-touch);
+  }
+}
