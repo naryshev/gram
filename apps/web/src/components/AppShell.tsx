@@ -1,5 +1,5 @@
 import { Link, useLocation, useNavigate } from "react-router";
-import { forwardRef, type ReactNode } from "react";
+import { forwardRef, type ReactNode, type RefObject } from "react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { useMobileThreadTransition } from "../hooks/useMobileThreadTransition.js";
@@ -13,7 +13,7 @@ import { SettingsPage } from "../pages/SettingsPage.js";
 import { NetworkPage } from "../pages/NetworkPage.js";
 import { groupThreadKey, useSession } from "../state/session.js";
 import { isSplashReleased } from "../state/splash-release.js";
-import { useShell, type ChatListFilter } from "../state/shell.js";
+import { useShell } from "../state/shell.js";
 import { ConversationSidebar, totalUnreadCount } from "./ConversationSidebar.js";
 import { SearchPill } from "./SearchPill.js";
 import { NewChatSheet } from "./NewChatSheet.js";
@@ -21,20 +21,11 @@ import { NewCommunityFlow } from "./NewCommunityFlow.js";
 import { resolveSearchQuery } from "../lib/smart-search.js";
 import { AccountSwitcherList } from "./AccountSwitcherList.js";
 import { ProfileCardHost } from "./ProfileCard.js";
-import { ProfileFooter } from "./ProfileFooter.js";
+import { ChatFilterPills } from "./ChatFilterPills.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { DEVICE_LINK_REFRESH_NOTICE } from "../lib/chat-service.js";
 import { DeviceLinkRetryBanner } from "./DeviceLinkRetryBanner.js";
 import { inspectorAvailable, ThreadInspector } from "./ThreadInspector.js";
-
-const FILTERS: Array<{ id: ChatListFilter; label: string }> = [
-  { id: "all", label: "All" },
-  { id: "unread", label: "Unread" },
-  { id: "friends", label: "Friends" },
-  { id: "groups", label: "Groups" },
-  { id: "communities", label: "Communities" },
-  { id: "requests", label: "Requests" },
-];
 
 type MobilePane = "connect" | "chats" | "you";
 
@@ -72,17 +63,6 @@ function SettingsIcon() {
       <path
         fill="currentColor"
         d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.6-.22l-2.39.96a7.03 7.03 0 0 0-1.63-.94l-.36-2.54A.49.49 0 0 0 13.9 2h-3.8a.49.49 0 0 0-.49.42l-.36 2.54c-.59.24-1.13.55-1.63.94l-2.39-.96a.5.5 0 0 0-.6.22L2.71 8.48a.5.5 0 0 0 .12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94L2.83 14.58a.5.5 0 0 0-.12.64l1.92 3.32c.13.23.4.32.64.22l2.39-.96c.5.39 1.04.7 1.63.94l.36 2.54c.05.24.25.42.49.42h3.8c.24 0 .44-.18.49-.42l.36-2.54c.59-.24 1.13-.55 1.63-.94l2.39.96c.24.1.51 0 .64-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58ZM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7Z"
-      />
-    </svg>
-  );
-}
-
-function ComposeIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
-      <path
-        fill="currentColor"
-        d="M4 17.2V20h2.8l8.3-8.3-2.8-2.8L4 17.2ZM19.7 7.3a1 1 0 0 0 0-1.4l-1.6-1.6a1 1 0 0 0-1.4 0l-1.2 1.2 2.8 2.8 1.4-1Z"
       />
     </svg>
   );
@@ -198,15 +178,26 @@ function MobileMoreMenu({
   );
 }
 
-/** Desktop top-left ••• menu: holds the multi-account switcher without duplicating desktop header controls. */
+/** Desktop account menu: the account chip opens the multi-account switcher. */
 function DesktopAccountMenu() {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const focusOnOpen = useRef(false);
   const menuId = useId();
+  const sessionId = useSession((state) => state.session?.accountId ?? null);
+
+  useEffect(() => {
+    setOpen(false);
+  }, [sessionId]);
 
   useEffect(() => {
     if (!open) return;
+    if (focusOnOpen.current) {
+      menuRef.current?.querySelector<HTMLElement>("button:not(:disabled), a[href]")?.focus();
+      focusOnOpen.current = false;
+    }
     function onPointer(event: PointerEvent) {
       if (!wrapRef.current?.contains(event.target as Node)) setOpen(false);
     }
@@ -225,21 +216,60 @@ function DesktopAccountMenu() {
   }, [open]);
 
   return (
-    <div className="mobile-more-wrap" ref={wrapRef}>
-      <button
-        ref={triggerRef}
-        type="button"
-        className="icon-btn desktop-more-btn"
-        aria-label="Accounts menu"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-controls={open ? menuId : undefined}
-        onClick={() => setOpen((prev) => !prev)}
-      >
-        <MoreIcon />
-      </button>
+    <div
+      className="mobile-more-wrap desktop-account-menu"
+      ref={wrapRef}
+      onBlur={(event) => {
+        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget as Node)) {
+          setOpen(false);
+        }
+      }}
+    >
+      <HeaderAuthStatus
+        trigger={{
+          ref: triggerRef,
+          open,
+          menuId,
+          onToggle: (keyboard) => {
+            focusOnOpen.current = keyboard;
+            setOpen((prev) => !prev);
+          },
+          onOpen: () => {
+            focusOnOpen.current = true;
+            if (open) {
+              menuRef.current
+                ?.querySelector<HTMLElement>("button:not(:disabled), a[href]")
+                ?.focus();
+            } else setOpen(true);
+          },
+        }}
+      />
       {open ? (
-        <div id={menuId} className="mobile-more-menu" role="dialog" aria-label="Accounts">
+        <div
+          ref={menuRef}
+          id={menuId}
+          className="mobile-more-menu"
+          role="dialog"
+          aria-label="Accounts"
+          onKeyDown={(event) => {
+            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+            const items = Array.from(
+              event.currentTarget.querySelectorAll<HTMLElement>("button:not(:disabled), a[href]"),
+            );
+            if (!items.length) return;
+            event.preventDefault();
+            const index = items.indexOf(document.activeElement as HTMLElement);
+            const next =
+              event.key === "Home"
+                ? 0
+                : event.key === "End"
+                  ? items.length - 1
+                  : event.key === "ArrowDown"
+                    ? (index + 1) % items.length
+                    : (index - 1 + items.length) % items.length;
+            items[next]?.focus();
+          }}
+        >
           <AccountSwitcherList onClose={() => setOpen(false)} />
         </div>
       ) : null}
@@ -300,7 +330,15 @@ function RefreshButton({
   );
 }
 
-function HeaderAuthStatus() {
+interface AccountTrigger {
+  ref: RefObject<HTMLButtonElement | null>;
+  open: boolean;
+  menuId: string;
+  onToggle: (keyboard: boolean) => void;
+  onOpen: () => void;
+}
+
+function HeaderAuthStatus({ trigger }: { trigger?: AccountTrigger }) {
   const session = useSession((state) => state.session);
   const profile = useWalletProfile(session?.accountId);
   const [imageFailed, setImageFailed] = useState(false);
@@ -331,15 +369,8 @@ function HeaderAuthStatus() {
 
   const handle = formatHandle(view.displayName);
   const showImage = Boolean(avatarUrl) && !imageFailed;
-  return (
-    <span
-      className="auth-status auth-status-in"
-      data-testid="header-auth-status"
-      data-auth="signed-in"
-      role="status"
-      aria-label={`Signed in as ${handle} (${session.accountId})`}
-      title={`Signed in as ${handle} · ${session.accountId}`}
-    >
+  const content = (
+    <>
       <span className="auth-status-avatar" aria-hidden="true">
         {showImage ? (
           <img src={avatarUrl ?? undefined} alt="" onError={() => setImageFailed(true)} />
@@ -351,6 +382,45 @@ function HeaderAuthStatus() {
       <span className="auth-status-label" aria-hidden="true">
         {handle}
       </span>
+    </>
+  );
+
+  if (trigger) {
+    return (
+      <button
+        ref={trigger.ref}
+        type="button"
+        className="auth-status auth-status-in auth-status-trigger"
+        data-testid="header-auth-status"
+        data-auth="signed-in"
+        aria-label={`Signed in as ${handle} (${session.accountId}). Accounts menu`}
+        title={`Signed in as ${handle} · ${session.accountId}`}
+        aria-haspopup="dialog"
+        aria-expanded={trigger.open}
+        aria-controls={trigger.open ? trigger.menuId : undefined}
+        onClick={(event) => trigger.onToggle(event.detail === 0)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            trigger.onOpen();
+          }
+        }}
+      >
+        {content}
+      </button>
+    );
+  }
+
+  return (
+    <span
+      className="auth-status auth-status-in"
+      data-testid="header-auth-status"
+      data-auth="signed-in"
+      role="status"
+      aria-label={`Signed in as ${handle} (${session.accountId})`}
+      title={`Signed in as ${handle} · ${session.accountId}`}
+    >
+      {content}
     </span>
   );
 }
@@ -1013,25 +1083,11 @@ export function AppShell({ children }: { children: ReactNode }) {
         />
       </div>
       {showListFilters && !resolveSearchQuery({ value: search, autoPrefix: searchAutoPrefix }) ? (
-        <div className="filter-pills" role="group" aria-label="Chat filters">
-          {FILTERS.map((item) => {
-            const label =
-              item.id === "requests" && incomingRequestCount > 0
-                ? `Requests (${incomingRequestCount})`
-                : item.label;
-            return (
-              <button
-                key={item.id}
-                className="filter-pill"
-                type="button"
-                aria-pressed={listFilter === item.id}
-                onClick={() => setListFilter(item.id)}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
+        <ChatFilterPills
+          selected={listFilter}
+          onSelect={setListFilter}
+          incomingRequestCount={incomingRequestCount}
+        />
       ) : null}
       {session ? <ConversationSidebar /> : <SignedOutChatsEmpty />}
     </>
@@ -1114,7 +1170,6 @@ export function AppShell({ children }: { children: ReactNode }) {
             >
               <SettingsIcon />
             </Link>
-            <ProfileFooter />
           </div>
         </nav>
         {mobileListMounted ? (
@@ -1190,26 +1245,25 @@ export function AppShell({ children }: { children: ReactNode }) {
               {!mobile ? (
                 <div className="chat-list-header">
                   <div className="chat-list-header-left">
-                    <DesktopAccountMenu />
                     <h1 className="chat-list-title">Chats</h1>
                   </div>
                   <div className="chat-list-header-actions">
-                    <HeaderAuthStatus />
+                    <DesktopAccountMenu />
                     <RefreshButton refreshing={refreshing} onRefresh={onRefresh} />
                     {session ? (
                       <button
                         type="button"
-                        className="icon-btn"
+                        className="mobile-new-chat-btn"
                         aria-label="New chat"
                         aria-haspopup="dialog"
                         aria-expanded={newChatOpen}
                         onClick={() => setNewChatOpen(true)}
                       >
-                        <ComposeIcon />
+                        <PlusIcon />
                       </button>
                     ) : (
-                      <Link className="icon-btn" to={connectTo} aria-label="New chat">
-                        <ComposeIcon />
+                      <Link className="mobile-new-chat-btn" to={connectTo} aria-label="New chat">
+                        <PlusIcon />
                       </Link>
                     )}
                   </div>

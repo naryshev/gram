@@ -66,7 +66,7 @@ describe("condensed Home, Connect, and wallet directory", () => {
     expect(await screen.findByRole("heading", { name: /invite/i })).toBeInTheDocument();
   });
 
-  it("filters the conversation list with All, Unread, Friends, and Groups pills", async () => {
+  it("filters the conversation list with All, Friends, and Groups pills", async () => {
     const user = userEvent.setup();
     useSession.getState().openThread("0.0.5678");
     useSession.getState().appendMessage("0.0.5678", { from: "0.0.5678", text: "hello" });
@@ -81,10 +81,6 @@ describe("condensed Home, Connect, and wallet directory", () => {
     expect(within(list).getByRole("link", { name: "Crew" })).toBeInTheDocument();
     expect(within(list).queryByRole("link", { name: "You" })).not.toBeInTheDocument();
     expect(within(list).queryByRole("link", { name: "0.0.5678" })).not.toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Unread" }));
-    expect(within(list).getByRole("link", { name: "0.0.5678" })).toBeInTheDocument();
-    expect(within(list).queryByRole("link", { name: "Crew" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Friends" }));
     expect(within(list).queryByRole("link", { name: "0.0.5678" })).not.toBeInTheDocument();

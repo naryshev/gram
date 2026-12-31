@@ -208,11 +208,9 @@ export function totalUnreadCount(
 function filterAllows(
   filter: ChatListFilter,
   kind: "saved" | "dm" | "group",
-  unread: number,
   friend: boolean,
 ): boolean {
   if (filter === "all") return true;
-  if (filter === "unread") return unread > 0;
   if (filter === "friends") return kind === "dm" && friend;
   if (filter === "requests" || filter === "communities") return false;
   return kind === "group";
@@ -437,7 +435,7 @@ function DmRow({
   const muted = isThreadMuted(selfId, accountId, threadPrefs);
   const friend = isFriendWithState(selfId, accountId, friendRequests);
   if (isThreadDeleted(selfId, accountId, threadPrefs)) return null;
-  if (!filterAllows(filter, "dm", unread, friend)) return null;
+  if (!filterAllows(filter, "dm", friend)) return null;
   if (!matchesQuery(query, handle, accountId, preview)) return null;
   return (
     <div className={`thread-row-item${active ? " is-active" : ""}`}>
@@ -567,7 +565,7 @@ export function ConversationSidebar() {
   const savedMuted = isThreadMuted(session.accountId, session.accountId, threadPrefs);
   const savedVisible =
     !isThreadDeleted(session.accountId, session.accountId, threadPrefs) &&
-    filterAllows(filter, "saved", savedUnread, false) &&
+    filterAllows(filter, "saved", false) &&
     matchesQuery(search, "Saved Notes", "You", session.accountId, savedPreview.preview);
 
   const visibleGroups = groups.filter((group) => {
@@ -575,31 +573,17 @@ export function ConversationSidebar() {
     if (isThreadDeleted(session.accountId, key, threadPrefs)) return false;
     const display = resolveGroupDisplay(group, groupSettings[group.id]);
     const { preview } = previewFor(key, session.accountId, threads, threadActivity);
-    const unread = unreadCount(
-      key,
-      session.accountId,
-      location.pathname === `/groups/${group.id}`,
-      threads,
-      threadPrefs,
-    );
     return (
-      filterAllows(filter, "group", unread, false) && matchesQuery(search, display.name, preview)
+      filterAllows(filter, "group", false) && matchesQuery(search, display.name, preview)
     );
   });
 
   const visibleDms = dmIds.filter((id) => {
     if (isThreadDeleted(session.accountId, id, threadPrefs)) return false;
-    const unread = unreadCount(
-      id,
-      session.accountId,
-      location.pathname === `/chats/${id}`,
-      threads,
-      threadPrefs,
-    );
     const { preview } = previewFor(id, session.accountId, threads, threadActivity);
     const handle = formatHandle(viewProfile(id, profiles[id] ?? null).displayName);
     return (
-      filterAllows(filter, "dm", unread, isFriendWithState(session.accountId, id, friendRequests)) &&
+      filterAllows(filter, "dm", isFriendWithState(session.accountId, id, friendRequests)) &&
       matchesQuery(search, handle, id, preview)
     );
   });
