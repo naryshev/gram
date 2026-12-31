@@ -1,3 +1,4 @@
+import { acl, conversations, hcsCache } from "../src/db/schema.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { generateDevice, issueAccess, setupApi } from "./helpers.js";
 
@@ -120,6 +121,7 @@ describe("per-account chat-list state", () => {
     expect(saved.statusCode).toBe(200);
     expect(saved.json()).toEqual({ enterToSend: false, uploadQuality: "hd" });
 
+    await seedTopic("0.0.8104", "settingsDm", "0.0.88105", 9, "0.0.8104:0.0.8105");
     await ctx.app.inject({
       method: "PATCH",
       url: "/v1/me/chat-state/threads/0.0.8105",
@@ -184,4 +186,123 @@ describe("per-account chat-list state", () => {
     sockB.close();
     sockOther.close();
   });
+
+  it("rejects clear markers above the topic head or without a known accessible topic", async () => {
+    const alice = await device("0.0.8201");
+    const bob = await device("0.0.8202");
+    await seedTopic("0.0.8201", "clearGroup", "0.0.88201", 10);
+    await seedTopic("0.0.8201", "clearDm", "0.0.88202", 6, "0.0.8201:0.0.8202");
+
+    const patch = (token: string, key: string, payload: Record<string, unknown>) =>
+      ctx.app.inject({
+        method: "PATCH",
+        url: "/v1/me/chat-state/threads/" + encodeURIComponent(key),
+        headers: { authorization: "Bearer " + token },
+        payload,
+      });
+
+    const ok = await patch(alice, "group:clearGroup", { clearedUpToSeq: 10 });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().clearedUpToSeq).toBe(10);
+    expect((await patch(alice, "0.0.8202", { clearedUpToSeq: 6 })).statusCode).toBe(200);
+
+    for (const [token, key, value] of [
+      [alice, "group:clearGroup", 11],
+      [alice, "group:clearGroup", Number.MAX_SAFE_INTEGER],
+      [alice, "0.0.8202", 7],
+      [alice, "group:missing", 1],
+      [bob, "group:clearGroup", 1],
+    ] as const) {
+      const rejected = await patch(token, key, { clearedUpToSeq: value });
+      expect(rejected.statusCode).toBe(400);
+    }
+    const state = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/chat-state",
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(state.json().threads).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ threadKey: "group:clearGroup", clearedUpToSeq: 10 }),
+        expect.objectContaining({ threadKey: "0.0.8202", clearedUpToSeq: 6 }),
+      ]),
+    );
+  });
+
+  it("keeps readUpTo forward-only under concurrent writes and marks unread separately", async () => {
+    const alice = await device("0.0.8203");
+    const patch = (payload: Record<string, unknown>) =>
+      ctx.app.inject({
+        method: "PATCH",
+        url: "/v1/me/chat-state/threads/group:reads",
+        headers: { authorization: "Bearer " + alice },
+        payload,
+      });
+    const results = await Promise.all([50, 10, 40, 5].map((readUpTo) => patch({ readUpTo })));
+    expect(results.map((result) => result.statusCode)).toEqual([200, 200, 200, 200]);
+
+    const unread = await patch({ markedUnread: true });
+    expect(unread.json()).toMatchObject({ readUpTo: 50, markedUnread: true });
+    const legacyNull = await patch({ readUpTo: null });
+    expect(legacyNull.json()).toMatchObject({ readUpTo: 50, markedUnread: true });
+    const rows = await ctx.sql.unsafe(
+      "SELECT read_up_to, marked_unread FROM account_chat_threads WHERE account = '0.0.8203' AND thread_key = 'group:reads'",
+    );
+    expect(rows[0]).toMatchObject({ read_up_to: 50, marked_unread: true });
+  });
+
+  it("returns 400 for malformed JSON and prototype-polluting JSON bodies", async () => {
+    const alice = await device("0.0.8204");
+    for (const url of ["/v1/me/settings", "/v1/me/chat-state/threads/group:bad"]) {
+      for (const payload of ["{bad", '{"__proto__":{"polluted":true}}', '{"__proto__":1}']) {
+        const response = await ctx.app.inject({
+          method: "PATCH",
+          url,
+          headers: { authorization: "Bearer " + alice, "content-type": "application/json" },
+          payload,
+        });
+        expect(response.statusCode).toBe(400);
+      }
+    }
+  });
+
+  it("includes the existing typing-indicators setting in the chat-state snapshot", async () => {
+    const alice = await device("0.0.8205");
+    const update = await ctx.app.inject({
+      method: "PATCH",
+      url: "/v1/me/settings/typing-indicators",
+      headers: { authorization: "Bearer " + alice },
+      payload: { typingIndicators: false },
+    });
+    expect(update.statusCode).toBe(200);
+    const state = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/chat-state",
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(state.json().typingIndicators).toBe(false);
+  });
+
+  async function seedTopic(
+    account: string,
+    id: string,
+    topicId: string,
+    head: number,
+    dmPairKey: string | null = null,
+  ) {
+    await ctx.db.insert(conversations).values({
+      id,
+      topicId,
+      kind: dmPairKey ? "dm" : "group",
+      createdBy: account,
+      dmPairKey,
+    });
+    await ctx.db.insert(acl).values({ conversationId: id, account, role: "owner" });
+    await ctx.db.insert(hcsCache).values({
+      topicId,
+      sequence: head,
+      consensusTs: "1790000000.000000000",
+      payload: Buffer.from([1]),
+    });
+  }
 });

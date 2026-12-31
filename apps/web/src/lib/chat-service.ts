@@ -2871,8 +2871,22 @@ export function createChatService(
         for (const upload of localThreadUploads(accountId, state.threads)) {
           try {
             await api.client.chatStateThreadUpdate(upload.threadKey, upload.patch);
-          } catch {
-            return;
+          } catch (cause) {
+            if (
+              !(cause instanceof ApiError) ||
+              cause.status !== 400 ||
+              (upload.patch.clearedUpToSeq ?? 0) <= 0
+            ) return;
+            // Do not let a rejected clear marker block the rest of the first sync.
+            const { clearedUpToSeq: _rejectedClear, ...remaining } = upload.patch;
+            if (isStale(epoch, accountId) || apiSession !== api) return;
+            if (Object.keys(remaining).length > 0) {
+              try {
+                await api.client.chatStateThreadUpdate(upload.threadKey, remaining);
+              } catch {
+                return;
+              }
+            }
           }
           if (isStale(epoch, accountId) || apiSession !== api) return;
         }

@@ -58,6 +58,8 @@ export const ChatStateResponseSchema = z
     threads: z.array(ChatThreadStateSchema),
     settings: ClientSettingsSchema,
     readReceipts: z.boolean(),
+    /** Existing server-side accounts.typing_indicators_enabled setting. */
+    typingIndicators: z.boolean().optional(),
   })
   .strict();
 

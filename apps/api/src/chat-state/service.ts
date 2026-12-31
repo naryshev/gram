@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import {
   CHAT_STATE_MAX_THREADS,
   ClientSettingsSchema,
@@ -9,7 +9,7 @@ import {
   type ClientSettings,
 } from "@gram/api-client";
 import type { Database } from "../db/client.js";
-import { accountChatThreads, accountClientSettings, accounts } from "../db/schema.js";
+import { accountChatThreads, accountClientSettings, accounts, acl, conversations, hcsCache } from "../db/schema.js";
 import { HttpError } from "../errors.js";
 
 type ThreadRow = typeof accountChatThreads.$inferSelect;
@@ -50,7 +50,7 @@ export async function getChatState(db: Database, account: string): Promise<ChatS
       .where(eq(accountClientSettings.account, account))
       .limit(1),
     db
-      .select({ enabled: accounts.readReceiptsEnabled })
+      .select({ enabled: accounts.readReceiptsEnabled, typingIndicators: accounts.typingIndicatorsEnabled })
       .from(accounts)
       .where(eq(accounts.account, account))
       .limit(1),
@@ -59,6 +59,7 @@ export async function getChatState(db: Database, account: string): Promise<ChatS
     threads: threads.map(toThread),
     settings: cleanSettings(settingsRows[0]?.settings),
     readReceipts: accountRows[0]?.enabled ?? true,
+    typingIndicators: accountRows[0]?.typingIndicators ?? true,
   };
 }
 
@@ -79,6 +80,36 @@ export async function updateChatThreadState(
       .from(accountChatThreads)
       .where(and(eq(accountChatThreads.account, account), eq(accountChatThreads.threadKey, threadKey)))
       .limit(1);
+    if ((patch.clearedUpToSeq ?? 0) > 0) {
+      // Same authority as read receipts: MAX(hcs_cache.sequence) for a conversation
+      // the caller belongs to. Missing or inaccessible threads have no known head.
+      const identity = threadKey.startsWith("group:")
+        ? eq(conversations.id, threadKey.slice("group:".length))
+        : eq(
+            conversations.dmPairKey,
+            account < threadKey ? account + ":" + threadKey : threadKey + ":" + account,
+          );
+      const conv = await tx
+        .select({ topicId: conversations.topicId })
+        .from(acl)
+        .innerJoin(conversations, eq(conversations.id, acl.conversationId))
+        .where(and(identity, eq(acl.account, account), isNull(conversations.hiddenAt)))
+        .limit(1);
+      const topicId = conv[0]?.topicId;
+      const headRows = topicId
+        ? await tx
+            .select({ head: sql<string | number | null>`MAX(${hcsCache.sequence})` })
+            .from(hcsCache)
+            .where(eq(hcsCache.topicId, topicId))
+        : [];
+      const head = headRows[0]?.head;
+      if (head === null || head === undefined) {
+        throw new HttpError(400, ErrorCode.INVALID_REQUEST, "conversation head is unknown");
+      }
+      if (patch.clearedUpToSeq! > Number(head)) {
+        throw new HttpError(400, ErrorCode.INVALID_REQUEST, "clear sequence is ahead of the conversation");
+      }
+    }
     if (!existing[0]) {
       const counted = await tx
         .select({ count: sql<number>`count(*)::int` })
@@ -97,7 +128,10 @@ export async function updateChatThreadState(
       hiddenAt: hidden ? (hidden !== wasHidden || !previous?.hiddenAt ? now : previous.hiddenAt) : null,
       clearedUpToSeq: Math.max(Number(previous?.clearedUpToSeq ?? 0), patch.clearedUpToSeq ?? 0),
       markedUnread: patch.markedUnread ?? previous?.markedUnread ?? false,
-      readUpTo: patch.readUpTo !== undefined ? patch.readUpTo : (previous?.readUpTo ?? null),
+      readUpTo:
+        patch.readUpTo != null
+          ? Math.max(previous?.readUpTo ?? 0, patch.readUpTo)
+          : (previous?.readUpTo ?? null),
       muted: patch.muted !== undefined ? patch.muted : (previous?.muted ?? null),
       updatedAt: now,
     };
@@ -106,7 +140,10 @@ export async function updateChatThreadState(
       .values({ account, threadKey, ...values })
       .onConflictDoUpdate({
         target: [accountChatThreads.account, accountChatThreads.threadKey],
-        set: values,
+        set: {
+            ...values,
+            readUpTo: sql`GREATEST(${accountChatThreads.readUpTo}, excluded.read_up_to)`,
+          },
       })
       .returning();
     return toThread(row!);

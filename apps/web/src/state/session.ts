@@ -365,11 +365,17 @@ export const useSession = create<SessionState>((set, get) => ({
     });
     set({ threadPrefs: nextPrefs });
     try {
-      takePendingRead(accountId, threadKey);
+      const queuedRead = takePendingRead(accountId, threadKey);
       watchReadWrite(
         accountId,
         threadKey,
-        threadStatePusher?.(threadKey, currentReadPatch(accountId, threadKey)),
+        threadStatePusher?.(threadKey, {
+          markedUnread: true,
+          // Carry forward a debounced read that this manual change replaced.
+          ...(queuedRead && typeof nextPrefs[threadKey]?.readUpTo === "number"
+            ? { readUpTo: nextPrefs[threadKey]!.readUpTo }
+            : {}),
+        }),
         revision,
       );
     } catch {

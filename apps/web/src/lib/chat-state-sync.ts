@@ -1,3 +1,4 @@
+import { TYPING_SETTINGS_EVENT } from "./typing.js";
 import type { ChatStateResponse, ChatThreadState } from "@gram/api-client";
 import {
   DEFAULT_GRAM_SETTINGS,
@@ -122,6 +123,11 @@ export function applyServerChatState(accountId: string, state: ChatStateResponse
   writeGramSettings(accountId, settingsPatch);
 
   if (typeof window !== "undefined") {
+    if (typeof state.typingIndicators === "boolean") {
+      window.dispatchEvent(
+        new CustomEvent(TYPING_SETTINGS_EVENT, { detail: state.typingIndicators }),
+      );
+    }
     window.dispatchEvent(new CustomEvent(CHAT_STATE_EVENT, { detail: accountId }));
   }
   retryReadSync?.(accountId);

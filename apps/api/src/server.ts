@@ -257,6 +257,14 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
     if (err.statusCode === 413 || err.code === "FST_ERR_CTP_BODY_TOO_LARGE") {
       return sendError(reply, 413, ErrorCode.PAYLOAD_TOO_LARGE, "request body is too large");
     }
+    if (
+      err.code === "FST_ERR_CTP_INVALID_JSON_BODY" ||
+      err.code === "FST_ERR_CTP_EMPTY_JSON_BODY" ||
+      err.code === "FST_ERR_CTP_INVALID_BODY" ||
+      err.code === "FST_ERR_CTP_PROTO_VIOLATION"
+    ) {
+      return sendError(reply, 400, ErrorCode.INVALID_REQUEST, "invalid JSON body");
+    }
     if (err.validation) {
       const mapped = zodToHttpError(new ZodError([]), requestErrorSource(request));
       if (mapped.code === ErrorCode.INVALID_ACCOUNT) {

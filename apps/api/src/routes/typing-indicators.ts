@@ -49,7 +49,12 @@ export const typingIndicatorsRoutes: FastifyPluginAsync<{
         60,
         60_000,
       );
-      return typingService(opts.db, opts.runtime).update(request.device!.account, request.body);
+      const saved = await typingService(opts.db, opts.runtime).update(request.device!.account, request.body);
+      opts.runtime.hub.publishAccountEvent(request.device!.account, {
+        type: "chat_state",
+        scope: "settings",
+      });
+      return saved;
     },
   );
 };
