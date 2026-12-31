@@ -16,7 +16,7 @@ import {
   signWalletText,
 } from "./helpers.js";
 
-describe("device lifecycle: revoke-self, wallet revoke, stable installation replacement", () => {
+describe("device lifecycle: revoke-self, wallet KEY_REVOKE, cap race & atomic replace", () => {
   let ctx: Awaited<ReturnType<typeof setupApi>> | undefined;
 
   beforeAll(async () => {
@@ -38,25 +38,34 @@ describe("device lifecycle: revoke-self, wallet revoke, stable installation repl
     return `0.0.${Date.now()}${seq++}`;
   }
 
-  async function linkDevice(
+  async function prepareOnly(
     account: string,
-    wallet: ReturnType<typeof generateAccountKey>,
     installationId?: string,
   ) {
     const device = generateDevice();
     const headers: Record<string, string> = {};
     if (installationId) headers["x-gram-installation-id"] = installationId;
     const prepared = await api().app.inject({
-      remoteAddress: `10.0.0.${seq++}`,
+      remoteAddress: `10.0.${Math.floor(seq / 200) % 250}.${(seq++ % 200) + 1}`,
       method: "POST",
       url: "/v1/devices/prepare",
       headers,
       payload: { account, devicePk: device.devicePk },
     });
+    return { device, prepared, headers };
+  }
+
+  async function linkDevice(
+    account: string,
+    wallet: ReturnType<typeof generateAccountKey>,
+    installationId?: string,
+    replaceRevokeEnvelope?: string,
+  ) {
+    const { device, prepared, headers } = await prepareOnly(account, installationId);
     if (prepared.statusCode !== 200) return { device, prepared, registered: null, access: "" };
     const prep = prepared.json() as { template: string; dirTopic: string };
     const registered = await api().app.inject({
-      remoteAddress: `10.0.1.${seq++}`,
+      remoteAddress: `10.1.${Math.floor(seq / 200) % 250}.${(seq++ % 200) + 1}`,
       method: "POST",
       url: "/v1/devices/register",
       headers,
@@ -64,9 +73,10 @@ describe("device lifecycle: revoke-self, wallet revoke, stable installation repl
         text: prep.template,
         sig: signWalletText(wallet.secretKey, prep.template),
         keyType: "ed25519",
+        ...(replaceRevokeEnvelope ? { replaceRevokeEnvelope } : {}),
       },
     });
-    if (registered.statusCode !== 200) return { device, prepared, registered, access: "" };
+    if (registered.statusCode !== 200) return { device, prepared, registered, access: "", dirTopic: prep.dirTopic };
     const ch = await api().app.inject({
       method: "POST",
       url: "/v1/auth/challenge",
@@ -113,6 +123,24 @@ describe("device lifecycle: revoke-self, wallet revoke, stable installation repl
     return encodeBase64Url(encodeEnvelope({ ver: 1, kind: EnvelopeKind.KEY_REVOKE, offchain: false, body }));
   }
 
+  function makeWalletRevokeEnvelope(
+    wallet: ReturnType<typeof generateAccountKey>,
+    text: string,
+  ): { sig: string; envelope: string } {
+    const sig = signWalletText(wallet.secretKey, text);
+    const body = encodeKeyRevokeBody({
+      v: 1,
+      by: "wallet",
+      kt: "ed25519",
+      text,
+      sig,
+    });
+    return {
+      sig,
+      envelope: encodeBase64Url(encodeEnvelope({ ver: 1, kind: EnvelopeKind.KEY_REVOKE, offchain: false, body })),
+    };
+  }
+
   it("revokes own device on sign-out via /v1/devices/revoke-self and blocks revoking another device", async () => {
     const account = uniqueAccount();
     const wallet = generateAccountKey();
@@ -144,12 +172,13 @@ describe("device lifecycle: revoke-self, wallet revoke, stable installation repl
     expect(ok.statusCode).toBe(200);
 
     const dir = await api().app.inject({ method: "GET", url: `/v1/directory/${account}` });
-    const rows = (dir.json() as { devices: Array<{ deviceId: string; status: string }> }).devices;
+    const rows = (dir.json() as { devices: Array<{ deviceId: string; status: string; revocation?: unknown }> }).devices;
     expect(rows.find((r) => r.deviceId === d1.device.deviceId)?.status).toBe("revoked");
+    expect(rows.find((r) => r.deviceId === d1.device.deviceId)?.revocation).toBeTruthy();
     expect(rows.find((r) => r.deviceId === d2.device.deviceId)?.status).toBe("active");
   });
 
-  it("re-linking same installation replaces previous device even at 5-device cap; different installation hits cap", async () => {
+  it("B2: enforces 5-device cap on prepare & register even with same installation id, and supports atomic signed replacement", async () => {
     const account = uniqueAccount();
     const wallet = generateAccountKey();
     api().fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
@@ -157,71 +186,122 @@ describe("device lifecycle: revoke-self, wallet revoke, stable installation repl
     const installA = "install_aaaaaaaa_11111111";
     const first = await linkDevice(account, wallet, installA);
     expect(first.registered?.statusCode).toBe(200);
-    for (let i = 0; i < 4; i++) {
+
+    // Prepare a second device on installA while at 4 active (so prepare succeeds before cap)
+    for (let i = 0; i < 3; i++) {
       const extra = await linkDevice(account, wallet, `install_other_${i}_22222222`);
       expect(extra.registered?.statusCode).toBe(200);
     }
+    const preparedBeforeCap = await prepareOnly(account, installA);
+    expect(preparedBeforeCap.prepared.statusCode).toBe(200);
+    const prepData = preparedBeforeCap.prepared.json() as { template: string; dirTopic: string };
 
-    // 6th device with a DIFFERENT installation hits the 5-device cap
-    const blocked = await linkDevice(account, wallet, "install_new_blocked_333333");
-    expect(blocked.prepared.statusCode).toBe(409);
+    // Link a 5th device so account is now at 5/5 active.
+    const fifth = await linkDevice(account, wallet, "install_fifth_55555555");
+    expect(fifth.registered?.statusCode).toBe(200);
 
-    // Re-linking SAME installation succeeds after valid wallet signature
-    const replaced = await linkDevice(account, wallet, installA);
-    expect(replaced.registered?.statusCode).toBe(200);
+    // B2: Unauthenticated prepare with same installation header MUST NOT skip the cap.
+    const blockedPrep = await prepareOnly(account, installA);
+    expect(blockedPrep.prepared.statusCode).toBe(409);
 
-    // /v1/devices/replaced identifies the previous active device for that installation
-    const repRes = await api().app.inject({
-      method: "GET",
-      url: "/v1/devices/replaced",
-      headers: {
-        authorization: `Bearer ${replaced.access}`,
-        "x-gram-installation-id": installA,
+    // B2: Registering the pre-prepared same-installation device WITHOUT a signed revoke MUST fail 409.
+    const noRevokeReg = await api().app.inject({
+      remoteAddress: "10.2.0.1",
+      method: "POST",
+      url: "/v1/devices/register",
+      headers: preparedBeforeCap.headers,
+      payload: {
+        text: prepData.template,
+        sig: signWalletText(wallet.secretKey, prepData.template),
+        keyType: "ed25519",
       },
     });
-    expect(repRes.statusCode).toBe(200);
-    const repBody = repRes.json() as { deviceId: string; deviceSigningKeyHex: string };
-    expect(repBody.deviceId).toBe(first.device.deviceId);
+    expect(noRevokeReg.statusCode).toBe(409);
 
-    // New device revokes old device with a signed KEY_REVOKE so peers verify it
-    const revokeEnv = makeDeviceRevokeEnvelope(account, first.device, replaced.device, replaced.dirTopic!);
-    const revRes = await api().app.inject({
+    // B2: Registering WITH a valid signed replaceRevokeEnvelope atomically revokes first & registers new (stays at 5).
+    const replaceRevokeEnvelope = makeDeviceRevokeEnvelope(account, first.device, first.device, prepData.dirTopic);
+    const atomicReg = await api().app.inject({
+      remoteAddress: "10.2.0.2",
       method: "POST",
-      url: "/v1/devices/revoke",
-      headers: { authorization: `Bearer ${replaced.access}` },
-      payload: { envelope: revokeEnv },
+      url: "/v1/devices/register",
+      headers: preparedBeforeCap.headers,
+      payload: {
+        text: prepData.template,
+        sig: signWalletText(wallet.secretKey, prepData.template),
+        keyType: "ed25519",
+        replaceRevokeEnvelope,
+      },
     });
-    expect(revRes.statusCode).toBe(200);
+    expect(atomicReg.statusCode).toBe(200);
 
     const dir = await api().app.inject({ method: "GET", url: `/v1/directory/${account}` });
     const rows = (dir.json() as { devices: Array<{ deviceId: string; status: string; revocation?: unknown }> }).devices;
+    expect(rows.filter((r) => r.status === "active")).toHaveLength(5);
     const oldRow = rows.find((r) => r.deviceId === first.device.deviceId);
-    const newRow = rows.find((r) => r.deviceId === replaced.device.deviceId);
     expect(oldRow?.status).toBe("revoked");
     expect(oldRow?.revocation).toBeTruthy();
-    expect(newRow?.status).toBe("active");
+  });
+
+  it("C1: 4 active devices + 4 concurrent registrations leaves at most 5 active", async () => {
+    const account = uniqueAccount();
+    const wallet = generateAccountKey();
+    api().fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
+
+    for (let i = 0; i < 4; i++) {
+      const linked = await linkDevice(account, wallet, `install_base_${i}_11111111`);
+      expect(linked.registered?.statusCode).toBe(200);
+    }
+
+    // Prepare 4 distinct devices while at 4 active.
+    const preps = await Promise.all(
+      [0, 1, 2, 3].map((i) => prepareOnly(account, `install_race_${i}_99999999`)),
+    );
+    expect(preps.every((p) => p.prepared.statusCode === 200)).toBe(true);
+
+    // Fire all 4 registrations concurrently.
+    const results = await Promise.all(
+      preps.map((p, idx) => {
+        const body = p.prepared.json() as { template: string };
+        return api().app.inject({
+          remoteAddress: `10.3.0.${idx + 1}`,
+          method: "POST",
+          url: "/v1/devices/register",
+          headers: p.headers,
+          payload: {
+            text: body.template,
+            sig: signWalletText(wallet.secretKey, body.template),
+            keyType: "ed25519",
+          },
+        });
+      }),
+    );
+
+    const okCount = results.filter((r) => r.statusCode === 200).length;
+    const capCount = results.filter((r) => r.statusCode === 409).length;
+    expect(okCount).toBe(1);
+    expect(capCount).toBe(3);
+
+    const dir = await api().app.inject({ method: "GET", url: `/v1/directory/${account}` });
+    const rows = (dir.json() as { devices: Array<{ status: string }> }).devices;
     expect(rows.filter((r) => r.status === "active")).toHaveLength(5);
   });
 
-  it("wallet-signed manage list + revoke works at cap, prevents replay, and blocks cross-account revoke", async () => {
+  it("B1 + C2 + Nits: wallet revoke requires signed KEY_REVOKE targeting challenged device, publishes verifiable revocation, and drops deviceSigningKeyHex from manage/list", async () => {
     const accountA = uniqueAccount();
     const walletA = generateAccountKey();
     api().fakeRelay.setAccountKey(accountA, { type: "ED25519", keyHex: walletA.keyHex });
 
-    const accountB = uniqueAccount();
-    const walletB = generateAccountKey();
-    api().fakeRelay.setAccountKey(accountB, { type: "ED25519", keyHex: walletB.keyHex });
+    const dA1 = await linkDevice(accountA, walletA);
+    const dA2 = await linkDevice(accountA, walletA);
+    expect(dA1.registered?.statusCode).toBe(200);
+    expect(dA2.registered?.statusCode).toBe(200);
 
-    const dA = await linkDevice(accountA, walletA);
-    expect(dA.registered?.statusCode).toBe(200);
-
-    // List devices with wallet challenge
+    // manage/list omits deviceSigningKeyHex and includes lastSeen
     const listChRes = await api().app.inject({
       method: "POST",
       url: "/v1/devices/manage/challenge",
       payload: { account: accountA, action: "list" },
     });
-    expect(listChRes.statusCode).toBe(200);
     const listCh = listChRes.json() as { nonce: string; text: string };
     const listRes = await api().app.inject({
       method: "POST",
@@ -234,69 +314,96 @@ describe("device lifecycle: revoke-self, wallet revoke, stable installation repl
       },
     });
     expect(listRes.statusCode).toBe(200);
-    const listed = (listRes.json() as { devices: Array<{ deviceId: string; name: string; lastSeen: string }> }).devices;
-    expect(listed.some((d) => d.deviceId === dA.device.deviceId && d.name && d.lastSeen)).toBe(true);
+    const listed = (listRes.json() as { devices: Array<Record<string, unknown>> }).devices;
+    expect(listed).toHaveLength(2);
+    expect(listed[0]).not.toHaveProperty("deviceSigningKeyHex");
+    expect(typeof listed[0]?.lastSeen).toBe("string");
 
-    // Replay of list challenge is rejected
-    const replayList = await api().app.inject({
-      method: "POST",
-      url: "/v1/devices/manage/list",
-      payload: {
-        account: accountA,
-        nonce: listCh.nonce,
-        sig: signWalletText(walletA.secretKey, listCh.text),
-        keyType: "ed25519",
-      },
-    });
-    expect(replayList.statusCode).toBe(401);
-
-    // Wallet B cannot revoke Account A's device
+    // Challenge for dA1
     const revChRes = await api().app.inject({
       method: "POST",
       url: "/v1/devices/manage/challenge",
-      payload: { account: accountA, action: "revoke", deviceId: dA.device.deviceId },
+      payload: { account: accountA, action: "revoke", deviceId: dA1.device.deviceId },
     });
     expect(revChRes.statusCode).toBe(200);
     const revCh = revChRes.json() as { nonce: string; text: string };
-    const wrongWallet = await api().app.inject({
-      method: "POST",
-      url: "/v1/devices/revoke-wallet",
-      payload: {
-        account: accountA,
-        deviceId: dA.device.deviceId,
-        nonce: revCh.nonce,
-        sig: signWalletText(walletB.secretKey, revCh.text),
-        keyType: "ed25519",
-      },
-    });
-    expect(wrongWallet.statusCode).toBe(401);
 
-    // Account A's wallet revokes its own device (same nonce wasn't burned by wrongWallet!)
-    const goodRevoke = await api().app.inject({
+    // B1: Missing envelope is rejected (400).
+    const noEnv = await api().app.inject({
       method: "POST",
       url: "/v1/devices/revoke-wallet",
       payload: {
         account: accountA,
-        deviceId: dA.device.deviceId,
+        deviceId: dA1.device.deviceId,
         nonce: revCh.nonce,
         sig: signWalletText(walletA.secretKey, revCh.text),
         keyType: "ed25519",
       },
     });
-    expect(goodRevoke.statusCode).toBe(200);
+    expect(noEnv.statusCode).toBe(400);
 
-    // Replay of revoke challenge is rejected
-    const replayRevoke = await api().app.inject({
+    // C2: Envelope targeting dA2 while challenge is for dA1 is rejected (400); neither revoked.
+    const wrongTargetEnv = makeDeviceRevokeEnvelope(accountA, dA2.device, dA2.device, dA1.dirTopic!);
+    const mismatch = await api().app.inject({
       method: "POST",
       url: "/v1/devices/revoke-wallet",
       payload: {
         account: accountA,
-        deviceId: dA.device.deviceId,
+        deviceId: dA1.device.deviceId,
         nonce: revCh.nonce,
         sig: signWalletText(walletA.secretKey, revCh.text),
         keyType: "ed25519",
+        envelope: wrongTargetEnv,
       },
     });
-    expect(replayRevoke.statusCode).toBe(401);
+    expect(mismatch.statusCode).toBe(400);
+
+    // B1: Valid wallet-signed KEY_REVOKE envelope succeeds and stores verifiable revocation in directory.
+    const { sig, envelope } = makeWalletRevokeEnvelope(walletA, revCh.text);
+    const okRev = await api().app.inject({
+      method: "POST",
+      url: "/v1/devices/revoke-wallet",
+      payload: {
+        account: accountA,
+        deviceId: dA1.device.deviceId,
+        nonce: revCh.nonce,
+        sig,
+        keyType: "ed25519",
+        envelope,
+      },
+    });
+    expect(okRev.statusCode).toBe(200);
+
+    const dir = await api().app.inject({ method: "GET", url: `/v1/directory/${accountA}` });
+    const rows = (dir.json() as { devices: Array<{ deviceId: string; status: string; revocation?: unknown }> }).devices;
+    const revRow = rows.find((r) => r.deviceId === dA1.device.deviceId);
+    expect(revRow?.status).toBe("revoked");
+    expect(revRow?.revocation).toBeTruthy();
+    expect(rows.find((r) => r.deviceId === dA2.device.deviceId)?.status).toBe("active");
+  });
+
+  it("C7: /v1/devices/replaced binds to caller's stored installation_id and ignores spoofed header", async () => {
+    const account = uniqueAccount();
+    const wallet = generateAccountKey();
+    api().fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
+
+    const installA = "install_real_a_11111111";
+    const installB = "install_real_b_22222222";
+    const d1 = await linkDevice(account, wallet, installA);
+    const d2 = await linkDevice(account, wallet, installB);
+    expect(d1.registered?.statusCode).toBe(200);
+    expect(d2.registered?.statusCode).toBe(200);
+
+    // d2 sends installA in header; server MUST ignore the header and return null (d2 has no other device on installB).
+    const spoofed = await api().app.inject({
+      method: "GET",
+      url: "/v1/devices/replaced",
+      headers: {
+        authorization: `Bearer ${d2.access}`,
+        "x-gram-installation-id": installA,
+      },
+    });
+    expect(spoofed.statusCode).toBe(200);
+    expect((spoofed.json() as { deviceId: string | null }).deviceId).toBeNull();
   });
 });

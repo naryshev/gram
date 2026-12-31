@@ -111,13 +111,21 @@ export function seenByForMessage(
   message: Pick<ChatBubble, "sequence" | "seenBy">,
   topicId: string | null | undefined,
   myAccountId: string | null | undefined,
+  allowedMembers?: readonly string[] | null,
 ): string[] {
-  const seen = new Set<string>(message.seenBy ?? []);
+  const allowed = allowedMembers ? new Set(allowedMembers) : null;
+  const seen = new Set<string>();
+  for (const acc of message.seenBy ?? []) {
+    if (myAccountId && acc === myAccountId) continue;
+    if (allowed && !allowed.has(acc)) continue;
+    seen.add(acc);
+  }
   const seq = message.sequence;
   if (topicId && typeof seq === "number" && seq > 0) {
     const map = getTopicReceipts(topicId);
     for (const row of Object.values(map)) {
       if (myAccountId && row.account === myAccountId) continue;
+      if (allowed && !allowed.has(row.account)) continue;
       if (row.seenSeq >= seq) seen.add(row.account);
     }
   }
@@ -137,6 +145,7 @@ export function resolveReceiptState(
     otherMemberCount?: number;
     topicId?: string | null;
     myAccountId?: string | null;
+    allowedMembers?: readonly string[] | null;
     enabled?: boolean;
   },
 ): ReceiptVisualState {
@@ -144,15 +153,17 @@ export function resolveReceiptState(
   if (!enabled || !options.mine) return "none";
   if (message.sending || message.waitingWallet || message.sendFailed || message.pending) return "none";
 
-  const seenAccounts = seenByForMessage(message, options.topicId, options.myAccountId);
+  const seenAccounts = seenByForMessage(message, options.topicId, options.myAccountId, options.allowedMembers);
   const seenCount = seenAccounts.length;
 
   let peerDelivered = Boolean(message.delivered);
   const seq = message.sequence;
   if (!peerDelivered && options.topicId && typeof seq === "number" && seq > 0) {
     const map = getTopicReceipts(options.topicId);
+    const allowed = options.allowedMembers ? new Set(options.allowedMembers) : null;
     for (const row of Object.values(map)) {
       if (options.myAccountId && row.account === options.myAccountId) continue;
+      if (allowed && !allowed.has(row.account)) continue;
       if (row.deliveredSeq >= seq) {
         peerDelivered = true;
         break;

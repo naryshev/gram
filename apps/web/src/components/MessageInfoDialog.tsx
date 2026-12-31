@@ -33,9 +33,11 @@ export function MessageInfoDialog({
   }, [message, onClose]);
 
   const myAccountId = useSession((state) => state.session?.accountId ?? null);
+  const groups = useSession((state) => state.groups);
   useTopicReceipts(message?.topicId);
   if (!message) return null;
-  const seenBy = seenByForMessage(message, message.topicId, myAccountId);
+  const matchingGroup = message.topicId ? groups.find((g) => g.topicId === message.topicId) : undefined;
+  const seenBy = seenByForMessage(message, message.topicId, myAccountId, matchingGroup?.members ?? null);
 
   const history = message.editHistory ?? [];
 

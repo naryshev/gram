@@ -229,16 +229,22 @@ export function MessageRow({
       <div className="message-row-content">
         {(() => {
           const isGroup = threadKey.startsWith("group:");
+          const activeGroup = isGroup
+            ? useSession.getState().groups.find((g) => g.id === threadKey.slice("group:".length))
+            : undefined;
+          const allowedMembers = isGroup
+            ? activeGroup?.members ?? null
+            : threadKey
+              ? [threadKey]
+              : null;
           const receiptState = resolveReceiptState(message, {
             mine,
             isGroup,
             topicId: message.topicId,
             myAccountId: currentAccountId,
+            allowedMembers,
             otherMemberCount: isGroup
-              ? Math.max(
-                  0,
-                  (useSession.getState().groups.find((g) => g.id === threadKey.slice("group:".length))?.members.length ?? 0) - 1,
-                )
+              ? Math.max(0, (activeGroup?.members.length ?? 0) - 1)
               : 1,
           });
           const showMeta =

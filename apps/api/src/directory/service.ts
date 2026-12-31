@@ -105,10 +105,7 @@ export async function prepareDevice(
   if (existingPk[0]) {
     throw new HttpError(409, ErrorCode.CONFLICT, "device signing key is already bound");
   }
-  if (
-    (await activeDeviceCount(db, account)) >= MAX_DEVICES_PER_ACCOUNT &&
-    !(await replaceableDevice(db, account, installationId))
-  ) {
+  if ((await activeDeviceCount(db, account)) >= MAX_DEVICES_PER_ACCOUNT) {
     throw new HttpError(409, ErrorCode.DEVICE_LIMIT_REACHED, "account already has 5 active devices");
   }
   const deviceId = deviceIdFromPk(devicePk);
@@ -233,6 +230,7 @@ export async function registerDevice(
     keyType: "ed25519" | "ecdsa";
     deviceLabel?: string | null;
     headers?: DeviceLabelHeaders;
+    replaceRevokeEnvelope?: string;
   },
 ) {
   const { parsed, devicePk, same } = await assertBindingPolicy(db, runtime, input.text);
@@ -248,10 +246,6 @@ export async function registerDevice(
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "device prepare has expired");
   }
   const installationId = prepare[0].installationId ?? null;
-  const previous = await replaceableDevice(db, parsed.account, installationId, parsed.deviceId);
-  if (!same && !previous && (await activeDeviceCount(db, parsed.account)) >= MAX_DEVICES_PER_ACCOUNT) {
-    throw new HttpError(409, ErrorCode.DEVICE_LIMIT_REACHED, "account already has 5 active devices");
-  }
   const accountKey = await runtime.relay.getAccountKey(parsed.account);
   const expectedType = keyTypeFromMirror(accountKey);
   if (!expectedType || expectedType !== input.keyType) {
@@ -260,32 +254,11 @@ export async function registerDevice(
   if (!verifyWalletSignature({ text: input.text, signatureMapB64url: input.sig, key: accountKey })) {
     throw new HttpError(401, ErrorCode.UNAUTHORIZED, "wallet signature verification failed");
   }
-  const existing = await db
-    .select()
-    .from(devices)
-    .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, parsed.deviceId)))
-    .limit(1);
   const deviceLabel = resolveDeviceLabel({
     clientLabel: input.deviceLabel,
     storedLabel: prepare[0].deviceLabel,
     headers: input.headers,
   });
-  if (existing[0]?.status === "active" && existing[0].linkedSeq && existing[0].linkedConsensusTs) {
-    const existingIssued = existing[0].bindingText
-      ? Date.parse(parseBindingText(existing[0].bindingText)?.issuedAt ?? "")
-      : Number.NaN;
-    const incomingIssued = Date.parse(parsed.issuedAt);
-    if (
-      existing[0].bindingText === input.text ||
-      (Number.isFinite(existingIssued) && incomingIssued <= existingIssued)
-    ) {
-      return {
-        sequence: existing[0].linkedSeq,
-        consensusTimestamp: existing[0].linkedConsensusTs,
-        ...(existing[0].inboxTopic ? { inboxTopic: existing[0].inboxTopic } : {}),
-      };
-    }
-  }
   const resolvedInboxTopic = parsed.inboxTopic;
   const body = encodeKeyBindingBody({ v: 1, kt: input.keyType, text: input.text, sig: input.sig });
   const envelope = encodeEnvelope({
@@ -297,58 +270,156 @@ export async function registerDevice(
   if (envelope.length > MAX_ENVELOPE_BYTES) {
     throw new HttpError(400, ErrorCode.PAYLOAD_TOO_LARGE, "KEY_BINDING must fit inline");
   }
-  const submitted = await runtime.relay.submit(runtime.directoryTopic, envelope, { maxChunks: 6 });
-  await persistSubmit(
-    db,
-    runtime.relay,
-    runtime.directoryTopic,
-    submitted.firstSeq,
-    submitted.lastSeq,
-  );
-  await db.insert(accounts).values({ account: parsed.account, network: "mainnet" }).onConflictDoNothing();
-  await db
-    .insert(devices)
-    .values({
-      account: parsed.account,
-      deviceId: parsed.deviceId,
-      devicePk,
-      inboxTopic: resolvedInboxTopic,
-      status: "active",
-      linkedSeq: submitted.lastSeq,
-      bindingText: input.text,
-      bindingSig: input.sig,
-      bindingKeyType: input.keyType,
-      linkedAt: new Date(),
-      expiresAt: new Date(parsed.expiresAt),
-      linkedConsensusTs: submitted.consensusTimestamp,
-      dirTopic: runtime.directoryTopic,
-      deviceLabel,
-      installationId,
-    })
-    .onConflictDoUpdate({
-      target: [devices.account, devices.deviceId],
-      set: {
+
+  let replacedDeviceId: string | null = null;
+  const result = await db.transaction(async (tx) => {
+    const txDb = tx as unknown as Database;
+    // C1: Serialize device cap enforcement per account so concurrent registrations cannot exceed 5.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${"gram:device-cap:" + parsed.account}))`);
+
+    const existing = await txDb
+      .select()
+      .from(devices)
+      .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, parsed.deviceId)))
+      .limit(1);
+    if (existing[0]?.status === "active" && existing[0].linkedSeq && existing[0].linkedConsensusTs) {
+      const existingIssued = existing[0].bindingText
+        ? Date.parse(parseBindingText(existing[0].bindingText)?.issuedAt ?? "")
+        : Number.NaN;
+      const incomingIssued = Date.parse(parsed.issuedAt);
+      if (
+        existing[0].bindingText === input.text ||
+        (Number.isFinite(existingIssued) && incomingIssued <= existingIssued)
+      ) {
+        return {
+          sequence: existing[0].linkedSeq,
+          consensusTimestamp: existing[0].linkedConsensusTs,
+          ...(existing[0].inboxTopic ? { inboxTopic: existing[0].inboxTopic } : {}),
+        };
+      }
+    }
+
+    // B2: If a signed replaceRevokeEnvelope is provided for a prior active device on the same
+    // (account, installation_id), atomically verify, publish to HCS, and revoke it inside this tx.
+    const previous = await replaceableDevice(txDb, parsed.account, installationId, parsed.deviceId);
+    if (previous && input.replaceRevokeEnvelope) {
+      const revBytes = decodeBase64Url(input.replaceRevokeEnvelope);
+      const revEnv = revBytes && revBytes.length <= MAX_ENVELOPE_BYTES ? decodeEnvelope(revBytes) : null;
+      const revBody =
+        revEnv && !revEnv.offchain && revEnv.kind === EnvelopeKind.KEY_REVOKE
+          ? decodeKeyRevokeBody(revEnv.body)
+          : null;
+      const revParsed = revBody ? parseRevocationText(revBody.text) : null;
+      if (
+        !revBytes ||
+        !revBody ||
+        !revParsed ||
+        revParsed.network !== "mainnet" ||
+        revParsed.dirTopic !== runtime.directoryTopic ||
+        revParsed.account !== parsed.account ||
+        revParsed.deviceId !== previous.deviceId
+      ) {
+        throw new HttpError(400, ErrorCode.INVALID_REQUEST, "replaceRevokeEnvelope does not match replaced device");
+      }
+      if (revBody.by === "wallet") {
+        if (!verifyWalletSignature({ text: revBody.text, signatureMapB64url: revBody.sig, key: accountKey })) {
+          throw new HttpError(401, ErrorCode.UNAUTHORIZED, "wallet signature verification failed");
+        }
+      } else {
+        const signer = await txDb
+          .select()
+          .from(devices)
+          .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, revBody.signerDeviceId)))
+          .limit(1);
+        const pk = signer[0]?.status === "active" ? decodeBase64Url(signer[0].devicePk) : null;
+        const sig = decodeBase64Url(revBody.sig);
+        if (!pk || !sig || sig.length !== 64 || !ed25519.verify(sig, deviceRevokeSigningBytes(revBody.text), pk)) {
+          throw new HttpError(401, ErrorCode.UNAUTHORIZED, "device revoke signature verification failed");
+        }
+      }
+      const revSubmitted = await runtime.relay.submit(runtime.directoryTopic, revBytes, { maxChunks: 4 });
+      await persistSubmit(txDb, runtime.relay, runtime.directoryTopic, revSubmitted.firstSeq, revSubmitted.lastSeq);
+      await txDb
+        .update(devices)
+        .set({
+          status: "revoked",
+          revokedAt: new Date(),
+          revokedSeq: revSubmitted.lastSeq,
+          revokedConsensusTs: revSubmitted.consensusTimestamp,
+          revokeEnvelope: input.replaceRevokeEnvelope,
+        })
+        .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, previous.deviceId)));
+      await revokeDeviceTokens(txDb, parsed.account, previous.deviceId);
+      await txDb
+        .delete(keyPackages)
+        .where(and(eq(keyPackages.account, parsed.account), eq(keyPackages.deviceId, previous.deviceId)));
+      replacedDeviceId = previous.deviceId;
+    }
+
+    // Strict cap enforcement after any atomic replacement revoke: never exceed MAX_DEVICES_PER_ACCOUNT.
+    const countNow = await activeDeviceCount(txDb, parsed.account);
+    if (!same && countNow >= MAX_DEVICES_PER_ACCOUNT) {
+      throw new HttpError(409, ErrorCode.DEVICE_LIMIT_REACHED, "account already has 5 active devices");
+    }
+
+    const submitted = await runtime.relay.submit(runtime.directoryTopic, envelope, { maxChunks: 6 });
+    await persistSubmit(
+      txDb,
+      runtime.relay,
+      runtime.directoryTopic,
+      submitted.firstSeq,
+      submitted.lastSeq,
+    );
+    const now = new Date();
+    await txDb.insert(accounts).values({ account: parsed.account, network: "mainnet" }).onConflictDoNothing();
+    await txDb
+      .insert(devices)
+      .values({
+        account: parsed.account,
+        deviceId: parsed.deviceId,
+        devicePk,
+        inboxTopic: resolvedInboxTopic,
         status: "active",
         linkedSeq: submitted.lastSeq,
         bindingText: input.text,
         bindingSig: input.sig,
         bindingKeyType: input.keyType,
+        linkedAt: now,
+        lastSeenAt: now,
         expiresAt: new Date(parsed.expiresAt),
         linkedConsensusTs: submitted.consensusTimestamp,
-        inboxTopic: resolvedInboxTopic,
+        dirTopic: runtime.directoryTopic,
         deviceLabel,
-        ...(installationId ? { installationId } : {}),
-      },
-    });
-  // Same installation re-linked: the previous device is revoked by the client right after
-  // this registration, with a KEY_REVOKE signed by the newly linked device (see
-  // replacedDeviceForInstallation). Peers then verify that revocation.
+        installationId,
+      })
+      .onConflictDoUpdate({
+        target: [devices.account, devices.deviceId],
+        set: {
+          status: "active",
+          linkedSeq: submitted.lastSeq,
+          bindingText: input.text,
+          bindingSig: input.sig,
+          bindingKeyType: input.keyType,
+          lastSeenAt: now,
+          expiresAt: new Date(parsed.expiresAt),
+          linkedConsensusTs: submitted.consensusTimestamp,
+          inboxTopic: resolvedInboxTopic,
+          deviceLabel,
+          ...(installationId ? { installationId } : {}),
+        },
+      });
+    return {
+      sequence: submitted.lastSeq,
+      consensusTimestamp: submitted.consensusTimestamp,
+      inboxTopic: resolvedInboxTopic,
+    };
+  });
+
+  if (replacedDeviceId) {
+    runtime.hub.disconnectDevice(parsed.account, replacedDeviceId);
+  }
   runtime.hub.publishDir({ type: "dir", account: parsed.account });
-  return {
-    sequence: submitted.lastSeq,
-    consensusTimestamp: submitted.consensusTimestamp,
-    inboxTopic: resolvedInboxTopic,
-  };
+  return result;
 }
 
 export async function submitDirectoryEnvelope(

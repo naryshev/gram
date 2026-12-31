@@ -98,7 +98,7 @@ export const deviceRoutes: FastifyPluginAsync<{
         rateLimiter.hit(`register:${request.ip}`, 10, 60_000);
       },
       schema: {
-        body: DevicesRegisterRequestSchema,
+        body: DevicesRegisterRequestSchema.extend({ replaceRevokeEnvelope: z.string().min(1).optional() }),
         response: { 200: DevicesRegisterResponseSchema, 400: ErrorBodySchema },
       },
     },
@@ -177,7 +177,7 @@ export const deviceRoutes: FastifyPluginAsync<{
 
   typed.post("/v1/devices/manage/challenge", { schema: { body: ManageChallengeSchema } }, async (request) => {
     rateLimiter.hit(`manage-challenge:${request.ip}`, 20, 60_000);
-    return createManageChallenge(opts.db, request.body.account, request.body.action, request.body.deviceId ?? null);
+    return createManageChallenge(opts.db, opts.runtime, request.body.account, request.body.action, request.body.deviceId ?? null);
   });
 
   typed.post("/v1/devices/manage/list", { schema: { body: ManageListSchema } }, async (request) => {
@@ -193,7 +193,6 @@ export const deviceRoutes: FastifyPluginAsync<{
         opts.db,
         request.device!.account,
         request.device!.deviceId,
-        normalizeInstallationId(request.headers["x-gram-installation-id"]),
       ),
   );
 
@@ -220,7 +219,7 @@ export const deviceRoutes: FastifyPluginAsync<{
       nonce: z.string().min(8).max(64),
       sig: z.string().min(1),
       keyType: z.enum(["ed25519", "ecdsa"]),
-      envelope: z.string().min(1).optional(),
+      envelope: z.string().min(1),
     })
     .strict();
 

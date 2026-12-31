@@ -211,7 +211,7 @@ import { markStartupEnd, markStartupStart } from "./startup-timing.js";
 import { installationId, INSTALLATION_HEADER } from "./installation.js";
 import { enqueuePendingRevoke, pendingRevokesFor, removePendingRevoke } from "./pending-revokes.js";
 import { readStoredTokens } from "./api-session.js";
-import { applyReceiptEvent, setConversationReceipts } from "./read-receipts.js";
+import { applyReceiptEvent, clearReceiptsStore, setConversationReceipts } from "./read-receipts.js";
 import { readGramSettings } from "./gram-settings.js";
 
 export interface MessageReaction {
@@ -1278,6 +1278,9 @@ export function createChatService(
       if (isStale(epoch, accountId) || apiSession !== api) return listServers(accountId);
     }
 
+    if (listed.servers.length === 0 && existingList.length > 0) {
+      return existingList;
+    }
     const mapped = listed.servers.map((srv) =>
       mapApiServerToRecord(
         srv,
@@ -3397,6 +3400,8 @@ export function createChatService(
       if (switchingAccount || !engine) {
         threads.clear();
         groups.clear();
+        topicConversationIds.clear();
+        clearReceiptsStore();
         threadActivity.clear();
         clearGroupSyncMemory();
         resetDirectoryState();
@@ -4479,6 +4484,20 @@ export function createChatService(
       if (!chRes.ok) throw new Error("Could not prepare device revoke challenge.");
       const ch = (await chRes.json()) as { nonce: string; text: string };
       const signed = await wallet.signMessage(ch.text);
+      const envelope = encodeBase64Url(
+        encodeEnvelope({
+          ver: 1,
+          kind: EnvelopeKind.KEY_REVOKE,
+          offchain: false,
+          body: encodeKeyRevokeBody({
+            v: 1,
+            by: "wallet",
+            kt: keyType,
+            text: ch.text,
+            sig: signed.signatureMapB64url,
+          }),
+        }),
+      );
       const revRes = await baseFetch(`${base}/v1/devices/revoke-wallet`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -4488,9 +4507,11 @@ export function createChatService(
           nonce: ch.nonce,
           sig: signed.signatureMapB64url,
           keyType,
+          envelope,
         }),
       });
       if (!revRes.ok) throw new Error("Could not revoke that device.");
+      resetDirectoryState();
     },
 
     listGroups() {
@@ -5418,6 +5439,8 @@ export function createChatService(
       watchedAccounts.clear();
       threads.clear();
       groups.clear();
+      topicConversationIds.clear();
+      clearReceiptsStore();
       threadActivity.clear();
       clearGroupSyncMemory();
       resetDirectoryState();
@@ -5451,6 +5474,8 @@ export function createChatService(
       watchedAccounts.clear();
       threads.clear();
       groups.clear();
+      topicConversationIds.clear();
+      clearReceiptsStore();
       threadActivity.clear();
       clearGroupSyncMemory();
       resetDirectoryState();
@@ -5490,6 +5515,8 @@ export function createChatService(
         watchedAccounts.clear();
         threads.clear();
         groups.clear();
+        topicConversationIds.clear();
+        clearReceiptsStore();
         threadActivity.clear();
         clearGroupSyncMemory();
         resetDirectoryState();

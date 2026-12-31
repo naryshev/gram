@@ -10,12 +10,18 @@ import {
 import {
   applyReceiptEvent,
   clearReceiptsStore,
+  getTopicReceipts,
   readReceiptsEnabled,
   resolveReceiptState,
   seenByForMessage,
   setReadReceiptsEnabledForTest,
 } from "../src/lib/read-receipts.js";
 import { readGramSettings, writeGramSettings } from "../src/lib/gram-settings.js";
+import {
+  enqueuePendingRevoke,
+  pendingRevokesFor,
+  removePendingRevoke,
+} from "../src/lib/pending-revokes.js";
 import { useSession } from "../src/state/session.js";
 import type { ChatService } from "../src/lib/chat-service.js";
 
@@ -94,13 +100,12 @@ describe("send-outbox waiting-wallet, timeout, and missing-MLS recovery", () => 
   });
 });
 
-describe("read receipts (PR #70 contract)", () => {
+describe("read receipts (PR #70 contract + C3/C4/C5)", () => {
   it("tracks delivered and monotonic seen watermarks via WS receipt events for DMs and groups", () => {
     expect(readReceiptsEnabled()).toBe(true);
     const msg = { delivered: true, sequence: 10, topicId: TOPIC };
     expect(resolveReceiptState(msg, { mine: true, topicId: TOPIC, myAccountId: ME })).toBe("delivered");
 
-    // Incoming WS receipt event advances peer seenSeq to 10 -> DM flips to seen.
     applyReceiptEvent({
       type: "receipt",
       conversationId: "conv-1",
@@ -113,11 +118,30 @@ describe("read receipts (PR #70 contract)", () => {
     expect(resolveReceiptState(msg, { mine: true, topicId: TOPIC, myAccountId: ME })).toBe("seen");
     expect(seenByForMessage(msg, TOPIC, ME)).toEqual([PEER]);
 
-    // Group with 2 other members: 1 seen -> delivered; 2 seen -> seen.
+    // C5: Removed member's orphan receipt is excluded when allowedMembers is provided.
+    applyReceiptEvent({
+      type: "receipt",
+      conversationId: "conv-1",
+      topicId: TOPIC,
+      account: "0.0.99999",
+      deliveredSeq: 12,
+      seenSeq: 12,
+      updatedAt: "2026-12-31T18:01:00.000Z",
+    });
+    const currentGroupMembers = [ME, PEER, "0.0.333"];
+    expect(seenByForMessage(msg, TOPIC, ME, currentGroupMembers)).toEqual([PEER]);
     expect(
-      resolveReceiptState(msg, { mine: true, isGroup: true, otherMemberCount: 2, topicId: TOPIC, myAccountId: ME }),
+      resolveReceiptState(msg, {
+        mine: true,
+        isGroup: true,
+        otherMemberCount: 2,
+        topicId: TOPIC,
+        myAccountId: ME,
+        allowedMembers: currentGroupMembers,
+      }),
     ).toBe("delivered");
 
+    // Once active member 0.0.333 sees it, group flips to seen.
     applyReceiptEvent({
       type: "receipt",
       conversationId: "conv-1",
@@ -125,21 +149,42 @@ describe("read receipts (PR #70 contract)", () => {
       account: "0.0.333",
       deliveredSeq: 12,
       seenSeq: 12,
-      updatedAt: "2026-12-31T18:01:00.000Z",
+      updatedAt: "2026-12-31T18:02:00.000Z",
     });
     expect(
-      resolveReceiptState(msg, { mine: true, isGroup: true, otherMemberCount: 2, topicId: TOPIC, myAccountId: ME }),
+      resolveReceiptState(msg, {
+        mine: true,
+        isGroup: true,
+        otherMemberCount: 2,
+        topicId: TOPIC,
+        myAccountId: ME,
+        allowedMembers: currentGroupMembers,
+      }),
     ).toBe("seen");
-    expect(seenByForMessage(msg, TOPIC, ME)).toEqual([PEER, "0.0.333"]);
+    expect(seenByForMessage(msg, TOPIC, ME, currentGroupMembers)).toEqual([PEER, "0.0.333"]);
+
+    // C4: clearReceiptsStore wipes in-memory receipt metadata on sign-out / account switch.
+    clearReceiptsStore();
+    expect(Object.keys(getTopicReceipts(TOPIC))).toHaveLength(0);
 
     // Feature flag off hides indicators.
     setReadReceiptsEnabledForTest(false);
     expect(resolveReceiptState(msg, { mine: true, topicId: TOPIC, myAccountId: ME })).toBe("none");
   });
 
-  it("supports opting out of sending read receipts in settings", () => {
+  it("C3: supports opting out of sending read receipts in settings", () => {
     expect(readGramSettings(ME).sendReadReceipts).toBe(true);
     writeGramSettings(ME, { sendReadReceipts: false });
     expect(readGramSettings(ME).sendReadReceipts).toBe(false);
+  });
+
+  it("C6: pending-revokes queue isolates queued revokes per account", () => {
+    enqueuePendingRevoke({ accountId: ME, deviceId: "dev-a", envelope: "env-a", queuedAt: "2026-12-31T00:00:00Z" });
+    enqueuePendingRevoke({ accountId: PEER, deviceId: "dev-b", envelope: "env-b", queuedAt: "2026-12-31T00:00:00Z" });
+    expect(pendingRevokesFor(ME).map((r) => r.deviceId)).toEqual(["dev-a"]);
+    expect(pendingRevokesFor(PEER).map((r) => r.deviceId)).toEqual(["dev-b"]);
+    removePendingRevoke(ME, "dev-a");
+    expect(pendingRevokesFor(ME)).toEqual([]);
+    expect(pendingRevokesFor(PEER).map((r) => r.deviceId)).toEqual(["dev-b"]);
   });
 });
