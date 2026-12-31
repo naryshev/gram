@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useThreadScroll } from "../hooks/useThreadScroll.js";
 import { ThreadLog } from "../components/ThreadLog.js";
-import { Link, useNavigate, useParams } from "react-router";
+import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ThreadAvatar } from "../components/ConversationSidebar.js";
 import { DeleteMessagesSheet } from "../components/DeleteMessagesSheet.js";
@@ -187,6 +187,14 @@ function PendingRequestPane({ request }: { request: FriendRequest }) {
 
 export function ChatsPage() {
   const { accountId: routeAccount, requestId } = useParams();
+  const location = useLocation();
+  // Desktop root (/): no auto-opened chat, the right pane stays blank --canvas.
+  // Deep links (/chats/:accountId, requests) and mobile are unchanged.
+  const desktopBlank =
+    !routeAccount &&
+    !requestId &&
+    location.pathname === "/" &&
+    !(typeof window.matchMedia === "function" && window.matchMedia("(max-width: 767px)").matches);
   const navigate = useNavigate();
   const mobileThreadBack = useMobileThreadBack();
   const runtime = useRuntime();
@@ -206,7 +214,9 @@ export function ChatsPage() {
       ? routeParse?.ok
         ? routeParse.accountId
         : ""
-      : (session?.accountId ?? "");
+      : desktopBlank
+        ? ""
+        : (session?.accountId ?? "");
   const peerProfile = useWalletProfile(session && peerId ? peerId : undefined);
   const peerView = peerId ? viewProfile(peerId, peerProfile.data ?? null) : null;
   const messages = peerId ? (threads[peerId] ?? []) : [];
@@ -285,12 +295,13 @@ export function ChatsPage() {
       openThread(session.accountId);
       const mobile =
         typeof window.matchMedia === "function" && window.matchMedia("(max-width: 767px)").matches;
-      if (!routeAccount && !requestId && !mobile) navigate(`/chats/${session.accountId}`, { replace: true });
+      const desktopRoot = location.pathname === "/";
+      if (!routeAccount && !requestId && !mobile && !desktopRoot) navigate(`/chats/${session.accountId}`, { replace: true });
     });
     return () => {
       cancelled = true;
     };
-  }, [navigate, openThread, requestId, routeAccount, runtime.chat, session, splashReleased]);
+  }, [navigate, openThread, requestId, routeAccount, runtime.chat, session, splashReleased, location.pathname]);
 
   useEffect(() => {
     if (!session || !peerId || !splashReleased || peerId === session.accountId) return;
@@ -685,6 +696,8 @@ export function ChatsPage() {
             onClose={msgActions.closeInfo}
           />
         </section>
+      ) : desktopBlank ? (
+        <div className="empty-canvas desktop-blank-pane" data-testid="desktop-blank-pane" aria-hidden="true" />
       ) : (
         <div className="empty-canvas">
           <p className="note">

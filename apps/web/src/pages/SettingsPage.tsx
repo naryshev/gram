@@ -22,7 +22,8 @@ import {
 import { APP_ORIGIN, MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
 import { formatHandle } from "../lib/handles.js";
 import { resolveWalletProfile } from "../lib/profile.js";
-import { useSignedInWallets, type WalletAccountSummary } from "../lib/signed-in-wallets.js";
+import { useWalletAccounts, type WalletAccountSummary } from "../lib/accounts.js";
+import { showCopiedToast } from "../components/MessageContextMenu.js";
 import {
   applyTheme,
   persistTheme,
@@ -208,9 +209,9 @@ function ToggleRow({
   );
 }
 
-function Group({ title, footer, children }: { title?: string; footer?: ReactNode; children: ReactNode }) {
+function Group({ title, footer, children, id }: { title?: string; footer?: ReactNode; children: ReactNode; id?: string }) {
   return (
-    <section className="ios-group-wrap">
+    <section className="ios-group-wrap" id={id}>
       {title ? <h2 className="ios-group-title">{title}</h2> : null}
       <div className="ios-group">{children}</div>
       {footer ? <p className="ios-group-footer">{footer}</p> : null}
@@ -360,7 +361,7 @@ function QrSheet({ link, accountId, onClose }: { link: string; accountId: string
 
 /* ---------------------------------------------------------------- root */
 
-function ProfileCard({ onQr }: { onQr: () => void }) {
+function ProfileCard() {
   const session = useSession((state) => state.session);
   const profiles = useSession((state) => state.profiles);
   if (!session) return null;
@@ -382,9 +383,6 @@ function ProfileCard({ onQr }: { onQr: () => void }) {
         </span>
         <Chevron />
       </Link>
-      <button type="button" className="ios-qr-button" aria-label="Show QR code" onClick={onQr} id="qr">
-        <GramIcon name="qr" size={20} />
-      </button>
     </div>
   );
 }
@@ -393,8 +391,7 @@ function ProfileCard({ onQr }: { onQr: () => void }) {
 
 function AccountPage({ onLogOut, logoutPending, logoutError }: { onLogOut: () => void; logoutPending: boolean; logoutError: string }) {
   const session = useSession((state) => state.session);
-  const wallets = useSignedInWallets();
-  const [copied, setCopied] = useState(false);
+  const wallets = useWalletAccounts();
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
@@ -405,13 +402,16 @@ function AccountPage({ onLogOut, logoutPending, logoutError }: { onLogOut: () =>
     return <p className="ios-group-footer">Log in to see your account.</p>;
   }
 
-  async function copyId() {
+  const walletRows: WalletAccountSummary[] = wallets.accounts.some((a) => a.accountId === session.accountId)
+    ? wallets.accounts
+    : [{ accountId: session.accountId, status: "signed-in", isActive: true }, ...wallets.accounts];
+
+  async function copyId(accountId: string) {
     try {
-      await navigator.clipboard.writeText(session!.accountId);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1800);
+      await navigator.clipboard.writeText(accountId);
+      showCopiedToast("Copied");
     } catch {
-      setCopied(false);
+      // Clipboard unavailable; nothing to confirm.
     }
   }
 
@@ -429,36 +429,35 @@ function AccountPage({ onLogOut, logoutPending, logoutError }: { onLogOut: () =>
 
   return (
     <>
-      <Group title="Wallet">
-        <div className="ios-row ios-row-static" id="wallet-id">
-          <RowIcon name="account" tone="plum" />
-          <span className="ios-row-text">
-            <span className="ios-row-label">{session.accountId}</span>
-            <span className="ios-row-detail">
-              Hedera account{session.walletName ? " · " + session.walletName : ""}
-            </span>
-          </span>
-          <button type="button" className="ios-inline-btn" onClick={() => void copyId()} aria-label="Copy wallet ID">
-            <GramIcon name={copied ? "check" : "copy"} size={18} />
-            <span>{copied ? "Copied" : "Copy"}</span>
-          </button>
-        </div>
-      </Group>
-
-      <Group title="Signed-in wallets" footer={wallets.multiAccount ? undefined : "Account switching arrives with multi-account support."}>
-        <div id="wallets" className="ios-wallet-list">
-          {wallets.accounts.map((account: WalletAccountSummary) => {
+      <Group title="Signed-in wallets" id="wallets">
+        <div id="wallet-id" className="ios-wallet-list">
+          {walletRows.map((account: WalletAccountSummary) => {
             const label = account.displayName?.trim() ? formatHandle(account.displayName.trim()) : account.accountId;
             return (
-              <div className="ios-row ios-row-static ios-wallet-row" key={account.accountId}>
+              <div
+                className={"ios-row ios-row-static ios-wallet-row" + (account.isActive ? " is-active-wallet" : "")}
+                key={account.accountId}
+              >
                 <span className="ios-profile-avatar ios-wallet-avatar" aria-hidden="true">
                   {account.avatarUrl ? <img src={account.avatarUrl} alt="" /> : account.displayName?.trim() ? label.slice(0, 1).toUpperCase() : account.accountId.slice(-2)}
                 </span>
                 <span className="ios-row-text">
-                  <span className="ios-row-label">{label}</span>
-                  <span className="ios-row-detail">
-                    {account.accountId}
-                    {account.status === "needs-sign-in" ? " · Needs sign-in" : ""}
+                  <span className="ios-row-label">
+                    {label}
+                    {account.isActive ? <span className="ios-wallet-active-tag">Active</span> : null}
+                  </span>
+                  <span className="ios-row-detail ios-wallet-id-line">
+                    <span>{account.accountId}</span>
+                    <button
+                      type="button"
+                      className="ios-copy-icon-btn"
+                      aria-label={"Copy account number " + account.accountId}
+                      title="Copy account number"
+                      onClick={() => void copyId(account.accountId)}
+                    >
+                      <GramIcon name="copy" size={18} />
+                    </button>
+                    {account.status === "needs-sign-in" ? <span>· Needs sign-in</span> : null}
                   </span>
                 </span>
                 {account.isActive ? (
@@ -466,38 +465,34 @@ function AccountPage({ onLogOut, logoutPending, logoutError }: { onLogOut: () =>
                     <GramIcon name="check" size={18} />
                   </span>
                 ) : null}
-                {wallets.multiAccount ? (
-                  <span className="ios-wallet-actions">
-                    {!account.isActive ? (
-                      <button
-                        type="button"
-                        className="ios-inline-btn"
-                        disabled={busyId === account.accountId}
-                        onClick={() => void run(account.accountId, wallets.switchAccount)}
-                      >
-                        {account.status === "needs-sign-in" ? "Sign in" : "Switch"}
-                      </button>
-                    ) : null}
+                <span className="ios-wallet-actions">
+                  {!account.isActive ? (
                     <button
                       type="button"
-                      className="ios-inline-btn ios-inline-danger"
+                      className="ios-inline-btn"
                       disabled={busyId === account.accountId}
-                      onClick={() => void run(account.accountId, wallets.signOut)}
+                      onClick={() => void run(account.accountId, wallets.switchAccount)}
                     >
-                      Sign out
+                      {account.status === "needs-sign-in" ? "Sign in" : "Switch"}
                     </button>
-                  </span>
-                ) : null}
+                  ) : null}
+                  <button
+                    type="button"
+                    className="ios-inline-btn ios-inline-danger"
+                    disabled={busyId === account.accountId}
+                    onClick={() => void run(account.accountId, wallets.signOut)}
+                  >
+                    Sign out
+                  </button>
+                </span>
               </div>
             );
           })}
         </div>
-        {wallets.multiAccount ? (
-          <ButtonRow icon="plus" tone="gold" label="Add account" onClick={() => {
-              openHashPackForAdditionalPairing(wallets.activeAccountId ?? undefined);
-              void run("add", () => wallets.addAccount());
-            }} />
-        ) : null}
+        <ButtonRow icon="plus" tone="gold" label="Add account" onClick={() => {
+            openHashPackForAdditionalPairing(wallets.activeAccountId ?? undefined);
+            void run("add", () => wallets.addAccount());
+          }} />
       </Group>
       {error ? (
         <p className="hint err" role="alert">
@@ -505,7 +500,7 @@ function AccountPage({ onLogOut, logoutPending, logoutError }: { onLogOut: () =>
         </p>
       ) : null}
 
-      {!wallets.multiAccount || wallets.accounts.length <= 1 ? (
+      {wallets.accounts.length <= 1 ? (
         <Group>
           <ButtonRow
             icon="logout"
@@ -1154,7 +1149,7 @@ export function SettingsPage() {
       ) : (
         <>
           {session ? (
-            <ProfileCard onQr={() => setQrOpen(true)} />
+            <ProfileCard />
           ) : (
             <Group>
               <div className="ios-login">
@@ -1248,6 +1243,11 @@ export function SettingsPage() {
             <p className="hint err" role="alert">
               {logoutError}
             </p>
+          ) : null}
+          {session ? (
+            <Group>
+              <ButtonRow icon="qr" tone="plum" label="Your Gram QR code" id="qr" onClick={() => setQrOpen(true)} />
+            </Group>
           ) : null}
           <p className="ios-group-footer ios-beta-note">Gram is beta, unaudited software.</p>
         </>

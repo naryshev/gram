@@ -815,3 +815,61 @@ a.ios-row:active,
     min-height: var(--button-target-touch);
   }
 }
+
+/* UI-32: copy icon beside the account number, Active tag on the merged wallet list. */
+.ios-wallet-id-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.ios-copy-icon-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+.ios-copy-icon-btn:hover {
+  background: light-dark(rgba(43, 18, 56, 0.06), rgba(255, 243, 230, 0.1));
+}
+.ios-copy-icon-btn:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+.ios-wallet-active-tag {
+  margin-left: 8px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font: 700 11px Figtree, system-ui, sans-serif;
+  background: light-dark(rgba(43, 18, 56, 0.08), rgba(255, 243, 230, 0.12));
+  color: var(--ink);
+  vertical-align: middle;
+}
+@media (pointer: coarse) {
+  .ios-copy-icon-btn {
+    width: 44px;
+    height: 44px;
+    margin-block: -8px;
+  }
+}
+/* Narrow screens: keep the copy icon and wallet actions inside the row. */
+@media (max-width: 480px) {
+  .ios-wallet-row {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+  .ios-wallet-row .ios-wallet-actions {
+    margin-left: auto;
+  }
+}
+@media (pointer: coarse) and (max-width: 480px) {
+  .ios-wallet-row .ios-copy-icon-btn {
+    width: 32px;
+    height: 44px;
+  }
+}
