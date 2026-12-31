@@ -16,6 +16,7 @@ import {
 import { groupThreadKey, useSession } from "../state/session.js";
 import { useShell, type ChatListFilter } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
+import { TypingIndicator } from "./TypingIndicator.js";
 import { badgeNotificationsEnabled } from "../lib/gram-settings.js";
 import { useGramSettings } from "../hooks/useGramSettings.js";
 import { SidebarSearchResults } from "./SidebarSearchResults.js";
@@ -460,7 +461,9 @@ function DmRow({
             {stamp ? <time className="thread-row-stamp">{formatThreadStamp(stamp)}</time> : null}
           </span>
           <span className="thread-row-bottom">
-            <small>{preview}</small>
+            <small>
+              <TypingIndicator threadKey={accountId} fallback={preview} />
+            </small>
             {unread > 0 && badgeNotificationsEnabled(selfId, accountId) ? <span className="unread-badge">{unread}</span> : null}
           </span>
         </span>
@@ -822,7 +825,8 @@ export function ConversationSidebar() {
                   </span>
                   <span className="thread-row-bottom">
                     <small>
-                      {group.members.length} members · {preview}
+                      {group.members.length} members ·{" "}
+                      <TypingIndicator threadKey={key} fallback={preview} />
                     </small>
                     {unread > 0 && badgeNotificationsEnabled(session.accountId, key) ? <span className="unread-badge">{unread}</span> : null}
                   </span>

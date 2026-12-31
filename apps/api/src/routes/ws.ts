@@ -10,6 +10,7 @@ import { HttpError } from "../errors.js";
 import { rateLimiter } from "../rate-limit.js";
 import { authorizeTopicsBatch } from "../relay/service.js";
 import { getReadReceiptsSettings } from "../conversations/receipts.js";
+import { typingService } from "../ws/typing.js";
 
 export const MAX_PENDING_WS_FRAMES = 8;
 const WS_HEARTBEAT_INTERVAL_MS = 30_000;
@@ -84,6 +85,19 @@ export const wsRoutes: FastifyPluginAsync<{
         }
         pending.push(raw);
         return;
+      }
+      try {
+        const data: unknown = JSON.parse(raw);
+        if (
+          data !== null &&
+          typeof data === "object" &&
+          (data as { type?: unknown }).type === "typing"
+        ) {
+          typingService(opts.db, opts.runtime).handle(opts.runtime, client, data);
+          return;
+        }
+      } catch {
+        // Let the existing subscription handler reject malformed frames.
       }
       void (async () => {
         try {

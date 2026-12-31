@@ -208,6 +208,7 @@ import {
 import type { ConversationAvatarResponse, ConversationSummary } from "@gram/api-client";
 import { apiErrorMessage, createGramApiSession, type GramApiSession } from "./api-session.js";
 import { createTopicSync, type TopicSync } from "./ws-sync.js";
+import { TYPING_SETTINGS_EVENT, TypingIndicators } from "./typing.js";
 import { markStartupEnd, markStartupStart } from "./startup-timing.js";
 import { installationId, INSTALLATION_HEADER } from "./installation.js";
 import { enqueuePendingRevoke, pendingRevokesFor, removePendingRevoke } from "./pending-revokes.js";
@@ -370,6 +371,9 @@ export interface ChatService {
   getReadReceiptsSetting?(): Promise<boolean>;
   /** Update the account-wide read-receipts setting (PATCH /v1/me/settings/read-receipts). */
   setReadReceiptsSetting?(readReceipts: boolean): Promise<boolean>;
+  /** Ephemeral typing indicators for the current realtime session. */
+  getTypingIndicators?(): TypingIndicators | null;
+  subscribeTypingSession?(listener: () => void): () => void;
   listGroups(): GroupRecord[];
   createGroup(name: string, members: string[]): Promise<GroupRecord>;
   renameGroup?(groupId: string, name: string): Promise<GroupRecord>;
@@ -685,6 +689,11 @@ class ChannelServerLookupError extends Error {
     this.name = "ChannelServerLookupError";
   }
 }
+
+const typingWrappers = new WeakMap<
+  GramApiSession["client"],
+  GramApiSession["client"]["typingIndicatorsSettingsUpdate"]
+>();
 
 export function createChatService(
   mirror: MirrorClient = createMirrorClient(),
@@ -2742,18 +2751,38 @@ export function createChatService(
     });
   }
 
+  let typing: TypingIndicators | null = null;
+  let cleanupTyping: (() => void) | null = null;
+  const typingSessionListeners = new Set<() => void>();
+
+  function resetTyping(): void {
+    cleanupTyping?.();
+    cleanupTyping = null;
+    typing?.dispose();
+    typing = null;
+    for (const listener of typingSessionListeners) listener();
+  }
+
   function startRealtime(): void {
     if (!apiSession) return;
     markStartupStart("realtime-connect");
     topicSync?.stop();
+    resetTyping();
     const realtimeApi = apiSession;
     const realtimeEpoch = lifecycle;
+    let typingSession: TypingIndicators | null = null;
     topicSync = createTopicSync({
       client: apiSession.client,
       onEvent: (event) => {
         if (event?.type === "conversation_detached") {
           if (apiSession === realtimeApi && lifecycle === realtimeEpoch) {
             handleConversationDetached(event);
+          }
+          return;
+        }
+        if (event?.type === "typing") {
+          if (apiSession === realtimeApi && lifecycle === realtimeEpoch) {
+            typingSession?.receive(event);
           }
           return;
         }
@@ -2765,8 +2794,63 @@ export function createChatService(
       },
       onOpen: () => {
         markStartupEnd("realtime-connect");
+        if (typingSession) void typingSession.refreshSetting(true);
       },
     });
+    const typingClient = realtimeApi.client;
+    if (session && typingClient.typingIndicatorsSettingsGet) {
+      typingSession = new TypingIndicators(session.accountId, {
+        topicFor: (threadKey) => {
+          const topicId = threads.get(threadKey)?.topicId;
+          return isRemoteTopicId(topicId) ? topicId : null;
+        },
+        send: (message) => topicSync?.send?.(message) ?? false,
+        loadSetting: async () =>
+          (await typingClient.typingIndicatorsSettingsGet()).typingIndicators,
+      });
+      const currentTyping = typingSession;
+      typing = currentTyping;
+
+      // The UI updates this preference directly through the shared API client.
+      const originalUpdate = typingClient.typingIndicatorsSettingsUpdate.bind(typingClient);
+      const originalDescriptor = typingWrappers.get(typingClient);
+      const updateBase = originalDescriptor ?? originalUpdate;
+      typingWrappers.set(typingClient, updateBase);
+      const updateWrapper: typeof typingClient.typingIndicatorsSettingsUpdate = async (body) => {
+        if (!body.typingIndicators) currentTyping.setEnabled(false);
+        try {
+          const result = await updateBase(body);
+          currentTyping.setEnabled(result.typingIndicators);
+          return result;
+        } catch (error) {
+          void currentTyping.refreshSetting(true);
+          throw error;
+        }
+      };
+      typingClient.typingIndicatorsSettingsUpdate = updateWrapper;
+
+      const refresh = () => {
+        if (document.visibilityState !== "hidden") void currentTyping.refreshSetting(true);
+      };
+      const changed = (event: Event) => {
+        const detail = (event as CustomEvent<unknown>).detail;
+        if (typeof detail === "boolean") currentTyping.setEnabled(detail);
+        else refresh();
+      };
+      window.addEventListener("focus", refresh);
+      window.addEventListener(TYPING_SETTINGS_EVENT, changed);
+      const interval = window.setInterval(refresh, 30_000);
+      cleanupTyping = () => {
+        window.removeEventListener("focus", refresh);
+        window.removeEventListener(TYPING_SETTINGS_EVENT, changed);
+        window.clearInterval(interval);
+        if (typingClient.typingIndicatorsSettingsUpdate === updateWrapper) {
+          typingClient.typingIndicatorsSettingsUpdate = updateBase;
+        }
+      };
+      for (const listener of typingSessionListeners) listener();
+      void currentTyping.refreshSetting(true);
+    }
     topicSync.start(watchedTopics());
   }
 
@@ -3799,6 +3883,7 @@ export function createChatService(
         resetDirectoryState();
         topicSync?.stop();
         topicSync = null;
+        resetTyping();
         if (switchingAccount) {
           apiSession?.detach();
         } else {
@@ -4791,6 +4876,7 @@ export function createChatService(
       if (deviceId === engine?.device.deviceId) {
         topicSync?.stop();
         topicSync = null;
+        resetTyping();
         apiSession.clear();
       }
       resetDirectoryState();
@@ -4832,6 +4918,15 @@ export function createChatService(
       }
     },
 
+    getTypingIndicators() {
+      return typing;
+    },
+    subscribeTypingSession(listener: () => void) {
+      typingSessionListeners.add(listener);
+      return () => {
+        typingSessionListeners.delete(listener);
+      };
+    },
     async getReadReceiptsSetting() {
       const accountId = session?.accountId ?? null;
       if (!apiSession) return readGramSettings(accountId).sendReadReceipts;
@@ -5869,6 +5964,7 @@ export function createChatService(
       deviceBindRequired = false;
       topicSync?.stop();
       topicSync = null;
+      resetTyping();
       apiSession?.clear();
       session = null;
       engine = null;
@@ -5905,6 +6001,7 @@ export function createChatService(
       deviceBindRequired = false;
       topicSync?.stop();
       topicSync = null;
+      resetTyping();
       apiSession?.detach();
       session = null;
       engine = null;
@@ -5948,6 +6045,7 @@ export function createChatService(
         deviceBindRequired = false;
         topicSync?.stop();
         topicSync = null;
+        resetTyping();
         session = null;
         engine = null;
         storedDevice = null;

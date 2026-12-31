@@ -70,11 +70,39 @@ export const WsConversationDetachedEventSchema = z
   })
   .strict();
 
+export const WsTypingClientMessageSchema = z.union([
+  z
+    .object({
+      type: z.literal("typing"),
+      topicId: TopicIdSchema,
+      state: z.enum(["start", "stop"]),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("typing"),
+      conversationId: ConversationIdSchema,
+      state: z.enum(["start", "stop"]),
+    })
+    .strict(),
+]);
+
+export const WsTypingEventSchema = z
+  .object({
+    type: z.literal("typing"),
+    conversationId: ConversationIdSchema,
+    topicId: TopicIdSchema,
+    account: AccountIdSchema,
+    state: z.enum(["start", "stop"]),
+  })
+  .strict();
+
 export const WsServerEventSchema = z.discriminatedUnion("type", [
   WsMsgEventSchema,
   WsDirEventSchema,
   WsReceiptEventSchema,
   WsConversationDetachedEventSchema,
+  WsTypingEventSchema,
 ]);
 
 export type WsTicketResponse = z.infer<typeof WsTicketResponseSchema>;
@@ -84,3 +112,5 @@ export type WsDirEvent = z.infer<typeof WsDirEventSchema>;
 export type WsReceiptEvent = z.infer<typeof WsReceiptEventSchema>;
 export type WsConversationDetachedEvent = z.infer<typeof WsConversationDetachedEventSchema>;
 export type WsServerEvent = z.infer<typeof WsServerEventSchema>;
+export type WsTypingClientMessage = z.infer<typeof WsTypingClientMessageSchema>;
+export type WsTypingEvent = z.infer<typeof WsTypingEventSchema>;

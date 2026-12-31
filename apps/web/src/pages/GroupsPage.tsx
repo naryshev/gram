@@ -124,6 +124,7 @@ export function GroupsPage() {
       <div className="stage-stack chat-stage">
         <section className="pane" aria-label={`Group ${display.name}`}>
           <ThreadHeader
+            typingThreadKey={threadKey}
             avatar={<ThreadAvatar imageUrl={display.avatarDataUrl} label={display.name} />}
             title={display.name}
             subtitle={subtitle}
@@ -173,6 +174,7 @@ export function GroupsPage() {
             <MessageComposer
               key={group.id}
               conversationId={group.id}
+              typingThreadKey={threadKey}
               placeholder="Type a message"
               inputAriaLabel="Group message"
               disabled={busy}

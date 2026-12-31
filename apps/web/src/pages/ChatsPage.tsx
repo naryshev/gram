@@ -466,6 +466,7 @@ export function ChatsPage() {
           }
         >
           <ThreadHeader
+            typingThreadKey={peerId}
             avatar={
               selfChat ? (
                 <ThreadAvatar accountId={current.accountId} label="You" fallback="Y" />

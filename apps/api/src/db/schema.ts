@@ -31,6 +31,7 @@ export const accounts = pgTable("accounts", {
   account: text("account").primaryKey(),
   network: text("network").notNull(),
   readReceiptsEnabled: boolean("read_receipts_enabled").notNull().default(true),
+  typingIndicatorsEnabled: boolean("typing_indicators_enabled").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
