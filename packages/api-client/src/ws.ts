@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   AccountIdSchema,
   ConsensusTimestampSchema,
+  ConversationIdSchema,
   SequenceSchema,
   TopicIdSchema,
   UnpaddedBase64UrlSchema,
@@ -44,13 +45,42 @@ export const WsDirEventSchema = z
   })
   .strict();
 
+export const WsReceiptEventSchema = z
+  .object({
+    type: z.literal("receipt"),
+    conversationId: ConversationIdSchema,
+    topicId: TopicIdSchema,
+    account: AccountIdSchema,
+    deliveredSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    /** Null when read receipts are disabled by the sender or the recipient. */
+    seenSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable(),
+    opaqueMarker: z.string().nullable().optional(),
+    updatedAt: z.iso.datetime(),
+  })
+  .strict();
+
+export const WsConversationDetachedEventSchema = z
+  .object({
+    type: z.literal("conversation_detached"),
+    conversationId: ConversationIdSchema,
+    /** Null for community Announcements subscribers who are not members of this group. */
+    topicId: TopicIdSchema.nullable(),
+    /** The community the conversation was detached from. */
+    serverId: z.string().min(1).max(128),
+  })
+  .strict();
+
 export const WsServerEventSchema = z.discriminatedUnion("type", [
   WsMsgEventSchema,
   WsDirEventSchema,
+  WsReceiptEventSchema,
+  WsConversationDetachedEventSchema,
 ]);
 
 export type WsTicketResponse = z.infer<typeof WsTicketResponseSchema>;
 export type WsSubscribeMessage = z.infer<typeof WsSubscribeMessageSchema>;
 export type WsMsgEvent = z.infer<typeof WsMsgEventSchema>;
 export type WsDirEvent = z.infer<typeof WsDirEventSchema>;
+export type WsReceiptEvent = z.infer<typeof WsReceiptEventSchema>;
+export type WsConversationDetachedEvent = z.infer<typeof WsConversationDetachedEventSchema>;
 export type WsServerEvent = z.infer<typeof WsServerEventSchema>;

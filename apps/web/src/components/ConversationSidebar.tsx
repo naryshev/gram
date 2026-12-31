@@ -498,6 +498,20 @@ export function ConversationSidebar() {
   const search = resolveSearchQuery({ value: searchRaw, autoPrefix: searchAutoPrefix });
   const filter = useShell((state) => state.listFilter);
   const location = useLocation();
+  const setCommunities = useSession((state) => state.setCommunities);
+
+  useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    void runtime.chat.refreshCommunities?.().then((list) => {
+      if (!cancelled && list && useSession.getState().session?.accountId === session.accountId) {
+        setCommunities(list);
+      }
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [runtime, session, setCommunities]);
   if (!session) {
     return (
       <div className="sidebar-scroll">
@@ -506,12 +520,17 @@ export function ConversationSidebar() {
     );
   }
 
-  const rawGroups = sessionGroups.length > 0 ? sessionGroups : runtime.chat.listGroups();
-  const groups = rawGroups.filter(
-    (group) => group.kind === "group" && !isPhantomSelfGroup(group, session.accountId),
-  );
   const communities =
     sessionCommunities.length > 0 ? sessionCommunities : runtime.chat.listServers();
+  const communityGroupIds = new Set(communities.flatMap((community) => (community.groups ?? []).map((g) => g.id)));
+  const rawGroups = sessionGroups.length > 0 ? sessionGroups : runtime.chat.listGroups();
+  const groups = rawGroups.filter(
+    (group) =>
+      group.kind === "group" &&
+      !group.serverId &&
+      !communityGroupIds.has(group.id) &&
+      !isPhantomSelfGroup(group, session.accountId),
+  );
   const dmIdSet = new Set(
     Object.keys(threads).filter((id) => !id.startsWith("group:") && id !== session.accountId),
   );

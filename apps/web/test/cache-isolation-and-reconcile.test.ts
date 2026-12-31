@@ -117,6 +117,13 @@ describe("per-account cache isolation and server membership reconciliation", () 
       if (request.method === "GET" && path === "/v1/conversations") {
         return jsonResponse({ conversations: [] });
       }
+      if (request.method === "GET" && path === "/v1/servers") {
+        // The server lists Alice's community for Alice only.
+        const caller = fake.accountForToken(request.headers.get("authorization"));
+        return jsonResponse({
+          servers: caller === alice ? [{ id: "srv-alice", name: "Alice Secret Server", owner: alice, role: "owner" }] : [],
+        });
+      }
       return fake.fetch(input, init);
     };
 
@@ -431,6 +438,11 @@ describe("per-account cache isolation and server membership reconciliation", () 
               updatedAt: "2026-12-02T00:00:00.000Z",
             },
           ],
+        });
+      }
+      if (request.method === "GET" && path === "/v1/servers") {
+        return jsonResponse({
+          servers: [{ id: "srv-legacy", name: "Legacy Server", owner: accountId, role: "owner" }],
         });
       }
       return fake.fetch(input, init);

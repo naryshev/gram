@@ -139,9 +139,15 @@ describe("0015_communities upgrade", () => {
       );
 
       const applied = await migrate(url);
-      expect(applied).toEqual(["0015_communities.sql"]);
+      expect(applied).toEqual([
+        "0015_communities.sql",
+        "0018_realtime_indexes_and_receipts.sql",
+        "0019_device_installation.sql",
+      ]);
 
-      const journal = await sql.unsafe<{ id: string }[]>("SELECT id FROM schema_migrations ORDER BY id");
+      const journal = await sql.unsafe<{ id: string }[]>(
+        "SELECT id FROM schema_migrations ORDER BY id",
+      );
       expect(journal.map((row) => row.id)).toEqual(files);
 
       const [srv] = await sql.unsafe(

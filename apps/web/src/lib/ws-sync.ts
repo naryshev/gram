@@ -1,4 +1,4 @@
-import { WsServerEventSchema, type ApiClient } from "@gram/api-client";
+import { WsServerEventSchema, type ApiClient, type WsServerEvent } from "@gram/api-client";
 
 export interface TopicSync {
   start(topics: string[]): void;
@@ -8,7 +8,7 @@ export interface TopicSync {
 
 export function createTopicSync(options: {
   client: ApiClient;
-  onEvent: () => void;
+  onEvent: (event?: WsServerEvent) => void;
   onOpen?: () => void;
   WebSocketImpl?: typeof WebSocket;
 }): TopicSync {
@@ -54,7 +54,7 @@ export function createTopicSync(options: {
       next.addEventListener("message", (event) => {
         try {
           const parsed = WsServerEventSchema.safeParse(JSON.parse(String(event.data)));
-          if (parsed.success) options.onEvent();
+          if (parsed.success) options.onEvent(parsed.data);
         } catch {
           // Ignore malformed fanout frames and keep the poll fallback.
         }

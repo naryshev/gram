@@ -9,6 +9,8 @@ export interface SubmitResult {
 }
 
 export interface HcsRelay {
+  /** True when submit() writes directly to Postgres hcs_cache, so redundant persist/backfill reads are skipped. */
+  readonly persistsToCache?: boolean;
   /** Return a relay view that uses the caller's transaction connection. */
   withDb?(db: DbExecutor): HcsRelay;
   createTopic(options: {

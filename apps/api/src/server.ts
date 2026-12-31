@@ -20,6 +20,7 @@ import { deviceRoutes } from "./routes/devices.js";
 import { exploreRoutes } from "./routes/explore.js";
 import { friendRequestRoutes } from "./routes/friend-requests.js";
 import { pendingDmRoutes } from "./routes/pending-dms.js";
+import { readReceiptsRoutes } from "./routes/read-receipts.js";
 import { inviteRoutes } from "./routes/invites.js";
 import { keyPackageRoutes } from "./routes/keypackages.js";
 import { topicRoutes } from "./routes/topics.js";
@@ -148,6 +149,9 @@ const redactPaths = [
   "*.introMessage",
   "intro_message",
   "*.intro_message",
+  "opaqueMarker",
+  "*.opaqueMarker",
+  "opaque_marker",
   "keys",
   "password",
   "secret",
@@ -177,6 +181,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
       },
     },
     bodyLimit: config.bodyLimit,
+    keepAliveTimeout: 65_000,
   };
   const app = Fastify(fastifyOptions).withTypeProvider<ZodTypeProvider>();
 
@@ -192,6 +197,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
       }
       callback(null, false);
     },
+    methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     credentials: true,
     exposedHeaders: ["ETag"],
   });
@@ -225,6 +231,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   await app.register(websocket, {
     options: {
       maxPayload: WS_MAX_PAYLOAD_BYTES,
+      perMessageDeflate: false,
     },
   });
 
@@ -239,7 +246,12 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
       const mapped = zodToHttpError(error, requestErrorSource(request));
       return sendError(reply, mapped.status, mapped.code, mapped.message);
     }
-    const err = error as { validation?: unknown; message?: string; statusCode?: number; code?: string };
+    const err = error as {
+      validation?: unknown;
+      message?: string;
+      statusCode?: number;
+      code?: string;
+    };
     if (err.statusCode === 413 || err.code === "FST_ERR_CTP_BODY_TOO_LARGE") {
       return sendError(reply, 413, ErrorCode.PAYLOAD_TOO_LARGE, "request body is too large");
     }
@@ -282,6 +294,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   await app.register(exploreRoutes, { db, config, mirror: resolved.mirror });
   await app.register(friendRequestRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(pendingDmRoutes, { db, jwtSecret: config.jwtSecret });
+  await app.register(readReceiptsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
 
   const cleanupWorker = new EphemeralCleanupWorker(db, config.cleanupIntervalMs);
   cleanupWorker.start();

@@ -30,6 +30,7 @@ type SignClientLike = {
     };
     relayer?: RelayerLike;
   };
+  ping?: (params: { topic: string }) => Promise<void>;
   session?: {
     getAll?: () => SessionRecord[];
     delete?: (topic: string, reason: { code: number; message: string }) => Promise<void>;
@@ -44,6 +45,7 @@ type ConnectorHandle = {
   walletConnectClient?: SignClientLike;
   walletConnectModal?: { closeModal?: () => void };
   signers: Array<{
+    topic?: string;
     getAccountId(): { toString(): string };
     signMessage?(params: { message: string }): Promise<{ signatureMap?: string } | string>;
   }>;
@@ -445,11 +447,110 @@ export function describeSignFailure(cause: unknown): Error {
 
 export const SIGNER_RESTORE_WAIT_MS = 4_000;
 
-async function waitForSigner(connector: ConnectorHandle, budgetMs = SIGNER_RESTORE_WAIT_MS): Promise<void> {
+function findMatchingSigner(connector: ConnectorHandle, accountId?: string) {
+  const signers = connector.signers ?? [];
+  if (!accountId) return signers[0];
+  return signers.find((s) => matchesAccount(s.getAccountId().toString(), accountId));
+}
+
+async function waitForSigner(
+  connector: ConnectorHandle,
+  accountId?: string,
+  budgetMs = SIGNER_RESTORE_WAIT_MS,
+): Promise<void> {
   const deadline = Date.now() + budgetMs;
-  while ((connector.signers?.length ?? 0) === 0 && Date.now() < deadline) {
+  while (!findMatchingSigner(connector, accountId) && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
+}
+
+/**
+ * Drop expired sessions, sessions whose pairing was deleted, and duplicate stale
+ * signers for the same account so every request uses a live session belonging to
+ * that exact account. Never touches live sessions of other accounts.
+ */
+export async function pruneDeadSessions(
+  connector: ConnectorHandle,
+  accountId?: string,
+): Promise<string[]> {
+  const removedTopics: string[] = [];
+  const client = connector.walletConnectClient;
+  const allSessions = (client?.session?.getAll?.() ?? []) as PeerSession[];
+  if (allSessions.length === 0) return removedTopics;
+
+  const pairings = client?.core?.pairing?.getPairings?.() ?? [];
+  const pairingTopics = new Set(pairings.map((p) => p?.topic).filter((t): t is string => Boolean(t)));
+  const hasPairingList = pairings.length > 0;
+  const now = Date.now();
+
+  const deadTopics = new Set<string>();
+  const liveByAccount = new Map<string, PeerSession[]>();
+  for (const item of allSessions) {
+    if (!item?.topic) continue;
+    const expired = Boolean(item.expiry && item.expiry * 1000 <= now);
+    const pairingGone = Boolean(hasPairingList && item.pairingTopic && !pairingTopics.has(item.pairingTopic));
+    if (expired || pairingGone) {
+      deadTopics.add(item.topic);
+      continue;
+    }
+    const accounts = item.namespaces?.hedera?.accounts ?? [];
+    for (const raw of accounts) {
+      const parsed = parseSignerAccountId(raw);
+      if (parsed.ok) {
+        const list = liveByAccount.get(parsed.accountId) ?? [];
+        list.push(item);
+        liveByAccount.set(parsed.accountId, list);
+      }
+    }
+  }
+
+  // If multiple live sessions exist for the same account, keep the newest (highest expiry / last).
+  for (const [, list] of liveByAccount) {
+    if (list.length <= 1) continue;
+    const sorted = [...list].sort((a, b) => (a.expiry ?? 0) - (b.expiry ?? 0));
+    for (const stale of sorted.slice(0, -1)) deadTopics.add(stale.topic);
+  }
+
+  // Optional relay ping for the requested account's session: if the relay/wallet explicitly
+  // reports session/topic gone, drop it so the user gets a clean reconnect prompt.
+  if (accountId && client?.ping) {
+    const candidates = (liveByAccount.get(accountId) ?? []).filter((s) => !deadTopics.has(s.topic));
+    for (const candidate of candidates) {
+      try {
+        await withTimeout(client.ping({ topic: candidate.topic }), 2_500);
+      } catch (cause) {
+        const msg = cause instanceof Error ? cause.message : String(cause);
+        if (/no matching key|session.*not found|deleted|expired|unknown topic/i.test(msg)) {
+          deadTopics.add(candidate.topic);
+        }
+      }
+    }
+  }
+
+  for (const topic of deadTopics) {
+    removedTopics.push(topic);
+    try {
+      await client?.session?.delete?.(topic, { code: 6000, message: "Stale session pruned." });
+    } catch {
+      // Best-effort local cleanup.
+    }
+  }
+
+  const liveTopics = new Set(allSessions.map((s) => s.topic).filter((t) => Boolean(t) && !deadTopics.has(t)));
+  if (connector.signers && connector.signers.length > 0) {
+    const nextSigners = connector.signers.filter((signer) => {
+      if (signer.topic && !liveTopics.has(signer.topic)) return false;
+      return true;
+    });
+    if (nextSigners.length !== connector.signers.length) {
+      try {
+        connector.signers = nextSigners;
+      } catch {
+        // ignore readonly signers
+      }
+    }
+  }
+  return removedTopics;
 }
 
 export const HASHPACK_APP_LINK = "https://link.hashpack.app/";
@@ -593,8 +694,9 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
         // A restored connector can briefly report no signers while WalletConnect finishes
         // loading sessions from IndexedDB (slow on iOS after returning from HashPack).
         // Wait a little before declaring the session unusable.
-        await waitForSigner(connector);
-        if ((connector.signers?.length ?? 0) === 0) {
+        await pruneDeadSessions(connector, accountId);
+        await waitForSigner(connector, accountId);
+        if (!findMatchingSigner(connector, accountId)) {
           throw new Error(WALLET_SESSION_NOT_READY_MESSAGE);
         }
         // hedera_signMessage takes the plain UTF-8 text (HIP JSON-RPC / DAppConnector docs).
@@ -631,6 +733,10 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
       return { signatureMapB64url };
     },
     async executeTransaction(transactionBytes: Uint8Array) {
+      await pruneDeadSessions(connector, accountId);
+      if (!findMatchingSigner(connector, accountId)) {
+        throw new Error(WALLET_SESSION_NOT_READY_MESSAGE);
+      }
       let binary = "";
       for (const byte of transactionBytes) binary += String.fromCharCode(byte);
       const result = await connector.signAndExecuteTransaction({
@@ -890,10 +996,15 @@ function existingSession(connector: ConnectorHandle): HederaWalletSession | null
   } catch {
     active = null;
   }
+  const liveTopics = new Set(peerSessions(connector).map((s) => s.topic));
+  const liveSigners = liveTopics.size > 0
+    ? signers.filter((item) => !item.topic || liveTopics.has(item.topic))
+    : signers;
+  if (liveSigners.length === 0) return null;
   const preferred = active
-    ? signers.find((item) => matchesAccount(item.getAccountId().toString(), active))
+    ? liveSigners.find((item) => matchesAccount(item.getAccountId().toString(), active))
     : undefined;
-  const signer = preferred ?? signers[0];
+  const signer = preferred ?? liveSigners[0];
   if (!signer) return null;
   const parsed = parseSignerAccountId(signer.getAccountId().toString());
   if (!parsed.ok) return null;
