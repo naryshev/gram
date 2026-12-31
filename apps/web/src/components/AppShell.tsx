@@ -1105,32 +1105,34 @@ export function AppShell({ children }: { children: ReactNode }) {
       <div className="mobile-chats-topbar">
         <MobileMoreMenu refreshing={refreshing} onRefresh={onRefresh} />
         <div className="mobile-chats-topbar-end">
-          {session ? (
-            <button
-              type="button"
-              className="mobile-new-chat-btn"
-              aria-label="New chat"
-              title="New chat"
-              aria-haspopup="dialog"
-              aria-expanded={newChatOpen}
-              onClick={() => setNewChatOpen(true)}
-            >
-              <PlusIcon />
-            </button>
-          ) : (
-            <Link
-              to={connectTo}
-              className="mobile-new-chat-btn"
-              aria-label="New chat"
-              title="New chat"
-            >
-              <PlusIcon />
-            </Link>
-          )}
           {session ? <NotificationBell placement="mobile" /> : null}
         </div>
       </div>
-      <h1 className="mobile-chats-title">Chats</h1>
+      <div className="mobile-chats-title-row">
+        <h1 className="mobile-chats-title">Chats</h1>
+        {session ? (
+          <button
+            type="button"
+            className="mobile-new-chat-btn"
+            aria-label="New chat"
+            title="New chat"
+            aria-haspopup="dialog"
+            aria-expanded={newChatOpen}
+            onClick={() => setNewChatOpen(true)}
+          >
+            <PlusIcon />
+          </button>
+        ) : (
+          <Link
+            to={connectTo}
+            className="mobile-new-chat-btn"
+            aria-label="New chat"
+            title="New chat"
+          >
+            <PlusIcon />
+          </Link>
+        )}
+      </div>
     </>
   ) : null;
 
@@ -1259,8 +1261,8 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <div className="chat-list-header">
                   <div className="chat-list-header-left">
                     <h1 className="chat-list-title">Chats</h1>
-                    <RefreshButton refreshing={refreshing} onRefresh={onRefresh} />
                     {session ? <NotificationBell placement="desktop" /> : null}
+                    <RefreshButton refreshing={refreshing} onRefresh={onRefresh} />
                   </div>
                   <div className="chat-list-header-actions">
                     <DesktopAccountMenu />
