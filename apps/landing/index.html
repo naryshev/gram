@@ -104,6 +104,36 @@ nav a:hover,.footer a:hover{text-decoration:underline;text-underline-offset:4px}
  .feature-grid{grid-template-columns:minmax(0,1fr);gap:28px}
 }
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+.preview-head,.wallet-scene>.in{text-align:center}
+.preview-head{margin-bottom:40px}
+.preview-head p,.wallet-scene p{margin:16px auto 0;color:var(--muted);font-size:20px}
+.shots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px}
+.shots figure{margin:0;text-align:center}
+.phone{padding:6px;border:1px solid #6b5278;border-radius:32px;background:#2b1238;box-shadow:0 16px 36px #00000040}
+.phone img{display:block;width:100%;height:auto;border-radius:25px}
+.shots figcaption{margin-top:18px;font:600 22px/1.2 Gabarito,sans-serif;color:var(--cream)}
+.app-preview .sample-note{margin-top:28px;text-align:center;color:var(--muted);font-size:15px}
+.swipe{display:none}
+.wallet-scene{--h3:#190820;background:var(--plum);padding-top:clamp(52px,6vw,88px);overflow:hidden}
+.scene{display:block;width:100%;height:auto;margin:32px 0 -2px;user-select:none;-webkit-user-select:none;caret-color:transparent}
+.scene *{user-select:none;-webkit-user-select:none}
+@media(min-width:701px) and (max-width:960px){
+ .shots{grid-template-columns:repeat(2,minmax(0,1fr));gap:32px 24px;max-width:680px;margin:auto}
+}
+@media(max-width:700px){
+ .preview-head{margin-bottom:28px}
+ .preview-head p,.wallet-scene p{font-size:17px}
+ .shots{display:flex;gap:16px;overflow-x:auto;scroll-snap-type:x mandatory;overscroll-behavior-x:contain;padding:4px 0 20px;scrollbar-width:none}
+ .shots::-webkit-scrollbar{display:none}
+ .shots figure{flex:0 0 82%;scroll-snap-align:center}
+ .phone{border-radius:28px}
+ .phone img{border-radius:21px}
+ .shots figcaption{margin-top:14px;font-size:20px}
+ .app-preview .sample-note{margin-top:10px}
+ .swipe{display:inline}
+ .scene{height:70vw;margin-top:20px}
+}
 </style>
 </head>
 <body>
@@ -154,6 +184,18 @@ nav a:hover,.footer a:hover{text-decoration:underline;text-underline-offset:4px}
 </div>
 </div>
 </section>
+<section class="band app-preview" id="inside-gram" aria-labelledby="inside-gram-title">
+<div class="in">
+<div class="preview-head"><h2 id="inside-gram-title">Take a look inside Gram</h2><p>Find your chats, send HBAR, and bring your community together.</p></div>
+<div class="shots" role="region" aria-label="Gram app screenshots" tabindex="0">
+<figure><div class="phone"><img src="/screenshots/chats.webp" width="780" height="1520" loading="lazy" decoding="async" alt="Gram chat list showing a community, a group chat, and direct conversations with sample contacts."></div><figcaption>All your chats</figcaption></figure>
+<figure><div class="phone"><img src="/screenshots/dm.webp" width="780" height="1520" loading="lazy" decoding="async" alt="Direct conversation with Theo in Gram, including a received payment of 25 HBAR."></div><figcaption>Messages and HBAR</figcaption></figure>
+<figure><div class="phone"><img src="/screenshots/community.webp" width="780" height="1520" loading="lazy" decoding="async" alt="Weekend hikers group conversation in Gram, with members planning a Saturday hike."></div><figcaption>Groups and communities</figcaption></figure>
+<figure><div class="phone"><img src="/screenshots/new-chat.webp" width="780" height="1520" loading="lazy" decoding="async" alt="Gram new chat sheet with options to create a group or community and a list of sample contacts."></div><figcaption>Start something new</figcaption></figure>
+</div>
+<p class="sample-note">Screenshots use sample conversations.<span class="swipe"> Swipe to see more.</span></p>
+</div>
+</section>
 <section class="band features" id="features" aria-labelledby="features-title">
 <div class="in">
 <div class="head"><h2 id="features-title">More ways to stay in touch</h2></div>
@@ -164,6 +206,37 @@ nav a:hover,.footer a:hover{text-decoration:underline;text-underline-offset:4px}
 <div><h3>Linked devices</h3><p>Use Gram on more than one device and remove access for devices you no longer use.</p></div>
 </div>
 </div>
+</section>
+<section class="wallet-scene" id="payments" aria-labelledby="payments-title">
+<div class="in"><h2 id="payments-title">Messages and HBAR, wallet to wallet</h2><p>Send HBAR in the same conversation, straight from your wallet to theirs.</p></div>
+<svg class="scene" viewBox="0 80 1440 440" preserveAspectRatio="xMidYMax slice" role="img" aria-label="Two wallets with Hedera account IDs hanging from a telegraph wire, with a message and a 25 HBAR payment between them">
+<circle cx="720" cy="330" r="235" fill="#ff8b7e"/>
+<path d="M0 380Q220 290 470 360T940 340T1440 350V520H0Z" fill="#431f57"/>
+<path d="M0 430Q300 350 620 425T1130 400T1440 420V520H0Z" fill="#371748"/>
+<g stroke="#190820" fill="none" stroke-linecap="round">
+<path d="M170 520V96M1270 520V96" stroke-width="16"/><path d="M96 150H244M1196 150H1344M116 196H224M1216 196H1324" stroke-width="11"/>
+<path d="M-60 190Q60 215 110 146M170 146Q720 290 1270 146M1330 146Q1400 215 1500 190" stroke-width="5"/>
+<path d="M-60 250Q60 250 130 192M210 192Q720 390 1230 192M1310 192Q1400 250 1500 250" stroke-width="3" opacity=".55"/>
+</g>
+<g fill="#ff6a5c"><rect x="103" y="128" width="14" height="22" rx="5"/><rect x="223" y="128" width="14" height="22" rx="5"/><rect x="1203" y="128" width="14" height="22" rx="5"/><rect x="1323" y="128" width="14" height="22" rx="5"/></g>
+<path d="M0 480Q360 435 720 478T1440 465V520H0Z" fill="#2b1238"/>
+<defs><g id="w">
+<rect x="-74" y="-104" width="148" height="98" rx="12" fill="currentColor"/>
+<path d="M-74 -40H74V-18A12 12 0 0 1 62 -6H-62A12 12 0 0 1 -74 -18Z" fill="#2b1238" opacity=".14"/>
+<path d="M-64 -94H64" stroke="#2b1238" stroke-width="2" stroke-dasharray="6 5" opacity=".5"/>
+<path d="M78 -84H46A14 14 0 0 0 46 -56H78Z" fill="#2b1238"/><circle cx="48" cy="-70" r="5" fill="#fff1b0"/>
+</g></defs>
+<g><rect x="451" y="222" width="170" height="113" rx="14" fill="#2b1238" opacity=".18"/><use href="#w" transform="translate(530 335) scale(1.15)" color="#ff6a5c"/>
+<rect x="480" y="203" width="11" height="28" rx="3" fill="#2b1238"/><rect x="569" y="203" width="11" height="28" rx="3" fill="#2b1238"/>
+<text x="526" y="315" text-anchor="middle" fill="#2b1238" font-family="Figtree,sans-serif" font-size="19" font-weight="600">0.0.99120481</text></g>
+<g><rect x="831" y="222" width="170" height="113" rx="14" fill="#2b1238" opacity=".18"/><use href="#w" transform="translate(910 335) scale(1.15)" color="#7b4bd1"/>
+<rect x="860" y="203" width="11" height="28" rx="3" fill="#2b1238"/><rect x="949" y="203" width="11" height="28" rx="3" fill="#2b1238"/>
+<text x="906" y="315" text-anchor="middle" fill="#fff" font-family="Figtree,sans-serif" font-size="19" font-weight="600">0.0.99347715</text></g>
+<g><rect x="638" y="232" width="170" height="104" fill="#2b1238" opacity=".18"/><rect x="632" y="226" width="170" height="104" rx="4" fill="#fff"/>
+<rect x="654" y="212" width="11" height="30" rx="3" fill="#ff6a5c"/><rect x="769" y="212" width="11" height="30" rx="3" fill="#ff6a5c"/>
+<text x="717" y="272" text-anchor="middle" fill="#2b1238" font-family="Figtree,sans-serif" font-size="19" font-weight="600">Lunch was great</text>
+<text x="717" y="310" text-anchor="middle" fill="#2b1238" font-family="Gabarito,sans-serif" font-size="30" font-weight="800">+25 ℏ</text></g>
+</svg>
 </section>
 <section class="band end" aria-labelledby="end-title">
 <div class="in">

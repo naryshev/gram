@@ -190,6 +190,10 @@
     {
       "source": "/:file(favicon-v2\\.ico|favicon-v2\\.svg|apple-touch-icon-v2\\.png|icon-192-v2\\.png|icon-512-v2\\.png|icon-1024-v2\\.png|icon-512-maskable-v2\\.png|icon-1024-maskable-v2\\.png|favicon-32x32-v2\\.png|og-image-v2\\.png|favicon\\.ico|logo-icon-v2\\.svg|logo-mark-v2\\.svg|site\\.webmanifest|robots\\.txt|sitemap\\.xml)",
       "destination": "/landing/:file"
+    },
+    {
+      "source": "/screenshots/:file",
+      "destination": "/landing/screenshots/:file"
     }
   ]
 }
