@@ -8,7 +8,7 @@ import {
   type ConversationPendingRemoveResponse,
 } from "@gram/api-client";
 import type { Database } from "../db/client.js";
-import { acl, conversationPendingMembers, conversations } from "../db/schema.js";
+import { acl, conversationPendingMembers, conversationRemovals, conversations } from "../db/schema.js";
 import { HttpError } from "../errors.js";
 
 const PENDING_FORBIDDEN_MESSAGE = "only owners or admins may manage pending members";
@@ -211,6 +211,14 @@ export async function completePendingMember(
         .insert(acl)
         .values({ conversationId, account, role: "member" })
         .onConflictDoNothing();
+      await tx
+        .delete(conversationRemovals)
+        .where(
+          and(
+            eq(conversationRemovals.conversationId, conversationId),
+            eq(conversationRemovals.account, account),
+          ),
+        );
       return { conversationId, account, completed: true };
     }
 

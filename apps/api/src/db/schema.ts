@@ -113,8 +113,35 @@ export const conversationPendingMembers = pgTable(
     account: text("account").notNull(),
     invitedBy: text("invited_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    inviteCode: text("invite_code").references(() => invites.code, { onDelete: "set null" }),
   },
   (table) => [primaryKey({ columns: [table.conversationId, table.account] })],
+);
+
+/** Server-side record that an account was removed from a conversation (migration 0022). */
+export const conversationRemovals = pgTable(
+  "conversation_removals",
+  {
+    conversationId: text("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    account: text("account").notNull(),
+    removedAt: timestamp("removed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.conversationId, table.account] })],
+);
+
+/** Server-side record that an account was kicked from a community (migration 0022). */
+export const serverRemovals = pgTable(
+  "server_removals",
+  {
+    serverId: text("server_id")
+      .notNull()
+      .references(() => servers.id, { onDelete: "cascade" }),
+    account: text("account").notNull(),
+    removedAt: timestamp("removed_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.serverId, table.account] })],
 );
 
 export const conversationReceipts = pgTable(
@@ -208,7 +235,7 @@ export const invites = pgTable("invites", {
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   autoApprove: boolean("auto_approve").notNull().default(false),
   targetConversationId: text("target_conversation_id").references(() => conversations.id, {
-    onDelete: "set null",
+    onDelete: "cascade",
   }),
 });
 

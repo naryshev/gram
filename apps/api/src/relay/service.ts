@@ -8,7 +8,7 @@ import {
 } from "@gram/protocol";
 import type { Database, DbExecutor } from "../db/client.js";
 import type { HcsRelay } from "./types.js";
-import { acl, conversationPendingMembers, conversationReceipts, conversations, devices, idempotency, serverMembers } from "../db/schema.js";
+import { acl, conversationPendingMembers, conversationReceipts, conversationRemovals, conversations, devices, idempotency, serverMembers } from "../db/schema.js";
 import { validateConversationAvatar } from "../conversations/avatar.js";
 import { HttpError } from "../errors.js";
 import { randomNonce } from "../auth/crypto.js";
@@ -832,9 +832,30 @@ export async function updateAcl(
     }
     for (const account of add) {
       await tx.insert(acl).values({ conversationId, account, role: "member" }).onConflictDoNothing();
+      // A direct re-add clears an earlier removal from this conversation.
+      await tx
+        .delete(conversationRemovals)
+        .where(
+          and(
+            eq(conversationRemovals.conversationId, conversationId),
+            eq(conversationRemovals.account, account),
+          ),
+        );
     }
     for (const account of remove) {
-      await tx.delete(acl).where(and(eq(acl.conversationId, conversationId), eq(acl.account, account)));
+      const removed = await tx
+        .delete(acl)
+        .where(and(eq(acl.conversationId, conversationId), eq(acl.account, account)))
+        .returning({ account: acl.account });
+      if (removed.length > 0) {
+        await tx
+          .insert(conversationRemovals)
+          .values({ conversationId, account, removedAt: sql`now()` })
+          .onConflictDoUpdate({
+            target: [conversationRemovals.conversationId, conversationRemovals.account],
+            set: { removedAt: sql`now()` },
+          });
+      }
     }
     if (remove.length > 0) {
       await tx

@@ -1,2 +1,22 @@
 -- Optional community invite target: an attached group or General in the same community.
-ALTER TABLE invites ADD COLUMN IF NOT EXISTS target_conversation_id TEXT REFERENCES conversations(id) ON DELETE SET NULL;
+-- Deleting the target group deletes its targeted invites (C4).
+ALTER TABLE invites ADD COLUMN IF NOT EXISTS target_conversation_id TEXT REFERENCES conversations(id) ON DELETE CASCADE;
+
+-- Pending rows created by redeeming a targeted invite, so revoking that invite can drop them (C2).
+ALTER TABLE conversation_pending_members ADD COLUMN IF NOT EXISTS invite_code TEXT REFERENCES invites(code) ON DELETE SET NULL;
+
+-- Server-side record of removal from a group (B2).
+CREATE TABLE IF NOT EXISTS conversation_removals (
+  conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+  account TEXT NOT NULL,
+  removed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (conversation_id, account)
+);
+
+-- Server-side record of a community kick (B2). Voluntary leave is not recorded.
+CREATE TABLE IF NOT EXISTS server_removals (
+  server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+  account TEXT NOT NULL,
+  removed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  PRIMARY KEY (server_id, account)
+);
