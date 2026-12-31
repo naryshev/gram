@@ -27,6 +27,7 @@ import {
   type FriendRequestsListResponse,
   type PendingDmOutgoing,
   type Server as ApiServer,
+  type WsConversationDetachedEvent,
   type ServerAvatarResponse,
 } from "@gram/api-client";
 import type { ClientState } from "ts-mls";
@@ -1110,6 +1111,13 @@ export function createChatService(
   const topicConversationIds = new Map<string, string>();
   /** Highest sequence observed per topic, so receipt acks never exceed the topic head (400). */
   const topicHeadSeq = new Map<string, number>();
+  /** Detached conversations removed from view until the server confirms current access. */
+  const pendingDetached = new Map<
+    string,
+    { groups: GroupRecord[]; threads: Map<string, ThreadState>; topics: Set<string> }
+  >();
+  let detachRevision = 0;
+  let detachedRefreshScheduled = false;
   let directoryCursor = 0;
   const bindings: VerifiedBinding[] = [];
   const revoked = new Set<string>();
@@ -1153,6 +1161,9 @@ export function createChatService(
   }
 
   function clearGroupSyncMemory(): void {
+    pendingDetached.clear();
+    detachRevision += 1;
+    detachedRefreshScheduled = false;
     serverPendingByGroup.clear();
     serverPendingKnownGroups.clear();
     completingPendingKeys.clear();
@@ -1163,6 +1174,39 @@ export function createChatService(
   /** Reassembly buffers for group photo parts received from other members. */
   const photoParts = new Map<string, Map<number, GroupPhotoPart>>();
   const groupListeners = new Set<(groups: GroupRecord[]) => void>();
+
+  function removeDetachedCommunityEntries(
+    accountId: string,
+    entries: ReadonlyArray<{ id: string; localId?: string; topicId: string | null }>,
+  ): void {
+    if (entries.length === 0) return;
+    const ids = new Set(entries.flatMap((e) => (e.localId ? [e.id, e.localId] : [e.id])));
+    const topics = new Set(entries.flatMap((e) => (e.topicId ? [e.topicId] : [])));
+    let changed = false;
+    const next = listServers(accountId).map((server) => {
+      const keptGroups = (server.groups ?? []).filter(
+        (g) => !ids.has(g.id) && !(g.topicId && topics.has(g.topicId)),
+      );
+      const keptChannels = (server.channels ?? []).filter(
+        (c) => !ids.has(c.groupId) && !ids.has(c.id),
+      );
+      if (
+        keptGroups.length === (server.groups ?? []).length &&
+        keptChannels.length === (server.channels ?? []).length
+      )
+        return server;
+      changed = true;
+      return {
+        ...server,
+        ...(server.groups ? { groups: keptGroups } : {}),
+        channels: keptChannels,
+      };
+    });
+    if (changed) {
+      replaceServers(next, accountId);
+      emitCommunities();
+    }
+  }
 
   function emitCommunities(): void {
     const list = session ? listServers(session.accountId) : [];
@@ -1219,6 +1263,7 @@ export function createChatService(
     api: GramApiSession,
     interactive = false,
   ): Promise<ServerRecord[]> {
+    const startedAtDetach = detachRevision;
     let listed: { servers: ApiServer[] };
     try {
       listed = interactive
@@ -1284,6 +1329,8 @@ export function createChatService(
       if (isStale(epoch, accountId) || apiSession !== api) return listServers(accountId);
     }
 
+    // A list requested before a detach event may still contain the attached group.
+    if (startedAtDetach !== detachRevision) return listServers(accountId);
     // N-R2-3: a successful GET /v1/servers is authoritative, so an empty list clears the
     // cache (the user left or lost every community elsewhere). Fetch errors returned early above.
     const mapped = listed.servers.map((srv) =>
@@ -1481,10 +1528,18 @@ export function createChatService(
     }
     await mapBounded(jobs, RESTORE_CONCURRENCY, async ({ key, topicId }) => {
       if (stale()) return;
+      const startedAtDetach = detachRevision;
       const mls = await restoreThread(topicId);
       // A logout / account switch while restoring must not write this account's
       // topics into the shared maps now owned by the next account.
       if (stale()) return;
+      if (
+        startedAtDetach !== detachRevision &&
+        key.startsWith("group:") &&
+        !groups.has(key.slice("group:".length)) &&
+        !threads.has(key)
+      )
+        return;
       const existing = threads.get(key);
       if (existing) {
         // GET /v1/conversations sync can add a DM/group placeholder with mls: null
@@ -1576,6 +1631,7 @@ export function createChatService(
     interactive = true,
   ): Promise<boolean> {
     if (!api) return false;
+    const startedAtDetach = detachRevision;
     let listed: { conversations: ConversationSummary[] };
     try {
       listed = interactive
@@ -1585,6 +1641,7 @@ export function createChatService(
       return false;
     }
     if (isStale(epoch, accountId) || apiSession !== api) return false;
+    if (startedAtDetach !== detachRevision) return false;
     if (!listed || !Array.isArray(listed.conversations)) return false;
     for (const conv of listed.conversations) {
       if (conv.topicId && conv.id) topicConversationIds.set(conv.topicId, conv.id);
@@ -1796,6 +1853,34 @@ export function createChatService(
         if (isStale(epoch, accountId) || apiSession !== api) return false;
       }
     }
+    if (startedAtDetach !== detachRevision) return false;
+    // Reuse the previous local identity only when the server confirms this account is still
+    // a member, so the restored thread keeps its decrypted history and encryption state.
+    const restoredDetached: Array<{ groupId: string; topicId: string; thread?: ThreadState }> = [];
+    for (const [conversationId, removed] of pendingDetached) {
+      const conv = memberConversations.find((c) => c.id === conversationId);
+      if (conv) {
+        const previous = removed.groups.find((g) => g.id === conv.id || g.topicId === conv.topicId);
+        if (previous && !groups.has(previous.id)) groups.set(previous.id, previous);
+        const groupId = previous?.id ?? conv.id;
+        restoredDetached.push({
+          groupId,
+          topicId: conv.topicId,
+          thread: removed.threads.get("group:" + groupId),
+        });
+      } else {
+        for (const previous of removed.groups) {
+          const key = "group:" + previous.id;
+          if (key in cachedBubbles) {
+            delete cachedBubbles[key];
+            bubblesChanged = true;
+          }
+          clearPendingGroupForAccount(accountId, previous.id);
+        }
+      }
+    }
+    pendingDetached.clear();
+
     const nextServerPending = new Map<string, PendingGroupMember[]>();
     const pendingSyncUploads: Array<{ groupId: string; account: string }> = [];
     for (const conv of memberConversations) {
@@ -1921,6 +2006,13 @@ export function createChatService(
           serverId: conv.serverId ?? existing.serverId,
           isAnnouncement: conv.isAnnouncement ?? existing.isAnnouncement,
         };
+        // Explicit null: the server says this is a standalone group now (for example, its
+        // owner voluntarily left the community). An omitted field keeps the local value.
+        if (conv.serverId === null) {
+          delete next.serverId;
+          delete next.channelId;
+          if (next.kind === "channel" && !next.isAnnouncement) next.kind = "group";
+        }
         if (Object.keys(removedMembers).length > 0) next.removedMembers = removedMembers;
         if (existing.pendingName !== undefined && serverValue !== existing.pendingName) {
           // A rename made on this device wins until the server list reflects it.
@@ -1957,6 +2049,8 @@ export function createChatService(
           removedChanged ||
           existing.role !== next.role ||
           existing.serverId !== next.serverId ||
+          existing.kind !== next.kind ||
+          existing.channelId !== next.channelId ||
           existing.isAnnouncement !== next.isAnnouncement ||
           !Object.prototype.hasOwnProperty.call(existing, "lastServerName") ||
           next.lastServerName !== existing.lastServerName ||
@@ -1980,7 +2074,10 @@ export function createChatService(
         owner,
         role: conv.role,
         members: [...conv.members],
-        kind: conv.kind === "channel" ? "channel" : "group",
+        kind:
+          conv.kind === "channel" && (conv.serverId !== null || conv.isAnnouncement)
+            ? "channel"
+            : "group",
         ...(conv.serverId ? { serverId: conv.serverId } : {}),
         ...(conv.isAnnouncement ? { isAnnouncement: true } : {}),
         lastServerName: serverValue,
@@ -1993,6 +2090,26 @@ export function createChatService(
       groups.set(record.id, record);
       changed = true;
     }
+
+    // Clear stale community entries too, including when this device missed the detach event.
+    const cachedCommunityGroups = new Set(
+      listServers(accountId).flatMap((community) => (community.groups ?? []).map((g) => g.id)),
+    );
+    const standaloneGroups: Array<{ id: string; localId?: string; topicId: string }> = [];
+    for (const conv of memberConversations) {
+      if (conv.kind === "dm" || conv.serverId !== null) continue;
+      const group = [...groups.values()].find(
+        (g) => g.id === conv.id || g.topicId === conv.topicId,
+      );
+      if (
+        group &&
+        !group.serverId &&
+        (cachedCommunityGroups.has(conv.id) || cachedCommunityGroups.has(group.id))
+      ) {
+        standaloneGroups.push({ id: conv.id, localId: group.id, topicId: conv.topicId });
+      }
+    }
+    removeDetachedCommunityEntries(accountId, standaloneGroups);
 
     // Reconcile cached groups & channels: purge any remote entry the server no longer lists,
     // or any record lacking caller membership.
@@ -2040,6 +2157,36 @@ export function createChatService(
       // Stop WebSocket delivery for conversations this account can no longer access.
       topicSync?.update(watchedTopics());
     } else if (serverPendingByGroup.size > 0) emitGroups();
+
+    if (restoredDetached.length > 0) {
+      const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, accountId, {});
+      const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, accountId, {});
+      await mapBounded(
+        restoredDetached,
+        RESTORE_CONCURRENCY,
+        async ({ groupId, topicId, thread }) => {
+          const key = "group:" + groupId;
+          const valid = () =>
+            !isStale(epoch, accountId) &&
+            apiSession === api &&
+            startedAtDetach === detachRevision &&
+            groups.get(groupId)?.topicId === topicId &&
+            !threads.has(key);
+          if (!valid()) return;
+          const mls = thread?.mls ?? (await restoreThread(topicId));
+          if (!valid()) return;
+          threads.set(key, {
+            topicId,
+            mls,
+            cursor: thread?.cursor ?? cursors[topicId] ?? 0,
+            startedAt: thread?.startedAt ?? starts[topicId] ?? nowConsensusTimestamp(),
+          });
+        },
+      );
+      if (isStale(epoch, accountId) || apiSession !== api) return false;
+      topicSync?.update(watchedTopics());
+      emitThreadPeers(accountId);
+    }
 
     // Push any local-only offline pending invites up to the server now that we're online.
     for (const item of pendingSyncUploads) {
@@ -2483,13 +2630,133 @@ export function createChatService(
     return upgraded;
   }
 
+  function handleConversationDetached(event: WsConversationDetachedEvent): void {
+    if (!session || !apiSession) return;
+    const accountId = session.accountId;
+    const epoch = lifecycle;
+    const api = apiSession;
+    detachRevision += 1;
+
+    const topics = new Set<string>();
+    // topicId is null for Announcements subscribers who are not members of this group.
+    if (event.topicId) topics.add(event.topicId);
+    for (const [topic, conversationId] of topicConversationIds) {
+      if (conversationId === event.conversationId) topics.add(topic);
+    }
+
+    const candidates = new Map<string, GroupRecord>();
+    for (const group of readAccountJson<GroupRecord[]>(GROUP_KEY, accountId, [])) {
+      candidates.set(group.id, group);
+    }
+    for (const group of groups.values()) candidates.set(group.id, group);
+    const removedGroups = [...candidates.values()].filter(
+      (group) =>
+        group.id === event.conversationId ||
+        (event.topicId !== null && group.topicId === event.topicId) ||
+        topics.has(group.topicId),
+    );
+    for (const group of removedGroups) {
+      if (group.topicId) topics.add(group.topicId);
+    }
+
+    const previous = pendingDetached.get(event.conversationId);
+    const snapshot = previous ?? {
+      groups: [] as GroupRecord[],
+      threads: new Map<string, ThreadState>(),
+      topics: new Set<string>(),
+    };
+    for (const topic of topics) {
+      if (topic !== inboxTopic) snapshot.topics.add(topic);
+    }
+    for (const group of removedGroups) {
+      if (!snapshot.groups.some((g) => g.id === group.id)) snapshot.groups.push(group);
+    }
+
+    const removedKeys = new Set(removedGroups.map((group) => "group:" + group.id));
+    removedKeys.add("group:" + event.conversationId);
+    for (const [key, thread] of threads) {
+      if (
+        removedKeys.has(key) ||
+        (key !== accountId && thread.topicId !== inboxTopic && snapshot.topics.has(thread.topicId))
+      ) {
+        if (!snapshot.threads.has(key)) snapshot.threads.set(key, { ...thread });
+        threads.delete(key);
+        removedKeys.add(key);
+      }
+    }
+    for (const group of removedGroups) {
+      groups.delete(group.id);
+      serverPendingByGroup.delete(group.id);
+      threadActivity.delete("group:" + group.id);
+    }
+    pendingDetached.set(event.conversationId, snapshot);
+
+    writeAccountJson(
+      GROUP_KEY,
+      accountId,
+      readAccountJson<GroupRecord[]>(GROUP_KEY, accountId, []).filter(
+        (group) => !removedGroups.some((removed) => removed.id === group.id),
+      ),
+    );
+    const storedThreads = readAccountJson<Record<string, string>>(THREAD_KEY, accountId, {});
+    let storedThreadsChanged = false;
+    for (const [key, topic] of Object.entries(storedThreads)) {
+      if (key !== accountId && (removedKeys.has(key) || snapshot.topics.has(topic))) {
+        delete storedThreads[key];
+        storedThreadsChanged = true;
+      }
+    }
+    if (storedThreadsChanged) writeAccountJson(THREAD_KEY, accountId, storedThreads);
+
+    const droppedTopics = [...snapshot.topics];
+    dropTopicReceipts(droppedTopics);
+    for (const topic of droppedTopics) {
+      topicConversationIds.delete(topic);
+      topicHeadSeq.delete(topic);
+    }
+
+    removeDetachedCommunityEntries(accountId, [
+      { id: event.conversationId, topicId: event.topicId },
+      ...removedGroups.map((group) => ({ id: group.id, topicId: group.topicId })),
+    ]);
+    emitGroups();
+    emitThreadActivity();
+    emitThreadPeers(accountId);
+    topicSync?.update(watchedTopics());
+
+    // Deleting a community sends one event per group; refresh both lists once for the burst.
+    if (detachedRefreshScheduled) return;
+    detachedRefreshScheduled = true;
+    queueMicrotask(() => {
+      if (isStale(epoch, accountId) || apiSession !== api) return;
+      detachedRefreshScheduled = false;
+      void (async () => {
+        await Promise.all([
+          syncServerGroups(epoch, accountId, api, false),
+          syncServerCommunities(epoch, accountId, api, false),
+        ]);
+        if (isStale(epoch, accountId) || apiSession !== api) return;
+        topicSync?.update(watchedTopics());
+        notifyRealtime();
+      })().catch(() => {});
+    });
+  }
+
   function startRealtime(): void {
     if (!apiSession) return;
     markStartupStart("realtime-connect");
     topicSync?.stop();
+    const realtimeApi = apiSession;
+    const realtimeEpoch = lifecycle;
     topicSync = createTopicSync({
       client: apiSession.client,
       onEvent: (event) => {
+        if (event?.type === "conversation_detached") {
+          if (apiSession === realtimeApi && lifecycle === realtimeEpoch) {
+            handleConversationDetached(event);
+          }
+          return;
+        }
         if (event?.type === "receipt") {
           applyReceiptEvent(event);
           return;
@@ -5105,7 +5372,25 @@ export function createChatService(
     async refreshCommunities() {
       const current = requireSession();
       if (!apiSession) return listServers(current.accountId);
-      return syncServerCommunities(lifecycle, current.accountId, apiSession, true);
+      const epoch = lifecycle;
+      const api = apiSession;
+      const before = new Map(
+        [...groups.values()]
+          .filter((group) => group.serverId)
+          .map((group) => [group.id, group.serverId!]),
+      );
+      const result = await syncServerCommunities(epoch, current.accountId, api, true);
+      if (isStale(epoch, current.accountId) || apiSession !== api) return result;
+      // A kick sends no detach event. If a community disappeared, let the authoritative
+      // conversation list decide which groups were revoked and which became standalone.
+      const remaining = new Set(result.map((server) => server.id));
+      if ([...before.values()].some((serverId) => !remaining.has(serverId))) {
+        await syncServerGroups(epoch, current.accountId, api, false);
+        if (!isStale(epoch, current.accountId) && apiSession === api) {
+          topicSync?.update(watchedTopics());
+        }
+      }
+      return result;
     },
 
     async createCommunity(input) {
