@@ -148,6 +148,15 @@ export async function removePendingMember(
         ),
       )
       .returning({ account: conversationPendingMembers.account });
+    if (deleted.length > 0) {
+      await tx
+        .insert(conversationRemovals)
+        .values({ conversationId, account, removedAt: sql`now()` })
+        .onConflictDoUpdate({
+          target: [conversationRemovals.conversationId, conversationRemovals.account],
+          set: { removedAt: sql`now()` },
+        });
+    }
     return {
       conversationId,
       account,
@@ -185,7 +194,10 @@ export async function completePendingMember(
     await requireConversationAdminForPending(tx, conversationId, caller);
 
     const pending = await tx
-      .select({ account: conversationPendingMembers.account })
+      .select({
+        account: conversationPendingMembers.account,
+        inviteCode: conversationPendingMembers.inviteCode,
+      })
       .from(conversationPendingMembers)
       .where(
         and(
@@ -211,14 +223,18 @@ export async function completePendingMember(
         .insert(acl)
         .values({ conversationId, account, role: "member" })
         .onConflictDoNothing();
-      await tx
-        .delete(conversationRemovals)
-        .where(
-          and(
-            eq(conversationRemovals.conversationId, conversationId),
-            eq(conversationRemovals.account, account),
-          ),
-        );
+      // Entries created by redeeming a link are completed automatically by the client.
+      // Only an explicit admin/owner pending add clears an earlier removal.
+      if (!pending[0]?.inviteCode) {
+        await tx
+          .delete(conversationRemovals)
+          .where(
+            and(
+              eq(conversationRemovals.conversationId, conversationId),
+              eq(conversationRemovals.account, account),
+            ),
+          );
+      }
       return { conversationId, account, completed: true };
     }
 

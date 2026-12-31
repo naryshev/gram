@@ -847,7 +847,18 @@ export async function updateAcl(
         .delete(acl)
         .where(and(eq(acl.conversationId, conversationId), eq(acl.account, account)))
         .returning({ account: acl.account });
-      if (removed.length > 0) {
+      // A queued-only user being rejected is also a removal.
+      const rejected = await tx
+        .select({ account: conversationPendingMembers.account })
+        .from(conversationPendingMembers)
+        .where(
+          and(
+            eq(conversationPendingMembers.conversationId, conversationId),
+            eq(conversationPendingMembers.account, account),
+          ),
+        )
+        .limit(1);
+      if (removed.length > 0 || rejected.length > 0) {
         await tx
           .insert(conversationRemovals)
           .values({ conversationId, account, removedAt: sql`now()` })

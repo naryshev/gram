@@ -547,6 +547,14 @@ export async function deleteServer(
       .where(eq(invites.serverId, serverId));
     const codes = serverInvites.map((i) => i.code);
     if (codes.length > 0) {
+      await tx
+        .select({ code: invites.code })
+        .from(invites)
+        .where(inArray(invites.code, codes))
+        .for("update");
+      await tx
+        .delete(conversationPendingMembers)
+        .where(inArray(conversationPendingMembers.inviteCode, codes));
       await tx.delete(inviteRedemptions).where(inArray(inviteRedemptions.code, codes));
       await tx.delete(invites).where(inArray(invites.code, codes));
     }
@@ -1354,18 +1362,20 @@ export async function revokeServerInvite(
   } else {
     await requireServerMember(db, serverId, account);
   }
-  const updated = await db
-    .update(invites)
-    .set({ revokedAt: sql`COALESCE(${invites.revokedAt}, now())` })
-    .where(and(eq(invites.code, code), eq(invites.serverId, serverId)))
-    .returning({ code: invites.code });
-  if (updated.length === 0) {
-    throw new HttpError(404, ErrorCode.NOT_FOUND, "invite not found");
-  }
-  // Drop pending group entries created by this invite that have not been completed.
-  await db
-    .delete(conversationPendingMembers)
-    .where(eq(conversationPendingMembers.inviteCode, code));
+  await db.transaction(async (tx) => {
+    const updated = await tx
+      .update(invites)
+      .set({ revokedAt: sql`COALESCE(${invites.revokedAt}, now())` })
+      .where(and(eq(invites.code, code), eq(invites.serverId, serverId)))
+      .returning({ code: invites.code });
+    if (updated.length === 0) {
+      throw new HttpError(404, ErrorCode.NOT_FOUND, "invite not found");
+    }
+    // Drop pending group entries created by this invite that have not been completed.
+    await tx
+      .delete(conversationPendingMembers)
+      .where(eq(conversationPendingMembers.inviteCode, code));
+  });
 }
 
 export async function listServerInvites(db: Database, serverId: string, account: string) {
@@ -1593,8 +1603,14 @@ export async function joinInvite(db: Database, account: string, code: string) {
           sql`SELECT id FROM conversations WHERE id = ${invite.targetConversationId} FOR UPDATE`,
         );
       }
-      // C3: re-read the invite after the locks so a concurrent revoke, expiry or use is observed.
-      const fresh = await tx.select().from(invites).where(eq(invites.code, code)).limit(1);
+      // C3: lock and re-read the invite after the locks, on first and repeat redeems,
+      // so revocation and the pending purge serialize with every redemption.
+      const fresh = await tx
+        .select()
+        .from(invites)
+        .where(eq(invites.code, code))
+        .limit(1)
+        .for("update");
       if (!fresh[0]) throw new HttpError(404, ErrorCode.NOT_FOUND, "invite not found");
       found = fresh[0];
       if (found.revokedAt) throw revoked();
@@ -1690,9 +1706,6 @@ export async function joinInvite(db: Database, account: string, code: string) {
             and(eq(serverMembers.serverId, found.serverId), eq(serverMembers.account, account)),
           );
         await grantAnnouncementsAccessInTx(tx, found.serverId, account, "member");
-        await tx
-          .delete(serverRemovals)
-          .where(and(eq(serverRemovals.serverId, found.serverId), eq(serverRemovals.account, account)));
         return finish("member" as const);
       }
       // The account left or was removed after redeeming. Re-admit only if the invite
@@ -1723,9 +1736,6 @@ export async function joinInvite(db: Database, account: string, code: string) {
         });
       if (autoApprove) {
         await grantAnnouncementsAccessInTx(tx, found.serverId, account, "member");
-        await tx
-          .delete(serverRemovals)
-          .where(and(eq(serverRemovals.serverId, found.serverId), eq(serverRemovals.account, account)));
       }
       return finish(rejoinStatus);
     }
@@ -1757,9 +1767,6 @@ export async function joinInvite(db: Database, account: string, code: string) {
         });
       if (autoApprove) {
         await grantAnnouncementsAccessInTx(tx, found.serverId, account, "member");
-        await tx
-          .delete(serverRemovals)
-          .where(and(eq(serverRemovals.serverId, found.serverId), eq(serverRemovals.account, account)));
       }
     }
     await tx.insert(inviteRedemptions).values({ code, account });
@@ -1839,8 +1846,11 @@ export async function setMemberRole(
       .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.account, account)));
     // The row now exists and is active (pending members are approved by this call).
     await grantAnnouncementsAccessInTx(tx, serverId, account, normalized);
-    await tx
-      .delete(serverRemovals)
-      .where(and(eq(serverRemovals.serverId, serverId), eq(serverRemovals.account, account)));
+    // Only an explicit admin approval of a pending member clears a community kick.
+    if (existing.status === "pending") {
+      await tx
+        .delete(serverRemovals)
+        .where(and(eq(serverRemovals.serverId, serverId), eq(serverRemovals.account, account)));
+    }
   });
 }

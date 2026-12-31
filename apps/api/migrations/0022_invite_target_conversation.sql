@@ -20,3 +20,10 @@ CREATE TABLE IF NOT EXISTS server_removals (
   removed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   PRIMARY KEY (server_id, account)
 );
+
+-- Indexes for the foreign keys and removal lookups.
+-- Removal lookups by (conversation_id/server_id, account) use the primary keys.
+CREATE INDEX IF NOT EXISTS invites_target_conversation_id_idx ON invites (target_conversation_id);
+CREATE INDEX IF NOT EXISTS conversation_pending_members_invite_code_idx ON conversation_pending_members (invite_code);
+CREATE INDEX IF NOT EXISTS conversation_removals_account_idx ON conversation_removals (account);
+CREATE INDEX IF NOT EXISTS server_removals_account_idx ON server_removals (account);

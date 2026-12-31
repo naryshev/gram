@@ -115,7 +115,10 @@ export const conversationPendingMembers = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     inviteCode: text("invite_code").references(() => invites.code, { onDelete: "set null" }),
   },
-  (table) => [primaryKey({ columns: [table.conversationId, table.account] })],
+  (table) => [
+    primaryKey({ columns: [table.conversationId, table.account] }),
+    index("conversation_pending_members_invite_code_idx").on(table.inviteCode),
+  ],
 );
 
 /** Server-side record that an account was removed from a conversation (migration 0022). */
@@ -128,7 +131,10 @@ export const conversationRemovals = pgTable(
     account: text("account").notNull(),
     removedAt: timestamp("removed_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [primaryKey({ columns: [table.conversationId, table.account] })],
+  (table) => [
+    primaryKey({ columns: [table.conversationId, table.account] }),
+    index("conversation_removals_account_idx").on(table.account),
+  ],
 );
 
 /** Server-side record that an account was kicked from a community (migration 0022). */
@@ -141,7 +147,10 @@ export const serverRemovals = pgTable(
     account: text("account").notNull(),
     removedAt: timestamp("removed_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [primaryKey({ columns: [table.serverId, table.account] })],
+  (table) => [
+    primaryKey({ columns: [table.serverId, table.account] }),
+    index("server_removals_account_idx").on(table.account),
+  ],
 );
 
 export const conversationReceipts = pgTable(
@@ -237,7 +246,7 @@ export const invites = pgTable("invites", {
   targetConversationId: text("target_conversation_id").references(() => conversations.id, {
     onDelete: "cascade",
   }),
-});
+}, (table) => [index("invites_target_conversation_id_idx").on(table.targetConversationId)]);
 
 export const inviteRedemptions = pgTable(
   "invite_redemptions",

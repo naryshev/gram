@@ -207,7 +207,7 @@ export function GroupShareSheet({
                   <GramIcon name="share" size={22} />
                   <span>
                     <b>Create join link</b>
-                    <small>Anyone with the link can join this community and this group</small>
+                    <small>People may need approval to join.</small>
                   </span>
                 </button>
               </div>
