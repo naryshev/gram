@@ -461,7 +461,10 @@ export interface ChatService {
   ): Promise<{ status: "member" | "pending" }>;
   createServer(name: string): Promise<ServerRecord>;
   createChannel(serverId: string, name: string): Promise<ServerRecord>;
-  createInvite(serverId: string): Promise<{ invite: InviteRecord; url: string }>;
+  createInvite(
+    serverId: string,
+    options?: { targetConversationId?: string },
+  ): Promise<{ invite: InviteRecord; url: string }>;
   revokeInvite?(serverId: string, code: string): Promise<void>;
   createGroupInvite(groupId: string): Promise<{ invite: InviteRecord; url: string }>;
   lookupInvite(code: string): InviteRecord | null;
@@ -6034,10 +6037,28 @@ export function createChatService(
       return upsertServer(server, current.accountId);
     },
 
-    async createInvite(serverId) {
+    async createInvite(serverId, options) {
       const current = requireSession();
+      const targetConversationId = options?.targetConversationId;
+      if (targetConversationId) {
+        const target = groups.get(targetConversationId);
+        if (
+          !target ||
+          target.serverId !== serverId ||
+          target.kind !== "group" ||
+          target.isAnnouncement
+        ) {
+          throw new Error("That group is not part of this community.");
+        }
+        if (!isGroupAdmin(target, current.accountId)) {
+          throw new Error("Only the group owner can add members.");
+        }
+      }
       if (apiSession) {
-        const created = await explicitApiClient(apiSession).serversInvite(serverId);
+        const created = await explicitApiClient(apiSession).serversInvite(
+          serverId,
+          targetConversationId ? { targetConversationId } : undefined,
+        );
         const invite: InviteRecord = {
           code: created.code,
           serverId,
@@ -6048,7 +6069,21 @@ export function createChatService(
         saveInvites([...listInvites(current.accountId).filter((item) => item.code !== invite.code), invite], current.accountId);
         return { invite, url: inviteUrl(invite.code) };
       }
-      const invite = createInviteRecord(serverId, current.accountId);
+      // Local-only fallback (no API session): community admins create community links.
+      // A group admin who is not a community admin may still create a link for their group.
+      let invite: InviteRecord;
+      try {
+        invite = createInviteRecord(serverId, current.accountId);
+      } catch (cause) {
+        if (!targetConversationId) throw cause;
+        invite = {
+          code: encodeBase64Url(crypto.getRandomValues(new Uint8Array(16))),
+          serverId,
+          createdBy: current.accountId,
+          createdAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+        };
+      }
       return { invite, url: inviteUrl(invite.code) };
     },
 

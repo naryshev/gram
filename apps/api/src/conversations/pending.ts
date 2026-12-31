@@ -8,7 +8,7 @@ import {
   type ConversationPendingRemoveResponse,
 } from "@gram/api-client";
 import type { Database } from "../db/client.js";
-import { acl, conversationPendingMembers, conversations } from "../db/schema.js";
+import { acl, conversationPendingMembers, conversationRemovals, conversations } from "../db/schema.js";
 import { HttpError } from "../errors.js";
 
 const PENDING_FORBIDDEN_MESSAGE = "only owners or admins may manage pending members";
@@ -109,7 +109,7 @@ export async function addPendingMember(
 
     const inserted = await tx
       .insert(conversationPendingMembers)
-      .values({ conversationId, account, invitedBy: caller })
+      .values({ conversationId, account, invitedBy: caller, adminAdded: true })
       .returning({
         account: conversationPendingMembers.account,
         invitedBy: conversationPendingMembers.invitedBy,
@@ -148,6 +148,15 @@ export async function removePendingMember(
         ),
       )
       .returning({ account: conversationPendingMembers.account });
+    if (deleted.length > 0) {
+      await tx
+        .insert(conversationRemovals)
+        .values({ conversationId, account, removedAt: sql`now()` })
+        .onConflictDoUpdate({
+          target: [conversationRemovals.conversationId, conversationRemovals.account],
+          set: { removedAt: sql`now()` },
+        });
+    }
     return {
       conversationId,
       account,
@@ -185,7 +194,10 @@ export async function completePendingMember(
     await requireConversationAdminForPending(tx, conversationId, caller);
 
     const pending = await tx
-      .select({ account: conversationPendingMembers.account })
+      .select({
+        account: conversationPendingMembers.account,
+        adminAdded: conversationPendingMembers.adminAdded,
+      })
       .from(conversationPendingMembers)
       .where(
         and(
@@ -211,6 +223,18 @@ export async function completePendingMember(
         .insert(acl)
         .values({ conversationId, account, role: "member" })
         .onConflictDoNothing();
+      // Self-joins and link joins are completed automatically by the client.
+      // Only an explicit admin/owner pending add clears an earlier removal.
+      if (pending[0]?.adminAdded) {
+        await tx
+          .delete(conversationRemovals)
+          .where(
+            and(
+              eq(conversationRemovals.conversationId, conversationId),
+              eq(conversationRemovals.account, account),
+            ),
+          );
+      }
       return { conversationId, account, completed: true };
     }
 

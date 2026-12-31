@@ -18,6 +18,7 @@ export function ThreadHeader({
   selectionMode = false,
   onExitSelection,
   backTo = "/chats",
+  actions,
 }: {
   avatar: ReactNode;
   title: ReactNode;
@@ -30,6 +31,8 @@ export function ThreadHeader({
   selectionMode?: boolean;
   onExitSelection?: () => void;
   backTo?: string;
+  /** Extra header buttons rendered before search (e.g. community group share). */
+  actions?: ReactNode;
 }) {
   const inspectorOpen = useShell((state) => state.inspectorOpen);
   const toggleInspector = useShell((state) => state.toggleInspector);
@@ -119,6 +122,7 @@ export function ThreadHeader({
           </button>
         ) : (
           <>
+            {actions}
             {searchOpen ? (
               <input
                 className="thread-search"

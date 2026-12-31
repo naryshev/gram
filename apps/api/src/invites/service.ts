@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import {
   COMMUNITY_DESCRIPTION_MAX,
   COMMUNITY_ICON_MAX,
@@ -6,6 +6,7 @@ import {
   INVITE_DEFAULT_TTL_SECONDS,
   INVITE_MAX_TTL_SECONDS,
   isAccountId,
+  MAX_PENDING_MEMBERS_PER_CONVERSATION,
   type Server,
   type ServerAvatarResponse,
   type ServerGroupSummary,
@@ -17,6 +18,8 @@ import {
   channels,
   conversationPendingMembers,
   conversationReceipts,
+  conversationRemovals,
+  serverRemovals,
   conversations,
   inviteRedemptions,
   invites,
@@ -539,11 +542,36 @@ export async function deleteServer(
 
     // Clear invites & redemptions for this community.
     const serverInvites = await tx
-      .select({ code: invites.code })
+      .select({ code: invites.code, targetConversationId: invites.targetConversationId })
       .from(invites)
       .where(eq(invites.serverId, serverId));
     const codes = serverInvites.map((i) => i.code);
+    const targetIds = [
+      ...new Set(
+        serverInvites.flatMap((i) => (i.targetConversationId ? [i.targetConversationId] : [])),
+      ),
+    ];
+    // Lock conversations before invites and pending rows, matching redemption and
+    // pending completion (which locks the conversation before removing a pending row).
+    await tx
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(
+        targetIds.length > 0
+          ? or(eq(conversations.serverId, serverId), inArray(conversations.id, targetIds))
+          : eq(conversations.serverId, serverId),
+      )
+      .orderBy(asc(conversations.id))
+      .for("update");
     if (codes.length > 0) {
+      await tx
+        .select({ code: invites.code })
+        .from(invites)
+        .where(inArray(invites.code, codes))
+        .for("update");
+      await tx
+        .delete(conversationPendingMembers)
+        .where(inArray(conversationPendingMembers.inviteCode, codes));
       await tx.delete(inviteRedemptions).where(inArray(inviteRedemptions.code, codes));
       await tx.delete(invites).where(inArray(invites.code, codes));
     }
@@ -690,6 +718,15 @@ async function revokeCommunityAccessInTx(
   await tx
     .delete(serverMembers)
     .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.account, account)));
+  if (action === "kick") {
+    await tx
+      .insert(serverRemovals)
+      .values({ serverId, account, removedAt: sql`now()` })
+      .onConflictDoUpdate({
+        target: [serverRemovals.serverId, serverRemovals.account],
+        set: { removedAt: sql`now()` },
+      });
+  }
 
   // The caller holds the community row lock. Lock conversations as attach/detach and ACL changes do.
   const communityConvs = await tx
@@ -747,7 +784,19 @@ async function revokeCommunityAccessInTx(
   const revoked = communityConvs.filter((c) => !detachedIds.has(c.id));
   if (revoked.length > 0) {
     const ids = revoked.map((c) => c.id);
-    await tx.delete(acl).where(and(inArray(acl.conversationId, ids), eq(acl.account, account)));
+    const removedAcl = await tx
+      .delete(acl)
+      .where(and(inArray(acl.conversationId, ids), eq(acl.account, account)))
+      .returning({ conversationId: acl.conversationId });
+    for (const row of removedAcl) {
+      await tx
+        .insert(conversationRemovals)
+        .values({ conversationId: row.conversationId, account, removedAt: sql`now()` })
+        .onConflictDoUpdate({
+          target: [conversationRemovals.conversationId, conversationRemovals.account],
+          set: { removedAt: sql`now()` },
+        });
+    }
     await tx
       .delete(conversationReceipts)
       .where(
@@ -1188,13 +1237,25 @@ export async function createInvite(
     ttlSeconds?: number;
     maxUses?: number;
     autoApprove?: boolean;
+    targetConversationId?: string;
   },
   options: { communityEndpoint?: boolean } = {},
 ) {
+  if (input.targetConversationId !== undefined && !options.communityEndpoint) {
+    throw new HttpError(
+      400,
+      ErrorCode.INVALID_REQUEST,
+      "targetConversationId is only available on POST /v1/servers/:id/invites",
+    );
+  }
   if (!input.serverId && !input.conversationId) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "serverId or conversationId is required");
   }
-  if (input.serverId) await requireServerAdmin(db, input.serverId, account);
+  if (input.serverId && input.targetConversationId !== undefined) {
+    await requireTargetInviteCreator(db, input.serverId, input.targetConversationId, account);
+  } else if (input.serverId) {
+    await requireServerAdmin(db, input.serverId, account);
+  }
   if (input.conversationId) await requireConversationAdmin(db, input.conversationId, account);
   const community = Boolean(options.communityEndpoint);
   if (!community && input.autoApprove === true) {
@@ -1225,7 +1286,8 @@ export async function createInvite(
     autoApprove = false;
   }
   const code = inviteCode();
-  await db.insert(invites).values({
+  try {
+    await db.insert(invites).values({
     code,
     serverId: input.serverId ?? null,
     conversationId: input.conversationId ?? null,
@@ -1234,9 +1296,70 @@ export async function createInvite(
     maxUses,
     uses: 0,
     autoApprove,
-  });
+    targetConversationId: input.targetConversationId ?? null,
+    });
+  } catch (cause) {
+    // C6: the community (or target) disappeared between the authorization check and the insert.
+    const codeName =
+      (cause as { code?: string; cause?: { code?: string } }).code ??
+      (cause as { cause?: { code?: string } }).cause?.code;
+    if (codeName === "23503") {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, ACCESS_DENIED_MESSAGE);
+    }
+    throw cause;
+  }
   const expires = expiresAt.toISOString();
-  return { code, expires, expiresAt: expires };
+  return {
+    code,
+    expires,
+    expiresAt: expires,
+    ...(input.targetConversationId !== undefined
+      ? { targetConversationId: input.targetConversationId }
+      : {}),
+  };
+}
+
+/**
+ * Targeted community invites: the creator must be an active community member and an
+ * owner or admin of the target group (the same ACL rule as adding pending members).
+ * Every rejection is the same 403 so callers learn nothing about other conversations.
+ */
+async function requireTargetInviteCreator(
+  db: Database,
+  serverId: string,
+  targetConversationId: string,
+  account: string,
+): Promise<void> {
+  const denied = () => new HttpError(403, ErrorCode.FORBIDDEN, ACCESS_DENIED_MESSAGE);
+  const member = await db
+    .select({ status: serverMembers.status })
+    .from(serverMembers)
+    .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.account, account)))
+    .limit(1);
+  if (!member[0] || member[0].status !== "member") throw denied();
+  const rows = await db
+    .select({
+      serverId: conversations.serverId,
+      kind: conversations.kind,
+      isAnnouncement: conversations.isAnnouncement,
+      hiddenAt: conversations.hiddenAt,
+      role: acl.role,
+    })
+    .from(conversations)
+    .leftJoin(acl, and(eq(acl.conversationId, conversations.id), eq(acl.account, account)))
+    .where(eq(conversations.id, targetConversationId))
+    .limit(1);
+  const target = rows[0];
+  if (
+    !target ||
+    target.serverId !== serverId ||
+    target.kind !== "group" ||
+    target.isAnnouncement ||
+    target.hiddenAt !== null ||
+    (target.role !== "owner" && target.role !== "admin")
+  ) {
+    throw denied();
+  }
 }
 
 export async function revokeServerInvite(
@@ -1245,15 +1368,31 @@ export async function revokeServerInvite(
   code: string,
   account: string,
 ): Promise<void> {
-  await requireServerAdmin(db, serverId, account);
-  const updated = await db
-    .update(invites)
-    .set({ revokedAt: sql`COALESCE(${invites.revokedAt}, now())` })
+  // C2: community admins may revoke any community invite; the creator may revoke their own.
+  const own = await db
+    .select({ createdBy: invites.createdBy })
+    .from(invites)
     .where(and(eq(invites.code, code), eq(invites.serverId, serverId)))
-    .returning({ code: invites.code });
-  if (updated.length === 0) {
-    throw new HttpError(404, ErrorCode.NOT_FOUND, "invite not found");
+    .limit(1);
+  if (!own[0] || own[0].createdBy !== account) {
+    await requireServerAdmin(db, serverId, account);
+  } else {
+    await requireServerMember(db, serverId, account);
   }
+  await db.transaction(async (tx) => {
+    const updated = await tx
+      .update(invites)
+      .set({ revokedAt: sql`COALESCE(${invites.revokedAt}, now())` })
+      .where(and(eq(invites.code, code), eq(invites.serverId, serverId)))
+      .returning({ code: invites.code });
+    if (updated.length === 0) {
+      throw new HttpError(404, ErrorCode.NOT_FOUND, "invite not found");
+    }
+    // Drop pending group entries created by this invite that have not been completed.
+    await tx
+      .delete(conversationPendingMembers)
+      .where(eq(conversationPendingMembers.inviteCode, code));
+  });
 }
 
 export async function listServerInvites(db: Database, serverId: string, account: string) {
@@ -1280,6 +1419,9 @@ export async function listServerInvites(db: Database, serverId: string, account:
         expired,
         uses: invite.uses,
         maxUses: invite.maxUses,
+        ...(invite.targetConversationId
+          ? { targetConversationId: invite.targetConversationId }
+          : {}),
       };
     }),
   };
@@ -1305,6 +1447,7 @@ export async function getInvite(db: Database, code: string) {
     expired: exhausted,
     uses: invite.uses,
     maxUses: invite.maxUses,
+    ...(invite.targetConversationId ? { targetConversationId: invite.targetConversationId } : {}),
   };
 }
 
@@ -1335,12 +1478,136 @@ async function grantAnnouncementsAccessInTx(
   }
 }
 
+type InviteTargetTx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+type InviteTargetOutcome = "member" | "pending" | "skipped";
+
+/**
+ * After a community invite redeem, place the joiner on the target group's pending
+ * path (the same queue as POST /v1/conversations/:id/pending; an admin device later
+ * completes the MLS add). The community row is already locked FOR UPDATE; the target
+ * conversation is locked next, matching attach/detach lock order. The target is
+ * re-checked here: if it was deleted, hidden, detached or moved, or is no longer an
+ * attached group or General, the community join stands and the group is skipped.
+ */
+async function addInviteTargetInTx(
+  tx: InviteTargetTx,
+  serverId: string,
+  targetConversationId: string,
+  account: string,
+  invitedBy: string,
+  communityStatus: "member" | "pending",
+  invite: { code: string; createdAt: Date },
+): Promise<InviteTargetOutcome> {
+  const locked = await tx.execute(
+    sql`SELECT id, kind, server_id, is_announcement, hidden_at FROM conversations WHERE id = ${targetConversationId} FOR UPDATE`,
+  );
+  const conv = (
+    locked as unknown as Array<{
+      id: string;
+      kind: string;
+      server_id: string | null;
+      is_announcement: boolean;
+      hidden_at: Date | null;
+    }>
+  )[0];
+  if (
+    !conv ||
+    conv.hidden_at !== null ||
+    conv.server_id !== serverId ||
+    conv.kind !== "group" ||
+    conv.is_announcement
+  ) {
+    return "skipped";
+  }
+  // A joiner still awaiting community approval is not added to the group yet.
+  if (communityStatus !== "member") return "skipped";
+
+  // B1: under the target lock, the invite creator must still be an active community
+  // member and still an owner or admin of the target group.
+  const creatorMembership = await tx
+    .select({ status: serverMembers.status })
+    .from(serverMembers)
+    .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.account, invitedBy)))
+    .limit(1);
+  if (!creatorMembership[0] || creatorMembership[0].status !== "member") return "skipped";
+  const creatorAcl = await tx
+    .select({ role: acl.role })
+    .from(acl)
+    .where(and(eq(acl.conversationId, targetConversationId), eq(acl.account, invitedBy)))
+    .limit(1);
+  if (!creatorAcl[0] || (creatorAcl[0].role !== "owner" && creatorAcl[0].role !== "admin")) {
+    return "skipped";
+  }
+
+  // B2: a joiner removed from this group after the invite was created is not re-queued.
+  const removal = await tx
+    .select({ removedAt: conversationRemovals.removedAt })
+    .from(conversationRemovals)
+    .where(
+      and(
+        eq(conversationRemovals.conversationId, targetConversationId),
+        eq(conversationRemovals.account, account),
+      ),
+    )
+    .limit(1);
+  if (removal[0] && removal[0].removedAt.getTime() > invite.createdAt.getTime()) {
+    return "skipped";
+  }
+
+  const existingMember = await tx
+    .select({ account: acl.account })
+    .from(acl)
+    .where(and(eq(acl.conversationId, targetConversationId), eq(acl.account, account)))
+    .limit(1);
+  if (existingMember[0]) return "member";
+
+  const pending = await tx
+    .select({ account: conversationPendingMembers.account })
+    .from(conversationPendingMembers)
+    .where(eq(conversationPendingMembers.conversationId, targetConversationId));
+  if (pending.some((row) => row.account === account)) return "pending";
+  if (pending.length >= MAX_PENDING_MEMBERS_PER_CONVERSATION) return "skipped";
+
+  await tx
+    .insert(conversationPendingMembers)
+    .values({
+      conversationId: targetConversationId,
+      account,
+      invitedBy,
+      inviteCode: invite.code,
+    })
+    .onConflictDoNothing();
+  return "pending";
+}
+
 export async function joinInvite(db: Database, account: string, code: string) {
   return db.transaction(async (tx) => {
     const rows = await tx.select().from(invites).where(eq(invites.code, code)).limit(1);
     const invite = rows[0];
     if (!invite) throw new HttpError(404, ErrorCode.NOT_FOUND, "invite not found");
-    if (invite.revokedAt) throw new HttpError(410, ErrorCode.INVITE_REVOKED, "invite has been revoked");
+    let found = invite;
+    const finish = async (status: "member" | "pending") => {
+      const base = {
+        serverId: found.serverId,
+        conversationId: found.conversationId,
+        status,
+      };
+      if (!found.serverId || !found.targetConversationId) return base;
+      const targetGroup = await addInviteTargetInTx(
+        tx,
+        found.serverId,
+        found.targetConversationId,
+        account,
+        found.createdBy,
+        status,
+        { code: found.code, createdAt: found.createdAt },
+      );
+      return { ...base, targetConversationId: found.targetConversationId, targetGroup };
+    };
+    const revoked = () =>
+      new HttpError(410, ErrorCode.INVITE_REVOKED, "invite has been revoked");
+    if (invite.revokedAt) throw revoked();
     if (invite.expiresAt.getTime() <= Date.now()) {
       throw new HttpError(410, ErrorCode.INVITE_EXPIRED, "Invite link expired");
     }
@@ -1348,56 +1615,116 @@ export async function joinInvite(db: Database, account: string, code: string) {
     if (invite.serverId) {
       // Serialize joins/rejoins for this community with leave/remove/role changes.
       await tx.execute(sql`SELECT id FROM servers WHERE id = ${invite.serverId} FOR UPDATE`);
+      if (invite.targetConversationId) {
+        await tx.execute(
+          sql`SELECT id FROM conversations WHERE id = ${invite.targetConversationId} FOR UPDATE`,
+        );
+      }
+      // C3: lock and re-read the invite after the locks, on first and repeat redeems,
+      // so revocation and the pending purge serialize with every redemption.
+      const fresh = await tx
+        .select()
+        .from(invites)
+        .where(eq(invites.code, code))
+        .limit(1)
+        .for("update");
+      if (!fresh[0]) throw new HttpError(404, ErrorCode.NOT_FOUND, "invite not found");
+      found = fresh[0];
+      if (found.revokedAt) throw revoked();
+      if (found.expiresAt.getTime() <= Date.now()) {
+        throw new HttpError(410, ErrorCode.INVITE_EXPIRED, "Invite link expired");
+      }
+
+      // A joiner kicked from this community after the invite was created cannot use it.
+      // This applies to every community invite, targeted or untargeted.
+      const kick = await tx
+        .select({ removedAt: serverRemovals.removedAt })
+        .from(serverRemovals)
+        .where(
+          and(eq(serverRemovals.serverId, invite.serverId), eq(serverRemovals.account, account)),
+        )
+        .limit(1);
+      if (kick[0] && kick[0].removedAt.getTime() > found.createdAt.getTime()) throw revoked();
+
       const member = await tx
         .select()
         .from(serverMembers)
         .where(and(eq(serverMembers.serverId, invite.serverId), eq(serverMembers.account, account)))
         .limit(1);
       currentStatus = member[0]?.status;
-      if (currentStatus === "member") {
-        return {
-          serverId: invite.serverId,
-          conversationId: invite.conversationId,
-          status: "member" as const,
-        };
-      }
     }
-    const existing = await tx
+
+    // B3: only a targeted invite whose creator is currently a community owner or admin
+    // may auto-approve community membership.
+    let autoApprove = found.autoApprove;
+    if (found.serverId && found.targetConversationId && autoApprove) {
+      const creator = await tx
+        .select({ role: serverMembers.role, status: serverMembers.status })
+        .from(serverMembers)
+        .where(
+          and(
+            eq(serverMembers.serverId, found.serverId),
+            eq(serverMembers.account, found.createdBy),
+          ),
+        )
+        .limit(1);
+      const creatorIsCommunityAdmin =
+        creator[0]?.status === "member" &&
+        (creator[0].role === "owner" || creator[0].role === "admin");
+      if (!creatorIsCommunityAdmin) autoApprove = false;
+    }
+
+    const prior = await tx
       .select()
       .from(inviteRedemptions)
       .where(and(eq(inviteRedemptions.code, code), eq(inviteRedemptions.account, account)))
       .limit(1);
-    if (existing[0]) {
-      if (!invite.serverId) {
-        return {
-          serverId: invite.serverId,
-          conversationId: invite.conversationId,
-          status: (invite.autoApprove ? "member" : "pending") as "member" | "pending",
-        };
+
+    if (found.serverId && currentStatus === "member") {
+      // C1: an existing member redeeming a targeted link consumes a use once, and an
+      // exhausted targeted link is rejected for everyone.
+      if (found.targetConversationId) {
+        if (found.maxUses !== null && found.uses >= found.maxUses) {
+          throw new HttpError(410, ErrorCode.INVITE_EXPIRED, "invite has no remaining uses");
+        }
+        if (!prior[0]) {
+          const claimedExisting = await tx.execute(sql`
+            UPDATE invites
+            SET uses = uses + 1
+            WHERE code = ${code}
+              AND revoked_at IS NULL
+              AND expires_at > now()
+              AND (max_uses IS NULL OR uses < max_uses)
+            RETURNING uses
+          `);
+          if ((claimedExisting as unknown as Array<{ uses: number }>).length === 0) {
+            throw new HttpError(410, ErrorCode.INVITE_EXPIRED, "invite has no remaining uses");
+          }
+          await tx.insert(inviteRedemptions).values({ code, account }).onConflictDoNothing();
+        }
+      }
+      return finish("member" as const);
+    }
+
+    if (prior[0]) {
+      if (!found.serverId) {
+        return finish((autoApprove ? "member" : "pending") as "member" | "pending");
       }
       if (currentStatus === "pending") {
         // Still awaiting approval: report the real status instead of claiming membership.
-        if (!invite.autoApprove) {
-          return {
-            serverId: invite.serverId,
-            conversationId: invite.conversationId,
-            status: "pending" as const,
-          };
+        if (!autoApprove) {
+          return finish("pending" as const);
         }
         await tx
           .update(serverMembers)
           .set({ status: "member", role: "member" })
           .where(
-            and(eq(serverMembers.serverId, invite.serverId), eq(serverMembers.account, account)),
+            and(eq(serverMembers.serverId, found.serverId), eq(serverMembers.account, account)),
           );
-        await grantAnnouncementsAccessInTx(tx, invite.serverId, account, "member");
-        return {
-          serverId: invite.serverId,
-          conversationId: invite.conversationId,
-          status: "member" as const,
-        };
+        await grantAnnouncementsAccessInTx(tx, found.serverId, account, "member");
+        return finish("member" as const);
       }
-      // C3: the account left or was removed after redeeming. Re-admit only if the invite
+      // The account left or was removed after redeeming. Re-admit only if the invite
       // is still valid, consuming another use; otherwise fail clearly.
       const reclaimed = await tx.execute(sql`
         UPDATE invites
@@ -1415,22 +1742,18 @@ export async function joinInvite(db: Database, account: string, code: string) {
           "invite has no remaining uses; ask a community admin for a new invite",
         );
       }
-      const rejoinStatus = invite.autoApprove ? ("member" as const) : ("pending" as const);
+      const rejoinStatus = autoApprove ? ("member" as const) : ("pending" as const);
       await tx
         .insert(serverMembers)
-        .values({ serverId: invite.serverId, account, role: "member", status: rejoinStatus })
+        .values({ serverId: found.serverId, account, role: "member", status: rejoinStatus })
         .onConflictDoUpdate({
           target: [serverMembers.serverId, serverMembers.account],
           set: { status: rejoinStatus, role: "member" },
         });
-      if (invite.autoApprove) {
-        await grantAnnouncementsAccessInTx(tx, invite.serverId, account, "member");
+      if (autoApprove) {
+        await grantAnnouncementsAccessInTx(tx, found.serverId, account, "member");
       }
-      return {
-        serverId: invite.serverId,
-        conversationId: invite.conversationId,
-        status: rejoinStatus,
-      };
+      return finish(rejoinStatus);
     }
     const claimed = await tx.execute(sql`
       UPDATE invites
@@ -1444,12 +1767,12 @@ export async function joinInvite(db: Database, account: string, code: string) {
     if ((claimed as unknown as Array<{ uses: number }>).length === 0) {
       throw new HttpError(410, ErrorCode.INVITE_EXPIRED, "invite has no remaining uses");
     }
-    const nextStatus = invite.autoApprove ? ("member" as const) : ("pending" as const);
-    if (invite.serverId) {
+    const nextStatus = autoApprove ? ("member" as const) : ("pending" as const);
+    if (found.serverId) {
       await tx
         .insert(serverMembers)
         .values({
-          serverId: invite.serverId,
+          serverId: found.serverId,
           account,
           role: "member",
           status: nextStatus,
@@ -1458,16 +1781,12 @@ export async function joinInvite(db: Database, account: string, code: string) {
           target: [serverMembers.serverId, serverMembers.account],
           set: { status: nextStatus, role: "member" },
         });
-      if (invite.autoApprove) {
-        await grantAnnouncementsAccessInTx(tx, invite.serverId, account, "member");
+      if (autoApprove) {
+        await grantAnnouncementsAccessInTx(tx, found.serverId, account, "member");
       }
     }
     await tx.insert(inviteRedemptions).values({ code, account });
-    return {
-      serverId: invite.serverId,
-      conversationId: invite.conversationId,
-      status: nextStatus,
-    };
+    return finish(nextStatus);
   });
 }
 
@@ -1543,5 +1862,11 @@ export async function setMemberRole(
       .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.account, account)));
     // The row now exists and is active (pending members are approved by this call).
     await grantAnnouncementsAccessInTx(tx, serverId, account, normalized);
+    // Only an explicit admin approval of a pending member clears a community kick.
+    if (existing.status === "pending") {
+      await tx
+        .delete(serverRemovals)
+        .where(and(eq(serverRemovals.serverId, serverId), eq(serverRemovals.account, account)));
+    }
   });
 }

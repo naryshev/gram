@@ -146,6 +146,7 @@ export const ServersInviteResponseSchema = z
     code: InviteCodeSchema,
     expires: z.string().min(1),
     expiresAt: z.string().min(1).optional(),
+    targetConversationId: z.string().optional(),
   })
   .strict();
 
@@ -178,6 +179,8 @@ export const ServerInviteCreateRequestSchema = z
     ttlSeconds: z.number().int().min(1).max(COMMUNITY_INVITE_MAX_TTL_SECONDS).optional(),
     maxUses: z.number().int().min(1).max(COMMUNITY_INVITE_MAX_USES_CAP).optional(),
     autoApprove: z.boolean().optional(),
+    /** Optional attached group or General in this community that joiners are also added to. */
+    targetConversationId: z.string().min(1).max(128).optional(),
   })
   .strict();
 
@@ -200,6 +203,7 @@ export const InviteGetResponseSchema = z
     expired: z.boolean(),
     uses: z.number().int().min(0),
     maxUses: z.number().int().nullable(),
+    targetConversationId: z.string().nullable().optional(),
   })
   .strict();
 
@@ -214,6 +218,14 @@ export const InvitesRedeemResponseSchema = z
     serverId: ServerIdSchema.nullable(),
     conversationId: z.string().nullable().optional(),
     status: z.enum(["pending", "member"]),
+    /** Present when the redeemed community invite targets a group. */
+    targetConversationId: z.string().optional(),
+    /**
+     * Outcome for the targeted group: "member" (already in it), "pending" (queued for an
+     * admin to complete the MLS add), or "skipped" (target detached/deleted, joiner still
+     * awaiting community approval, or the pending queue is full).
+     */
+    targetGroup: z.enum(["member", "pending", "skipped"]).optional(),
   })
   .strict();
 

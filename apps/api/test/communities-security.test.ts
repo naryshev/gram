@@ -285,7 +285,7 @@ describe("Communities security review fixes (PR #62)", () => {
     expect(row?.autoApprove).toBe(false);
   });
 
-  it("C3: rejoining with the same invite after leaving or removal re-admits, respecting max_uses", async () => {
+  it("C3: rejoining after leaving respects max_uses, and a kick blocks earlier invites", async () => {
     const owner = await createUser();
     const leaver = await createUser();
     const removed = await createUser();
@@ -337,9 +337,14 @@ describe("Communities security review fixes (PR #62)", () => {
       url: "/v1/servers/" + c.id + "/members/" + removed.account,
       headers: owner.auth,
     });
+    // A kick blocks invites created before it; a newer admin invite readmits.
     const rejoin2 = await join(removed, fresh.code);
-    expect(rejoin2.statusCode).toBe(200);
-    expect(rejoin2.json()).toMatchObject({ status: "member" });
+    expect(rejoin2.statusCode).toBe(410);
+    expect(await memberRow(c.id, removed.account)).toHaveLength(0);
+    const afterKick = (await communityInvite(owner, c.id)).json() as { code: string };
+    const rejoin3 = await join(removed, afterKick.code);
+    expect(rejoin3.statusCode).toBe(200);
+    expect(rejoin3.json()).toMatchObject({ status: "member" });
     expect((await memberRow(c.id, removed.account))[0]?.status).toBe("member");
 
     // Revoked invite: rejoining fails.
