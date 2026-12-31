@@ -1,3 +1,14 @@
+import type {
+  ChatStateResponse,
+  ChatThreadState,
+  ChatThreadStatePatch,
+  ClientSettings,
+} from "./chat-state.js";
+import {
+  ChatStateResponseSchema,
+  ChatThreadStateSchema,
+  ClientSettingsSchema,
+} from "./chat-state.js";
 import type { ErrorBody } from "./errors.js";
 import { ErrorBodySchema } from "./errors.js";
 import type {
@@ -240,6 +251,9 @@ export interface ApiClient {
   typingIndicatorsSettingsUpdate(
     body: TypingIndicatorsSettings,
   ): Promise<TypingIndicatorsSettings>;
+  chatStateGet(): Promise<ChatStateResponse>;
+  chatStateThreadUpdate(threadKey: string, body: ChatThreadStatePatch): Promise<ChatThreadState>;
+  clientSettingsUpdate(body: ClientSettings): Promise<ClientSettings>;
   conversationsReceiptsAck(
     id: string,
     body: ConversationReceiptAckRequest,
@@ -460,6 +474,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
         body,
         schema: ReadReceiptsSettingsSchema,
       }),
+    chatStateGet: () => request("GET", "/v1/me/chat-state", { schema: ChatStateResponseSchema }),
+    chatStateThreadUpdate: (threadKey, body) =>
+      request("PATCH", "/v1/me/chat-state/threads/" + encodeURIComponent(threadKey), {
+        body,
+        schema: ChatThreadStateSchema,
+      }),
+    clientSettingsUpdate: (body) =>
+      request("PATCH", "/v1/me/settings", { body, schema: ClientSettingsSchema }),
     conversationsReceiptsGet: (id) =>
       request("GET", `/v1/conversations/${encodeURIComponent(id)}/receipts`, {
         schema: ConversationReceiptsListResponseSchema,

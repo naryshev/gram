@@ -24,7 +24,10 @@ import {
 } from "./lib/multi-account.js";
 import { resolveWalletProfile } from "./lib/profile.js";
 import { applyTheme, readStoredTheme } from "./lib/theme.js";
-import { useSession } from "./state/session.js";
+import { setThreadStatePusher, useSession } from "./state/session.js";
+import { CHAT_STATE_EVENT, dropClearedBubbles } from "./lib/chat-state-sync.js";
+import { setClientSettingsPusher } from "./hooks/useGramSettings.js";
+import { readThreadPrefs } from "./lib/thread-prefs.js";
 import { gateSessionUntilSplashRelease, isSplashReleased, waitForSplashRelease } from "./state/splash-release.js";
 import { markStartupEnd, markStartupStart } from "./lib/startup-timing.js";
 
@@ -50,6 +53,34 @@ export function App({ runtime }: { runtime: AppRuntime }) {
       setGroups(next);
     });
   }, [runtime, setGroups]);
+
+  useEffect(() => {
+    setThreadStatePusher((threadKey, patch) => {
+      void runtime.chat.syncThreadState?.(threadKey, patch);
+    });
+    setClientSettingsPusher((patch) => {
+      void runtime.chat.syncClientSettings?.(patch);
+    });
+    const apply = (event: Event) => {
+      const accountId = useSession.getState().session?.accountId;
+      if (!accountId) return;
+      const detail = (event as CustomEvent<string>).detail;
+      if (detail && detail !== accountId) return;
+      const prefs = readThreadPrefs(accountId);
+      useSession.setState({ threadPrefs: prefs });
+      const state = useSession.getState();
+      for (const [key, bubbles] of Object.entries(state.threads)) {
+        const next = dropClearedBubbles(accountId, key, bubbles);
+        if (next.length !== bubbles.length) state.setThread(key, next);
+      }
+    };
+    window.addEventListener(CHAT_STATE_EVENT, apply);
+    return () => {
+      setThreadStatePusher(null);
+      setClientSettingsPusher(null);
+      window.removeEventListener(CHAT_STATE_EVENT, apply);
+    };
+  }, [runtime]);
 
   useEffect(() => {
     return runtime.chat.onCommunities?.((next) => {

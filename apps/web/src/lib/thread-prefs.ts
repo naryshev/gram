@@ -8,6 +8,8 @@ export interface ThreadPrefsRecord {
   /** Number of peer messages already acknowledged as read via "Mark as read". */
   readUpTo?: number;
   deleted?: boolean;
+  /** Highest topic sequence hidden by "Clear chat" on any device of this account. */
+  clearedUpToSeq?: number;
 }
 
 export type ThreadPrefsStore = Record<string, ThreadPrefsRecord>;

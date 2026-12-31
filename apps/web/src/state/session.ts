@@ -1,3 +1,21 @@
+import type { ChatThreadStatePatch } from "@gram/api-client";
+
+type ThreadStatePusher = (threadKey: string, patch: ChatThreadStatePatch) => void;
+let threadStatePusher: ThreadStatePusher | null = null;
+
+/** Registered by the app so chat-list actions reach the account's other devices. */
+export function setThreadStatePusher(pusher: ThreadStatePusher | null): void {
+  threadStatePusher = pusher;
+}
+
+function pushThreadState(threadKey: string, patch: ChatThreadStatePatch): void {
+  try {
+    threadStatePusher?.(threadKey, patch);
+  } catch {
+    // Sync failures must not break the local action.
+  }
+}
+
 import { create } from "zustand";
 import type { FriendRequestsListResponse } from "@gram/api-client";
 import type { AccountId } from "@gram/protocol";
@@ -192,6 +210,7 @@ export const useSession = create<SessionState>((set, get) => ({
     const wasDeleted = Boolean(get().threadPrefs[peer]?.deleted);
     const nextPrefs =
       accountId && wasDeleted ? updateThreadPrefs(accountId, peer, { deleted: false }) : null;
+    if (wasDeleted) pushThreadState(peer, { hidden: false });
     set((state) => ({
       threads: state.threads[peer] ? state.threads : { ...state.threads, [peer]: [] },
       ...(nextPrefs ? { threadPrefs: nextPrefs } : {}),
@@ -210,6 +229,7 @@ export const useSession = create<SessionState>((set, get) => ({
     const wasDeleted = Boolean(get().threadPrefs[peer]?.deleted);
     const nextPrefs =
       accountId && wasDeleted ? updateThreadPrefs(accountId, peer, { deleted: false }) : null;
+    if (wasDeleted) pushThreadState(peer, { hidden: false });
     set((state) => ({
       threads: {
         ...state.threads,
@@ -295,6 +315,7 @@ export const useSession = create<SessionState>((set, get) => ({
     if (!accountId) return;
     const nextPrefs = updateThreadPrefs(accountId, threadKey, { muted });
     set({ threadPrefs: nextPrefs });
+    pushThreadState(threadKey, { muted });
   },
   setThreadMarkedUnread(threadKey, markedUnread) {
     const accountId = get().session?.accountId;
@@ -307,6 +328,10 @@ export const useSession = create<SessionState>((set, get) => ({
       readUpTo: markedUnread ? undefined : naturalPeerMessages,
     });
     set({ threadPrefs: nextPrefs });
+    pushThreadState(threadKey, {
+      markedUnread,
+      readUpTo: markedUnread ? null : naturalPeerMessages,
+    });
   },
   deleteThread(threadKey) {
     const accountId = get().session?.accountId;
@@ -315,6 +340,7 @@ export const useSession = create<SessionState>((set, get) => ({
       deleted: true,
       markedUnread: false,
     });
+    pushThreadState(threadKey, { hidden: true, markedUnread: false });
     set((state) => {
       const nextThreads = { ...state.threads };
       delete nextThreads[threadKey];
