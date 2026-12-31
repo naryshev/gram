@@ -9,6 +9,7 @@ function makeAppEnvelope(seed: number): string {
   const bytes = encodeEnvelope({
     ver: 1,
     kind: EnvelopeKind.MLS_APP,
+    offchain: false,
     body: new Uint8Array([seed & 0xff, (seed >> 8) & 0xff, 1, 2, 3, 4]),
   });
   return encodeBase64Url(bytes);
