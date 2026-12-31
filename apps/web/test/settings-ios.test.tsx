@@ -187,7 +187,7 @@ describe("iOS Settings", () => {
     const group = list.closest("section") ?? list.parentElement!.parentElement!;
     expect(within(group as HTMLElement).getByText("alice.ħ")).toBeInTheDocument();
     expect(within(group as HTMLElement).getByText("bob.ħ")).toBeInTheDocument();
-    expect(screen.getByRole("img", { name: "Active account" })).toBeInTheDocument();
+    expect(within(group as HTMLElement).getByText("Active").closest(".ios-wallet-row")).toHaveClass("is-active-wallet");
     expect(screen.getByRole("button", { name: "Sign in" })).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Sign out" })).toHaveLength(2);
     expect(screen.queryByText("Account switching arrives with multi-account support.")).not.toBeInTheDocument();

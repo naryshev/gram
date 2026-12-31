@@ -74,7 +74,7 @@ function messageOf(cause: unknown, fallback: string): string {
 function RowIcon({ name, tone }: { name: GramIconName; tone: string }) {
   return (
     <span className={"ios-row-icon ios-tone-" + tone} aria-hidden="true">
-      <GramIcon name={name} size={22} />
+      <GramIcon name={name} size={18} />
     </span>
   );
 }
@@ -457,14 +457,12 @@ function AccountPage({ onLogOut, logoutPending, logoutError }: { onLogOut: () =>
                     >
                       <GramIcon name="copy" size={18} />
                     </button>
-                    {account.status === "needs-sign-in" ? <span>· Needs sign-in</span> : null}
+                  </span>
+                  <span className={"ios-wallet-status " + (account.status === "signed-in" ? "signed-in" : "needs-resign")}>
+                    <span className="ios-wallet-status-dot" aria-hidden="true" />
+                    {account.status === "signed-in" ? "Signed in" : "Needs to sign again"}
                   </span>
                 </span>
-                {account.isActive ? (
-                  <span className="ios-active-check" role="img" aria-label="Active account">
-                    <GramIcon name="check" size={18} />
-                  </span>
-                ) : null}
                 <span className="ios-wallet-actions">
                   {!account.isActive ? (
                     <button
@@ -478,7 +476,7 @@ function AccountPage({ onLogOut, logoutPending, logoutError }: { onLogOut: () =>
                   ) : null}
                   <button
                     type="button"
-                    className="ios-inline-btn ios-inline-danger"
+                    className="ios-inline-btn ios-inline-danger ios-wallet-signout"
                     disabled={busyId === account.accountId}
                     onClick={() => void run(account.accountId, wallets.signOut)}
                   >
