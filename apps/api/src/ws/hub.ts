@@ -4,6 +4,7 @@ import {
   type WsDirEvent,
   type WsMsgEvent,
   type WsReceiptEvent,
+  type WsConversationDetachedEvent,
 } from "@gram/api-client";
 import { HttpError } from "../errors.js";
 
@@ -176,6 +177,34 @@ export class WsHub {
     for (const client of subs) {
       if (client.socket.readyState === 1) {
         client.socket.send(client.readReceipts === true ? visible : hidden);
+        sent += 1;
+      }
+    }
+    return sent;
+  }
+
+  publishConversationDetached(
+    event: WsConversationDetachedEvent,
+    groupMembers: ReadonlySet<string>,
+    announcements: ReadonlyArray<{ topicId: string; members: ReadonlySet<string> }>,
+  ): number {
+    const recipients = new Map<Client, boolean>();
+    for (const client of this.topicSubscribers.get(event.topicId ?? "") ?? []) {
+      if (groupMembers.has(client.account)) recipients.set(client, true);
+    }
+    for (const announcement of announcements) {
+      for (const client of this.topicSubscribers.get(announcement.topicId) ?? []) {
+        if (announcement.members.has(client.account) && !recipients.has(client)) {
+          recipients.set(client, groupMembers.has(client.account));
+        }
+      }
+    }
+    const full = JSON.stringify(event);
+    const redacted = JSON.stringify({ ...event, topicId: null });
+    let sent = 0;
+    for (const [client, isGroupMember] of recipients) {
+      if (client.socket.readyState === 1) {
+        client.socket.send(isGroupMember ? full : redacted);
         sent += 1;
       }
     }

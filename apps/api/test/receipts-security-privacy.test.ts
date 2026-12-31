@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WsConversationDetachedEventSchema, WsServerEventSchema } from "@gram/api-client";
 import { EnvelopeKind, encodeBase64Url, encodeEnvelope } from "@gram/protocol";
 import { generateDevice, issueAccess, setupApi } from "./helpers.js";
 import { rateLimiter } from "../src/rate-limit.js";
@@ -208,15 +209,19 @@ describe("receipt revocation, concurrency and read-receipt privacy", () => {
   );
 
   it.each(["leave", "kick"] as const)(
-    "detaches attached groups owned by the departing account on community %s",
+    "handles attached groups owned by the departing account on community %s",
     async (action) => {
       const communityOwner = await user();
       const member = await user();
       const other = await user();
+      const announcementOnly = await user();
+      const outsider = await user();
+      const stale = await user();
       const community = (
         await call(communityOwner, "POST", "/v1/servers", { name: "Owned groups" })
       ).json() as {
         id: string;
+        announcementsConversationId: string;
         groups: Array<{ id: string; topicId: string }>;
       };
       const code = (
@@ -225,6 +230,9 @@ describe("receipt revocation, concurrency and read-receipt privacy", () => {
         }
       ).code;
       expect((await call(member, "POST", `/v1/invites/${code}/join`)).statusCode).toBe(200);
+      expect((await call(announcementOnly, "POST", `/v1/invites/${code}/join`)).statusCode).toBe(
+        200,
+      );
 
       async function attach(owner: User, members: User[], name: string) {
         const created = await call(owner, "POST", "/v1/groups", {
@@ -287,21 +295,160 @@ describe("receipt revocation, concurrency and read-receipt privacy", () => {
       const otherReceiptsBefore = await receiptRows(other.account);
       expect(receiptsBefore).toHaveLength(1);
 
-      const memberSocket = await connect(
-        member,
-        all.map((g) => g.topicId),
-      );
-      const otherSocket = await connect(other, [owned.topicId]);
+      const announcements = community.groups.find(
+        (g) => g.id === community.announcementsConversationId,
+      )!;
+      const controlRes = await call(communityOwner, "POST", "/v1/groups", {
+        name: "Outside control",
+        members: [
+          member.account,
+          other.account,
+          announcementOnly.account,
+          outsider.account,
+          stale.account,
+        ],
+      });
+      expect(controlRes.statusCode, controlRes.body).toBe(200);
+      const control = controlRes.json() as { conversationId: string; topicId: string };
 
-      const res =
-        action === "leave"
-          ? await call(member, "POST", `/v1/servers/${community.id}/leave`)
-          : await call(
-              communityOwner,
-              "DELETE",
-              `/v1/servers/${community.id}/members/${member.account}`,
-            );
+      // A stale subscription must not receive the event after its ACL row is gone.
+      await ctx.sql`INSERT INTO acl (conversation_id, account, role)
+        VALUES (${owned.conversationId}, ${stale.account}, 'member')`;
+      const staleSocket = await connect(stale, [owned.topicId, control.topicId]);
+      await ctx.sql`DELETE FROM acl
+        WHERE conversation_id = ${owned.conversationId} AND account = ${stale.account}`;
+
+      const memberSocket = await connect(member, [...all.map((g) => g.topicId), control.topicId]);
+      const otherSocket = await connect(other, [owned.topicId, control.topicId]);
+      const announcementSocket = await connect(announcementOnly, [
+        announcements.topicId,
+        control.topicId,
+      ]);
+      announcementSocket.ws.send(JSON.stringify({ sub: [owned.topicId] }));
+      await until(() => announcementSocket.frames.some((f) => "error" in f));
+      const outsiderSocket = await connect(outsider, [control.topicId]);
+      outsiderSocket.ws.send(JSON.stringify({ sub: [owned.topicId, announcements.topicId] }));
+      await until(() => outsiderSocket.frames.some((f) => "error" in f));
+
+      const hub = ctx.runtime.hub;
+      const publish = hub.publishConversationDetached.bind(hub);
+      const committed: Promise<unknown>[] = [];
+      const spy = vi.spyOn(hub, "publishConversationDetached").mockImplementation((...args) => {
+        // A separate connection sees the detached state only if the transaction has committed.
+        committed.push(
+          Promise.resolve(
+            ctx.sql`SELECT server_id, channel_id FROM conversations
+              WHERE id = ${args[0].conversationId}`,
+          ).then((rows) => [...rows]),
+        );
+        return publish(...args);
+      });
+      let res: Awaited<ReturnType<typeof call>>;
+      try {
+        res =
+          action === "leave"
+            ? await call(member, "POST", `/v1/servers/${community.id}/leave`)
+            : await call(
+                communityOwner,
+                "DELETE",
+                `/v1/servers/${community.id}/members/${member.account}`,
+              );
+      } finally {
+        spy.mockRestore();
+      }
       expect(res.statusCode, res.body).toBe(204);
+
+      await send(communityOwner, control.topicId);
+      const observed = [
+        memberSocket,
+        otherSocket,
+        announcementSocket,
+        outsiderSocket,
+        staleSocket,
+      ];
+      await until(() =>
+        observed.every((socket) =>
+          socket.frames.some((f) => f.type === "msg" && f.topicId === control.topicId),
+        ),
+      );
+      const detachEvents = (socket: Socket) =>
+        socket.frames.filter((f) => f.type === "conversation_detached");
+      expect(detachEvents(outsiderSocket)).toEqual([]);
+      expect(detachEvents(staleSocket)).toEqual([]);
+
+      if (action === "kick") {
+        const [kept] = await ctx.sql`SELECT server_id, channel_id FROM conversations
+          WHERE id = ${owned.conversationId}`;
+        expect(kept).toMatchObject({
+          server_id: community.id,
+          channel_id: "owned-group-channel",
+        });
+        const aclAfter = await ctx.sql`SELECT account, role FROM acl
+          WHERE conversation_id = ${owned.conversationId} ORDER BY account`;
+        expect([...aclAfter]).toEqual(aclBefore.filter((r) => r.account !== member.account));
+        const memberAcl = await ctx.sql`SELECT conversation_id FROM acl
+          WHERE account = ${member.account}`;
+        expect(memberAcl.map((r) => r.conversation_id)).toEqual([control.conversationId]);
+        expect(await receiptRows(member.account)).toHaveLength(0);
+        expect([...(await receiptRows(other.account))]).toEqual([...otherReceiptsBefore]);
+        expect(
+          await ctx.sql`SELECT account FROM server_members
+            WHERE server_id = ${community.id} AND account = ${member.account}`,
+        ).toHaveLength(0);
+        for (const socket of observed) expect(detachEvents(socket)).toEqual([]);
+
+        for (const g of all) {
+          expect((await call(member, "GET", `/v1/topics/${g.topicId}/messages`)).statusCode).toBe(
+            403,
+          );
+          const sender = g.conversationId === owned.conversationId ? other : communityOwner;
+          const head = await send(sender, g.topicId);
+          expect(
+            (
+              await call(sender, "POST", `/v1/conversations/${g.conversationId}/receipts`, {
+                deliveredSeq: head,
+              })
+            ).statusCode,
+          ).toBe(200);
+        }
+        const before = memberSocket.frames.length;
+        await send(communityOwner, control.topicId);
+        await until(() =>
+          memberSocket.frames
+            .slice(before)
+            .some((f) => f.type === "msg" && f.topicId === control.topicId),
+        );
+        await until(() =>
+          otherSocket.frames.some((f) => f.type === "receipt" && f.topicId === owned.topicId),
+        );
+        expect(
+          memberSocket.frames.filter(
+            (f) => (f.type === "msg" || f.type === "receipt") && f.topicId !== control.topicId,
+          ),
+        ).toEqual([]);
+        memberSocket.ws.send(JSON.stringify({ sub: [owned.topicId] }));
+        await until(() => memberSocket.frames.some((f) => "error" in f));
+        return;
+      }
+
+      expect(await Promise.all(committed)).toEqual([[{ server_id: null, channel_id: null }]]);
+      // The departing member is subscribed to both the group and Announcements: one event only.
+      const fullEvent = {
+        type: "conversation_detached",
+        conversationId: owned.conversationId,
+        topicId: owned.topicId,
+        serverId: community.id,
+      };
+      for (const socket of [memberSocket, otherSocket]) {
+        expect(detachEvents(socket)).toEqual([fullEvent]);
+      }
+      expect(detachEvents(announcementSocket)).toEqual([{ ...fullEvent, topicId: null }]);
+      for (const socket of observed) {
+        for (const event of detachEvents(socket)) {
+          expect(WsConversationDetachedEventSchema.parse(event)).toEqual(event);
+          expect(WsServerEventSchema.parse(event)).toEqual(event);
+        }
+      }
 
       const [detached] = await ctx.sql`SELECT server_id, channel_id FROM conversations
         WHERE id = ${owned.conversationId}`;
@@ -315,7 +462,9 @@ describe("receipt revocation, concurrency and read-receipt privacy", () => {
 
       const remainingAcl = await ctx.sql`SELECT conversation_id FROM acl
         WHERE account = ${member.account}`;
-      expect(remainingAcl.map((r) => r.conversation_id)).toEqual([owned.conversationId]);
+      expect(remainingAcl.map((r) => r.conversation_id).sort()).toEqual(
+        [owned.conversationId, control.conversationId].sort(),
+      );
       for (const g of all.filter((g) => g.conversationId !== owned.conversationId)) {
         expect((await call(member, "GET", `/v1/topics/${g.topicId}/messages`)).statusCode).toBe(
           403,
@@ -363,7 +512,10 @@ describe("receipt revocation, concurrency and read-receipt privacy", () => {
       );
       expect(
         memberSocket.frames.filter(
-          (f) => (f.type === "msg" || f.type === "receipt") && f.topicId !== owned.topicId,
+          (f) =>
+            (f.type === "msg" || f.type === "receipt") &&
+            f.topicId !== owned.topicId &&
+            f.topicId !== control.topicId,
         ),
       ).toEqual([]);
       expect(otherSocket.frames.some((f) => f.type === "msg" && f.topicId === owned.topicId)).toBe(
@@ -411,6 +563,231 @@ describe("receipt revocation, concurrency and read-receipt privacy", () => {
     await send(other, dm.topicId);
     await until(() => socket.frames.some((f) => f.type === "msg" && f.topicId === dm.topicId));
     expect(socket.frames.filter((f) => f.type === "msg" && f.topicId === ann.topicId)).toEqual([]);
+  });
+
+  it("sends conversation_detached when deleting a community", async () => {
+    const owner = await user();
+    const announcementOnly = await user();
+    const outsider = await user();
+    const community = (
+      await call(owner, "POST", "/v1/servers", { name: "Delete events" })
+    ).json() as {
+      id: string;
+      announcementsConversationId: string;
+      generalConversationId: string;
+      groups: Array<{ id: string; topicId: string }>;
+    };
+    const code = (
+      (await call(owner, "POST", `/v1/servers/${community.id}/invites`)).json() as {
+        code: string;
+      }
+    ).code;
+    expect((await call(announcementOnly, "POST", `/v1/invites/${code}/join`)).statusCode).toBe(200);
+    const created = await call(owner, "POST", "/v1/groups", { name: "Attached" });
+    expect(created.statusCode, created.body).toBe(200);
+    const group = created.json() as { conversationId: string; topicId: string };
+    const attached = await call(
+      owner,
+      "POST",
+      `/v1/servers/${community.id}/groups/${group.conversationId}`,
+    );
+    expect([200, 204], attached.body).toContain(attached.statusCode);
+    const control = (
+      await call(owner, "POST", "/v1/groups", {
+        name: "Control",
+        members: [announcementOnly.account, outsider.account],
+      })
+    ).json() as { topicId: string };
+    const ann = community.groups.find((g) => g.id === community.announcementsConversationId)!;
+    const general = community.groups.find((g) => g.id === community.generalConversationId)!;
+    const ownerSocket = await connect(owner, [
+      ann.topicId,
+      general.topicId,
+      group.topicId,
+      control.topicId,
+    ]);
+    const annSocket = await connect(announcementOnly, [ann.topicId, control.topicId]);
+    const outsiderSocket = await connect(outsider, [control.topicId]);
+
+    expect((await call(owner, "DELETE", `/v1/servers/${community.id}`)).statusCode).toBe(204);
+    await send(owner, control.topicId);
+    const observed = [ownerSocket, annSocket, outsiderSocket];
+    await until(() =>
+      observed.every((socket) =>
+        socket.frames.some((f) => f.type === "msg" && f.topicId === control.topicId),
+      ),
+    );
+    const events = (socket: Socket) =>
+      socket.frames
+        .filter((f) => f.type === "conversation_detached")
+        .sort((x, y) => String(x.conversationId).localeCompare(String(y.conversationId)));
+    const expected = [
+      { conversationId: general.id, topicId: general.topicId },
+      { conversationId: group.conversationId, topicId: group.topicId },
+    ].sort((x, y) => x.conversationId.localeCompare(y.conversationId));
+    expect(events(ownerSocket)).toEqual(
+      expected.map((g) => ({ type: "conversation_detached", ...g, serverId: community.id })),
+    );
+    const annAcl = await ctx.sql`SELECT conversation_id FROM acl
+      WHERE account = ${announcementOnly.account}`;
+    const annIds = new Set(annAcl.map((r) => r.conversation_id));
+    expect(events(annSocket)).toEqual(
+      expected.map((g) => ({
+        type: "conversation_detached",
+        conversationId: g.conversationId,
+        topicId: annIds.has(g.conversationId) ? g.topicId : null,
+        serverId: community.id,
+      })),
+    );
+    expect(events(outsiderSocket)).toEqual([]);
+  });
+
+  async function adminKickFixture() {
+    const owner = await user();
+    const admin = await user();
+    const secondAdmin = await user();
+    const created = await call(owner, "POST", "/v1/servers", { name: "Protected admins" });
+    expect(created.statusCode, created.body).toBe(200);
+    const community = created.json() as {
+      id: string;
+      announcementsConversationId: string;
+      groups: Array<{ id: string; topicId: string }>;
+    };
+    const code = (
+      (await call(owner, "POST", `/v1/servers/${community.id}/invites`)).json() as {
+        code: string;
+      }
+    ).code;
+    for (const u of [admin, secondAdmin]) {
+      expect((await call(u, "POST", `/v1/invites/${code}/join`)).statusCode).toBe(200);
+      expect(
+        (
+          await call(owner, "PUT", `/v1/servers/${community.id}/members/${u.account}/role`, {
+            role: "admin",
+          })
+        ).statusCode,
+      ).toBe(204);
+    }
+    const groupRes = await call(admin, "POST", "/v1/groups", {
+      name: "Admin group",
+      members: [secondAdmin.account],
+    });
+    expect(groupRes.statusCode, groupRes.body).toBe(200);
+    const group = groupRes.json() as { conversationId: string; topicId: string };
+    const attached = await call(
+      admin,
+      "POST",
+      `/v1/servers/${community.id}/groups/${group.conversationId}`,
+    );
+    expect([200, 204], attached.body).toContain(attached.statusCode);
+    const head = await send(secondAdmin, group.topicId);
+    expect(
+      (
+        await call(admin, "POST", `/v1/conversations/${group.conversationId}/receipts`, {
+          seenSeq: head,
+        })
+      ).statusCode,
+    ).toBe(200);
+    const control = (
+      await call(owner, "POST", "/v1/groups", {
+        name: "Control",
+        members: [admin.account, secondAdmin.account],
+      })
+    ).json() as { topicId: string };
+    const ann = community.groups.find((g) => g.id === community.announcementsConversationId)!;
+    const kick = (actor: User, target: User) =>
+      call(actor, "DELETE", `/v1/servers/${community.id}/members/${target.account}`);
+    return { owner, admin, secondAdmin, community, group, control, ann, kick };
+  }
+
+  it("rejects kicking community owners and admins", async () => {
+    const f = await adminKickFixture();
+    const { owner, admin, secondAdmin, community, group } = f;
+    const socket = await connect(admin, [group.topicId]);
+    const receiptsBefore = [...(await receiptRows(admin.account))];
+    const aclBefore = [
+      ...(await ctx.sql`SELECT conversation_id, account, role FROM acl ORDER BY conversation_id, account`),
+    ];
+    const attempts: Array<[User, User]> = [
+      [owner, admin],
+      [secondAdmin, admin],
+      [admin, admin],
+      [admin, owner],
+      [owner, owner],
+    ];
+    for (const [actor, target] of attempts) {
+      const res = await f.kick(actor, target);
+      expect(res.statusCode, `${actor.account} -> ${target.account}: ${res.body}`).toBe(403);
+    }
+    const roles = await ctx.sql`SELECT account, role FROM server_members
+      WHERE server_id = ${community.id}`;
+    expect(Object.fromEntries(roles.map((r) => [r.account, r.role]))).toEqual({
+      [owner.account]: "owner",
+      [admin.account]: "admin",
+      [secondAdmin.account]: "admin",
+    });
+    expect([
+      ...(await ctx.sql`SELECT conversation_id, account, role FROM acl ORDER BY conversation_id, account`),
+    ]).toEqual(aclBefore);
+    expect([...(await receiptRows(admin.account))]).toEqual(receiptsBefore);
+    const [row] = await ctx.sql`SELECT server_id FROM conversations WHERE id = ${group.conversationId}`;
+    expect(row?.server_id).toBe(community.id);
+    await send(secondAdmin, group.topicId);
+    await until(() => socket.frames.some((fr) => fr.type === "msg" && fr.topicId === group.topicId));
+    expect(socket.frames.filter((fr) => fr.type === "conversation_detached")).toEqual([]);
+    expect((await call(admin, "GET", `/v1/topics/${group.topicId}/messages`)).statusCode).toBe(200);
+  });
+
+  it("revokes an admin's owned group after the owner demotes and kicks the admin", async () => {
+    const f = await adminKickFixture();
+    const { owner, admin, secondAdmin, community, group, control, ann } = f;
+    const socket = await connect(admin, [group.topicId, ann.topicId, control.topicId]);
+    const otherSocket = await connect(secondAdmin, [group.topicId, control.topicId]);
+    expect(await receiptRows(admin.account)).toHaveLength(1);
+
+    expect((await f.kick(owner, admin)).statusCode).toBe(403);
+    const demoted = await call(
+      owner,
+      "PUT",
+      `/v1/servers/${community.id}/members/${admin.account}/role`,
+      { role: "member" },
+    );
+    expect(demoted.statusCode, demoted.body).toBe(204);
+    const [role] = await ctx.sql`SELECT role FROM server_members
+      WHERE server_id = ${community.id} AND account = ${admin.account}`;
+    expect(role?.role).toBe("member");
+
+    const kicked = await f.kick(owner, admin);
+    expect(kicked.statusCode, kicked.body).toBe(204);
+    const [row] = await ctx.sql`SELECT server_id FROM conversations WHERE id = ${group.conversationId}`;
+    expect(row?.server_id).toBe(community.id);
+    const adminAcl = await ctx.sql`SELECT c.conversation_id FROM acl c
+      JOIN conversations g ON g.id = c.conversation_id
+      WHERE c.account = ${admin.account} AND g.topic_id <> ${control.topicId}`;
+    expect(adminAcl).toHaveLength(0);
+    expect(await receiptRows(admin.account)).toHaveLength(0);
+    expect(
+      await ctx.sql`SELECT account FROM server_members
+        WHERE server_id = ${community.id} AND account = ${admin.account}`,
+    ).toHaveLength(0);
+    expect((await call(admin, "GET", `/v1/topics/${group.topicId}/messages`)).statusCode).toBe(403);
+
+    await send(secondAdmin, group.topicId);
+    await send(owner, control.topicId);
+    await until(() =>
+      [socket, otherSocket].every((s) =>
+        s.frames.some((fr) => fr.type === "msg" && fr.topicId === control.topicId),
+      ),
+    );
+    expect(otherSocket.frames.some((fr) => fr.type === "msg" && fr.topicId === group.topicId)).toBe(
+      true,
+    );
+    expect(socket.frames.filter((fr) => fr.topicId === group.topicId)).toEqual([]);
+    expect(
+      [socket, otherSocket].flatMap((s) =>
+        s.frames.filter((fr) => fr.type === "conversation_detached"),
+      ),
+    ).toEqual([]);
   });
 
   it("leaves no orphan receipt across 40 concurrent receipt writes and ACL removals", async () => {
