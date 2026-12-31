@@ -51,6 +51,9 @@ async function readyChat(options: {
     async getTransaction() {
       return options.receipt();
     },
+    async listRecentCryptoTransfers() {
+      return [];
+    },
   };
   const session = createMemorySession({
     accountId: "0.0.100",

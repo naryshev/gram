@@ -2339,6 +2339,14 @@ textarea {
   animation: gram-fade-in var(--dur-fast) ease-out both;
 }
 
+dialog.pay-resend-dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog.pay-resend-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
 /* Native <dialog> Profile Card with MWG top-layer animations */
 dialog.profile-card-dialog {
   position: fixed;

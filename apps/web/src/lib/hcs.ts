@@ -2,6 +2,7 @@ import type { Bytes, TopicId } from "@gram/protocol";
 import { parseAccountId } from "./account.js";
 import type { HederaWalletSession } from "../adapters/hedera-session.js";
 import type { MirrorClient } from "./mirror.js";
+import { PAYMENT_VALID_DURATION_SECONDS } from "./payment-ids.js";
 
 async function sdk() {
   await import("../polyfills.js");
@@ -71,6 +72,7 @@ export async function buildFrozenHbarTransfer(
     .addHbarTransfer(from.accountId, debit)
     .addHbarTransfer(to.accountId, amount)
     .setTransactionId(transactionId)
+    .setTransactionValidDuration(PAYMENT_VALID_DURATION_SECONDS)
     .setNodeAccountIds(MAINNET_FREEZE_NODES.map((id) => AccountId.fromString(id)));
   tx.freeze();
   return { bytes: tx.toBytes(), transactionId: transactionId.toString() };

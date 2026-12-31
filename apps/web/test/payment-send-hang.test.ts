@@ -32,6 +32,9 @@ describe("payment send confirmation", () => {
       async getMessages() {
         return [];
       },
+      async listRecentCryptoTransfers() {
+        return [];
+      },
       async getTransaction(transactionId) {
         if (!frozenId) return null;
         const normalized = transactionId.replace("@", "-").replace(/\.(\d+)$/, "-$1");

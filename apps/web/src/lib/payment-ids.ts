@@ -63,9 +63,22 @@ export function parsePaymentNetwork(raw: unknown): PaymentNetwork {
   throw new Error("Gram payments are Hedera mainnet only.");
 }
 
-/** Hedera default max valid duration is 180s. Margin covers mirror lag. */
-export const PAYMENT_VALID_DURATION_MS = 180_000;
+/** Hedera maximum transaction valid duration. Frozen payments set this explicitly. */
+export const PAYMENT_VALID_DURATION_SECONDS = 180;
+export const PAYMENT_VALID_DURATION_MS = PAYMENT_VALID_DURATION_SECONDS * 1000;
 export const PAYMENT_EXPIRY_MARGIN_MS = 30_000;
+/** Extra lookback when checking the mirror for a recent outgoing transfer. */
+export const PAYMENT_RECENT_TRANSFER_LOOKBACK_MS = PAYMENT_VALID_DURATION_MS + PAYMENT_EXPIRY_MARGIN_MS + 5 * 60_000;
+
+export const PAYMENT_RESEND_CONFIRM = "payment_resend_confirm";
+
+export function paymentResendConfirmMessage(amountHbar: string): string {
+  return `You may have already sent ${amountHbar} HBAR to this person, send again?`;
+}
+
+export function sameThreadKeepsConfirmed(priorThread: string | null, thread: string): boolean {
+  return !priorThread || priorThread === thread;
+}
 
 export function paymentValidStartMs(transactionId: string): number {
   const parsed = parsePaymentTransactionId(transactionId);

@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { PAYMENT_RESEND_CONFIRM } from "../lib/payment-ids.js";
 import { useThreadScroll } from "../hooks/useThreadScroll.js";
 import { ThreadLog } from "../components/ThreadLog.js";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
@@ -205,6 +206,9 @@ export function ChatsPage() {
   const appendMessage = useSession((state) => state.appendMessage);
   const setThread = useSession((state) => state.setThread);
   const [balanceTinybars, setBalanceTinybars] = useState<bigint | null>(null);
+  const [resendPrompt, setResendPrompt] = useState<string | null>(null);
+  const resendDialogRef = useRef<HTMLDialogElement>(null);
+  const resendResolveRef = useRef<((confirmed: boolean) => void) | null>(null);
   const threadQuery = useShell((state) => state.threadQuery);
 
   const routeParse = routeAccount ? parseAccountId(routeAccount) : null;
@@ -221,6 +225,11 @@ export function ChatsPage() {
   const peerView = peerId ? viewProfile(peerId, peerProfile.data ?? null) : null;
   const messages = peerId ? (threads[peerId] ?? []) : [];
   const outboxSnap = useSyncExternalStore(subscribeOutbox, getOutboxSnapshot, getOutboxSnapshot);
+
+  useEffect(() => {
+    if (!resendPrompt) return;
+    resendDialogRef.current?.showModal();
+  }, [resendPrompt]);
 
   useEffect(() => {
     if (!session) return;
@@ -486,7 +495,19 @@ export function ChatsPage() {
       sending: true,
     });
     try {
-      const sent = await runtime.chat.sendHbar(target, parsed.tinybars);
+      let sent;
+      try {
+        sent = await runtime.chat.sendHbar(target, parsed.tinybars);
+      } catch (cause) {
+        const failure = cause instanceof Error ? (cause as { paymentFailure?: string }).paymentFailure : undefined;
+        if (failure !== PAYMENT_RESEND_CONFIRM) throw cause;
+        const confirmed = await new Promise<boolean>((resolve) => {
+          resendResolveRef.current = resolve;
+          setResendPrompt(cause instanceof Error ? cause.message : "You may have already sent HBAR to this person, send again?");
+        });
+        if (!confirmed) throw new Error("Payment was not sent again.");
+        sent = await runtime.chat.sendHbar(target, parsed.tinybars, { confirmResend: true });
+      }
       const loaded = await runtime.chat.loadThread(target);
       if (loaded.length > 0) setThread(target, loaded);
       else if (sent.bubble) appendMessage(target, sent.bubble);
@@ -746,6 +767,35 @@ export function ChatsPage() {
           </p>
         </div>
       )}
+      {resendPrompt ? (
+        <dialog
+          ref={resendDialogRef}
+          className="pay-resend-dialog"
+          aria-labelledby="pay-resend-title"
+          onClose={() => {
+            resendResolveRef.current?.(false);
+            resendResolveRef.current = null;
+            setResendPrompt(null);
+          }}
+        >
+          <h2 id="pay-resend-title">Send again?</h2>
+          <p>{resendPrompt}</p>
+          <form method="dialog">
+            <button value="cancel" autoFocus>
+              Cancel
+            </button>
+            <button
+              value="send"
+              onClick={() => {
+                resendResolveRef.current?.(true);
+                resendResolveRef.current = null;
+              }}
+            >
+              Send again
+            </button>
+          </form>
+        </dialog>
+      ) : null}
     </div>
   );
 }

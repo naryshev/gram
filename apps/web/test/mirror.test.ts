@@ -54,6 +54,35 @@ describe("mainnet mirror client", () => {
     vi.useRealTimers();
   });
 
+  it("lists recent outgoing crypto transfers and rejects a bad account before fetch", async () => {
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      expect(String(input)).toContain("/transactions?account.id=0.0.100");
+      expect(String(input)).toContain("transactiontype=cryptotransfer");
+      return new Response(
+        JSON.stringify({
+          transactions: [
+            {
+              transaction_id: "0.0.100-1700000000-1",
+              nonce: 0,
+              result: "SUCCESS",
+              consensus_timestamp: "1700000001.000000001",
+              transfers: [
+                { account: "0.0.100", amount: -100000000 },
+                { account: "0.0.200", amount: 100000000 },
+              ],
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    });
+    const mirror = createMirrorClient(fetchImpl as unknown as typeof fetch);
+    await expect(mirror.listRecentCryptoTransfers?.("0xabc", "0.0.200", 0)).rejects.toThrow();
+    expect(fetchImpl).not.toHaveBeenCalled();
+    const rows = await mirror.listRecentCryptoTransfers?.("0.0.100", "0.0.200", 1_700_000_000_000);
+    expect(rows).toHaveLength(1);
+  });
+
   it("does not build a mirror URL for an invalid transaction id", async () => {
     const fetchImpl = vi.fn();
     const mirror = createMirrorClient(fetchImpl as unknown as typeof fetch);

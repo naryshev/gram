@@ -27,6 +27,11 @@ export interface MirrorClient {
     options?: { afterSequence?: number; limit?: number },
   ): Promise<LedgerMessage[]>;
   getTransaction(transactionId: string): Promise<MirrorTransaction | null>;
+  listRecentCryptoTransfers?(
+    accountId: string,
+    peer: string,
+    sinceMs: number,
+  ): Promise<MirrorTransaction[]>;
 }
 
 export interface MirrorTransaction {
@@ -242,6 +247,38 @@ export function createMirrorClient(fetchImpl: typeof fetch = fetch): MirrorClien
         result: parsed.result,
         transfers: parsed.transfers,
       };
+    },
+
+    async listRecentCryptoTransfers(accountId, peer, sinceMs) {
+      const from = parseAccountId(accountId);
+      const to = parseAccountId(peer);
+      if (!from.ok) throw new Error(from.message);
+      if (!to.ok) throw new Error(to.message);
+      const sinceSeconds = Math.max(0, Math.floor(sinceMs / 1000));
+      const url =
+        `${MIRROR_BASE}/transactions?account.id=${from.accountId}` +
+        `&transactiontype=cryptotransfer&order=desc&limit=50&timestamp=gte:${sinceSeconds}`;
+      const response = await fetchWithBackoff(fetchImpl, url);
+      if (response.status === 404) return [];
+      if (!response.ok) throw new Error(`Mirror transfer lookup failed (${response.status})`);
+      const body = (await response.json()) as { transactions?: unknown[] };
+      const rows = Array.isArray(body.transactions) ? body.transactions : [];
+      const matches: MirrorTransaction[] = [];
+      for (const row of rows) {
+        const parsed = parseMirrorTransactionBody({ transactions: [row] });
+        if (!parsed || parsed.result !== "SUCCESS") continue;
+        const sender = parsed.transfers.find((transfer) => transfer.account === from.accountId);
+        const receiver = parsed.transfers.find((transfer) => transfer.account === to.accountId);
+        if (!sender || sender.tinybars >= 0n || !receiver || receiver.tinybars <= 0n) continue;
+        matches.push({
+          transactionId: parsed.transactionId,
+          entityId: parsed.entityId,
+          consensusTimestamp: parsed.consensusTimestamp,
+          result: parsed.result,
+          transfers: parsed.transfers,
+        });
+      }
+      return matches;
     },
   };
 }
