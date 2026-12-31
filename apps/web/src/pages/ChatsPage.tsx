@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ThreadAvatar } from "../components/ConversationSidebar.js";
@@ -352,6 +352,23 @@ export function ChatsPage() {
     };
   }, [peerId, runtime.chat, session, setThread, splashReleased]);
 
+  const logRef = useRef<HTMLDivElement>(null);
+  const stickToBottom = useRef(true);
+  const stickPeer = useRef<string | null>(null);
+  const stickAccount = useRef<string | null>(null);
+
+  useLayoutEffect(() => {
+    const accountId = session?.accountId ?? null;
+    if (stickPeer.current !== peerId || stickAccount.current !== accountId) {
+      stickPeer.current = peerId;
+      stickAccount.current = accountId;
+      stickToBottom.current = true;
+    }
+    const log = logRef.current;
+    if (!log || !peerId || !stickToBottom.current) return;
+    log.scrollTop = log.scrollHeight;
+  }, [peerId, session?.accountId, visibleMessages]);
+
   if (requestId) {
     if (!session) {
       return (
@@ -554,7 +571,18 @@ export function ChatsPage() {
               </span>
             </div>
           ) : null}
-          <div className="log" role="log" tabIndex={0} aria-label="Messages">
+          <div
+            ref={logRef}
+            className="log"
+            role="log"
+            tabIndex={0}
+            aria-label="Messages"
+            onScroll={(event) => {
+              const log = event.currentTarget;
+              const distance = log.scrollHeight - log.scrollTop - log.clientHeight;
+              stickToBottom.current = distance < 48;
+            }}
+          >
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>
             {visibleMessages.map((message, index) => {
               const mine = message.from === current.accountId;
