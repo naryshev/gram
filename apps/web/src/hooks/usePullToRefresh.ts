@@ -8,13 +8,23 @@ import {
   type PullIntent,
 } from "../lib/pull-to-refresh.js";
 
-export type PullState = "idle" | "pulling" | "refreshing";
+export type PullState = "idle" | "pulling" | "refreshing" | "returning";
+
+export const PULL_RETURN_MS = 240;
+
+function reducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
 
 /**
  * Touch pull-to-refresh for a scroll container. Engages only when the touch
  * starts at scrollTop 0 and the drag is clearly vertical and downward; the
  * content follows with resistance, and releasing past the threshold runs
- * onRefresh (the same handler as the Refresh button).
+ * onRefresh (the same handler as the desktop Refresh button).
  */
 export function usePullToRefresh(input: {
   scrollerRef: RefObject<HTMLElement | null>;
@@ -29,16 +39,18 @@ export function usePullToRefresh(input: {
   refreshingRef.current = input.refreshing;
   const onRefreshRef = useRef(onRefresh);
   onRefreshRef.current = onRefresh;
-  const pulledRefreshRef = useRef(false);
+  const busyRef = useRef(false);
+  const mountedRef = useRef(true);
+  const returnTimerRef = useRef<number | null>(null);
 
-  // When a pull-triggered refresh finishes, release the held spinner.
   useEffect(() => {
-    if (!input.refreshing && pulledRefreshRef.current && state === "refreshing") {
-      pulledRefreshRef.current = false;
-      setState("idle");
-      setPull(0);
-    }
-  }, [input.refreshing, state]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (returnTimerRef.current !== null) window.clearTimeout(returnTimerRef.current);
+      returnTimerRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     const el = scrollerRef.current;
@@ -49,13 +61,48 @@ export function usePullToRefresh(input: {
     let current = 0;
     let tracking = false;
 
+    const clearReturn = () => {
+      if (returnTimerRef.current !== null) {
+        window.clearTimeout(returnTimerRef.current);
+        returnTimerRef.current = null;
+      }
+    };
+
     const setOffset = (px: number) => {
       current = px;
       setPull(px);
     };
 
+    const slideBack = () => {
+      if (!mountedRef.current) return;
+      clearReturn();
+      setOffset(0);
+      if (reducedMotion()) {
+        setState("idle");
+        return;
+      }
+      setState("returning");
+      returnTimerRef.current = window.setTimeout(() => {
+        returnTimerRef.current = null;
+        if (mountedRef.current) setState("idle");
+      }, PULL_RETURN_MS);
+    };
+
     const onStart = (event: TouchEvent) => {
-      if (event.touches.length !== 1 || refreshingRef.current) return;
+      if (event.touches.length !== 1 || refreshingRef.current || busyRef.current) {
+        if (tracking && event.touches.length !== 1) {
+          tracking = false;
+          if (intent === "pull") slideBack();
+          intent = "idle";
+        }
+        return;
+      }
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest("input, textarea, select, [contenteditable='true']")) {
+        tracking = false;
+        intent = "idle";
+        return;
+      }
       const t = event.touches[0]!;
       startX = t.clientX;
       startY = t.clientY;
@@ -71,6 +118,7 @@ export function usePullToRefresh(input: {
       if (intent === "pending") {
         intent = classifyPullIntent({ dx, dy, scrollTop: el.scrollTop });
         if (intent !== "pull") return;
+        clearReturn();
         setState("pulling");
       }
       if (dy <= 0) {
@@ -82,28 +130,30 @@ export function usePullToRefresh(input: {
       setOffset(dampPull(dy));
     };
 
-    const finish = () => {
+    const finish = (event: TouchEvent) => {
       if (!tracking) return;
       tracking = false;
       const wasPull = intent === "pull";
       intent = "idle";
       if (!wasPull) return;
-      if (pullPastThreshold(current)) {
-        pulledRefreshRef.current = true;
+      if (event.type !== "touchcancel" && pullPastThreshold(current)) {
+        busyRef.current = true;
         setState("refreshing");
         setOffset(PULL_HOLD_PX);
-        void Promise.resolve(onRefreshRef.current()).catch(() => undefined);
-        // If the handler bailed out synchronously (already refreshing), release soon.
-        window.setTimeout(() => {
-          if (pulledRefreshRef.current && !refreshingRef.current) {
-            pulledRefreshRef.current = false;
-            setState("idle");
-            setPull(0);
-          }
-        }, 400);
+        let result: void | Promise<unknown>;
+        try {
+          result = onRefreshRef.current();
+        } catch {
+          result = undefined;
+        }
+        void Promise.resolve(result)
+          .catch(() => undefined)
+          .then(() => {
+            busyRef.current = false;
+            slideBack();
+          });
       } else {
-        setState("idle");
-        setOffset(0);
+        slideBack();
       }
     };
 
