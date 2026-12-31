@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Gram</title>
-<meta name="description" content="Message any Hedera account from your wallet and send HBAR in the same thread.">
+<meta name="description" content="Message any Hedera account from your wallet, send HBAR in the same thread, and build communities around your wallet.">
 <meta name="theme-color" content="#2b1238">
 <link rel="canonical" href="https://usegram.app/">
 <link rel="icon" type="image/svg+xml" href="/favicon-v2.svg">
@@ -16,176 +16,218 @@
 <meta property="og:site_name" content="Gram">
 <meta property="og:url" content="https://usegram.app/">
 <meta property="og:title" content="Gram: chat from one Hedera wallet to another">
-<meta property="og:description" content="Message any Hedera account from your wallet and send HBAR in the same thread.">
+<meta property="og:description" content="Message any Hedera account from your wallet, send HBAR in the same thread, and build communities around your wallet.">
 <meta property="og:image" content="https://usegram.app/og-image-v2.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="Gram — Chat from one Hedera wallet to another">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Gram: chat from one Hedera wallet to another">
-<meta name="twitter:description" content="Message any Hedera account from your wallet and send HBAR in the same thread.">
+<meta name="twitter:description" content="Message any Hedera account from your wallet, send HBAR in the same thread, and build communities around your wallet.">
 <meta name="twitter:image" content="https://usegram.app/og-image-v2.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gabarito:wght@600;800&family=Figtree:wght@400;600&display=swap">
 <style>
-/* Telegraph wire at sunrise joins two wallets. Yellow leads, aubergine supports, coral accents. */
-:root{color-scheme:light dark;--sky:light-dark(#ffd02e,#2b1238);--sun:light-dark(#fff1b0,#ff8b7e);--ink:light-dark(#2b1238,#fff3e6);--panel:light-dark(#fff,#3c1d4d);--coral:#ff6a5c;--deep:#2b1238;--h1:light-dark(#f9b81f,#431f57);--h2:light-dark(#ee8f2b,#371748);--h3:light-dark(#2b1238,#190820);--btn:light-dark(#2b1238,#ffd02e);--btnt:light-dark(#fff,#2b1238);--line:light-dark(#2b123833,#fff3e633)}
-:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
-*{box-sizing:border-box;min-width:0}
+:root{color-scheme:dark;--canvas:#190820;--plum:#2b1238;--panel:#361947;--ink:#fff3e6;--muted:#e0cce6;--deep:#2b1238;--cream:#fff1b0;--cream-hover:#f0e2a0;--line:#fff3e633}
+*{box-sizing:border-box}
 html{scroll-padding-top:16px}
-body{margin:0;background:var(--sky);color:var(--ink);font:17px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
-h1,h2,h3,.logo{font-family:Gabarito,Figtree,sans-serif;font-weight:800;line-height:1.05;margin:0;text-wrap:balance}
-h1{font-size:clamp(36px,6vw,52px)}h2{font-size:clamp(32px,4.6vw,46px)}h3{font-size:24px}
-p{margin:0;max-width:58ch}a{color:inherit}
-.band{padding:clamp(48px,7vw,96px) max(5vw,16px)}.in{max-width:1160px;margin:auto}
-.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 24px;border:0;border-radius:24px;background:var(--btn);color:var(--btnt);font:600 17px Figtree,sans-serif;text-decoration:none;cursor:pointer}
-:focus-visible{outline:3px solid var(--coral);outline-offset:3px}
+body{margin:0;background:var(--canvas);color:var(--ink);font:18px/1.55 Figtree,system-ui,sans-serif}
+h1,h2,h3,.logo{font-family:Gabarito,Figtree,sans-serif;font-weight:800;line-height:1.06;margin:0;text-wrap:balance;letter-spacing:-.02em}
+h1{font-size:clamp(42px,5.8vw,80px);max-width:18ch;margin:0 auto}
+h2{font-size:clamp(34px,4.8vw,58px)}
+h3{font-size:26px;line-height:1.15}
+p{margin:0}
+a{color:inherit}
+ul,ol{list-style:none;margin:0;padding:0}
+.in{width:100%;max-width:1200px;margin:auto;padding-inline:clamp(20px,5vw,64px)}
+.top{background:var(--plum)}
+nav{display:flex;align-items:center;justify-content:space-between;gap:20px;padding-block:20px}
+.logo{font-size:30px;text-decoration:none;margin-right:auto;display:inline-flex;align-items:center;gap:10px}
+.logo img{display:block;width:38px;height:38px;flex:none;object-fit:contain}
+nav a:not(.logo){display:inline-flex;align-items:center;min-height:44px;font-size:16px;font-weight:600;text-decoration:none}
+nav a:hover,.footer a:hover{text-decoration:underline;text-underline-offset:4px}
+.hero{text-align:center;padding:clamp(48px,7vw,100px) 0 0}
+.hero .lead{margin:24px auto 36px;max-width:38ch;font-size:clamp(19px,2vw,23px);color:var(--ink);text-wrap:balance}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:54px;padding:12px 32px;border:2px solid var(--cream);border-radius:999px;background:var(--cream);color:var(--deep);font:600 18px/1.2 Figtree,sans-serif;text-decoration:none;cursor:pointer}
+.btn:hover{background:var(--cream-hover);border-color:var(--cream-hover)}
+.band{padding:clamp(52px,6vw,88px) 0}
+.communities{background:var(--ink);color:var(--deep)}
+.eyebrow{display:inline-block;margin-bottom:18px;font-size:14px;line-height:1.4;font-weight:600;letter-spacing:.08em;text-transform:uppercase}
+.communities .intro{display:grid;grid-template-columns:1.3fr 1fr;gap:24px 64px;align-items:end;margin-bottom:48px}
+.communities .intro p:last-child{font-size:20px}
+.community-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
+.community-grid article{background:var(--plum);color:var(--ink);border-radius:24px;padding:32px}
+.community-grid article:first-child{background:var(--cream);color:var(--deep)}
+.icon{display:block;width:40px;height:40px;margin-bottom:32px;color:var(--cream);fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.community-grid article:first-child .icon{color:var(--deep)}
+.community-grid h3{margin-bottom:12px}
+.features .head{margin-bottom:44px}
+.feature-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:32px}
+.feature-grid>div{border-top:2px solid var(--cream);padding-top:22px}
+.feature-grid h3{font-size:23px;margin-bottom:10px}
+.feature-grid p{color:var(--muted);font-size:17px}
+.footer{background:var(--canvas);padding-block:24px}
+.footer .in{display:flex;flex-wrap:wrap;align-items:center;gap:4px 24px;font-size:15px}
+.footer .logo{font-size:24px}
+.footer .logo img{width:32px;height:29px}
+.footer a:not(.logo){display:inline-flex;align-items:center;min-height:44px}
+:focus-visible{outline:3px solid var(--cream);outline-offset:4px}
+.communities :focus-visible{outline-color:var(--deep)}
+nav a.nav-btn{min-height:42px;padding:6px 18px;font:600 15px/1.2 Figtree,sans-serif;color:var(--deep);white-space:nowrap;flex:none}
+nav a.btn:hover{text-decoration:none}
+@media(max-width:960px){
+ .feature-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .community-grid article{padding:24px}
+}
+@media(max-width:700px){
+ body{font-size:17px}
+ nav{gap:12px;padding-block:14px}
+ nav a.nav-btn{min-height:40px;padding:5px 14px;font-size:14px}
+ nav a.secondary{display:none}
+ .logo{font-size:28px}
+ .hero{padding-top:48px}
+ .community-grid article .icon{margin-bottom:12px}
+ h1{max-width:100%}
+ .hero .lead{margin:20px auto 28px}
+ .communities .intro,.community-grid{grid-template-columns:minmax(0,1fr)}
+ .community-grid{gap:14px}
+ .community-grid article{padding:26px 24px;border-radius:20px}
+ .icon{width:34px;height:34px;margin-bottom:18px}
+ .feature-grid{grid-template-columns:minmax(0,1fr);gap:28px}
+}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+
+.preview-head{text-align:center}
+.preview-head{margin-bottom:40px}
+.preview-head p{margin:16px auto 0;color:var(--muted);font-size:20px}
+.shots{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px}
+.shots figure{margin:0;text-align:center}
+.phone{padding:6px;border:1px solid #6b5278;border-radius:32px;background:#2b1238;box-shadow:0 16px 36px #00000040}
+.phone img{display:block;width:100%;height:auto;border-radius:25px}
+.app-preview .sample-note{margin-top:28px;text-align:center;color:var(--muted);font-size:15px}
+.swipe{display:none}
+.scene{display:block;width:100%;height:auto;margin:clamp(20px,3vw,40px) 0 -2px;background:var(--plum);user-select:none;-webkit-user-select:none;caret-color:transparent}
+.scene *{user-select:none;-webkit-user-select:none}
+@media(min-width:701px) and (max-width:960px){
+ .shots{grid-template-columns:repeat(2,minmax(0,1fr));gap:32px 24px;max-width:680px;margin:auto}
+}
+@media(max-width:700px){
+ .preview-head{margin-bottom:28px}
+ .preview-head p{font-size:17px}
+ .shots{display:flex;gap:16px;overflow-x:auto;scroll-snap-type:x mandatory;overscroll-behavior-x:contain;padding:4px 0 20px;scrollbar-width:none}
+ .shots::-webkit-scrollbar{display:none}
+ .shots figure{flex:0 0 82%;scroll-snap-align:center}
+ .phone{border-radius:28px}
+ .phone img{border-radius:21px}
+ .app-preview .sample-note{margin-top:10px}
+ .swipe{display:inline}
+ .scene{height:70vw;margin-top:28px}
+}
 </style>
 </head>
 <body>
-
-<style>
-nav{display:flex;align-items:center;gap:8px 24px;padding:16px max(5vw,16px)}
-.logo{font-size:30px;text-decoration:none;margin-right:auto}
-a.logo{display:inline-flex;align-items:center;gap:10px}a.logo img{display:block;width:36px;height:36px;flex:none;object-fit:contain}footer a.logo img{width:34px;height:31px}
-nav a:not(.logo){display:inline-flex;align-items:center;min-height:44px;font-weight:600;text-decoration:none}nav a:hover{text-decoration:underline!important}
-@media(max-width:560px){nav .x{display:none!important}}
-.hero{position:relative;z-index:1;text-align:center;padding:clamp(20px,4vw,48px) max(5vw,16px) 0}
-.hero p{margin:16px auto 24px;font-size:19px;max-width:44ch}
-.hero .soon{margin:12px auto 0;font-size:16px}
-.scene{display:block;width:100%;height:clamp(340px,42vw,560px);margin:28px 0 -2px}
-</style>
-<nav aria-label="Main"><a class="logo" href="#top" id="top"><img src="/logo-icon-v2.svg" alt="" width="36" height="36">Gram</a><a class="x" href="#how">How it works</a><a class="x" href="#questions">Questions</a><a href="#demo">Try the demo</a></nav>
-<header class="hero">
+<div id="top">
+<div class="top">
+<nav class="in" aria-label="Main">
+<a class="logo" href="#top"><img src="/logo-icon-v2.svg" alt="" width="38" height="38">Gram</a>
+<a class="secondary" href="#communities">Communities</a>
+<a class="secondary" href="#features">Features</a>
+<a class="btn nav-btn" href="https://app.usegram.app">Open Gram</a>
+</nav>
+</div>
+<main>
+<div class="top">
+<header class="in hero">
 <h1>Chat from one Hedera wallet to another</h1>
-<p>Gram turns your wallet into your chat handle. Message any Hedera account and send HBAR in the same thread.</p>
+<p class="lead">Your wallet is how people find you. Message any Hedera account and send HBAR in the same thread.</p>
 <a class="btn" href="https://app.usegram.app">Open Gram</a>
 </header>
-<svg class="scene" viewBox="0 0 1440 520" preserveAspectRatio="xMidYMax slice" role="img" aria-label="Two wallets with Hedera account IDs hanging from a telegraph wire, with a message and a 25 HBAR payment between them">
-<circle cx="720" cy="330" r="235" fill="var(--sun)"/>
-<path d="M0 380Q220 290 470 360T940 340T1440 350V520H0Z" fill="var(--h1)"/>
-<path d="M0 430Q300 350 620 425T1130 400T1440 420V520H0Z" fill="var(--h2)"/>
-<g stroke="var(--h3)" fill="none" stroke-linecap="round">
+<svg class="scene" viewBox="0 80 1440 440" preserveAspectRatio="xMidYMax slice" role="img" aria-label="Two wallets with Hedera account IDs hanging from a telegraph wire, with a message and a 25 HBAR payment between them">
+<circle cx="720" cy="330" r="235" fill="#ff8b7e"/>
+<path d="M0 380Q220 290 470 360T940 340T1440 350V520H0Z" fill="#431f57"/>
+<path d="M0 430Q300 350 620 425T1130 400T1440 420V520H0Z" fill="#371748"/>
+<g stroke="#190820" fill="none" stroke-linecap="round">
 <path d="M170 520V96M1270 520V96" stroke-width="16"/><path d="M96 150H244M1196 150H1344M116 196H224M1216 196H1324" stroke-width="11"/>
 <path d="M-60 190Q60 215 110 146M170 146Q720 290 1270 146M1330 146Q1400 215 1500 190" stroke-width="5"/>
 <path d="M-60 250Q60 250 130 192M210 192Q720 390 1230 192M1310 192Q1400 250 1500 250" stroke-width="3" opacity=".55"/>
 </g>
-<g fill="var(--coral)"><rect x="103" y="128" width="14" height="22" rx="5"/><rect x="223" y="128" width="14" height="22" rx="5"/><rect x="1203" y="128" width="14" height="22" rx="5"/><rect x="1323" y="128" width="14" height="22" rx="5"/></g>
-<path d="M0 480Q360 435 720 478T1440 465V520H0Z" fill="var(--h3)"/>
+<g fill="#ff6a5c"><rect x="103" y="128" width="14" height="22" rx="5"/><rect x="223" y="128" width="14" height="22" rx="5"/><rect x="1203" y="128" width="14" height="22" rx="5"/><rect x="1323" y="128" width="14" height="22" rx="5"/></g>
+<path d="M0 480Q360 435 720 478T1440 465V520H0Z" fill="#2b1238"/>
 <defs><g id="w">
 <rect x="-74" y="-104" width="148" height="98" rx="12" fill="currentColor"/>
 <path d="M-74 -40H74V-18A12 12 0 0 1 62 -6H-62A12 12 0 0 1 -74 -18Z" fill="#2b1238" opacity=".14"/>
 <path d="M-64 -94H64" stroke="#2b1238" stroke-width="2" stroke-dasharray="6 5" opacity=".5"/>
-<path d="M78 -84H46A14 14 0 0 0 46 -56H78Z" fill="#2b1238"/><circle cx="48" cy="-70" r="5" fill="#ffd02e"/>
+<path d="M78 -84H46A14 14 0 0 0 46 -56H78Z" fill="#2b1238"/><circle cx="48" cy="-70" r="5" fill="#fff1b0"/>
 </g></defs>
 <g><rect x="451" y="222" width="170" height="113" rx="14" fill="#2b1238" opacity=".18"/><use href="#w" transform="translate(530 335) scale(1.15)" color="#ff6a5c"/>
 <rect x="480" y="203" width="11" height="28" rx="3" fill="#2b1238"/><rect x="569" y="203" width="11" height="28" rx="3" fill="#2b1238"/>
-<text x="460" y="315" fill="#2b1238" font-family="Figtree,sans-serif" font-size="19" font-weight="600">0.0.99120481</text></g>
+<text x="526" y="315" text-anchor="middle" fill="#2b1238" font-family="Figtree,sans-serif" font-size="19" font-weight="600">0.0.99120481</text></g>
 <g><rect x="831" y="222" width="170" height="113" rx="14" fill="#2b1238" opacity=".18"/><use href="#w" transform="translate(910 335) scale(1.15)" color="#7b4bd1"/>
 <rect x="860" y="203" width="11" height="28" rx="3" fill="#2b1238"/><rect x="949" y="203" width="11" height="28" rx="3" fill="#2b1238"/>
-<text x="840" y="315" fill="#fff" font-family="Figtree,sans-serif" font-size="19" font-weight="600">0.0.99347715</text></g>
+<text x="906" y="315" text-anchor="middle" fill="#fff" font-family="Figtree,sans-serif" font-size="19" font-weight="600">0.0.99347715</text></g>
 <g><rect x="638" y="232" width="170" height="104" fill="#2b1238" opacity=".18"/><rect x="632" y="226" width="170" height="104" rx="4" fill="#fff"/>
 <rect x="654" y="212" width="11" height="30" rx="3" fill="#ff6a5c"/><rect x="769" y="212" width="11" height="30" rx="3" fill="#ff6a5c"/>
 <text x="717" y="272" text-anchor="middle" fill="#2b1238" font-family="Figtree,sans-serif" font-size="19" font-weight="600">Lunch was great</text>
 <text x="717" y="310" text-anchor="middle" fill="#2b1238" font-family="Gabarito,sans-serif" font-size="30" font-weight="800">+25 ℏ</text></g>
 </svg>
-
-<style>
-#demo{position:relative;background:var(--h3);color:#fff3e6}
-.top{display:flex;flex-wrap:wrap;align-items:end;justify-content:space-between;gap:16px;margin-bottom:28px}.top p{margin-top:12px}
-.ghost{min-height:44px;padding:0 18px;border:2px solid #fff3e6;border-radius:22px;background:none;color:inherit;font:600 16px Figtree,sans-serif;cursor:pointer}
-.two{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:20px}
-.pane{display:flex;flex-direction:column;background:#fff;color:#2b1238;border-radius:24px;overflow:hidden}
-.pane header{display:flex;align-items:center;gap:12px;padding:14px 18px;background:var(--c)}
-.pane header svg{width:52px;height:42px;flex:none}.pane header b{display:block;font:800 19px/1.2 Gabarito,sans-serif}.pane header small{font-size:14px}
-.pane output{margin-left:auto;font:800 20px Gabarito,sans-serif;white-space:nowrap}
-.log{height:270px;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:8px}
-.log div{max-width:82%;padding:9px 14px;border-radius:18px;background:#f0e9f3;align-self:start;overflow-wrap:anywhere;line-height:1.4}
-.log div:first-child{margin-top:auto}.log .me{align-self:end;background:var(--c)}
-.log .pay{font:800 24px Gabarito,sans-serif;border:2px dashed #2b1238}.log .pay small{display:block;font:400 14px Figtree,sans-serif}
-.pane form{display:grid;grid-template-columns:1fr auto;gap:8px;padding:12px 16px 16px;border-top:1px solid #2b123822}
-.pane input{height:46px;padding:0 16px;border:2px solid #2b1238;border-radius:23px;background:#fff;color:#2b1238;font:16px Figtree,sans-serif}
-.pane button{min-height:46px;padding:0 18px;border:0;border-radius:23px;background:#2b1238;color:#fff;font:600 16px Figtree,sans-serif;cursor:pointer}
-.pay-row{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px}.pay-row button{background:none;color:#2b1238;border:2px solid #2b1238}.pay-row button:disabled{opacity:.4;cursor:default}
-.note{margin-top:16px;font-size:15px}
-</style>
-<section class="band" id="demo"><div class="in">
-<div class="top"><div><h2>Be both wallets for a minute</h2><p>Type on either side, or send some HBAR. It lands on the other.</p></div><button class="ghost" id="reset" type="button">Start over</button></div>
-<div class="two" id="panes"></div>
-<p class="note">Demo only. The names, accounts and balances are samples, and nothing reaches the Hedera network.</p>
-</div></section>
-
-<style>
-.steps{list-style:none;margin:36px 0 0;padding:0;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:36px}
-.steps svg{display:block;width:100%;height:150px;margin-bottom:18px;border-bottom:5px solid var(--ink)}.steps p{margin-top:8px}
-</style>
-<section class="band" id="how"><div class="in">
-<h2>No phone number. No new username.</h2>
-<ol class="steps">
-<li><svg viewBox="0 0 300 150" aria-hidden="true"><use href="#w" transform="translate(150 146) scale(1.15)" color="#ff6a5c"/></svg><h3>Connect your wallet</h3><p>Approve the connection in the Hedera wallet you already use. That is the whole sign-up.</p></li>
-<li><svg viewBox="0 0 300 150" aria-hidden="true"><rect x="40" y="48" width="220" height="102" fill="#fff"/><path d="M40 48H260V74H40Z" fill="#7b4bd1"/><text x="150" y="122" text-anchor="middle" font-family="Gabarito,sans-serif" font-weight="800" font-size="30" fill="#2b1238">0.0.99347715</text></svg><h3>Enter an account ID</h3><p>Any Hedera account is an address you can write to. Paste the ID and the thread opens.</p></li>
-<li><svg viewBox="0 0 300 150" aria-hidden="true"><path d="M30 40H190A20 20 0 0 1 210 60V84A20 20 0 0 1 190 104H70L44 124V104H30Z" fill="#fff"/><path d="M54 64H176M54 82H132" stroke="#2b1238" stroke-width="7" stroke-linecap="round"/><circle cx="222" cy="104" r="44" fill="#2b1238" opacity=".25"/><circle cx="218" cy="100" r="44" fill="#ff6a5c"/><circle cx="218" cy="100" r="34" fill="none" stroke="#2b1238" stroke-width="3"/><text x="218" y="117" text-anchor="middle" font-family="Gabarito,sans-serif" font-weight="800" font-size="46" fill="#2b1238">ℏ</text></svg><h3>Talk, then settle up</h3><p>Send words or HBAR from the same box. Every payment is one you approve in your wallet.</p></li>
-</ol></div></section>
-
-<style>
-#why{background:var(--coral);color:var(--deep)}
-.uses{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,400px),1fr));gap:0 48px;margin:32px 0 0}
-.uses div{padding:22px 0;border-top:3px solid var(--deep)}.uses dt{font:800 26px/1.1 Gabarito,sans-serif}.uses dd{margin:8px 0 0;max-width:46ch}
-</style>
-<section class="band" id="why"><div class="in">
-<h2>For the conversations that already involve a wallet</h2>
-<dl class="uses">
-<div><dt>Splitting a bill</dt><dd>Ask, get paid and say thanks without leaving the thread to copy an account ID.</dd></div>
-<div><dt>Agreeing on a trade</dt><dd>Talk terms with the account that holds the NFT, not a lookalike profile on another app.</dd></div>
-<div><dt>Paying a freelancer</dt><dd>The brief, the questions and the payment sit in one place, in order.</dd></div>
-<div><dt>Reaching a stranger’s wallet</dt><dd>All you have is an account ID. On Gram, that is enough to say hello.</dd></div>
-</dl></div></section>
-
-<style>
-.qa{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,320px),1fr));gap:32px 64px}
-details{border-bottom:2px solid var(--line)}summary{min-height:44px;padding:16px 0;font:600 19px/1.3 Figtree,sans-serif;cursor:pointer}details p{padding-bottom:20px}
-.end{background:var(--h3);color:#fff3e6}.end .in{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:24px}.end .btn{background:#ffd02e;color:#2b1238}
-footer{display:flex;flex-wrap:wrap;align-items:center;gap:4px 24px;padding:16px max(5vw,16px);background:var(--h3);color:#fff3e6;font-size:15px}footer a:not(.logo){display:inline-flex;align-items:center;min-height:44px}
-</style>
-<section class="band" id="questions"><div class="in qa">
-<h2>Questions people ask first</h2>
-<div>
-<details open><summary>Do I need a new wallet?</summary><p>No. Gram is made for the Hedera wallet you already have. Your account ID is how people find you.</p></details>
-<details><summary>Can Gram move my funds?</summary><p>No. Your keys stay in your wallet, and each payment needs your approval there. Gram will never ask for your recovery phrase.</p></details>
-<details><summary>Can I undo a payment?</summary><p>No. Transfers on Hedera are final, so check the account ID and the amount before you approve.</p></details>
-<details><summary>Someone I don’t know messaged me. Is it safe?</summary><p>An account ID shows which wallet is writing, not who is behind it. Don’t open links or approve requests you weren’t expecting.</p></details>
-</div></div></section>
-<section class="band end"><div class="in"><h2>Someone’s wallet is waiting to hear from you</h2><a class="btn" href="https://app.usegram.app">Open Gram</a></div></section>
-<footer><a class="logo" href="#top"><img src="/logo-mark-v2.svg" alt="" width="34" height="31">Gram</a><span>usegram.app</span><a href="https://app.usegram.app">Open Gram</a><a href="#how">How it works</a><a href="#why">Uses</a><a href="#questions">Questions</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a></footer>
-
-<script>
-{
-const $=i=>document.getElementById(i);
-const who=[{n:'Maya',id:'0.0.99120481',c:'#ff8f84',w:'#fff'},{n:'Theo',id:'0.0.99347715',c:'#c4a6f5',w:'#fff'}];
-const first=()=>({b:[340,125],m:[{f:0,t:'Lunch was great. What do I owe you?'},{f:1,t:'25 covers it'},{f:0,a:25},{f:1,t:'Got it, thanks!'}]});
-let s=first();
-$('panes').innerHTML=who.map((p,i)=>`<section class="pane" style="--c:${p.c}" aria-label="${p.n}’s wallet">
-<header><svg viewBox="-108 -112 216 120" aria-hidden="true"><use href="#w" color="${p.w}"/></svg><div><b>${p.n}</b><small>${p.id}</small></div><output id="bal${i}"></output></header>
-<div class="log" id="log${i}" role="log" tabindex="0" aria-label="${p.n}’s chat"></div>
-<form data-i="${i}"><input id="msg${i}" maxlength="280" autocomplete="off" aria-label="Message from ${p.n}" placeholder="Message ${who[1-i].n}"><button>Send</button>
-<div class="pay-row">${[5,25,100].map(a=>`<button type="button" data-a="${a}" aria-label="Send ${a} HBAR from ${p.n}">${a} ℏ</button>`).join('')}</div></form></section>`).join('');
-const draw=()=>who.forEach((p,i)=>{
-  $('bal'+i).textContent=s.b[i]+' ℏ';
-  $('log'+i).replaceChildren(...s.m.map(m=>{
-    const d=document.createElement('div'),me=m.f===i;
-    d.className=(me?'me ':'')+(m.a?'pay':'');
-    if(m.a){d.textContent=m.a+' ℏ';const k=document.createElement('small');k.textContent=me?'You sent this':'From '+who[m.f].n;d.append(k)}else d.textContent=m.t;
-    return d}));
-  $('log'+i).scrollTop=1e6;
-  document.querySelectorAll(`form[data-i="${i}"] [data-a]`).forEach(b=>b.disabled=+b.dataset.a>s.b[i]);
-});
-$('panes').addEventListener('submit',e=>{e.preventDefault();const i=+e.target.dataset.i,x=$('msg'+i),t=x.value.trim();if(!t)return;s.m.push({f:i,t});x.value='';draw()});
-$('panes').addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;const i=+b.closest('form').dataset.i,a=+b.dataset.a;if(a>s.b[i])return;s.b[i]-=a;s.b[1-i]+=a;s.m.push({f:i,a});draw()});
-$('reset').onclick=()=>{s=first();who.forEach((_,i)=>$('msg'+i).value='');draw()};
-draw();
-}
-</script>
+</div>
+<section class="band communities" id="communities" aria-labelledby="communities-title">
+<div class="in">
+<div class="intro">
+<div><p class="eyebrow">Communities and groups</p><h2 id="communities-title">Build a community around your wallet</h2></div>
+<p>Use the same Hedera wallet to bring people together. Start with a few friends and grow from there.</p>
+</div>
+<div class="community-grid">
+<article>
+<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5.5a3 3 0 0 1 0 5.8M18 14a5 5 0 0 1 3 4.6V20"/></svg>
+<h3>Start something together</h3>
+<p>Create a group chat, or start a community with separate groups for different topics.</p>
+</article>
+<article>
+<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2M14 11a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/></svg>
+<h3>Invite your people</h3>
+<p>Add members by their wallet or share an invite link to help your community grow.</p>
+</article>
+<article>
+<svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H7l-4 3V11.5A8.5 8.5 0 0 1 11.5 3h1a8.5 8.5 0 0 1 8.5 8.5Z"/><path d="M8 10h8M8 14h5"/></svg>
+<h3>Keep everyone connected</h3>
+<p>Split conversations into topic groups and post announcements to your whole community.</p>
+</article>
+</div>
+</div>
+</section>
+<section class="band app-preview" id="inside-gram" aria-labelledby="inside-gram-title">
+<div class="in">
+<div class="preview-head"><h2 id="inside-gram-title">Take a look inside Gram</h2><p>Find your chats, send HBAR, and bring your community together.</p></div>
+<div class="shots" role="region" aria-label="Gram app screenshots" tabindex="0">
+<figure><div class="phone"><img src="/screenshots/chats.webp" width="780" height="1520" loading="lazy" decoding="async" alt="Gram chat list showing a community, a group chat, and direct conversations with sample contacts."></div></figure>
+<figure><div class="phone"><img src="/screenshots/group.webp" width="780" height="1520" loading="lazy" decoding="async" alt="Weekend hikers group conversation in Gram, with members planning a Saturday hike."></div></figure>
+<figure><div class="phone"><img src="/screenshots/community.webp" width="780" height="1520" loading="lazy" decoding="async" alt="Local Makers Club community in Gram, showing announcements and topic groups that members can join."></div></figure>
+<figure><div class="phone"><img src="/screenshots/payment-send.webp" width="780" height="1520" loading="lazy" decoding="async" alt="Gram conversation with Theo showing the payment panel set to send 25 HBAR."></div></figure>
+</div>
+<p class="sample-note">Screenshots use sample conversations.<span class="swipe"> Swipe to see more.</span></p>
+</div>
+</section>
+<section class="band features" id="features" aria-labelledby="features-title">
+<div class="in">
+<div class="head"><h2 id="features-title">More ways to stay in touch</h2></div>
+<div class="feature-grid">
+<div><h3>Private messages</h3><p>Your chats are protected with end-to-end encryption.</p></div>
+<div><h3>Payments in chat</h3><p>Send HBAR without leaving the conversation. You approve each payment in your wallet.</p></div>
+<div><h3>Share files</h3><p>Attach files to your messages to share more than text.</p></div>
+<div><h3>Linked devices</h3><p>Use Gram on more than one device and remove access for devices you no longer use.</p></div>
+</div>
+</div>
+</section>
+</main>
+<footer class="footer">
+<div class="in">
+<a class="logo" href="#top"><img src="/logo-mark-v2.svg" alt="" width="32" height="29">Gram</a>
+<a href="#communities">Communities</a>
+<a href="/privacy">Privacy</a>
+<a href="/terms">Terms</a>
+</div>
+</footer>
 </body>
 </html>

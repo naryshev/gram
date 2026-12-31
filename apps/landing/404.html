@@ -26,7 +26,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gabarito:wght@600;800&family=Figtree:wght@400;600&display=swap">
 <style>
-:root{color-scheme:light dark;--sky:light-dark(#fff4cc,#190820);--ink:light-dark(#2b1238,#fff3e6);--muted:light-dark(#5f436e,#d6c2de);--panel:light-dark(#ffffff,#2b1238);--coral:#ff6a5c;--deep:#2b1238;--h3:light-dark(#2b1238,#190820);--btn:light-dark(#2b1238,#ffd02e);--btnt:light-dark(#fff3e6,#2b1238);--line:light-dark(#2b123826,rgba(255,243,230,.18))}
+:root{color-scheme:light dark;--sky:light-dark(#fff4cc,#190820);--ink:light-dark(#2b1238,#fff3e6);--muted:light-dark(#5f436e,#d6c2de);--panel:light-dark(#ffffff,#2b1238);--coral:#ff6a5c;--deep:#2b1238;--h3:light-dark(#2b1238,#190820);--btn:#fff1b0;--btn-hover:#f0e2a0;--btnt:#2b1238;--line:light-dark(#2b123826,rgba(255,243,230,.18))}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;min-height:100dvh;display:flex;flex-direction:column;background:var(--sky);color:var(--ink);font:400 17px/1.6 Figtree,system-ui,sans-serif}
 a{color:inherit}
@@ -51,6 +51,10 @@ footer{display:flex;flex-wrap:wrap;align-items:center;gap:4px 24px;padding:16px 
 footer a:not(.logo){display:inline-flex;align-items:center;min-height:44px;text-decoration:none}
 footer a:hover{text-decoration:underline}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
+.btn{border:1px solid #2b1238}
+.btn:hover{background:var(--btn-hover)}
+.btn.ghost{border:2px solid var(--line);background:transparent}
+.btn.ghost:hover{background:transparent}
 </style>
 </head>
 <body>
