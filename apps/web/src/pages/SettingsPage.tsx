@@ -548,6 +548,7 @@ function ChatsSettingsPage() {
     for (const key of keys) {
       const head = runtime.chat.threadHeadSeq?.(key) ?? 0;
       if (head > 0) {
+        runtime.chat.prepareClearChat?.(key, state.threads[key] ?? []);
         updateThreadPrefs(accountId, key, { clearedUpToSeq: head });
         void runtime.chat.syncThreadState?.(key, { clearedUpToSeq: head });
       }
@@ -869,6 +870,9 @@ function ManageStoragePage() {
   function clearOne(threadKey: string) {
     if (!accountId) return;
     const head = runtime.chat.threadHeadSeq?.(threadKey) ?? 0;
+    if (head > 0) {
+      runtime.chat.prepareClearChat?.(threadKey, useSession.getState().threads[threadKey] ?? []);
+    }
     clearChatCache(accountId, threadKey);
     if (head > 0) {
       const nextPrefs = updateThreadPrefs(accountId, threadKey, { clearedUpToSeq: head });
