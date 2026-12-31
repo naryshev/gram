@@ -18,6 +18,7 @@ import { useShell } from "../state/shell.js";
 import { ConversationSidebar, totalUnreadCount } from "./ConversationSidebar.js";
 import { SearchPill } from "./SearchPill.js";
 import { NewChatSheet } from "./NewChatSheet.js";
+import { NotificationBell } from "./NotificationBell.js";
 import { NewCommunityFlow } from "./NewCommunityFlow.js";
 import { resolveSearchQuery } from "../lib/smart-search.js";
 import { AccountSwitcherList } from "./AccountSwitcherList.js";
@@ -1130,28 +1131,31 @@ export function AppShell({ children }: { children: ReactNode }) {
         <span className="mobile-chats-compact-title" aria-hidden="true">
           Chats
         </span>
-        {session ? (
-          <button
-            type="button"
-            className="mobile-new-chat-btn"
-            aria-label="New chat"
-            title="New chat"
-            aria-haspopup="dialog"
-            aria-expanded={newChatOpen}
-            onClick={() => setNewChatOpen(true)}
-          >
-            <PlusIcon />
-          </button>
-        ) : (
-          <Link
-            to={connectTo}
-            className="mobile-new-chat-btn"
-            aria-label="New chat"
-            title="New chat"
-          >
-            <PlusIcon />
-          </Link>
-        )}
+        <div className="mobile-chats-topbar-end">
+          {session ? (
+            <button
+              type="button"
+              className="mobile-new-chat-btn"
+              aria-label="New chat"
+              title="New chat"
+              aria-haspopup="dialog"
+              aria-expanded={newChatOpen}
+              onClick={() => setNewChatOpen(true)}
+            >
+              <PlusIcon />
+            </button>
+          ) : (
+            <Link
+              to={connectTo}
+              className="mobile-new-chat-btn"
+              aria-label="New chat"
+              title="New chat"
+            >
+              <PlusIcon />
+            </Link>
+          )}
+          {session ? <NotificationBell placement="mobile" /> : null}
+        </div>
       </div>
       <h1 className="mobile-chats-title">Chats</h1>
     </>
@@ -1305,6 +1309,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <div className="chat-list-header-left">
                     <h1 className="chat-list-title">Chats</h1>
                     <RefreshButton refreshing={refreshing} onRefresh={onRefresh} />
+                    {session ? <NotificationBell placement="desktop" /> : null}
                   </div>
                   <div className="chat-list-header-actions">
                     <DesktopAccountMenu />

@@ -113,7 +113,10 @@ describe("splash release gate", () => {
 
     await waitFor(() => expect(signMessage).toHaveBeenCalledTimes(1));
     expect(ensureReady).toHaveBeenCalled();
-    await waitFor(() => expect(route).toMatch(/^\/chats/));
+    // Desktop root stays on / with a blank right pane (no auto-opened chat).
+    await settle();
+    expect(route).toBe("/");
+    expect(screen.queryByTestId("desktop-blank-pane")).toBeInTheDocument();
     expect(useSplashRelease.getState().splashReleased).toBe(true);
   });
 

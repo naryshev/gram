@@ -5,6 +5,10 @@ import { useRuntime } from "./RuntimeProvider.js";
 import { useSession } from "../state/session.js";
 import "./splash-gate.css";
 
+function isMobileViewport(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia("(max-width: 767px)").matches;
+}
+
 const SPLASH_KEY = "gram-splash-shown";
 const SKIP_PREFIXES = ["/connect", "/i/"];
 const EXIT_MS = 260;
@@ -123,7 +127,7 @@ export function SplashGate({ children }: { children: ReactNode }) {
       const here = location.pathname;
       const deepLink = here !== "/" && here !== "/chats";
       if (state === "signed-out" && !deepLink) navigate("/connect", { replace: true });
-      else if (state === "signed-in" && here === "/") navigate("/chats", { replace: true });
+      else if (state === "signed-in" && here === "/" && isMobileViewport()) navigate("/chats", { replace: true });
       releaseSplash();
       const finish = () => {
         exitTimerRef.current = null;

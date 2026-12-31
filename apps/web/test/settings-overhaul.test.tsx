@@ -38,7 +38,7 @@ describe("Settings overhaul (iOS grouped)", () => {
       expect(within(page).getByRole("link", { name })).toBeInTheDocument();
     }
     expect(within(page).getByRole("button", { name: "Invite a friend" })).toBeInTheDocument();
-    expect(within(page).getByRole("button", { name: "Show QR code" })).toBeInTheDocument();
+    expect(within(page).getByRole("button", { name: "Your Gram QR code" })).toBeInTheDocument();
     expect(within(page).queryByText(/Meta|Avatar|Broadcast/)).not.toBeInTheDocument();
     expect(settingsCss).toMatch(/\.ios-group\s*\{[^}]*border-radius:\s*14px;/);
   });
