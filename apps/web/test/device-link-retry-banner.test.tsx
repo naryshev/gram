@@ -133,4 +133,64 @@ describe("DeviceLinkRetryBanner", () => {
     await waitFor(() => expect(ensureReady).toHaveBeenCalledTimes(1));
     expect(calls.filter((c) => c === "reconnect")).toHaveLength(1);
   });
+
+  it("shows one device limit sheet, suppresses the retry toast, and revokes inline devices unchanged", async () => {
+    const capMessage = "account already has 5 active devices";
+    const device = {
+      deviceId: "dev-windows",
+      name: "Chrome on Windows",
+      linkedAt: "2026-12-01T10:00:00Z",
+      lastSeen: "2026-12-20T12:00:00Z",
+    };
+    const listDevicesWithWallet = vi.fn(async () => {
+      calls.push("list");
+      return [device];
+    });
+    const revokeDeviceWithWallet = vi.fn(async () => {
+      calls.push("revoke");
+    });
+    Object.assign(runtime.chat, { listDevicesWithWallet, revokeDeviceWithWallet });
+    ensureReady.mockRejectedValueOnce(new Error(capMessage));
+    try {
+      render(<DeviceLinkRetryBanner />);
+      fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+      const sheet = await screen.findByTestId("device-cap-sheet");
+      const panel = screen.getByRole("region", { name: "Manage linked devices" });
+      expect(sheet.contains(panel)).toBe(true);
+      expect(screen.queryByTestId("device-link-retry")).toBeNull();
+      expect(screen.queryByText(capMessage)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(screen.getAllByText("Device limit reached (5 of 5)")).toHaveLength(1);
+      expect(
+        screen.getByText(
+          "Revoke an unused device with a wallet signature to free a slot, then continue linking this device.",
+        ),
+      ).toBeTruthy();
+      expect(listDevicesWithWallet).not.toHaveBeenCalled();
+
+      calls.length = 0;
+      fireEvent.click(screen.getByRole("button", { name: "Show linked devices" }));
+      expect(calls[0]).toBe("deeplink");
+      const row = await screen.findByTestId("device-cap-row");
+      expect(panel.contains(row)).toBe(true);
+      expect(row.textContent).toContain("Chrome on Windows");
+
+      calls.length = 0;
+      fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+      expect(calls.slice(0, 2)).toEqual(["deeplink", "revoke"]);
+      expect(revokeDeviceWithWallet).toHaveBeenCalledWith(
+        expect.objectContaining({ accountId: "0.0.10857167" }),
+        "dev-windows",
+      );
+      const proceed = await screen.findByTestId("device-cap-continue");
+      expect(screen.queryByTestId("device-cap-row")).toBeNull();
+
+      fireEvent.click(proceed);
+      expect(await screen.findByText("Approve the device link in HashPack.")).toBeTruthy();
+      expect(screen.queryByTestId("device-cap-sheet")).toBeNull();
+    } finally {
+      Reflect.deleteProperty(runtime.chat, "listDevicesWithWallet");
+      Reflect.deleteProperty(runtime.chat, "revokeDeviceWithWallet");
+    }
+  });
 });

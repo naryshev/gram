@@ -163,6 +163,15 @@ export function DeviceLinkRetryBanner() {
   const capBlocked =
     error === DEVICE_LIMIT_NOTICE || /5 active devices|device limit/i.test(error);
 
+  // The cap sheet already explains the limit in full, so the retry toast would only repeat it.
+  if (capBlocked) {
+    return (
+      <div className="device-link-retry device-link-retry-cap" role="status" data-testid="device-cap-sheet">
+        <DeviceCapPanel wallet={session} onContinue={retry} />
+      </div>
+    );
+  }
+
   return (
     <div className="device-link-retry" role="status" data-testid="device-link-retry">
       <span className="device-link-retry-text">{message}</span>
@@ -185,7 +194,6 @@ export function DeviceLinkRetryBanner() {
           </button>
         )}
       </div>
-      {capBlocked ? <DeviceCapPanel wallet={session} onContinue={retry} /> : null}
     </div>
   );
 }
