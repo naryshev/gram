@@ -5,13 +5,28 @@ import { ZodError } from "zod";
 export class HttpError extends Error {
   readonly status: number;
   readonly code: string;
+  declare retryAt?: number;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, retryAt?: number) {
     super(message);
     this.name = "HttpError";
     this.status = status;
     this.code = code;
+    if (retryAt !== undefined) this.retryAt = retryAt;
   }
+}
+
+export function retryAfterSeconds(resetAt: number, now = Date.now()): number {
+  return Math.max(1, Math.ceil((resetAt - now) / 1000));
+}
+
+export function nextUtcMidnight(now = Date.now()): number {
+  const day = 24 * 60 * 60 * 1000;
+  return (Math.floor(now / day) + 1) * day;
+}
+
+export function utcDayEnd(day: string): number {
+  return Date.parse(day + "T00:00:00.000Z") + 24 * 60 * 60 * 1000;
 }
 
 export function sendError(reply: FastifyReply, status: number, code: string, message: string) {
