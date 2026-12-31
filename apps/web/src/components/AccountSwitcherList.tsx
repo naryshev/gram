@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { GramIcon } from "./GramIcons.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { useWalletAccounts } from "../lib/accounts.js";
 import { useSession } from "../state/session.js";
@@ -132,11 +133,11 @@ export function AccountSwitcherList({ onClose }: { onClose(): void }) {
 
       <button
         type="button"
-        className="mobile-more-item account-switcher-add"
+        className="ghost account-switcher-add"
         disabled={addingWallet || !runtime.projectId}
         onClick={() => void handleAdd()}
       >
-        <span aria-hidden="true">+</span>
+        <GramIcon name="plus" size={18} />{" "}
         <span>{addingWallet ? "Connecting…" : "Add another wallet"}</span>
       </button>
 

@@ -278,6 +278,25 @@ export function MessageRow({
     </div>
   );
 
+  const isGroup = threadKey.startsWith("group:");
+  const activeGroup = isGroup
+    ? useSession.getState().groups.find((g) => g.id === threadKey.slice("group:".length))
+    : undefined;
+  const allowedMembers = isGroup
+    ? activeGroup?.members ?? null
+    : threadKey
+      ? [threadKey]
+      : null;
+  const receiptState = resolveReceiptState(message, {
+    mine,
+    isGroup,
+    topicId: message.topicId,
+    myAccountId: currentAccountId,
+    allowedMembers,
+    otherMemberCount: isGroup
+      ? Math.max(0, (activeGroup?.members.length ?? 0) - 1)
+      : 1,
+  });
   return (
     <div
       className={`message-row${mine ? " me" : ""}${reactions.length > 0 ? " has-reactions" : ""}${selectionMode ? " is-selecting" : ""}${selected ? " is-selected" : ""}`}
@@ -286,32 +305,12 @@ export function MessageRow({
       {checkbox}
       <div className="message-row-content">
         {(() => {
-          const isGroup = threadKey.startsWith("group:");
-          const activeGroup = isGroup
-            ? useSession.getState().groups.find((g) => g.id === threadKey.slice("group:".length))
-            : undefined;
-          const allowedMembers = isGroup
-            ? activeGroup?.members ?? null
-            : threadKey
-              ? [threadKey]
-              : null;
-          const receiptState = resolveReceiptState(message, {
-            mine,
-            isGroup,
-            topicId: message.topicId,
-            myAccountId: currentAccountId,
-            allowedMembers,
-            otherMemberCount: isGroup
-              ? Math.max(0, (activeGroup?.members.length ?? 0) - 1)
-              : 1,
-          });
           const showMeta =
             edited ||
             Boolean(message.pending) ||
             Boolean(message.sending) ||
             Boolean(message.waitingWallet) ||
-            Boolean(message.sendFailed) ||
-            receiptState !== "none";
+            Boolean(message.sendFailed);
           return showMeta ? (
           <div className="message-meta-line">
             {edited ? (
@@ -358,25 +357,6 @@ export function MessageRow({
                 >
                   Open HashPack
                 </button>
-              </span>
-            ) : null}
-            {receiptState === "delivered" ? (
-              <span
-                className="message-receipt message-receipt-delivered"
-                data-testid="receipt-delivered"
-                aria-label="Delivered"
-                title="Delivered"
-              >
-                ✓
-              </span>
-            ) : receiptState === "seen" ? (
-              <span
-                className="message-receipt message-receipt-seen"
-                data-testid="receipt-seen"
-                aria-label="Seen"
-                title="Seen"
-              >
-                ✓✓
               </span>
             ) : null}
             {message.sendFailed && message.id ? (
@@ -457,6 +437,29 @@ export function MessageRow({
               </div>
             ) : null}
           </div>
+          {mine ? (
+            <>
+              {receiptState === "delivered" ? (
+                <span
+                  className="message-receipt message-receipt-delivered"
+                  data-testid="receipt-delivered"
+                  aria-label="Delivered"
+                  title="Delivered"
+                >
+                  ✓
+                </span>
+              ) : receiptState === "seen" ? (
+                <span
+                  className="message-receipt message-receipt-seen"
+                  data-testid="receipt-seen"
+                  aria-label="Seen"
+                  title="Seen"
+                >
+                  ✓✓
+                </span>
+              ) : null}
+            </>
+          ) : null}
           {mine ? null : menuTrigger}
         </div>
       </div>
