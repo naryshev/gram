@@ -7058,8 +7058,8 @@ button.auth-status-trigger[aria-expanded="true"] {
 }
 
 /* ==========================================================================
-   UI-31: thread scroll-to-latest caret + mobile Chats list scroll,
-   collapsing large title and pull-to-refresh.
+   UI-31: thread scroll-to-latest caret + mobile Chats list scroll
+   under a fixed header, with pull-to-refresh.
    ========================================================================== */
 .log-shell {
   position: relative;
@@ -7145,90 +7145,100 @@ button.auth-status-trigger[aria-expanded="true"] {
   }
 
   .mobile-swipe-pane.mobile-chats-pane {
-    overflow-y: auto;
-    overscroll-behavior-y: contain;
-    -webkit-overflow-scrolling: touch;
+    overflow: hidden;
+    overscroll-behavior: contain;
     position: relative;
   }
 
   .mobile-chats-pane .mobile-swipe-pane-inner.chat-list-pane {
-    height: auto;
-    max-height: none;
-    min-height: 100%;
+    height: 100%;
+    max-height: 100%;
+    min-height: 0;
     overflow: visible;
-    padding-top: 0;
-  }
-
-  .mobile-chats-pane .chat-list-pane .sidebar-scroll {
-    overflow: visible;
-    flex: 0 0 auto;
-  }
-
-  .mobile-chats-pane .mobile-chats-topbar {
-    position: sticky;
-    top: 0;
-    z-index: 6;
-    background: var(--canvas);
     padding-top: max(10px, env(safe-area-inset-top));
+    padding-bottom: 0;
+  }
+
+  .mobile-chats-pane .chat-list-pane > :not(.chats-list-scroll) {
+    flex-shrink: 0;
+  }
+
+  .mobile-chats-pane .chat-list-pane > .chats-list-scroll {
+    position: relative;
+    flex: 1 1 0;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-x pan-y;
+    margin-top: -3px;
     margin-inline: calc(-1 * max(16px, env(safe-area-inset-left)))
       calc(-1 * max(16px, env(safe-area-inset-right)));
-    padding-inline: max(16px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-right));
-    padding-bottom: 4px;
+    padding: 3px max(16px, env(safe-area-inset-right))
+      calc(96px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+    scroll-padding-bottom: calc(96px + env(safe-area-inset-bottom));
+    background: var(--canvas);
   }
 
-  .mobile-chats-compact-title {
+  .app-frame:has(.device-link-retry) .mobile-chats-pane .chat-list-pane > .chats-list-scroll {
+    padding-bottom: calc(180px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .mobile-chats-pane .chats-list-scroll .sidebar-scroll {
+    overflow: visible;
+    margin: 0;
+    padding: 0;
+  }
+
+  .mobile-chats-pane .chats-list-content {
+    translate: 0 0;
+  }
+
+  .chats-list-scroll[data-pull-state="refreshing"] .chats-list-content,
+  .chats-list-scroll[data-pull-state="returning"] .chats-list-content,
+  .chats-list-scroll[data-pull-state="refreshing"] .chats-pull-indicator,
+  .chats-list-scroll[data-pull-state="returning"] .chats-pull-indicator {
+    transition: translate 240ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 240ms ease;
+  }
+
+  .mobile-chats-pane .chats-list-scroll .chats-pull-indicator {
     position: absolute;
-    left: 50%;
-    bottom: 4px;
-    height: 48px;
+    top: 0;
+    left: 0;
+    right: 0;
+    z-index: 1;
     display: flex;
     align-items: center;
-    translate: -50% 0;
+    justify-content: center;
+    height: 32px;
+    background: transparent;
     color: var(--ink);
-    font:
-      700 17px/1 Gabarito,
-      Figtree,
-      sans-serif;
-    opacity: clamp(0, (var(--chats-collapse, 0) - 0.5) * 2, 1);
+    border: 0;
+    box-shadow: none;
     pointer-events: none;
-  }
-
-  .mobile-chats-pane .mobile-chats-title {
-    opacity: clamp(0, 1 - var(--chats-collapse, 0) * 1.4, 1);
-  }
-
-  .mobile-chats-pane .mobile-swipe-pane-inner.chat-list-pane {
-    transition: translate 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
-  }
-
-  .mobile-chats-pane.is-pull-pulling .mobile-swipe-pane-inner.chat-list-pane {
-    transition: none;
-  }
-
-  .mobile-chats-pane .chats-pull-indicator {
-    position: absolute;
-    top: calc(max(10px, env(safe-area-inset-top)) + 56px);
-    left: 50%;
-    z-index: 5;
-    display: grid;
-    place-items: center;
-    width: 36px;
-    height: 36px;
-    border-radius: 50%;
-    background: var(--panel);
-    color: var(--ink);
-    border: 1px solid var(--card-border);
-    box-shadow: var(--card-shadow);
-    pointer-events: none;
-    opacity: 0;
   }
 
   .chats-pull-spinner {
-    display: inline-flex;
+    display: block;
   }
 
   .chats-pull-spinner.is-spinning {
-    animation: refresh-spin 0.8s linear infinite;
+    animation: chats-pull-spin 0.8s linear infinite;
+  }
+
+  .chats-list-scroll > .chats-list-content > .sidebar-scroll > p.chats-card {
+    margin: 0;
+    padding: 18px 18px 20px;
+  }
+}
+
+@keyframes chats-pull-spin {
+  from {
+    rotate: 0deg;
+  }
+  to {
+    rotate: 360deg;
   }
 }
 
@@ -7237,11 +7247,16 @@ button.auth-status-trigger[aria-expanded="true"] {
     animation: none;
   }
 
-  .mobile-chats-pane .mobile-swipe-pane-inner.chat-list-pane {
+  .chats-list-scroll .chats-list-content,
+  .chats-list-scroll .chats-pull-indicator {
     transition: none;
   }
 
+  .chats-list-scroll[data-pull-state="pulling"] .chats-pull-spinner {
+    rotate: none !important;
+  }
+
   .chats-pull-spinner.is-spinning {
-    animation-duration: 2.4s;
+    animation-duration: 6s;
   }
 }
