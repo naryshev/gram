@@ -368,7 +368,7 @@ describe("Edit bar, Info history, Multi-select & Delete sheet UI", () => {
 
     const editBar = await screen.findByTestId("message-edit-bar");
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Message actions" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("menu", { name: "Message actions" })).not.toBeInTheDocument();
     });
     const input = within(editBar).getByLabelText("Edit message");
     expect(input).toHaveValue("Sounds good!");
@@ -379,7 +379,7 @@ describe("Edit bar, Info history, Multi-select & Delete sheet UI", () => {
     expect(
       await screen.findByText("Come at 9 am tomorrow!", { selector: ".bubble" }),
     ).toBeInTheDocument();
-    expect(screen.getByTestId("message-edited-label")).toHaveTextContent(/^Edited /);
+    expect(screen.getByTestId("message-edited-label")).toHaveTextContent(/^Edited$/);
     expect(runtime.chat.editMessage).toHaveBeenCalledTimes(1);
 
     // Open Info to verify revision history
@@ -420,7 +420,7 @@ describe("Edit bar, Info history, Multi-select & Delete sheet UI", () => {
     // Enter multi-select from m1
     const r1 = (await screen.findByText("mine one")).closest(".message-row") as HTMLElement;
     await user.click(within(r1).getByRole("button", { name: "Message actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Select multiple" }));
+    await user.click(await screen.findByRole("menuitem", { name: "Select" }));
 
     expect(await screen.findByTestId("selection-bar")).toHaveTextContent("1 Selected");
     expect(screen.getByRole("button", { name: "Exit selection mode" })).toBeInTheDocument();

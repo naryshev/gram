@@ -1,10 +1,10 @@
-import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { COMMUNITY_DESCRIPTION_MAX, COMMUNITY_NAME_MAX, type ServerGroupSummary } from "@gram/api-client";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ThreadAvatar } from "../components/ConversationSidebar.js";
 import { MessageComposer } from "../components/MessageComposer.js";
-import { MessageRow } from "../components/MessageRow.js";
+import { MessageRow, MessageTimeSeparator } from "../components/MessageRow.js";
 import { useMobileThreadBack } from "../components/MobileThreadContext.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useSplashRelease } from "../state/splash-release.js";
@@ -241,11 +241,12 @@ export function ServersPage() {
                 </p>
               </div>
             ) : null}
-            {visibleBubbles.map((bubble) => {
+            {visibleBubbles.map((bubble, index) => {
               const mine = bubble.from === session.accountId;
               return (
-                <MessageRow
-                  key={bubble.id ?? `${bubble.from}-${bubble.sentAt}`}
+                <Fragment key={bubble.id ?? `${bubble.from}-${bubble.sentAt}`}>
+                  <MessageTimeSeparator messages={visibleBubbles} index={index} />
+                  <MessageRow
                   message={bubble}
                   threadKey={activeThreadKey}
                   mine={mine}
@@ -256,6 +257,7 @@ export function ServersPage() {
                     <p className="bubble-text">{bubble.text}</p>
                   )}
                 </MessageRow>
+                </Fragment>
               );
             })}
           </div>

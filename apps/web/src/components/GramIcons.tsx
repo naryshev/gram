@@ -15,6 +15,10 @@ export type GramIconName =
   | "star"
   | "delete"
   | "more"
+  | "moreVertical"
+  | "smile"
+  | "monitor"
+  | "phone"
   | "search"
   | "qr"
   | "devices"
@@ -119,6 +123,32 @@ const PATHS: Record<GramIconName, ReactNode> = {
       <path d="M5.5 12h.01" />
       <path d="M12 12h.01" />
       <path d="M18.5 12h.01" />
+    </>
+  ),
+  moreVertical: (
+    <>
+      <circle cx="12" cy="5.5" r="1" fill="currentColor" />
+      <circle cx="12" cy="12" r="1" fill="currentColor" />
+      <circle cx="12" cy="18.5" r="1" fill="currentColor" />
+    </>
+  ),
+  smile: (
+    <>
+      <circle cx="12" cy="12" r="9" />
+      <path d="M8.5 14.5a4.5 4.5 0 0 0 7 0" />
+      <path d="M9 9.5h.01M15 9.5h.01" />
+    </>
+  ),
+  monitor: (
+    <>
+      <rect x="3" y="4" width="18" height="12.5" rx="2" />
+      <path d="M8.5 20h7M12 16.5V20" />
+    </>
+  ),
+  phone: (
+    <>
+      <rect x="6.5" y="2.5" width="11" height="19" rx="2.2" />
+      <path d="M11 18.5h2" />
     </>
   ),
   search: (

@@ -197,6 +197,7 @@ describe("invite landing and device UI", () => {
     vi.stubGlobal("confirm", confirm);
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/settings/devices", runtime);
+    await user.click(await screen.findByRole("button", { name: /This device/ }));
     const revokeButtons = await screen.findAllByRole("button", { name: "Revoke" });
     await user.click(revokeButtons[0]!);
     expect(confirm).toHaveBeenCalled();
@@ -206,9 +207,9 @@ describe("invite landing and device UI", () => {
     const { runtime } = runtimeWithInvite();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/settings/devices", runtime);
-    expect(await screen.findByText("This device")).toBeInTheDocument();
+    expect(await screen.findByText(/This device/)).toBeInTheDocument();
     expect(screen.getByText("Linked device")).toBeInTheDocument();
-    expect(screen.getByText(/2 active/)).toBeInTheDocument();
+    expect(screen.getByText("2 of 5 devices linked")).toBeInTheDocument();
   });
 
   it("shows an honest attachment notice when no blob store is configured", async () => {

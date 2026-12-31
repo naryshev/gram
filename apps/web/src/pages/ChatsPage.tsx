@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ThreadAvatar } from "../components/ConversationSidebar.js";
@@ -6,7 +6,7 @@ import { DeleteMessagesSheet } from "../components/DeleteMessagesSheet.js";
 import { MessageComposer } from "../components/MessageComposer.js";
 import { MessageEditBar } from "../components/MessageEditBar.js";
 import { MessageInfoDialog } from "../components/MessageInfoDialog.js";
-import { MessageRow } from "../components/MessageRow.js";
+import { MessageRow, MessageTimeSeparator } from "../components/MessageRow.js";
 import { SelectionBar } from "../components/SelectionBar.js";
 import { useMessageActions } from "../hooks/useMessageActions.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
@@ -559,8 +559,9 @@ export function ChatsPage() {
             {visibleMessages.map((message, index) => {
               const mine = message.from === current.accountId;
               return (
-                <MessageRow
-                  key={message.id ?? `${message.from}-${index}`}
+                <Fragment key={message.id ?? `${message.from}-${index}`}>
+                  <MessageTimeSeparator messages={visibleMessages} index={index} />
+                  <MessageRow
                   threadKey={peerId}
                   message={message}
                   mine={mine}
@@ -582,6 +583,7 @@ export function ChatsPage() {
                     <div className={`bubble${mine ? " me" : ""}`}>{message.text}</div>
                   )}
                 </MessageRow>
+                </Fragment>
               );
             })}
           </div>
