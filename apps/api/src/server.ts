@@ -13,7 +13,7 @@ import { ZodError } from "zod";
 import type { ApiConfig } from "./config.js";
 import type { Database } from "./db/client.js";
 import { EphemeralCleanupWorker } from "./db/cleanup.js";
-import { HttpError, sendError, zodToHttpError } from "./errors.js";
+import { HttpError, retryAfterSeconds, sendError, zodToHttpError } from "./errors.js";
 import { authRoutes } from "./routes/auth.js";
 import { blobRoutes } from "./routes/blobs.js";
 import { deviceRoutes } from "./routes/devices.js";
@@ -201,10 +201,13 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
     },
     methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     credentials: true,
-    exposedHeaders: ["ETag"],
+    exposedHeaders: ["ETag", "Retry-After"],
   });
 
   app.addHook("onSend", async (request, reply, payload) => {
+    if (reply.statusCode === 429 && !reply.hasHeader("retry-after")) {
+      reply.header("Retry-After", "1");
+    }
     reply.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
     reply.header("X-Content-Type-Options", "nosniff");
     reply.header("X-Frame-Options", "DENY");
@@ -239,6 +242,9 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof HttpError) {
+      if (error.status === 429 && error.retryAt !== undefined) {
+        reply.header("Retry-After", String(retryAfterSeconds(error.retryAt)));
+      }
       return sendError(reply, error.status, error.code, error.message);
     }
     if (error instanceof RelayTopicNotFoundError) {

@@ -232,7 +232,13 @@ import {
   type MlsEngine,
 } from "./mls-chat.js";
 import type { ConversationAvatarResponse, ConversationSummary } from "@gram/api-client";
-import { apiErrorMessage, createGramApiSession, type GramApiSession } from "./api-session.js";
+import {
+  apiErrorMessage,
+  createGramApiSession,
+  isJwtExpired,
+  StaleAuthError,
+  type GramApiSession,
+} from "./api-session.js";
 import { createTopicSync, type TopicSync } from "./ws-sync.js";
 import { TYPING_SETTINGS_EVENT, TypingIndicators } from "./typing.js";
 import { markStartupEnd, markStartupStart } from "./startup-timing.js";
@@ -244,13 +250,26 @@ import { readGramSettings, writeGramSettings } from "./gram-settings.js";
 import {
   applyServerChatState,
   chatStateSynced,
+  CHAT_STATE_EVENT,
   dropClearedBubbles,
   localSettingsUpload,
   localThreadUploads,
   markChatStateSynced,
 } from "./chat-state-sync.js";
-import type { ChatThreadStatePatch, ClientSettings } from "@gram/api-client";
-import { readThreadPrefs, updateThreadPrefs } from "./thread-prefs.js";
+import type { ChatStateResponse, ChatThreadStatePatch, ClientSettings } from "@gram/api-client";
+import {
+  CHAT_CLEAR_RESTORED_EVENT,
+  chatStateBackoffDelay,
+  clearPendingClears,
+  deletePendingClear,
+  getPendingClear,
+  parseRetryAfter,
+  setPendingClear,
+  type ChatClearRestore,
+} from "./chat-state-retry.js";
+import { acknowledgeRead } from "./read-sync.js";
+import { mergeChatBubbles } from "./bubbles.js";
+import { readThreadPrefs, updateThreadPrefs, writeThreadPrefs } from "./thread-prefs.js";
 
 
 export interface MessageReaction {
@@ -546,6 +565,7 @@ export interface ChatService {
   /** Highest sequence currently known for a chat, used as the "Clear chat" cutoff. */
   threadHeadSeq?(threadKey: string): number;
   syncChatState?(): Promise<void>;
+  prepareClearChat?(threadKey: string, visible: ChatBubble[]): void;
   onGroups(listener: (groups: GroupRecord[]) => void): () => void;
   /**
    * Saved DM peers (from this account's local THREAD_KEY) so the chat list can show
@@ -777,12 +797,37 @@ export function createChatService(
 ): ChatService {
   const apiUrl = options.apiUrl === undefined ? gramApiUrl() : options.apiUrl;
   const baseFetch = options.fetch ?? fetch;
-  const fetchImpl: typeof fetch = (input, init) => {
+  let chatStateRetryAfterAt = 0;
+  const fetchImpl: typeof fetch = async (input, init) => {
     const id = installationId();
-    if (!id) return retryTransientFetch(input, init);
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-    headers.set(INSTALLATION_HEADER, id);
-    return retryTransientFetch(input, { ...init, headers });
+    const path = new URL(requestUrl(input), "https://gram.invalid").pathname;
+    const isChatState =
+      path.endsWith("/v1/me/chat-state") ||
+      path.includes("/v1/me/chat-state/threads/") ||
+      path.endsWith("/v1/me/settings");
+    const authorization = headers.get("authorization");
+    if (
+      isChatState &&
+      authorization?.startsWith("Bearer ") &&
+      chatStateControl?.deadTokens.has(authorization.slice(7))
+    ) {
+      throw new ApiError(401, "UNAUTHORIZED", "access token is invalid", null);
+    }
+    let response: Response;
+    if (!id) response = await retryTransientFetch(input, init);
+    else {
+      headers.set(INSTALLATION_HEADER, id);
+      response = await retryTransientFetch(input, { ...init, headers });
+    }
+    if (
+      response.status === 429 &&
+      (isChatState || path.includes("/v1/auth/refresh") || path.includes("/v1/auth/challenge") || path.includes("/v1/auth/token"))
+    ) {
+      const delay = parseRetryAfter(response.headers.get("retry-after"));
+      if (delay > 0) chatStateRetryAfterAt = Math.max(chatStateRetryAfterAt, Date.now() + delay);
+    }
+    return response;
   };
   let apiSession: GramApiSession | null = apiUrl
     ? createGramApiSession({ baseUrl: apiUrl, fetch: fetchImpl })
@@ -1002,6 +1047,19 @@ export function createChatService(
       if (isStale(epoch, accountId) || apiSession !== api) return;
       if (!api.tokens?.access) throw new Error(AUTH_FAILURE_MESSAGE);
       deviceBindRequired = false;
+      const pausedChatState = chatStateControl;
+      if (
+        pausedChatState?.authBlocked &&
+        pausedChatState.api === api &&
+        pausedChatState.epoch === epoch &&
+        !pausedChatState.deadTokens.has(api.tokens.access)
+      ) {
+        setTimeout(() => {
+          if (chatControlCurrent(pausedChatState) && !pausedChatState.recovery) {
+            void syncChatStateInternal(true);
+          }
+        }, 0);
+      }
       if (relinked) {
         try {
           const listed = await api.client.devicesList();
@@ -2885,6 +2943,302 @@ export function createChatService(
     return head;
   }
 
+  interface ChatStateControl {
+    epoch: number;
+    accountId: string;
+    api: GramApiSession;
+    deadTokens: Set<string>;
+    authBlocked: boolean;
+    recovery: Promise<void> | null;
+    attempts: number;
+    retryAt: number;
+    timer: ReturnType<typeof setTimeout> | null;
+    deferred: Map<string, ChatThreadStatePatch>;
+    deferredSettings: ClientSettings;
+    serverClears: Map<string, number>;
+  }
+  let chatStateControl: ChatStateControl | null = null;
+
+  function disposeChatStateControl(): void {
+    if (chatStateControl?.timer) clearTimeout(chatStateControl.timer);
+    chatStateControl = null;
+    clearPendingClears();
+  }
+
+  function getChatStateControl(api: GramApiSession, epoch: number, accountId: string): ChatStateControl {
+    const existing = chatStateControl;
+    if (
+      existing &&
+      existing.api === api &&
+      existing.epoch === epoch &&
+      existing.accountId === accountId
+    ) return existing;
+    disposeChatStateControl();
+    const created: ChatStateControl = {
+      epoch,
+      accountId,
+      api,
+      deadTokens: new Set(),
+      authBlocked: false,
+      recovery: null,
+      attempts: 0,
+      retryAt: 0,
+      timer: null,
+      deferred: new Map(),
+      deferredSettings: {},
+      serverClears: new Map(),
+    };
+    chatStateControl = created;
+    return created;
+  }
+
+  function chatControlCurrent(control: ChatStateControl): boolean {
+    return (
+      chatStateControl === control &&
+      !isStale(control.epoch, control.accountId) &&
+      apiSession === control.api
+    );
+  }
+
+  function chatStatePaused(control: ChatStateControl): boolean {
+    const token = control.api.tokens?.access;
+    if (control.authBlocked) {
+      if (control.recovery || !token || control.deadTokens.has(token)) return true;
+      control.authBlocked = false;
+    }
+    return control.retryAt > Date.now();
+  }
+
+  function statusOf(cause: unknown): number | undefined {
+    if (cause instanceof ApiError) return cause.status;
+    return undefined;
+  }
+
+  function isRejectedChatState(cause: unknown): boolean {
+    const status = statusOf(cause);
+    return status !== undefined && status >= 400 && status < 500;
+  }
+
+  function startChatStateBackoff(control: ChatStateControl): void {
+    if (!chatControlCurrent(control)) return;
+    const retryAfter = Math.max(0, chatStateRetryAfterAt - Date.now());
+    chatStateRetryAfterAt = 0;
+    const delay = chatStateBackoffDelay(control.attempts, retryAfter);
+    control.attempts += 1;
+    control.retryAt = Math.max(control.retryAt, Date.now() + delay);
+    chatStateSyncAgain = false;
+    armChatStateTimer(control);
+  }
+
+  function armChatStateTimer(control: ChatStateControl): void {
+    if (control.timer) clearTimeout(control.timer);
+    control.timer = setTimeout(() => {
+      control.timer = null;
+      if (!chatControlCurrent(control)) return;
+      if (control.retryAt > Date.now()) {
+        armChatStateTimer(control);
+        return;
+      }
+      void syncChatStateInternal(true);
+    }, Math.max(0, control.retryAt - Date.now()));
+  }
+
+  function recoverChatStateAuth(control: ChatStateControl, failedToken: string | undefined): Promise<void> {
+    if (control.recovery) return control.recovery;
+    const recovery = (async () => {
+      if (!chatControlCurrent(control)) throw new StaleAuthError();
+      const currentToken = control.api.tokens?.access;
+      if (
+        currentToken &&
+        currentToken !== failedToken &&
+        !control.deadTokens.has(currentToken) &&
+        !isJwtExpired(currentToken)
+      ) return;
+
+      const prefix = control.epoch + ":" + control.accountId + ":";
+      if (authInFlight && authInFlight.key.startsWith(prefix)) {
+        await authInFlight.promise;
+      } else {
+        await authenticateApi(false);
+      }
+      if (!chatControlCurrent(control)) throw new StaleAuthError();
+      const next = control.api.tokens?.access;
+      if (!next || control.deadTokens.has(next) || isJwtExpired(next)) {
+        throw new ApiError(401, "UNAUTHORIZED", AUTH_FAILURE_MESSAGE, null);
+      }
+    })().catch((cause: unknown) => {
+      if (chatControlCurrent(control) && !(cause instanceof StaleAuthError)) {
+        if (statusOf(cause) === 429) {
+          startChatStateBackoff(control);
+        } else {
+          control.authBlocked = true;
+          chatStateSyncAgain = false;
+        }
+      }
+      throw cause;
+    });
+    const tracked = recovery.finally(() => {
+      if (control.recovery === tracked) control.recovery = null;
+    });
+    control.recovery = tracked;
+    return tracked;
+  }
+  async function chatStateCall<T>(
+    control: ChatStateControl,
+    name: "chatStateGet" | "chatStateThreadUpdate" | "clientSettingsUpdate",
+    ...args: unknown[]
+  ): Promise<T> {
+    const check = () => {
+      if (!chatControlCurrent(control)) throw new StaleAuthError();
+    };
+    check();
+    if (control.recovery) await control.recovery;
+    check();
+    if (control.retryAt > Date.now()) {
+      throw new ApiError(429, "RATE_LIMITED", "rate limit exceeded", null);
+    }
+    if (chatStatePaused(control)) {
+      throw new ApiError(401, "UNAUTHORIZED", AUTH_FAILURE_MESSAGE, null);
+    }
+
+    const invoke = (): Promise<T> => {
+      check();
+      const token = control.api.tokens?.access;
+      if (!token || control.deadTokens.has(token)) {
+        throw new ApiError(401, "UNAUTHORIZED", AUTH_FAILURE_MESSAGE, null);
+      }
+      const originals = originalClientMethods.get(control.api.client);
+      const fn =
+        originals?.[name] ??
+        (control.api.client as unknown as Record<string, (...values: unknown[]) => Promise<unknown>>)[name]!;
+      return fn(...args) as Promise<T>;
+    };
+
+    try {
+      let sent = control.api.tokens?.access;
+      if (sent && (control.deadTokens.has(sent) || isJwtExpired(sent))) {
+        control.deadTokens.add(sent);
+        await recoverChatStateAuth(control, sent);
+        check();
+        sent = control.api.tokens?.access;
+        return await invokeAndBlockIfRejected(sent);
+      }
+      try {
+        return await invoke();
+      } catch (cause) {
+        check();
+        if (!(cause instanceof ApiError) || cause.status !== 401) throw cause;
+        if (sent) control.deadTokens.add(sent);
+        await recoverChatStateAuth(control, sent);
+        check();
+        return await invokeAndBlockIfRejected(control.api.tokens?.access);
+      }
+    } catch (cause) {
+      if (
+        chatControlCurrent(control) &&
+        cause instanceof ApiError &&
+        cause.status === 429 &&
+        control.retryAt <= Date.now()
+      ) {
+        startChatStateBackoff(control);
+      }
+      throw cause;
+    }
+
+    async function invokeAndBlockIfRejected(token: string | undefined): Promise<T> {
+      try {
+        return await invoke();
+      } catch (cause) {
+        check();
+        if (cause instanceof ApiError && cause.status === 401) {
+          if (token) control.deadTokens.add(token);
+          control.authBlocked = true;
+          chatStateSyncAgain = false;
+        }
+        throw cause;
+      }
+    }
+  }
+
+  function mergeDeferredPatch(
+    previous: ChatThreadStatePatch | undefined,
+    patch: ChatThreadStatePatch,
+  ): ChatThreadStatePatch {
+    const next = { ...previous, ...patch };
+    if (typeof previous?.clearedUpToSeq === "number" || typeof patch.clearedUpToSeq === "number") {
+      next.clearedUpToSeq = Math.max(previous?.clearedUpToSeq ?? 0, patch.clearedUpToSeq ?? 0);
+    }
+    if (typeof previous?.readUpTo === "number" && (patch.readUpTo == null || previous.readUpTo > patch.readUpTo)) {
+      next.readUpTo = previous.readUpTo;
+    }
+    return next;
+  }
+
+  function threadCachedMessages(accountId: string, threadKey: string): ChatBubble[] {
+    return threadKey === accountId
+      ? readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, accountId, [])
+      : (readCachedBubbles(accountId)[threadKey] ?? []);
+  }
+
+  function rememberPendingClear(accountId: string, threadKey: string, value: number): void {
+    const existing = getPendingClear(accountId, threadKey);
+    if (existing) {
+      existing.local = Math.max(existing.local, value);
+      return;
+    }
+    const control = chatStateControl;
+    const server = control?.accountId === accountId ? control.serverClears.get(threadKey) : undefined;
+    const local = readThreadPrefs(accountId)[threadKey]?.clearedUpToSeq;
+    setPendingClear(accountId, threadKey, {
+      previous: server ?? (local !== value ? local : undefined),
+      local: value,
+      messages: [...threadCachedMessages(accountId, threadKey)],
+    });
+  }
+
+  function rollbackClear(
+    control: ChatStateControl,
+    threadKey: string,
+    rejected: number,
+    firstSync = false,
+  ): void {
+    if (!chatControlCurrent(control)) return;
+    const { accountId } = control;
+    const pending = getPendingClear(accountId, threadKey);
+    deletePendingClear(accountId, threadKey);
+    const prefs = readThreadPrefs(accountId);
+    const current = prefs[threadKey] ?? {};
+    if ((current.clearedUpToSeq ?? 0) !== rejected) return;
+    const server = control.serverClears.get(threadKey);
+    const restored = firstSync
+      ? (server ?? 0)
+      : Math.max(server ?? 0, pending?.previous ?? 0);
+    const next = { ...current };
+    if (restored > 0) next.clearedUpToSeq = restored;
+    else delete next.clearedUpToSeq;
+    prefs[threadKey] = next;
+    writeThreadPrefs(accountId, prefs);
+
+    const messages = dropClearedBubbles(
+      accountId,
+      threadKey,
+      mergeChatBubbles(pending?.messages ?? [], threadCachedMessages(accountId, threadKey)),
+    );
+    if (messages.length > 0) writeCachedBubblesForThread(accountId, threadKey, messages);
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(
+        new CustomEvent<ChatClearRestore>(CHAT_CLEAR_RESTORED_EVENT, {
+          detail: { accountId, threadKey, messages },
+        }),
+      );
+      window.dispatchEvent(new CustomEvent(CHAT_STATE_EVENT, { detail: accountId }));
+    }
+  }
+
+  function rememberServerClears(control: ChatStateControl, state: ChatStateResponse): void {
+    control.serverClears.clear();
+    for (const row of state.threads) control.serverClears.set(row.threadKey, row.clearedUpToSeq);
+  }
   const threadStateWrites = new Map<string, Promise<boolean>>();
 
   async function pushThreadState(threadKey: string, patch: ChatThreadStatePatch): Promise<boolean> {
@@ -2893,21 +3247,49 @@ export function createChatService(
     if (!current || !api?.tokens?.access) return false;
     const epoch = lifecycle;
     const accountId = current.accountId;
+    const control = getChatStateControl(api, epoch, accountId);
+    if ((patch.clearedUpToSeq ?? 0) > 0) {
+      rememberPendingClear(accountId, threadKey, patch.clearedUpToSeq!);
+    }
     const key = JSON.stringify([epoch, accountId, threadKey]);
     const previous = threadStateWrites.get(key);
     const send = async (): Promise<boolean> => {
       if (isStale(epoch, accountId) || apiSession !== api) return false;
+      let outgoing = mergeDeferredPatch(control.deferred.get(threadKey), patch);
+      control.deferred.delete(threadKey);
       try {
-        const outgoing = { ...patch };
         if (typeof outgoing.readUpTo === "number") {
           outgoing.readUpTo = Math.max(
             outgoing.readUpTo,
             readThreadPrefs(accountId)[threadKey]?.readUpTo ?? 0,
           );
         }
-        await api.client.chatStateThreadUpdate(threadKey, outgoing);
+        if (chatStatePaused(control)) {
+          control.deferred.set(threadKey, outgoing);
+          return false;
+        }
+        await chatStateCall(control, "chatStateThreadUpdate", threadKey, outgoing);
+        if ((outgoing.clearedUpToSeq ?? 0) > 0 && chatControlCurrent(control)) {
+          control.serverClears.set(
+            threadKey,
+            Math.max(control.serverClears.get(threadKey) ?? 0, outgoing.clearedUpToSeq!),
+          );
+          const pending = getPendingClear(accountId, threadKey);
+          if (pending && pending.local <= outgoing.clearedUpToSeq!) deletePendingClear(accountId, threadKey);
+        }
         return !isStale(epoch, accountId) && apiSession === api;
-      } catch {
+      } catch (cause) {
+        if (!chatControlCurrent(control)) return false;
+        if ((outgoing.clearedUpToSeq ?? 0) > 0 && isRejectedChatState(cause)) {
+          const rejected = outgoing.clearedUpToSeq!;
+          rollbackClear(control, threadKey, rejected);
+          void syncChatStateInternal(true);
+          return false;
+        }
+        if ((statusOf(cause) === 429 || statusOf(cause) === 401) && chatStatePaused(control)) {
+          outgoing = { ...outgoing };
+          control.deferred.set(threadKey, mergeDeferredPatch(control.deferred.get(threadKey), outgoing));
+        }
         // Offline or rejected: keep the local change; the next sync uploads it if the server has no row.
         return false;
       }
@@ -2921,43 +3303,131 @@ export function createChatService(
     }
   }
 
-  async function syncChatStateInternal(): Promise<void> {
+  async function flushDeferredChatState(control: ChatStateControl): Promise<void> {
+    for (const [threadKey, patch] of [...control.deferred]) {
+      if (!chatControlCurrent(control)) throw new StaleAuthError();
+      control.deferred.delete(threadKey);
+      const prefs = readThreadPrefs(control.accountId)[threadKey];
+      const revision = prefs?.readPending;
+      try {
+        await chatStateCall(control, "chatStateThreadUpdate", threadKey, patch);
+        if (!chatControlCurrent(control)) throw new StaleAuthError();
+        if (patch.readUpTo !== undefined || patch.markedUnread !== undefined) {
+          acknowledgeRead(control.accountId, threadKey, revision);
+        }
+        if ((patch.clearedUpToSeq ?? 0) > 0) {
+          control.serverClears.set(threadKey, patch.clearedUpToSeq!);
+          const pending = getPendingClear(control.accountId, threadKey);
+          if (pending && pending.local <= patch.clearedUpToSeq!) {
+            deletePendingClear(control.accountId, threadKey);
+          }
+        }
+      } catch (cause) {
+        if (!chatControlCurrent(control)) throw cause;
+        if ((patch.clearedUpToSeq ?? 0) > 0 && isRejectedChatState(cause)) {
+          rollbackClear(control, threadKey, patch.clearedUpToSeq!);
+        }
+        if (statusOf(cause) === 429 || statusOf(cause) === 401) {
+          if ((patch.clearedUpToSeq ?? 0) > 0) {
+            const { clearedUpToSeq: _discarded, ...remaining } = patch;
+            if (Object.keys(remaining).length > 0) {
+              control.deferred.set(
+                threadKey,
+                mergeDeferredPatch(remaining, control.deferred.get(threadKey) ?? {}),
+              );
+            }
+          } else {
+            control.deferred.set(
+              threadKey,
+              mergeDeferredPatch(patch, control.deferred.get(threadKey) ?? {}),
+            );
+          }
+          throw cause;
+        }
+      }
+    }
+    if (Object.keys(control.deferredSettings).length > 0) {
+      const patch = control.deferredSettings;
+      control.deferredSettings = {};
+      try {
+        await chatStateCall(control, "clientSettingsUpdate", patch);
+      } catch (cause) {
+        if (chatControlCurrent(control) && (statusOf(cause) === 429 || statusOf(cause) === 401)) {
+          control.deferredSettings = { ...patch, ...control.deferredSettings };
+        }
+        throw cause;
+      }
+    }
+  }
+
+  let chatStateFlight: { epoch: number; api: GramApiSession; started: boolean } | null = null;
+
+  async function syncChatStateInternal(changed = true): Promise<void> {
     const current = session;
     const api = apiSession;
-    if (!current || !api?.tokens?.access) return;
-    if (chatStateSyncInFlight) {
-      // A change arrived while a snapshot was loading; read the server again afterwards.
-      chatStateSyncAgain = true;
-      return chatStateSyncInFlight;
-    }
+    if (!current || !api) return;
     const epoch = lifecycle;
     const accountId = current.accountId;
+    if (!api.tokens?.access) return;
+    const control = getChatStateControl(api, epoch, accountId);
+    if (chatStatePaused(control)) return;
+
+    if (chatStateSyncInFlight) {
+      const flight = chatStateFlight;
+      const same = flight && flight.epoch === epoch && flight.api === api;
+      // Triggers before the first GET share it. Later changes need one fresh snapshot.
+      if (!same || (flight.started && changed)) chatStateSyncAgain = true;
+      return chatStateSyncInFlight;
+    }
+    const flight = { epoch, api, started: false };
+    chatStateFlight = flight;
+    let failed = false;
     const run = (async () => {
+      // Coalesce startup, reconnect and event triggers from the same turn.
+      await Promise.resolve();
+      if (isStale(epoch, accountId) || apiSession !== api) return;
+      if (chatStatePaused(control)) {
+        failed = true;
+        return;
+      }
+      flight.started = true;
       let state;
       try {
-        state = await api.client.chatStateGet();
+        await flushDeferredChatState(control);
+        state = await chatStateCall<ChatStateResponse>(control, "chatStateGet");
       } catch {
+        failed = true;
         return;
       }
       if (isStale(epoch, accountId) || apiSession !== api) return;
+      rememberServerClears(control, state);
       if (!chatStateSynced(accountId)) {
         // First sync on this device: upload chat-list actions made before cross-device sync existed.
         for (const upload of localThreadUploads(accountId, state.threads)) {
           try {
-            await api.client.chatStateThreadUpdate(upload.threadKey, upload.patch);
+            await chatStateCall(control, "chatStateThreadUpdate", upload.threadKey, upload.patch);
           } catch (cause) {
             if (
-              !(cause instanceof ApiError) ||
-              cause.status !== 400 ||
+              !isRejectedChatState(cause) ||
               (upload.patch.clearedUpToSeq ?? 0) <= 0
-            ) return;
+            ) {
+              failed = true;
+              return;
+            }
+            if (isStale(epoch, accountId) || apiSession !== api) return;
+            rollbackClear(control, upload.threadKey, upload.patch.clearedUpToSeq!, true);
+            // Stop on authentication or rate-limit failures; a later sync will refetch.
+            if (statusOf(cause) === 401 || statusOf(cause) === 429) {
+              failed = true;
+              return;
+            }
             // Do not let a rejected clear marker block the rest of the first sync.
             const { clearedUpToSeq: _rejectedClear, ...remaining } = upload.patch;
-            if (isStale(epoch, accountId) || apiSession !== api) return;
             if (Object.keys(remaining).length > 0) {
               try {
-                await api.client.chatStateThreadUpdate(upload.threadKey, remaining);
+                await chatStateCall(control, "chatStateThreadUpdate", upload.threadKey, remaining);
               } catch {
+                failed = true;
                 return;
               }
             }
@@ -2967,20 +3437,25 @@ export function createChatService(
         const settingsPatch = localSettingsUpload(accountId, state.settings);
         if (Object.keys(settingsPatch).length > 0) {
           try {
-            await api.client.clientSettingsUpdate(settingsPatch);
+            await chatStateCall(control, "clientSettingsUpdate", settingsPatch);
           } catch {
+            failed = true;
             return;
           }
           if (isStale(epoch, accountId) || apiSession !== api) return;
         }
         try {
-          state = await api.client.chatStateGet();
+          state = await chatStateCall<ChatStateResponse>(control, "chatStateGet");
         } catch {
+          failed = true;
           return;
         }
         if (isStale(epoch, accountId) || apiSession !== api) return;
+        rememberServerClears(control, state);
         markChatStateSynced(accountId);
       }
+      control.attempts = 0;
+      control.retryAt = 0;
       applyServerChatState(accountId, state);
       // Pending-invite dismissals are already stored per recipient on the server.
       await syncPendingDmsInternal(epoch, accountId, api, false).catch(() => {});
@@ -2991,10 +3466,16 @@ export function createChatService(
     try {
       await run;
     } finally {
-      if (chatStateSyncInFlight === run) chatStateSyncInFlight = null;
+      if (chatStateSyncInFlight === run) {
+        chatStateSyncInFlight = null;
+        chatStateFlight = null;
+      }
       if (chatStateSyncAgain) {
         chatStateSyncAgain = false;
-        void syncChatStateInternal();
+        const switched = isStale(epoch, accountId) || apiSession !== api;
+        if (switched || (!chatStatePaused(control) && !failed)) {
+          void syncChatStateInternal(true);
+        }
       }
     }
   }
@@ -6655,6 +7136,7 @@ export function createChatService(
     },
 
     disconnect() {
+      disposeChatStateControl();
       lifecycle += 1;
       authInFlight = null;
       bindInFlight = null;
@@ -6692,6 +7174,7 @@ export function createChatService(
     },
 
     detachAccount() {
+      disposeChatStateControl();
       lifecycle += 1;
       authInFlight = null;
       bindInFlight = null;
@@ -6736,6 +7219,7 @@ export function createChatService(
       await clearAccountPendingDmKey(accountId);
       if (isCurrent) {
         setPendingDmsAccount(null);
+        disposeChatStateControl();
         lifecycle += 1;
         authInFlight = null;
         bindInFlight = null;
@@ -6875,7 +7359,7 @@ export function createChatService(
       await retryPendingGroupMembersInternal(epoch, accountId);
       await syncPendingDmsInternal(epoch, accountId, apiSession, true);
       if (isStale(epoch, accountId)) return;
-      await syncChatStateInternal();
+      await syncChatStateInternal(false);
       if (isStale(epoch, accountId)) return;
       emitGroups();
       notifyRealtime();
@@ -6889,10 +7373,20 @@ export function createChatService(
       if (!current || !api?.tokens?.access) return;
       const epoch = lifecycle;
       const accountId = current.accountId;
+      const control = getChatStateControl(api, epoch, accountId);
       try {
-        await api.client.clientSettingsUpdate(patch);
-      } catch {
+        const outgoing = { ...control.deferredSettings, ...patch };
+        control.deferredSettings = {};
+        if (chatStatePaused(control)) {
+          control.deferredSettings = outgoing;
+          return;
+        }
+        await chatStateCall(control, "clientSettingsUpdate", outgoing);
+      } catch (cause) {
         // Keep the local setting; a later sync reconciles from the server.
+        if (chatControlCurrent(control) && (statusOf(cause) === 401 || statusOf(cause) === 429)) {
+          control.deferredSettings = { ...patch, ...control.deferredSettings };
+        }
       }
       if (isStale(epoch, accountId) || apiSession !== api) return;
     },
@@ -6900,7 +7394,19 @@ export function createChatService(
       return threadHeadSeq(threadKey);
     },
     syncChatState() {
-      return syncChatStateInternal();
+      return syncChatStateInternal(false);
+    },
+    prepareClearChat(threadKey: string, visible: ChatBubble[] = []) {
+      if (!session) return;
+      const accountId = session.accountId;
+      if (apiSession) getChatStateControl(apiSession, lifecycle, accountId);
+      const existing = getPendingClear(accountId, threadKey);
+      if (existing) return;
+      setPendingClear(accountId, threadKey, {
+        previous: readThreadPrefs(accountId)[threadKey]?.clearedUpToSeq,
+        local: 0,
+        messages: mergeChatBubbles(threadCachedMessages(accountId, threadKey), visible),
+      });
     },
     getFriendRequests() {
       return friendRequestsState;

@@ -104,11 +104,17 @@ export function createGramApiSession(options: {
   const raw = createApiClient(clientOptions);
 
   async function withRefresh<T>(run: () => Promise<T>): Promise<T> {
+    const sent = tokens?.access;
+    const started = epoch;
     try {
       return await run();
     } catch (cause) {
       if (!(cause instanceof ApiError) || cause.status !== 401 || !tokens?.refresh) throw cause;
-      await session.refresh();
+      if (started !== epoch) throw new StaleAuthError();
+      // A late 401 for an older token can use the token another request already obtained.
+      if (tokens.access === sent) await session.refresh();
+      if (started !== epoch) throw new StaleAuthError();
+      if (!tokens?.access || tokens.access === sent) throw cause;
       return run();
     }
   }
@@ -187,15 +193,17 @@ export function createGramApiSession(options: {
       account = nextAccount;
       const stored = readStoredTokens(nextAccount);
       if (stored) {
-        tokens = stored;
         try {
-          const refreshed = await raw.authRefresh();
+          // Share one rotating-refresh request with messages, WebSocket tickets and other calls.
+          if (!refreshInFlight) tokens = stored;
+          await session.refresh();
           if (stale()) throw new StaleAuthError();
-          tokens = { access: refreshed.access, refresh: refreshed.refresh ?? stored.refresh };
-          writeStoredTokens(nextAccount, tokens);
+          if (!tokens) throw new StaleAuthError();
           return tokens;
         } catch (cause) {
           if (cause instanceof StaleAuthError || stale()) throw new StaleAuthError();
+          // Rate limiting does not invalidate the session; keep the refresh token.
+          if (cause instanceof ApiError && cause.status === 429) throw cause;
           tokens = null;
           writeStoredTokens(nextAccount, null);
         }

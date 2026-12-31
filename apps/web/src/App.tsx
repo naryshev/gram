@@ -26,6 +26,8 @@ import { resolveWalletProfile } from "./lib/profile.js";
 import { applyTheme, readStoredTheme } from "./lib/theme.js";
 import { scheduleThreadReadSync, setThreadStatePusher, useSession } from "./state/session.js";
 import { CHAT_STATE_EVENT, dropClearedBubbles, setReadSyncRetry } from "./lib/chat-state-sync.js";
+import { CHAT_CLEAR_RESTORED_EVENT, type ChatClearRestore } from "./lib/chat-state-retry.js";
+import { mergeChatBubbles } from "./lib/bubbles.js";
 import { flushAllReadSyncs, hasQueuedReadSync } from "./lib/read-sync.js";
 import { ThreadReadTracker } from "./components/ThreadReadTracker.js";
 import { setClientSettingsPusher } from "./hooks/useGramSettings.js";
@@ -83,9 +85,21 @@ export function App({ runtime }: { runtime: AppRuntime }) {
         if (next.length !== bubbles.length) state.setThread(key, next);
       }
     };
+    const restoreClear = (event: Event) => {
+      const detail = (event as CustomEvent<ChatClearRestore>).detail;
+      const state = useSession.getState();
+      if (!detail || state.session?.accountId !== detail.accountId) return;
+      const current = state.threads[detail.threadKey] ?? [];
+      state.setThread(
+        detail.threadKey,
+        dropClearedBubbles(detail.accountId, detail.threadKey, mergeChatBubbles(detail.messages, current)),
+      );
+    };
     window.addEventListener(CHAT_STATE_EVENT, apply);
+    window.addEventListener(CHAT_CLEAR_RESTORED_EVENT, restoreClear);
     return () => {
       setReadSyncRetry(null);
+      window.removeEventListener(CHAT_CLEAR_RESTORED_EVENT, restoreClear);
       window.removeEventListener("pagehide", flushReads);
       setThreadStatePusher(null);
       setClientSettingsPusher(null);

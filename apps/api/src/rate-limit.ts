@@ -33,7 +33,7 @@ export class RateLimiter {
     const existing = this.buckets.get(key);
     if (existing && existing.resetAt > now) {
       if (existing.count >= limit) {
-        throw new HttpError(429, ErrorCode.RATE_LIMITED, "rate limit exceeded");
+        throw new HttpError(429, ErrorCode.RATE_LIMITED, "rate limit exceeded", existing.resetAt);
       }
       existing.count += 1;
       return;

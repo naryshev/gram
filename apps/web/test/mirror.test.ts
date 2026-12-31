@@ -23,4 +23,34 @@ describe("mainnet mirror client", () => {
       hbar: "1.5",
     });
   });
+
+  it("honors Retry-After when the mirror node returns 429", async () => {
+    vi.useFakeTimers();
+    const fetchImpl = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("slow down", { status: 429, headers: { "retry-after": "2" } }))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            transactions: [
+              {
+                transaction_id: "0.0.100-1-2",
+                result: "SUCCESS",
+                consensus_timestamp: "1.000000002",
+                transfers: [],
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+    const mirror = createMirrorClient(fetchImpl as unknown as typeof fetch);
+    const pending = mirror.getTransaction("0.0.100@1.2");
+    await vi.advanceTimersByTimeAsync(1999);
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(pending).resolves.toMatchObject({ result: "SUCCESS" });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    vi.useRealTimers();
+  });
 });

@@ -147,12 +147,22 @@ export function paymentRedemptionKey(transactionId: string, consensusTimestamp: 
   return `${normalizeMirrorTransactionId(transactionId)}|${consensusTimestamp}`;
 }
 
+function retryAfterDelayMs(response: Response, fallback: number): number {
+  const header = response.headers.get("retry-after");
+  if (header === null || header.length === 0) return fallback;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.max(fallback, Math.ceil(seconds * 1000));
+  const dateMs = Date.parse(header);
+  if (Number.isFinite(dateMs)) return Math.max(fallback, dateMs - Date.now());
+  return fallback;
+}
+
 async function fetchWithBackoff(fetchImpl: typeof fetch, url: string): Promise<Response> {
   let delay = 400;
   for (let attempt = 0; attempt < 5; attempt++) {
     const response = await fetchImpl(url);
     if (response.status !== 429) return response;
-    await new Promise((resolve) => setTimeout(resolve, delay));
+    await new Promise((resolve) => setTimeout(resolve, retryAfterDelayMs(response, delay)));
     delay *= 2;
   }
   throw new Error("Mirror node rate-limited this request. Try again in a few seconds.");
