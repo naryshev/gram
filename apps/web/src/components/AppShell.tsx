@@ -3,6 +3,7 @@ import { forwardRef, type ReactNode, type RefObject } from "react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { useMobileThreadTransition } from "../hooks/useMobileThreadTransition.js";
+import { usePullToRefresh } from "../hooks/usePullToRefresh.js";
 import { useGramSettings } from "../hooks/useGramSettings.js";
 import { MobileThreadContext } from "./MobileThreadContext.js";
 import { assertMainnetSession } from "../adapters/chain-wallet.js";
@@ -1071,6 +1072,35 @@ export function AppShell({ children }: { children: ReactNode }) {
   const onRefresh = () => {
     void refreshAll();
   };
+  const mobileChatsPaneRef = useRef<HTMLElement | null>(null);
+  const pullRefresh = usePullToRefresh({
+    scrollerRef: mobileChatsPaneRef,
+    enabled: mobile && mobileListMounted,
+    refreshing,
+    onRefresh: () => refreshAll(),
+  });
+  // iOS-style large title collapse: progress 0..1 follows the chats pane scroll.
+  useEffect(() => {
+    const pane = mobileChatsPaneRef.current;
+    if (!pane) return;
+    let frame = 0;
+    const update = () => {
+      frame = 0;
+      const range = 44;
+      const progress = Math.max(0, Math.min(1, pane.scrollTop / range));
+      pane.style.setProperty("--chats-collapse", progress.toFixed(3));
+      pane.classList.toggle("is-collapsed", progress >= 0.6);
+    };
+    const onScroll = () => {
+      if (!frame) frame = window.requestAnimationFrame(update);
+    };
+    update();
+    pane.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      pane.removeEventListener("scroll", onScroll);
+      if (frame) window.cancelAnimationFrame(frame);
+    };
+  }, [mobile, mobileListMounted]);
 
   const chatListBody = (
     <>
@@ -1097,6 +1127,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     <>
       <div className="mobile-chats-topbar">
         <MobileMoreMenu refreshing={refreshing} onRefresh={onRefresh} />
+        <span className="mobile-chats-compact-title" aria-hidden="true">
+          Chats
+        </span>
         {session ? (
           <button
             type="button"
@@ -1198,13 +1231,38 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </div>
               </section>
               <section
-                className="mobile-swipe-pane mobile-chats-pane"
+                ref={mobileChatsPaneRef}
+                className={`mobile-swipe-pane mobile-chats-pane${
+                  pullRefresh.state !== "idle" ? ` is-pull-${pullRefresh.state}` : ""
+                }`}
                 data-pane="chats"
                 aria-label="Chats"
                 aria-hidden={activePane !== "chats" || undefined}
                 inert={activePane !== "chats" || undefined}
               >
-                <div className="mobile-swipe-pane-inner chat-list-pane">
+                <div
+                  className="chats-pull-indicator"
+                  data-testid="chats-pull-indicator"
+                  aria-hidden="true"
+                  style={{
+                    opacity: pullRefresh.state === "refreshing" ? 1 : pullRefresh.progress,
+                    transform: `translate(-50%, ${Math.round(pullRefresh.pull - 36)}px) rotate(${Math.round(pullRefresh.progress * 270)}deg)`,
+                  }}
+                >
+                  <span
+                    className={`chats-pull-spinner${pullRefresh.state === "refreshing" ? " is-spinning" : ""}`}
+                  >
+                    <RefreshIcon />
+                  </span>
+                </div>
+                <div
+                  className="mobile-swipe-pane-inner chat-list-pane"
+                  style={
+                    pullRefresh.pull > 0
+                      ? { translate: `0 ${pullRefresh.pull}px` }
+                      : undefined
+                  }
+                >
                   {mobileChatsChrome}
                   {chatListBody}
                 </div>
