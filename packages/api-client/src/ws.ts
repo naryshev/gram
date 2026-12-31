@@ -2,6 +2,7 @@ import { z } from "zod";
 import {
   AccountIdSchema,
   ConsensusTimestampSchema,
+  ConversationIdSchema,
   SequenceSchema,
   TopicIdSchema,
   UnpaddedBase64UrlSchema,
@@ -44,13 +45,28 @@ export const WsDirEventSchema = z
   })
   .strict();
 
+export const WsReceiptEventSchema = z
+  .object({
+    type: z.literal("receipt"),
+    conversationId: ConversationIdSchema,
+    topicId: TopicIdSchema,
+    account: AccountIdSchema,
+    deliveredSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    seenSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    opaqueMarker: z.string().nullable().optional(),
+    updatedAt: z.iso.datetime(),
+  })
+  .strict();
+
 export const WsServerEventSchema = z.discriminatedUnion("type", [
   WsMsgEventSchema,
   WsDirEventSchema,
+  WsReceiptEventSchema,
 ]);
 
 export type WsTicketResponse = z.infer<typeof WsTicketResponseSchema>;
 export type WsSubscribeMessage = z.infer<typeof WsSubscribeMessageSchema>;
 export type WsMsgEvent = z.infer<typeof WsMsgEventSchema>;
 export type WsDirEvent = z.infer<typeof WsDirEventSchema>;
+export type WsReceiptEvent = z.infer<typeof WsReceiptEventSchema>;
 export type WsServerEvent = z.infer<typeof WsServerEventSchema>;

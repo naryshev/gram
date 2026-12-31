@@ -111,6 +111,21 @@ export const conversationPendingMembers = pgTable(
   (table) => [primaryKey({ columns: [table.conversationId, table.account] })],
 );
 
+export const conversationReceipts = pgTable(
+  "conversation_receipts",
+  {
+    conversationId: text("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    account: text("account").notNull(),
+    deliveredSeq: bigint("delivered_seq", { mode: "number" }).notNull().default(0),
+    seenSeq: bigint("seen_seq", { mode: "number" }).notNull().default(0),
+    opaqueMarker: text("opaque_marker"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.conversationId, table.account] })],
+);
+
 export const deviceConversations = pgTable(
   "device_conversations",
   {

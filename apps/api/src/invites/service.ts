@@ -15,6 +15,7 @@ import {
   acl,
   channels,
   conversationPendingMembers,
+  conversationReceipts,
   conversations,
   inviteRedemptions,
   invites,
@@ -343,16 +344,30 @@ export async function createServer(
 }
 
 export async function listServers(db: Database, callerAccount: string): Promise<{ servers: Server[] }> {
-  const memberships = await db
-    .select({ serverId: serverMembers.serverId, role: serverMembers.role })
-    .from(serverMembers)
-    .where(and(eq(serverMembers.account, callerAccount), eq(serverMembers.status, "member")));
-  if (memberships.length === 0) return { servers: [] };
+  // Include both active server_members rows and any server owned directly by the account
+  // (consistent with getServer), so freshly linked devices always see every community.
+  const [memberships, owned] = await Promise.all([
+    db
+      .select({ serverId: serverMembers.serverId, role: serverMembers.role })
+      .from(serverMembers)
+      .where(and(eq(serverMembers.account, callerAccount), eq(serverMembers.status, "member"))),
+    db
+      .select({ id: servers.id })
+      .from(servers)
+      .where(eq(servers.owner, callerAccount)),
+  ]);
+  const roleByServer = new Map<string, "owner" | "admin" | "member">();
+  for (const m of memberships) {
+    roleByServer.set(m.serverId, normalizeServerRole(m.role));
+  }
+  for (const row of owned) {
+    if (!roleByServer.has(row.id)) {
+      roleByServer.set(row.id, "owner");
+    }
+  }
+  if (roleByServer.size === 0) return { servers: [] };
 
-  const roleByServer = new Map<string, "owner" | "admin" | "member">(
-    memberships.map((m) => [m.serverId, normalizeServerRole(m.role)]),
-  );
-  const serverIds = memberships.map((m) => m.serverId);
+  const serverIds = [...roleByServer.keys()];
   const rows = await db
     .select()
     .from(servers)
@@ -583,17 +598,13 @@ async function revokeCommunityAccessInTx(
     .from(conversations)
     .where(and(eq(conversations.serverId, serverId), eq(conversations.isAnnouncement, true)));
   if (annConvs.length > 0) {
+    const annIds = annConvs.map((c) => c.id);
     await tx
       .delete(acl)
-      .where(
-        and(
-          inArray(
-            acl.conversationId,
-            annConvs.map((c) => c.id),
-          ),
-          eq(acl.account, account),
-        ),
-      );
+      .where(and(inArray(acl.conversationId, annIds), eq(acl.account, account)));
+    await tx
+      .delete(conversationReceipts)
+      .where(and(inArray(conversationReceipts.conversationId, annIds), eq(conversationReceipts.account, account)));
   }
 
   // Clear pending group join requests in this community.

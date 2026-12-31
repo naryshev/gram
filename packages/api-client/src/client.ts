@@ -45,6 +45,11 @@ import {
   ConversationAvatarResponseSchema,
   ConversationPendingAddResponseSchema,
   ConversationPendingCompleteResponseSchema,
+  ConversationReceiptAckResponseSchema,
+  ConversationReceiptsListResponseSchema,
+  type ConversationReceiptAckRequest,
+  type ConversationReceiptAckResponse,
+  type ConversationReceiptsListResponse,
   ConversationPendingRemoveResponseSchema,
   ConversationUpdateResponseSchema,
   ConversationsListResponseSchema,
@@ -224,6 +229,11 @@ export interface ApiClient {
     body: ConversationPendingCompleteRequest,
   ): Promise<ConversationPendingCompleteResponse>;
   conversationsList(): Promise<ConversationsListResponse>;
+  conversationsReceiptsGet(id: string): Promise<ConversationReceiptsListResponse>;
+  conversationsReceiptsAck(
+    id: string,
+    body: ConversationReceiptAckRequest,
+  ): Promise<ConversationReceiptAckResponse>;
   /**
    * Fetch a conversation avatar. With an ETag in options.ifNoneMatch, resolves to
    * null when the server answers 304 Not Modified.
@@ -424,6 +434,15 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       request("POST", "/v1/groups", { body, schema: GroupsCreateResponseSchema }),
     conversationsList: () =>
       request("GET", "/v1/conversations", { schema: ConversationsListResponseSchema }),
+    conversationsReceiptsGet: (id) =>
+      request("GET", `/v1/conversations/${encodeURIComponent(id)}/receipts`, {
+        schema: ConversationReceiptsListResponseSchema,
+      }),
+    conversationsReceiptsAck: (id, body) =>
+      request("POST", `/v1/conversations/${encodeURIComponent(id)}/receipts`, {
+        body,
+        schema: ConversationReceiptAckResponseSchema,
+      }),
     conversationsAvatar: ((id: string, options?: { ifNoneMatch?: string }) =>
       request<ConversationAvatarResponse | null>(
         "GET",

@@ -55,6 +55,7 @@ function isUniqueViolation(error: unknown): boolean {
 }
 
 export class PostgresMessageRelay implements HcsRelay {
+  readonly persistsToCache = true;
   private readonly db: DbExecutor;
   private readonly mirrorUrl: string;
   private readonly lookupAccountKey: ((account: string) => Promise<AccountKey>) | undefined;

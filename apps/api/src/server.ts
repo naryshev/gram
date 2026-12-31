@@ -148,6 +148,9 @@ const redactPaths = [
   "*.introMessage",
   "intro_message",
   "*.intro_message",
+  "opaqueMarker",
+  "*.opaqueMarker",
+  "opaque_marker",
   "keys",
   "password",
   "secret",
@@ -177,6 +180,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
       },
     },
     bodyLimit: config.bodyLimit,
+    keepAliveTimeout: 65_000,
   };
   const app = Fastify(fastifyOptions).withTypeProvider<ZodTypeProvider>();
 
@@ -225,6 +229,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   await app.register(websocket, {
     options: {
       maxPayload: WS_MAX_PAYLOAD_BYTES,
+      perMessageDeflate: false,
     },
   });
 
