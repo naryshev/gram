@@ -34,10 +34,11 @@ import "../styles/settings-ios.css";
 /** The existing Gram invite link (same link as New chat > Share invite link). */
 export const GRAM_INVITE_LINK = APP_ORIGIN + "/connect";
 
-type SectionId = "account" | "devices" | "chats" | "notifications" | "storage" | "help";
+type SectionId = "account" | "privacy" | "devices" | "chats" | "notifications" | "storage" | "help";
 
 const SECTIONS: Record<SectionId, string> = {
   account: "Account",
+  privacy: "Privacy",
   devices: "Linked devices",
   chats: "Chats",
   notifications: "Notifications",
@@ -154,11 +155,13 @@ function Toggle({
   onChange,
   label,
   id,
+  disabled = false,
 }: {
   checked: boolean;
   onChange: (next: boolean) => void;
   label: string;
   id?: string;
+  disabled?: boolean;
 }) {
   return (
     <button
@@ -168,6 +171,7 @@ function Toggle({
       aria-label={label}
       id={id}
       className={"ios-toggle" + (checked ? " is-on" : "")}
+      disabled={disabled}
       onClick={() => onChange(!checked)}
     >
       <span className="ios-toggle-knob" aria-hidden="true" />
@@ -182,6 +186,7 @@ function ToggleRow({
   checked,
   onChange,
   id,
+  disabled = false,
 }: {
   icon?: GramIconName;
   tone?: string;
@@ -189,6 +194,7 @@ function ToggleRow({
   checked: boolean;
   onChange: (next: boolean) => void;
   id?: string;
+  disabled?: boolean;
 }) {
   return (
     <div className="ios-row ios-row-static" id={id}>
@@ -196,7 +202,7 @@ function ToggleRow({
       <span className="ios-row-text">
         <span className="ios-row-label">{label}</span>
       </span>
-      <Toggle checked={checked} onChange={onChange} label={label} />
+      <Toggle checked={checked} onChange={onChange} label={label} disabled={disabled} />
     </div>
   );
 }
@@ -244,26 +250,30 @@ interface SearchEntry {
   path: string[];
   to: string;
   keywords?: string;
+  icon: GramIconName;
 }
 
 const SEARCH_INDEX: SearchEntry[] = [
-  { label: "Account", path: ["Settings"], to: "/settings/account" },
-  { label: "Wallet ID", path: ["Settings", "Account"], to: "/settings/account#wallet-id", keywords: "account 0.0.x copy" },
-  { label: "Signed-in wallets", path: ["Settings", "Account"], to: "/settings/account#wallets" },
-  { label: "Linked devices", path: ["Settings"], to: "/settings/devices", keywords: "manage devices" },
-  { label: "Chats", path: ["Settings"], to: "/settings/chats" },
-  { label: "Theme", path: ["Settings", "Chats"], to: "/settings/chats#theme", keywords: "appearance light dark system" },
-  { label: "Enter to send", path: ["Settings", "Chats"], to: "/settings/chats#enter-to-send", keywords: "keyboard" },
-  { label: "Clear all chats", path: ["Settings", "Chats"], to: "/settings/chats#clear-chats" },
-  { label: "Notifications", path: ["Settings"], to: "/settings/notifications" },
-  { label: "Message notifications", path: ["Settings", "Notifications"], to: "/settings/notifications#message-notifications", keywords: "show notifications badges" },
-  { label: "Group notifications", path: ["Settings", "Notifications"], to: "/settings/notifications#group-notifications", keywords: "show notifications badges" },
-  { label: "Storage and data", path: ["Settings"], to: "/settings/storage" },
-  { label: "Manage storage", path: ["Settings", "Storage and data"], to: "/settings/storage/manage" },
-  { label: "Upload quality", path: ["Settings", "Storage and data"], to: "/settings/storage#upload-quality", keywords: "hd standard photos" },
-  { label: "Help", path: ["Settings"], to: "/settings/help", keywords: "privacy policy terms" },
-  { label: "Invite a friend", path: ["Settings"], to: "/settings#invite", keywords: "share link" },
-  { label: "QR code", path: ["Settings"], to: "/settings#qr", keywords: "invite" },
+  { label: "Account", path: ["Settings"], to: "/settings/account" , icon: "account" },
+  { label: "Wallet ID", path: ["Settings", "Account"], to: "/settings/account#wallet-id", keywords: "account 0.0.x copy" , icon: "account" },
+  { label: "Signed-in wallets", path: ["Settings", "Account"], to: "/settings/account#wallets" , icon: "account" },
+  { label: "Privacy", path: ["Settings"], to: "/settings/privacy", icon: "lock" },
+  { label: "Read receipts", path: ["Settings", "Privacy"], to: "/settings/privacy#send-read-receipts", keywords: "seen ticks privacy", icon: "lock" },
+  { label: "Typing indicators", path: ["Settings", "Privacy"], to: "/settings/privacy#typing-indicators", keywords: "typing privacy", icon: "typing" },
+  { label: "Linked devices", path: ["Settings"], to: "/settings/devices", keywords: "manage devices" , icon: "devices" },
+  { label: "Chats", path: ["Settings"], to: "/settings/chats" , icon: "chats" },
+  { label: "Theme", path: ["Settings", "Chats"], to: "/settings/chats#theme", keywords: "appearance light dark system" , icon: "theme" },
+  { label: "Enter to send", path: ["Settings", "Chats"], to: "/settings/chats#enter-to-send", keywords: "keyboard" , icon: "keyboard" },
+  { label: "Clear all chats", path: ["Settings", "Chats"], to: "/settings/chats#clear-chats" , icon: "delete" },
+  { label: "Notifications", path: ["Settings"], to: "/settings/notifications" , icon: "bell" },
+  { label: "Message notifications", path: ["Settings", "Notifications"], to: "/settings/notifications#message-notifications", keywords: "show notifications badges" , icon: "chats" },
+  { label: "Group notifications", path: ["Settings", "Notifications"], to: "/settings/notifications#group-notifications", keywords: "show notifications badges" , icon: "bell" },
+  { label: "Storage and data", path: ["Settings"], to: "/settings/storage" , icon: "storage" },
+  { label: "Manage storage", path: ["Settings", "Storage and data"], to: "/settings/storage/manage" , icon: "storage" },
+  { label: "Upload quality", path: ["Settings", "Storage and data"], to: "/settings/storage#upload-quality", keywords: "hd standard photos" , icon: "photo" },
+  { label: "Help", path: ["Settings"], to: "/settings/help", keywords: "privacy policy terms" , icon: "help" },
+  { label: "Invite a friend", path: ["Settings"], to: "/settings#invite", keywords: "share link" , icon: "invite" },
+  { label: "QR code", path: ["Settings"], to: "/settings#qr", keywords: "invite" , icon: "qr" },
 ];
 
 export function filterSettingsSearch(query: string): SearchEntry[] {
@@ -612,21 +622,8 @@ function ChatsSettingsPage() {
 }
 
 function NotificationsPage() {
-  const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const { settings, update } = useGramSettings(session?.accountId ?? null);
-  const accountId = session?.accountId ?? null;
-  useEffect(() => {
-    if (!accountId) return;
-    let cancelled = false;
-    void runtime.chat.getReadReceiptsSetting?.().then((value) => {
-      if (!cancelled && typeof value === "boolean") update({ sendReadReceipts: value });
-    });
-    return () => {
-      cancelled = true;
-    };
-    // Load the account-wide setting once per account.
-  }, [accountId, runtime]);
   return (
     <>
       <Group title="Message notifications" footer="Controls unread badges for direct messages.">
@@ -649,25 +646,131 @@ function NotificationsPage() {
           id="group-notifications"
         />
       </Group>
+    </>
+  );
+}
+
+type LoadState = "loading" | "ready" | "unavailable";
+
+/**
+ * Settings > Privacy. Read receipts reuse Client's account-wide setting from PR #71
+ * (moved here from Notifications, so there is one toggle). Typing indicators only
+ * render when GET /v1/me/settings/typing-indicators succeeds (feature detection).
+ */
+function PrivacyPage() {
+  const runtime = useRuntime();
+  const session = useSession((state) => state.session);
+  const { settings, update } = useGramSettings(session?.accountId ?? null);
+  const accountId = session?.accountId ?? null;
+  const [receiptsState, setReceiptsState] = useState<LoadState>("loading");
+  const [receiptsError, setReceiptsError] = useState("");
+  const [typing, setTyping] = useState<boolean | null>(null);
+  const [typingError, setTypingError] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    setReceiptsState("loading");
+    setTyping(null);
+    if (!accountId) {
+      setReceiptsState("unavailable");
+      return;
+    }
+    const load = runtime.chat.loadReadReceiptsSetting;
+    if (!load) {
+      setReceiptsState("unavailable");
+    } else {
+      void load
+        .call(runtime.chat)
+        .then((value) => {
+          if (cancelled) return;
+          update({ sendReadReceipts: value });
+          setReceiptsState("ready");
+        })
+        .catch(() => {
+          if (!cancelled) setReceiptsState("unavailable");
+        });
+    }
+    void runtime.chat.getTypingIndicatorsSetting?.().then((value) => {
+      if (!cancelled && typeof value === "boolean") setTyping(value);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Load once per account.
+  }, [accountId, runtime]);
+
+  function changeReceipts(next: boolean) {
+    const previous = settings.sendReadReceipts;
+    setReceiptsError("");
+    update({ sendReadReceipts: next });
+    void Promise.resolve(runtime.chat.setReadReceiptsSetting?.(next)).catch(() => {
+      update({ sendReadReceipts: previous });
+      setReceiptsError("Couldn't update read receipts. Try again.");
+    });
+  }
+
+  function changeTyping(next: boolean) {
+    const previous = typing;
+    setTypingError("");
+    setTyping(next);
+    void Promise.resolve(runtime.chat.setTypingIndicatorsSetting?.(next))
+      .then((value) => {
+        if (typeof value === "boolean") setTyping(value);
+      })
+      .catch(() => {
+        setTyping(previous);
+        setTypingError("Couldn't update typing indicators. Try again.");
+      });
+  }
+
+  const receiptsDisabled = receiptsState !== "ready";
+  return (
+    <>
       <Group
         title="Read receipts"
-        footer="When turned off, other people will not see when you have read their messages."
+        footer={
+          receiptsState === "unavailable"
+            ? accountId
+              ? "Read receipts can't be loaded right now. Check your connection and try again."
+              : "Log in to change read receipts."
+            : "When turned off, other people will not see when you have read their messages."
+        }
       >
         <ToggleRow
-          icon="chats"
+          icon="lock"
           tone="blue"
           label="Send read receipts"
           checked={settings.sendReadReceipts}
-          onChange={(next) => {
-            update({ sendReadReceipts: next });
-            void runtime.chat.setReadReceiptsSetting?.(next).catch(() => {
-              // Revert the local toggle if the account-wide update failed.
-              update({ sendReadReceipts: !next });
-            });
-          }}
+          disabled={receiptsDisabled}
+          onChange={changeReceipts}
           id="send-read-receipts"
         />
       </Group>
+      {receiptsError ? (
+        <p className="hint err" role="alert">
+          {receiptsError}
+        </p>
+      ) : null}
+      {typing !== null ? (
+        <Group
+          title="Typing indicators"
+          footer="When turned off, other people will not see when you are typing."
+        >
+          <ToggleRow
+            icon="typing"
+            tone="green"
+            label="Typing indicators"
+            checked={typing}
+            onChange={changeTyping}
+            id="typing-indicators"
+          />
+        </Group>
+      ) : null}
+      {typingError ? (
+        <p className="hint err" role="alert">
+          {typingError}
+        </p>
+      ) : null}
     </>
   );
 }
@@ -710,6 +813,7 @@ function StoragePage() {
               className="ios-row ios-row-button"
               onClick={() => update({ uploadQuality: choice.value })}
             >
+              <RowIcon name={choice.value === "hd" ? "hd" : "photo"} tone="blue" />
               <span className="ios-row-text">
                 <span className="ios-row-label">{choice.label}</span>
                 <span className="ios-row-detail">{choice.detail}</span>
@@ -900,6 +1004,20 @@ export function SettingsPage() {
   if (section) lastSection.current = section;
   const shownSection = section ?? lastSection.current;
 
+  // Hide the mobile tab bar on Settings subpages, in sync with the push/pop.
+  const settingsPhase = transition.phase;
+  useEffect(() => {
+    const root = document.documentElement;
+    if (mobile && overlayMounted) {
+      root.dataset.settingsSubpage = subOpen && settingsPhase !== "exiting" ? "open" : "exiting";
+    } else {
+      delete root.dataset.settingsSubpage;
+    }
+    return () => {
+      delete root.dataset.settingsSubpage;
+    };
+  }, [mobile, overlayMounted, subOpen, settingsPhase]);
+
   // Scroll to and briefly highlight a row targeted by search (#anchor).
   useEffect(() => {
     const hash = location.hash.replace(/^#/, "");
@@ -999,7 +1117,7 @@ export function SettingsPage() {
               {results.map((entry) => (
                 <li key={entry.to + entry.label}>
                   <Link className="ios-row" to={entry.to} onClick={() => setQuery("")}>
-                    <RowIcon name="search" tone="gray" />
+                    <RowIcon name={entry.icon} tone="gray" />
                     <span className="ios-row-text">
                       <span className="ios-row-label">{entry.label}</span>
                       <span className="ios-row-detail">{entry.path.join(" › ")}</span>
@@ -1074,6 +1192,7 @@ export function SettingsPage() {
 
           <Group>
             {session ? <LinkRow to="/settings/account" icon="account" tone="plum" label="Account" /> : null}
+            <LinkRow to="/settings/privacy" icon="lock" tone="blue" label="Privacy" />
             <LinkRow to="/settings/chats" icon="chats" tone="green" label="Chats" />
             <LinkRow to="/settings/notifications" icon="bell" tone="red" label="Notifications" />
             <LinkRow to="/settings/storage" icon="storage" tone="gold" label="Storage and data" />
@@ -1145,6 +1264,7 @@ export function SettingsPage() {
       ) : null}
       {shownSection === "chats" ? <ChatsSettingsPage /> : null}
       {shownSection === "notifications" ? <NotificationsPage /> : null}
+      {shownSection === "privacy" ? <PrivacyPage /> : null}
       {shownSection === "storage" ? (manageStorage ? <ManageStoragePage /> : <StoragePage />) : null}
       {shownSection === "help" ? <HelpPage /> : null}
     </div>

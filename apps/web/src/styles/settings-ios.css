@@ -735,3 +735,46 @@ a.ios-row:active,
     animation: none;
   }
 }
+
+/* UI: outline icon on each linked-device row */
+.device-row-icon {
+  align-self: center;
+}
+.ios-devices .device-row {
+  justify-content: flex-start;
+}
+.ios-devices .device-row .device-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ios-toggle:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Mobile: hide the bottom tab bar on Settings subpages, sliding in sync with the push/pop. */
+@media (max-width: 767px) {
+  .mobile-tabbar {
+    transition:
+      transform 280ms cubic-bezier(0.22, 1, 0.36, 1),
+      opacity 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  html[data-settings-subpage="open"] .mobile-tabbar {
+    transform: translate3d(0, calc(100% + 16px + env(safe-area-inset-bottom, 0px)), 0);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  /* The subpage covers the full screen, so drop the tab-bar clearance there. */
+  .ios-settings-overlay .ios-settings {
+    padding-bottom: max(24px, calc(12px + env(safe-area-inset-bottom, 0px)));
+  }
+}
+
+@media (max-width: 767px) and (prefers-reduced-motion: reduce) {
+  .mobile-tabbar {
+    transition: none;
+  }
+}

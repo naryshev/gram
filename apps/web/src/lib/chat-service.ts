@@ -370,6 +370,18 @@ export interface ChatService {
   getReadReceiptsSetting?(): Promise<boolean>;
   /** Update the account-wide read-receipts setting (PATCH /v1/me/settings/read-receipts). */
   setReadReceiptsSetting?(readReceipts: boolean): Promise<boolean>;
+  /**
+   * Strict read of the account-wide read-receipts setting: rejects when the GET fails
+   * (unlike getReadReceiptsSetting, which falls back to the local cache).
+   */
+  loadReadReceiptsSetting?(): Promise<boolean>;
+  /**
+   * Typing-indicators setting (GET /v1/me/settings/typing-indicators).
+   * Resolves null when the endpoint is unavailable (non-2xx, signed out, offline).
+   */
+  getTypingIndicatorsSetting?(): Promise<boolean | null>;
+  /** Update the typing-indicators setting (PATCH /v1/me/settings/typing-indicators). */
+  setTypingIndicatorsSetting?(typingIndicators: boolean): Promise<boolean>;
   listGroups(): GroupRecord[];
   createGroup(name: string, members: string[]): Promise<GroupRecord>;
   renameGroup?(groupId: string, name: string): Promise<GroupRecord>;
@@ -701,6 +713,27 @@ export function createChatService(
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     headers.set(INSTALLATION_HEADER, id);
     return retryTransientFetch(input, { ...init, headers });
+  };
+  /** Authenticated JSON request for settings endpoints that have no api-client method yet. */
+  const authedSettingsRequest = async (method: string, path: string, body?: unknown): Promise<Response> => {
+    const base = (apiUrl ?? "").replace(/\/$/, "");
+    const send = () => {
+      const headers = new Headers({ accept: "application/json" });
+      const token = apiSession?.tokens?.access;
+      if (token) headers.set("authorization", "Bearer " + token);
+      if (body !== undefined) headers.set("content-type", "application/json");
+      return fetchImpl(base + path, {
+        method,
+        headers,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    };
+    let res = await send();
+    if (res.status === 401 && apiSession?.tokens?.refresh) {
+      await apiSession.refresh();
+      res = await send();
+    }
+    return res;
   };
   let apiSession: GramApiSession | null = apiUrl
     ? createGramApiSession({ baseUrl: apiUrl, fetch: fetchImpl })
@@ -4842,6 +4875,36 @@ export function createChatService(
       } catch {
         return readGramSettings(accountId).sendReadReceipts;
       }
+    },
+
+    async loadReadReceiptsSetting() {
+      if (!apiSession) throw new Error("Not signed in to Gram.");
+      const accountId = session?.accountId ?? null;
+      const res = await apiSession.client.readReceiptsSettingsGet();
+      if (accountId) writeGramSettings(accountId, { sendReadReceipts: res.readReceipts });
+      return res.readReceipts;
+    },
+
+    async getTypingIndicatorsSetting() {
+      if (!apiSession || !apiUrl) return null;
+      try {
+        // Later swap (Backend PR #75): apiSession.client.typingIndicatorsSettingsGet()
+        const res = await authedSettingsRequest("GET", "/v1/me/settings/typing-indicators");
+        if (!res.ok) return null;
+        const body = (await res.json()) as { typingIndicators?: unknown };
+        return typeof body.typingIndicators === "boolean" ? body.typingIndicators : null;
+      } catch {
+        return null;
+      }
+    },
+
+    async setTypingIndicatorsSetting(typingIndicators) {
+      if (!apiSession || !apiUrl) return typingIndicators;
+      // Later swap (Backend PR #75): apiSession.client.typingIndicatorsSettingsUpdate({ typingIndicators })
+      const res = await authedSettingsRequest("PATCH", "/v1/me/settings/typing-indicators", { typingIndicators });
+      if (!res.ok) throw new Error("Could not update typing indicators.");
+      const body = (await res.json()) as { typingIndicators?: unknown };
+      return typeof body.typingIndicators === "boolean" ? body.typingIndicators : typingIndicators;
     },
 
     async setReadReceiptsSetting(readReceipts) {
