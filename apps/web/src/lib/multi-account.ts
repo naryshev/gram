@@ -55,6 +55,8 @@ export function perAccountStorageKeys(accountId: string): string[] {
   ];
   return [
     ...chatServicePrefixes.map((prefix) => `${prefix}:${accountId}`),
+    "gram-chat-state-synced:" + accountId,
+    "gram-settings:" + accountId,
     friendsStorageKey(accountId),
     notificationsStorageKey(accountId),
     serversStorageKey(accountId),

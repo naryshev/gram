@@ -24,7 +24,12 @@ import {
 } from "./lib/multi-account.js";
 import { resolveWalletProfile } from "./lib/profile.js";
 import { applyTheme, readStoredTheme } from "./lib/theme.js";
-import { useSession } from "./state/session.js";
+import { scheduleThreadReadSync, setThreadStatePusher, useSession } from "./state/session.js";
+import { CHAT_STATE_EVENT, dropClearedBubbles, setReadSyncRetry } from "./lib/chat-state-sync.js";
+import { flushAllReadSyncs, hasQueuedReadSync } from "./lib/read-sync.js";
+import { ThreadReadTracker } from "./components/ThreadReadTracker.js";
+import { setClientSettingsPusher } from "./hooks/useGramSettings.js";
+import { readThreadPrefs } from "./lib/thread-prefs.js";
 import { gateSessionUntilSplashRelease, isSplashReleased, waitForSplashRelease } from "./state/splash-release.js";
 import { markStartupEnd, markStartupStart } from "./lib/startup-timing.js";
 
@@ -50,6 +55,43 @@ export function App({ runtime }: { runtime: AppRuntime }) {
       setGroups(next);
     });
   }, [runtime, setGroups]);
+
+  useEffect(() => {
+    setThreadStatePusher((threadKey, patch) => runtime.chat.syncThreadState?.(threadKey, patch));
+    setReadSyncRetry((accountId) => {
+      for (const [threadKey, pref] of Object.entries(readThreadPrefs(accountId))) {
+        if (pref.readPending !== undefined && !hasQueuedReadSync(accountId, threadKey)) {
+          scheduleThreadReadSync(accountId, threadKey);
+        }
+      }
+    });
+    const flushReads = () => flushAllReadSyncs();
+    window.addEventListener("pagehide", flushReads);
+    setClientSettingsPusher((patch) => {
+      void runtime.chat.syncClientSettings?.(patch);
+    });
+    const apply = (event: Event) => {
+      const accountId = useSession.getState().session?.accountId;
+      if (!accountId) return;
+      const detail = (event as CustomEvent<string>).detail;
+      if (detail && detail !== accountId) return;
+      const prefs = readThreadPrefs(accountId);
+      useSession.setState({ threadPrefs: prefs });
+      const state = useSession.getState();
+      for (const [key, bubbles] of Object.entries(state.threads)) {
+        const next = dropClearedBubbles(accountId, key, bubbles);
+        if (next.length !== bubbles.length) state.setThread(key, next);
+      }
+    };
+    window.addEventListener(CHAT_STATE_EVENT, apply);
+    return () => {
+      setReadSyncRetry(null);
+      window.removeEventListener("pagehide", flushReads);
+      setThreadStatePusher(null);
+      setClientSettingsPusher(null);
+      window.removeEventListener(CHAT_STATE_EVENT, apply);
+    };
+  }, [runtime]);
 
   useEffect(() => {
     return runtime.chat.onCommunities?.((next) => {
@@ -142,6 +184,7 @@ export function App({ runtime }: { runtime: AppRuntime }) {
     <RuntimeProvider runtime={runtime}>
       <SplashGate>
       <AppShell>
+        <ThreadReadTracker />
         <Routes>
           <Route path="/" element={<ChatsPage />} />
           <Route path="/connect" element={<ConnectPage />} />

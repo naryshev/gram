@@ -5,6 +5,7 @@ import {
   type WsMsgEvent,
   type WsReceiptEvent,
   type WsConversationDetachedEvent,
+  type WsChatStateEvent,
 } from "@gram/api-client";
 import { HttpError } from "../errors.js";
 
@@ -215,6 +216,19 @@ export class WsHub {
     return [...(this.topicSubscribers.get(topicId) ?? [])].filter(
       (client) => this.topicSubscribers.get(topicId)?.has(client) && client.socket.readyState === 1,
     );
+  }
+
+  /** Deliver an account-scoped event only to sockets authenticated as that account. */
+  publishAccountEvent(account: string, event: WsChatStateEvent): number {
+    const payload = JSON.stringify(event);
+    let sent = 0;
+    for (const client of this.clients) {
+      if (client.account === account && client.socket.readyState === 1) {
+        client.socket.send(payload);
+        sent += 1;
+      }
+    }
+    return sent;
   }
 
   publishDir(event: WsDirEvent): void {

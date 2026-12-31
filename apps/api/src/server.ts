@@ -22,6 +22,7 @@ import { friendRequestRoutes } from "./routes/friend-requests.js";
 import { pendingDmRoutes } from "./routes/pending-dms.js";
 import { readReceiptsRoutes } from "./routes/read-receipts.js";
 import { typingIndicatorsRoutes } from "./routes/typing-indicators.js";
+import { chatStateRoutes } from "./routes/chat-state.js";
 import { inviteRoutes } from "./routes/invites.js";
 import { keyPackageRoutes } from "./routes/keypackages.js";
 import { topicRoutes } from "./routes/topics.js";
@@ -256,6 +257,14 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
     if (err.statusCode === 413 || err.code === "FST_ERR_CTP_BODY_TOO_LARGE") {
       return sendError(reply, 413, ErrorCode.PAYLOAD_TOO_LARGE, "request body is too large");
     }
+    if (
+      err.code === "FST_ERR_CTP_INVALID_JSON_BODY" ||
+      err.code === "FST_ERR_CTP_EMPTY_JSON_BODY" ||
+      err.code === "FST_ERR_CTP_INVALID_BODY" ||
+      err.code === "FST_ERR_CTP_PROTO_VIOLATION"
+    ) {
+      return sendError(reply, 400, ErrorCode.INVALID_REQUEST, "invalid JSON body");
+    }
     if (err.validation) {
       const mapped = zodToHttpError(new ZodError([]), requestErrorSource(request));
       if (mapped.code === ErrorCode.INVALID_ACCOUNT) {
@@ -294,9 +303,10 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   await app.register(wsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(exploreRoutes, { db, config, mirror: resolved.mirror });
   await app.register(friendRequestRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
-  await app.register(pendingDmRoutes, { db, jwtSecret: config.jwtSecret });
+  await app.register(pendingDmRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(readReceiptsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(typingIndicatorsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
+  await app.register(chatStateRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
 
   const cleanupWorker = new EphemeralCleanupWorker(db, config.cleanupIntervalMs);
   cleanupWorker.start();

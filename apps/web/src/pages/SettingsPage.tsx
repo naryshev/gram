@@ -8,6 +8,7 @@ import { DevicesPanel } from "../components/DevicesPanel.js";
 import { GramIcon, type GramIconName } from "../components/GramIcons.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useGramSettings } from "../hooks/useGramSettings.js";
+import { readThreadPrefs, updateThreadPrefs } from "../lib/thread-prefs.js";
 import { useMobileThreadTransition } from "../hooks/useMobileThreadTransition.js";
 import {
   clearAllChatCaches,
@@ -517,6 +518,7 @@ function AccountPage({ onLogOut, logoutPending, logoutError }: { onLogOut: () =>
 
 function ChatsSettingsPage() {
   const session = useSession((state) => state.session);
+  const runtime = useRuntime();
   const accountId = session?.accountId ?? null;
   const { settings, update } = useGramSettings(accountId);
   const [theme, setTheme] = useState<ThemePreference>(() => readStoredTheme());
@@ -531,8 +533,17 @@ function ChatsSettingsPage() {
 
   function clearAll() {
     if (!accountId) return;
-    clearAllChatCaches(accountId);
     const state = useSession.getState();
+    const keys = new Set([...Object.keys(state.threads), ...listChatCaches(accountId).map((entry) => entry.threadKey)]);
+    for (const key of keys) {
+      const head = runtime.chat.threadHeadSeq?.(key) ?? 0;
+      if (head > 0) {
+        updateThreadPrefs(accountId, key, { clearedUpToSeq: head });
+        void runtime.chat.syncThreadState?.(key, { clearedUpToSeq: head });
+      }
+    }
+    useSession.setState({ threadPrefs: readThreadPrefs(accountId) });
+    clearAllChatCaches(accountId);
     for (const key of Object.keys(state.threads)) state.setThread(key, []);
     setConfirmClear(false);
     setCleared(true);
@@ -729,6 +740,7 @@ function StoragePage() {
 
 function ManageStoragePage() {
   const session = useSession((state) => state.session);
+  const runtime = useRuntime();
   const accountId = session?.accountId ?? null;
   const nameFor = useChatNames();
   const [estimate, setEstimate] = useState<StorageEstimateSummary | null>(null);
@@ -752,7 +764,13 @@ function ManageStoragePage() {
 
   function clearOne(threadKey: string) {
     if (!accountId) return;
+    const head = runtime.chat.threadHeadSeq?.(threadKey) ?? 0;
     clearChatCache(accountId, threadKey);
+    if (head > 0) {
+      const nextPrefs = updateThreadPrefs(accountId, threadKey, { clearedUpToSeq: head });
+      useSession.setState({ threadPrefs: nextPrefs });
+      void runtime.chat.syncThreadState?.(threadKey, { clearedUpToSeq: head });
+    }
     useSession.getState().setThread(threadKey, []);
     setEntries(listChatCaches(accountId));
     setPending(null);

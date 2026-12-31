@@ -144,6 +144,7 @@ describe("0015_communities upgrade", () => {
         "0018_realtime_indexes_and_receipts.sql",
         "0019_device_installation.sql",
         "0020_typing_indicators.sql",
+        "0021_account_chat_state.sql",
       ]);
 
       const journal = await sql.unsafe<{ id: string }[]>(

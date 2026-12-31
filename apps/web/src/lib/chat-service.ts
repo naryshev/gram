@@ -215,6 +215,17 @@ import { enqueuePendingRevoke, pendingRevokesFor, removePendingRevoke } from "./
 import { readStoredTokens } from "./api-session.js";
 import { applyReceiptEvent, clearReceiptsStore, dropTopicReceipts, setConversationReceipts } from "./read-receipts.js";
 import { readGramSettings, writeGramSettings } from "./gram-settings.js";
+import {
+  applyServerChatState,
+  chatStateSynced,
+  dropClearedBubbles,
+  localSettingsUpload,
+  localThreadUploads,
+  markChatStateSynced,
+} from "./chat-state-sync.js";
+import type { ChatThreadStatePatch, ClientSettings } from "@gram/api-client";
+import { readThreadPrefs, updateThreadPrefs } from "./thread-prefs.js";
+
 
 export interface MessageReaction {
   emoji: string;
@@ -473,6 +484,13 @@ export interface ChatService {
   /** Signs out one account and removes its local data, including its keystore entries. */
   signOutAccount?(accountId: AccountId): Promise<void>;
   onRealtime(listener: () => void): () => void;
+  /** Push one chat-list change (delete, clear, read/unread, mute) to this account's other devices. */
+  syncThreadState?(threadKey: string, patch: ChatThreadStatePatch): Promise<boolean | void>;
+  /** Push allow-listed Settings values to this account's other devices. */
+  syncClientSettings?(patch: ClientSettings): Promise<void>;
+  /** Highest sequence currently known for a chat, used as the "Clear chat" cutoff. */
+  threadHeadSeq?(threadKey: string): number;
+  syncChatState?(): Promise<void>;
   onGroups(listener: (groups: GroupRecord[]) => void): () => void;
   /**
    * Saved DM peers (from this account's local THREAD_KEY) so the chat list can show
@@ -1453,7 +1471,7 @@ export function createChatService(
   }
 
   function cachedBubblesFor(accountId: string, key: string): ChatBubble[] {
-    return readCachedBubbles(accountId)[key] ?? [];
+    return dropClearedBubbles(accountId, key, readCachedBubbles(accountId)[key] ?? []);
   }
 
   function savedThreadPeers(accountId: string): AccountId[] {
@@ -2305,7 +2323,7 @@ export function createChatService(
   }
 
   function cachedHistoryFor(accountId: string, peer: string): ChatBubble[] {
-    if (peer === accountId) return readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, accountId, []);
+    if (peer === accountId) return dropClearedBubbles(accountId, accountId, readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, accountId, []));
     return cachedBubblesFor(accountId, peer).filter((bubble) => !isGroupPhotoBody(bubble.text));
   }
 
@@ -2763,6 +2781,150 @@ export function createChatService(
     for (const listener of typingSessionListeners) listener();
   }
 
+  let chatStateSyncInFlight: Promise<void> | null = null;
+  let chatStateSyncAgain = false;
+
+  function threadTopicFor(accountId: string, threadKey: string): string | null {
+    const thread = threads.get(threadKey);
+    if (thread?.topicId) return thread.topicId;
+    if (threadKey.startsWith("group:")) {
+      const group = groups.get(threadKey.slice("group:".length));
+      if (group?.topicId) return group.topicId;
+    }
+    const stored = readAccountJson<Record<string, string>>(THREAD_KEY, accountId, {});
+    return stored[threadKey] ?? null;
+  }
+
+  function threadHeadSeq(threadKey: string): number {
+    if (!session) return 0;
+    const accountId = session.accountId;
+    let head = 0;
+    const topic = threadTopicFor(accountId, threadKey);
+    if (topic) head = Math.max(head, topicHeadSeq.get(topic) ?? 0, threads.get(threadKey)?.cursor ?? 0);
+    const cached =
+      threadKey === accountId
+        ? readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, accountId, [])
+        : (readCachedBubbles(accountId)[threadKey] ?? []);
+    for (const bubble of cached) {
+      if (typeof bubble.sequence === "number") head = Math.max(head, bubble.sequence);
+    }
+    return head;
+  }
+
+  const threadStateWrites = new Map<string, Promise<boolean>>();
+
+  async function pushThreadState(threadKey: string, patch: ChatThreadStatePatch): Promise<boolean> {
+    const current = session;
+    const api = apiSession;
+    if (!current || !api?.tokens?.access) return false;
+    const epoch = lifecycle;
+    const accountId = current.accountId;
+    const key = JSON.stringify([epoch, accountId, threadKey]);
+    const previous = threadStateWrites.get(key);
+    const send = async (): Promise<boolean> => {
+      if (isStale(epoch, accountId) || apiSession !== api) return false;
+      try {
+        const outgoing = { ...patch };
+        if (typeof outgoing.readUpTo === "number") {
+          outgoing.readUpTo = Math.max(
+            outgoing.readUpTo,
+            readThreadPrefs(accountId)[threadKey]?.readUpTo ?? 0,
+          );
+        }
+        await api.client.chatStateThreadUpdate(threadKey, outgoing);
+        return !isStale(epoch, accountId) && apiSession === api;
+      } catch {
+        // Offline or rejected: keep the local change; the next sync uploads it if the server has no row.
+        return false;
+      }
+    };
+    const write = previous ? previous.then(send, send) : send();
+    threadStateWrites.set(key, write);
+    try {
+      return await write;
+    } finally {
+      if (threadStateWrites.get(key) === write) threadStateWrites.delete(key);
+    }
+  }
+
+  async function syncChatStateInternal(): Promise<void> {
+    const current = session;
+    const api = apiSession;
+    if (!current || !api?.tokens?.access) return;
+    if (chatStateSyncInFlight) {
+      // A change arrived while a snapshot was loading; read the server again afterwards.
+      chatStateSyncAgain = true;
+      return chatStateSyncInFlight;
+    }
+    const epoch = lifecycle;
+    const accountId = current.accountId;
+    const run = (async () => {
+      let state;
+      try {
+        state = await api.client.chatStateGet();
+      } catch {
+        return;
+      }
+      if (isStale(epoch, accountId) || apiSession !== api) return;
+      if (!chatStateSynced(accountId)) {
+        // First sync on this device: upload chat-list actions made before cross-device sync existed.
+        for (const upload of localThreadUploads(accountId, state.threads)) {
+          try {
+            await api.client.chatStateThreadUpdate(upload.threadKey, upload.patch);
+          } catch (cause) {
+            if (
+              !(cause instanceof ApiError) ||
+              cause.status !== 400 ||
+              (upload.patch.clearedUpToSeq ?? 0) <= 0
+            ) return;
+            // Do not let a rejected clear marker block the rest of the first sync.
+            const { clearedUpToSeq: _rejectedClear, ...remaining } = upload.patch;
+            if (isStale(epoch, accountId) || apiSession !== api) return;
+            if (Object.keys(remaining).length > 0) {
+              try {
+                await api.client.chatStateThreadUpdate(upload.threadKey, remaining);
+              } catch {
+                return;
+              }
+            }
+          }
+          if (isStale(epoch, accountId) || apiSession !== api) return;
+        }
+        const settingsPatch = localSettingsUpload(accountId, state.settings);
+        if (Object.keys(settingsPatch).length > 0) {
+          try {
+            await api.client.clientSettingsUpdate(settingsPatch);
+          } catch {
+            return;
+          }
+          if (isStale(epoch, accountId) || apiSession !== api) return;
+        }
+        try {
+          state = await api.client.chatStateGet();
+        } catch {
+          return;
+        }
+        if (isStale(epoch, accountId) || apiSession !== api) return;
+        markChatStateSynced(accountId);
+      }
+      applyServerChatState(accountId, state);
+      // Pending-invite dismissals are already stored per recipient on the server.
+      await syncPendingDmsInternal(epoch, accountId, api, false).catch(() => {});
+      if (isStale(epoch, accountId) || apiSession !== api) return;
+      notifyRealtime();
+    })();
+    chatStateSyncInFlight = run;
+    try {
+      await run;
+    } finally {
+      if (chatStateSyncInFlight === run) chatStateSyncInFlight = null;
+      if (chatStateSyncAgain) {
+        chatStateSyncAgain = false;
+        void syncChatStateInternal();
+      }
+    }
+  }
+
   function startRealtime(): void {
     if (!apiSession) return;
     markStartupStart("realtime-connect");
@@ -2774,6 +2936,12 @@ export function createChatService(
     topicSync = createTopicSync({
       client: apiSession.client,
       onEvent: (event) => {
+        if (event?.type === "chat_state") {
+          if (apiSession === realtimeApi && lifecycle === realtimeEpoch) {
+            void syncChatStateInternal();
+          }
+          return;
+        }
         if (event?.type === "conversation_detached") {
           if (apiSession === realtimeApi && lifecycle === realtimeEpoch) {
             handleConversationDetached(event);
@@ -2795,6 +2963,10 @@ export function createChatService(
       onOpen: () => {
         markStartupEnd("realtime-connect");
         if (typingSession) void typingSession.refreshSetting(true);
+        // Reconnects and the first connection both re-read the server as the source of truth.
+        if (apiSession === realtimeApi && lifecycle === realtimeEpoch) {
+          void syncChatStateInternal();
+        }
       },
     });
     const typingClient = realtimeApi.client;
@@ -4272,7 +4444,7 @@ export function createChatService(
       if (!current) throw new Error("Connect a wallet first.");
       if (peer === current.accountId) {
         markStartupStart("history-fetch");
-        const notes = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
+        const notes = dropClearedBubbles(current.accountId, current.accountId, readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []));
         markStartupEnd("history-fetch", peer);
         return notes;
       }
@@ -4388,6 +4560,7 @@ export function createChatService(
               rememberPayment(own, redemptionKey);
               const payId = acceptPayloadMessageId(working, app.id, from, message.consensusTimestamp);
               const payBubble: ChatBubble = {
+                sequence: message.lastSeq,
                 ...(payId ? { id: payId } : {}),
                 from,
                 amount: formatTinybars(tinybars),
@@ -4406,6 +4579,7 @@ export function createChatService(
               message.consensusTimestamp,
             );
             const attachBubble: ChatBubble = {
+              sequence: message.lastSeq,
               ...(attachId ? { id: attachId } : {}),
               from: decoded.sender,
               attachment: app,
@@ -5338,6 +5512,7 @@ export function createChatService(
 
     async leaveGroup(groupId) {
       const current = requireSession();
+      const leavingAccount = current.accountId;
       const group = groups.get(groupId);
       if (!group) throw new Error("That group was not found on this device.");
       const thread = threads.get(`group:${groupId}`);
@@ -5352,6 +5527,9 @@ export function createChatService(
       groups.delete(groupId);
       threads.delete(`group:${groupId}`);
       persistGroups(current.accountId);
+      // Leaving hides the group from this account's chat list on every device.
+      updateThreadPrefs(leavingAccount, "group:" + groupId, { deleted: true, markedUnread: false });
+      void pushThreadState("group:" + groupId, { hidden: true, markedUnread: false });
     },
 
     async loadGroupThread(groupId, groupOptions) {
@@ -6090,10 +6268,14 @@ export function createChatService(
       const cached = Object.fromEntries(
         Object.entries(readCachedBubbles(current.accountId)).map(([key, list]) => [
           key,
-          list.filter((bubble) => !isGroupPhotoBody(bubble.text)),
+          dropClearedBubbles(current.accountId, key, list.filter((bubble) => !isGroupPhotoBody(bubble.text))),
         ]),
       );
-      const self = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
+      const self = dropClearedBubbles(
+        current.accountId,
+        current.accountId,
+        readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []),
+      );
       return self.length > 0 ? { ...cached, [current.accountId]: self } : { ...cached };
     },
 
@@ -6172,8 +6354,32 @@ export function createChatService(
       await retryPendingGroupMembersInternal(epoch, accountId);
       await syncPendingDmsInternal(epoch, accountId, apiSession, true);
       if (isStale(epoch, accountId)) return;
+      await syncChatStateInternal();
+      if (isStale(epoch, accountId)) return;
       emitGroups();
       notifyRealtime();
+    },
+    syncThreadState(threadKey, patch) {
+      return pushThreadState(threadKey, patch);
+    },
+    async syncClientSettings(patch) {
+      const current = session;
+      const api = apiSession;
+      if (!current || !api?.tokens?.access) return;
+      const epoch = lifecycle;
+      const accountId = current.accountId;
+      try {
+        await api.client.clientSettingsUpdate(patch);
+      } catch {
+        // Keep the local setting; a later sync reconciles from the server.
+      }
+      if (isStale(epoch, accountId) || apiSession !== api) return;
+    },
+    threadHeadSeq(threadKey) {
+      return threadHeadSeq(threadKey);
+    },
+    syncChatState() {
+      return syncChatStateInternal();
     },
     getFriendRequests() {
       return friendRequestsState;

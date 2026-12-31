@@ -268,6 +268,7 @@ export {
   WsTypingClientMessageSchema,
   WsTypingEventSchema,
   WsConversationDetachedEventSchema,
+  WsChatStateEventSchema,
   WsServerEventSchema,
   WsSubscribeMessageSchema,
   WsTicketQuerySchema,
@@ -280,6 +281,7 @@ export type {
   WsTypingClientMessage,
   WsTypingEvent,
   WsConversationDetachedEvent,
+  WsChatStateEvent,
   WsServerEvent,
   WsSubscribeMessage,
   WsTicketResponse,
@@ -366,3 +368,22 @@ export type {
   PendingDmUpsertResponse,
   PendingDmsListResponse,
 } from "./pending-dms.js";
+
+export {
+  CHAT_STATE_MAX_SEQ,
+  CHAT_STATE_MAX_THREADS,
+  CHAT_THREAD_KEY_PATTERN,
+  ChatStateResponseSchema,
+  ChatThreadKeySchema,
+  ChatThreadParamsSchema,
+  ChatThreadStatePatchSchema,
+  ChatThreadStateSchema,
+  ClientSettingsPatchSchema,
+  ClientSettingsSchema,
+} from "./chat-state.js";
+export type {
+  ChatStateResponse,
+  ChatThreadState,
+  ChatThreadStatePatch,
+  ClientSettings,
+} from "./chat-state.js";

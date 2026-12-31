@@ -49,12 +49,17 @@ export const readReceiptsRoutes: FastifyPluginAsync<{
         60,
         60_000,
       );
-      return updateReadReceiptsSettings(
+      const saved = await updateReadReceiptsSettings(
         opts.db,
         opts.runtime,
         request.device!.account,
         request.body,
       );
+      opts.runtime.hub.publishAccountEvent(request.device!.account, {
+        type: "chat_state",
+        scope: "settings",
+      });
+      return saved;
     },
   );
 };
