@@ -89,7 +89,7 @@ The Node-only `@gram/chain` package (`packages/chain`) remains the home for `Hed
 
 - `from`: native `0.0.x` payer
 - `to`: native `0.0.x` receiver
-- `network`: `"mainnet"`
+- `network`: `"mainnet"`. Any other value, including `"testnet"`, is rejected and is not decoded as a payment.
 - `status`: `"pending" | "confirmed" | "failed"` — advisory only. Recipients never trust this field and independently verify the transaction on the Hedera mainnet mirror node.
 
 Old clients that only read `transactionId` and `tinybars` continue to decode the message. Unknown extra fields are ignored. A missing optional field is treated as the previous two-party DM inference (MLS sender is the payer).

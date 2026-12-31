@@ -1,8 +1,7 @@
 import { LedgerError } from "./errors.js";
 import { parseAccountId } from "./ids.js";
 
-const SDK_TX_ID =
-  /^(0\.0\.(?:0|[1-9][0-9]*))@(\d+)\.(\d{1,9})(?:\?scheduled)?(?:\/(\d+))?$/;
+const SDK_TX_ID = /^(0\.0\.(?:0|[1-9][0-9]*))@(\d+)\.(\d{1,9})$/;
 const MIRROR_TX_ID = /^(0\.0\.(?:0|[1-9][0-9]*))-(\d+)-(\d{1,9})$/;
 
 export interface ParsedTransactionId {
@@ -33,6 +32,8 @@ interface MirrorTransactionsResponse {
     entity_id?: string | null;
     transaction_id?: string;
     result?: string;
+    nonce?: number;
+    scheduled?: boolean;
     charged_tx_fee?: number | string;
     transfers?: Array<{ account?: string; amount?: number | string }>;
   }>;
@@ -53,6 +54,9 @@ export function parseHederaTransactionId(raw: string): ParsedTransactionId {
   const value = raw.trim();
   if (looksLikeEvm(value)) {
     throw new LedgerError("evm_address", "Native Hedera transaction IDs only. 0x EVM identifiers are not supported.");
+  }
+  if (value.includes("?") || value.includes("/")) {
+    throw new LedgerError("malformed", "Scheduled and nonce transaction IDs are not accepted.");
   }
   const sdk = SDK_TX_ID.exec(value);
   const mirror = sdk ? null : MIRROR_TX_ID.exec(value);
@@ -100,11 +104,33 @@ function parseTinybarsField(value: unknown): bigint | null {
   return null;
 }
 
-export function parseMirrorTransactionBody(body: unknown): MirrorTransactionRecord | null {
+function isParentMirrorRow(
+  row: NonNullable<MirrorTransactionsResponse["transactions"]>[number],
+  expectedMirrorId?: string,
+): boolean {
+  if (row.scheduled === true) return false;
+  if (typeof row.nonce === "number" && row.nonce !== 0) return false;
+  const id = row.transaction_id ?? "";
+  if (id.includes("/") || id.includes("?")) return false;
+  if (!expectedMirrorId) return true;
+  try {
+    return parseHederaTransactionId(id || expectedMirrorId).mirrorId === expectedMirrorId;
+  } catch {
+    return false;
+  }
+}
+
+export function parseMirrorTransactionBody(
+  body: unknown,
+  expectedTransactionId?: string,
+): MirrorTransactionRecord | null {
   if (!body || typeof body !== "object") return null;
   const rows = (body as MirrorTransactionsResponse).transactions;
   if (!Array.isArray(rows) || rows.length === 0) return null;
-  const row = rows.find((item) => item?.result === "SUCCESS") ?? rows[0];
+  const expectedMirrorId = expectedTransactionId
+    ? parseHederaTransactionId(expectedTransactionId).mirrorId
+    : undefined;
+  const row = rows.find((item) => item && isParentMirrorRow(item, expectedMirrorId));
   if (!row) return null;
   const transfers: MirrorTransfer[] = [];
   for (const transfer of row.transfers ?? []) {

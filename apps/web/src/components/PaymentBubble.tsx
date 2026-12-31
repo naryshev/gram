@@ -13,12 +13,19 @@ export function PaymentBubble({
   onRetry?: () => void;
   onDismiss?: () => void;
 }) {
-  const status = message.paymentStatus ?? (message.amount ? "confirmed" : "pending");
+  const status = message.paymentStatus ?? "unverified";
   const amount = message.amount ?? "";
   const from = message.paymentFrom ?? message.from;
   const to = message.paymentTo ?? "";
   const txId = message.transactionId;
-  const hashscan = message.hashscanUrl ?? (txId ? hashscanTransactionUrl(txId) : null);
+  let hashscan = message.hashscanUrl ?? null;
+  if (!hashscan && txId) {
+    try {
+      hashscan = hashscanTransactionUrl(txId);
+    } catch {
+      hashscan = null;
+    }
+  }
   const label =
     status === "sending"
       ? "Sending payment…"
@@ -57,10 +64,15 @@ export function PaymentBubble({
           {message.paymentError}
         </p>
       ) : null}
-      {status === "failed" || status === "rejected" || status === "unverified" ? (
+      {status === "failed" || status === "rejected" || status === "unverified" || status === "confirming" ? (
         <div className="pay-bubble-actions">
           {onRetry ? (
-            <button type="button" className="ghost compact" onClick={onRetry}>
+            <button
+              type="button"
+              className="ghost compact"
+              disabled={status === "confirming" || message.paymentRetryable === false}
+              onClick={onRetry}
+            >
               Retry
             </button>
           ) : null}

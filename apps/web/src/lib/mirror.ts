@@ -135,11 +135,7 @@ export function tinybarsToHbar(tinybars: bigint): string {
 }
 
 export function normalizeMirrorTransactionId(transactionId: string): string {
-  try {
-    return normalizeLedgerTransactionId(transactionId);
-  } catch {
-    return transactionId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
-  }
+  return normalizeLedgerTransactionId(transactionId);
 }
 
 /** Stable redemption key: mirror transaction id plus the receipt consensus time. */
@@ -157,10 +153,22 @@ function retryAfterDelayMs(response: Response, fallback: number): number {
   return fallback;
 }
 
+const MIRROR_FETCH_TIMEOUT_MS = 8_000;
+
+async function fetchWithTimeout(fetchImpl: typeof fetch, url: string): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), MIRROR_FETCH_TIMEOUT_MS);
+  try {
+    return await fetchImpl(url, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function fetchWithBackoff(fetchImpl: typeof fetch, url: string): Promise<Response> {
   let delay = 400;
   for (let attempt = 0; attempt < 5; attempt++) {
-    const response = await fetchImpl(url);
+    const response = await fetchWithTimeout(fetchImpl, url);
     if (response.status !== 429) return response;
     await new Promise((resolve) => setTimeout(resolve, retryAfterDelayMs(response, delay)));
     delay *= 2;
@@ -225,7 +233,7 @@ export function createMirrorClient(fetchImpl: typeof fetch = fetch): MirrorClien
       const response = await fetchWithBackoff(fetchImpl, `${MIRROR_BASE}/transactions/${normalized}`);
       if (response.status === 404) return null;
       if (!response.ok) throw new Error(`Mirror transaction lookup failed (${response.status})`);
-      const parsed = parseMirrorTransactionBody(await response.json());
+      const parsed = parseMirrorTransactionBody(await response.json(), transactionId);
       if (!parsed) return null;
       return {
         transactionId: parsed.transactionId || transactionId,

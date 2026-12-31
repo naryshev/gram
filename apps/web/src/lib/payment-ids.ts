@@ -63,6 +63,19 @@ export function parsePaymentNetwork(raw: unknown): PaymentNetwork {
   throw new Error("Gram payments are Hedera mainnet only.");
 }
 
+/** Hedera default max valid duration is 180s. Margin covers mirror lag. */
+export const PAYMENT_VALID_DURATION_MS = 180_000;
+export const PAYMENT_EXPIRY_MARGIN_MS = 30_000;
+
+export function paymentValidStartMs(transactionId: string): number {
+  const parsed = parsePaymentTransactionId(transactionId);
+  return Number(parsed.seconds) * 1000;
+}
+
+export function paymentMayHaveExpired(transactionId: string, now = Date.now()): boolean {
+  return now > paymentValidStartMs(transactionId) + PAYMENT_VALID_DURATION_MS + PAYMENT_EXPIRY_MARGIN_MS;
+}
+
 export function hashscanTransactionUrl(transactionId: string): string {
   const parsed = parsePaymentTransactionId(transactionId);
   return `https://hashscan.io/mainnet/transaction/${parsed.sdkId}`;

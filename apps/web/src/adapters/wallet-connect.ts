@@ -466,7 +466,9 @@ export async function pingWalletSession(
   timeoutMs = WALLET_PING_TIMEOUT_MS,
 ): Promise<boolean> {
   const client = connector.walletConnectClient;
-  if (!client?.ping) return hasLiveWalletSession(connector, accountId);
+  // A missing ping method means liveness is unknown, not alive. A session reply
+  // is not an approval and must not be treated as one.
+  if (!client?.ping) return false;
   const sessions = peerSessions(connector, accountId);
   if (sessions.length === 0) return false;
   for (const session of sessions) {
@@ -822,41 +824,13 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
         );
         request.catch(() => undefined);
         let result: { transactionId?: string };
-        let watchAlive = true;
-        const deadSession = new Promise<never>((_, reject) => {
-          const timer = setInterval(() => {
-            if (!watchAlive) {
-              clearInterval(timer);
-              return;
-            }
-            void pingWalletSession(connector, accountId).then((alive) => {
-              if (!watchAlive) return;
-              if (!alive) {
-                watchAlive = false;
-                clearInterval(timer);
-                reject(new WalletNotRespondingError());
-              }
-            });
-          }, WALLET_PING_TIMEOUT_MS);
-          request.finally(() => {
-            watchAlive = false;
-            clearInterval(timer);
-          });
-        });
         try {
-          await Promise.race([
-            awaitApproval(connector, request, WALLET_TX_TIMEOUT_MS, WALLET_CONNECT_RETURN_GRACE_MS),
-            deadSession,
-          ]);
+          // The request is already on the wire. A later ping failure is a timeout,
+          // not proof the wallet rejected or never received the transfer.
+          await awaitApproval(connector, request, WALLET_TX_TIMEOUT_MS, WALLET_CONNECT_RETURN_GRACE_MS);
           result = await request;
         } catch (cause) {
-          watchAlive = false;
-          if (isWalletNotResponding(cause)) throw new WalletNotRespondingError();
-          const stillAlive = await pingWalletSession(connector, accountId).catch(() => false);
-          if (!stillAlive) throw new WalletNotRespondingError();
           throw describeSignFailure(cause);
-        } finally {
-          watchAlive = false;
         }
         if (result.transactionId) return { transactionId: result.transactionId };
         try {

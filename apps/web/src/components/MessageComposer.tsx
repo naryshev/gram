@@ -180,14 +180,13 @@ export function MessageComposer({
       {walletDead ? (
         <WalletNotRespondingPanel
           onRetry={async () => {
-            if (!onSendPayment || !lastPayRaw.current) return;
             setWalletDead(false);
             setBusy(true);
             try {
-              await onSendPayment(lastPayRaw.current);
+              await runtime.chat.resumePendingPayments?.();
               setMode("text");
+              setStatus("Still confirming this payment. Gram will keep checking the same transaction.");
             } catch (cause) {
-              if (isWalletNotResponding(cause)) setWalletDead(true);
               setError(true);
               setStatus(cause instanceof Error ? cause.message : "HBAR transfer was not completed.");
             } finally {

@@ -262,6 +262,7 @@ export function decodeAppMessage(
       typeof value.tinybars === "string" &&
       /^[1-9][0-9]*$/.test(value.tinybars)
     ) {
+      if (value.network !== undefined && value.network !== "mainnet") return null;
       return {
         v: 1,
         t: "hbar",

@@ -188,7 +188,7 @@ export class RestMirrorReader implements MirrorReader, ChunkReader {
     const parsed = parseHederaTransactionId(transactionId);
     try {
       const body = await this.getJson<unknown>(`${this.baseUrl}/transactions/${parsed.mirrorId}`);
-      return parseMirrorTransactionBody(body);
+      return parseMirrorTransactionBody(body, parsed.sdkId);
     } catch (error) {
       if (error instanceof LedgerError && error.status === 404) return null;
       throw error;

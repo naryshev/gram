@@ -44,6 +44,14 @@ describe("payment bubble states", () => {
     );
   });
 
+  it("does not render a statusless cached bubble as Confirmed", () => {
+    const statusless = bubble("confirmed");
+    delete statusless.paymentStatus;
+    render(<PaymentBubble message={statusless} mine />);
+    expect(screen.getByText("Unverified payment")).toBeInTheDocument();
+    expect(screen.queryByText(/Confirmed/)).toBeNull();
+  });
+
   it("shows Sending payment… for the optimistic sender bubble", () => {
     render(<PaymentBubble message={bubble("sending")} mine />);
     expect(screen.getAllByText("Sending payment…").length).toBeGreaterThan(0);

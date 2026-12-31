@@ -30,6 +30,36 @@ describe("Hedera transaction IDs", () => {
       /0x EVM/,
     );
     expect(() => parseHederaTransactionId("not-a-tx")).toThrow(LedgerError);
+    expect(() => parseHederaTransactionId("0.0.100@1700000000.123456789?scheduled")).toThrow(/Scheduled and nonce/);
+    expect(() => parseHederaTransactionId("0.0.100-1700000000-123456789/1")).toThrow(/Scheduled and nonce/);
+  });
+
+  it("selects the parent row and does not confirm a failed parent with a successful child", () => {
+    const parsed = parseMirrorTransactionBody(
+      {
+        transactions: [
+          {
+            transaction_id: "0.0.100-1700000000-123456789",
+            nonce: 0,
+            scheduled: false,
+            result: "INSUFFICIENT_ACCOUNT_BALANCE",
+            transfers: [],
+          },
+          {
+            transaction_id: "0.0.100-1700000000-123456789/1",
+            nonce: 1,
+            result: "SUCCESS",
+            transfers: [
+              { account: "0.0.100", amount: -100000000 },
+              { account: "0.0.200", amount: 100000000 },
+            ],
+          },
+        ],
+      },
+      "0.0.100@1700000000.123456789",
+    );
+    expect(parsed?.result).toBe("INSUFFICIENT_ACCOUNT_BALANCE");
+    expect(parsed?.transfers).toEqual([]);
   });
 
   it("parses a mirror transaction body and drops unsafe transfer amounts", () => {

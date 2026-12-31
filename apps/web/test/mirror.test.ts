@@ -53,4 +53,12 @@ describe("mainnet mirror client", () => {
     expect(fetchImpl).toHaveBeenCalledTimes(2);
     vi.useRealTimers();
   });
+
+  it("does not build a mirror URL for an invalid transaction id", async () => {
+    const fetchImpl = vi.fn();
+    const mirror = createMirrorClient(fetchImpl as unknown as typeof fetch);
+    await expect(mirror.getTransaction("../x")).rejects.toThrow();
+    await expect(mirror.getTransaction("0.0.100@1.2?limit=1")).rejects.toThrow();
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
 });

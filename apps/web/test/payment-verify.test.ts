@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { classifyPaymentFailure, mapMirrorPaymentResult } from "../src/lib/payment-errors.js";
 import { parseTinybarsAmount } from "../src/lib/payment-ids.js";
 import {
+  confirmedPaymentConversation,
   hasConfirmedPayment,
+  listPendingPayments,
   markPaymentConfirmed,
   markPaymentPosted,
   persistPendingPayment,
@@ -131,5 +133,34 @@ describe("payment failure mapping and idempotency", () => {
     expect(markPaymentConfirmed("0.0.100", "0.0.100@1700000000.123456789")).toBe(true);
     expect(markPaymentConfirmed("0.0.100", "0.0.100-1700000000-123456789")).toBe(false);
     expect(hasConfirmedPayment("0.0.100", "0.0.100@1700000000.123456789")).toBe(true);
+  });
+
+  it("rejects a tampered pending row whose from is not the owning account", () => {
+    localStorage.setItem(
+      "gram-pending-payments:0.0.100",
+      JSON.stringify([
+        {
+          transactionId: "0.0.100@1700000000.123456789",
+          conversation: "0.0.300",
+          tinybars: "100000000",
+          from: "0.0.999",
+          to: "0.0.300",
+          network: "mainnet",
+          createdAt: new Date().toISOString(),
+          bubbleId: "pay-tampered",
+          posted: false,
+          confirmed: false,
+          status: "pending",
+        },
+      ]),
+    );
+    expect(listPendingPayments("0.0.100")).toEqual([]);
+  });
+
+  it("records the thread that confirmed a tx id so a second thread is not treated as the same confirmation", () => {
+    expect(markPaymentConfirmed("0.0.100", "0.0.100@1700000001.1", "0.0.200")).toBe(true);
+    expect(confirmedPaymentConversation("0.0.100", "0.0.100@1700000001.1")).toBe("0.0.200");
+    expect(markPaymentConfirmed("0.0.100", "0.0.100@1700000001.1", "0.0.300")).toBe(false);
+    expect(confirmedPaymentConversation("0.0.100", "0.0.100@1700000001.1")).toBe("0.0.200");
   });
 });

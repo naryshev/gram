@@ -21,23 +21,11 @@ function storageKey(accountId: string): string {
   return `${PENDING_PAYMENT_KEY}:${accountId}`;
 }
 
-function readAll(accountId: string): PendingPayment[] {
-  try {
-    const raw = localStorage.getItem(storageKey(accountId));
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(isPendingPayment);
-  } catch {
-    return [];
-  }
-}
-
 function writeAll(accountId: string, rows: PendingPayment[]): void {
   localStorage.setItem(storageKey(accountId), JSON.stringify(rows));
 }
 
-function isPendingPayment(value: unknown): value is PendingPayment {
+function isPendingPayment(value: unknown, owner: string): value is PendingPayment {
   if (!value || typeof value !== "object") return false;
   const row = value as Partial<PendingPayment>;
   try {
@@ -50,6 +38,8 @@ function isPendingPayment(value: unknown): value is PendingPayment {
     return false;
   }
   return (
+    row.from === owner &&
+    row.conversation === row.to &&
     row.network === "mainnet" &&
     typeof row.createdAt === "string" &&
     typeof row.bubbleId === "string" &&
@@ -59,7 +49,16 @@ function isPendingPayment(value: unknown): value is PendingPayment {
 }
 
 export function listPendingPayments(accountId: string): PendingPayment[] {
-  return readAll(parsePaymentAccount(accountId));
+  const owner = parsePaymentAccount(accountId);
+  try {
+    const raw = localStorage.getItem(storageKey(owner));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((row) => isPendingPayment(row, owner));
+  } catch {
+    return [];
+  }
 }
 
 export function listOpenPendingPayments(accountId: string): PendingPayment[] {
@@ -79,6 +78,12 @@ export function getPendingPayment(accountId: string, transactionId: string): Pen
 
 export function persistPendingPayment(accountId: string, payment: PendingPayment): PendingPayment {
   const owner = parsePaymentAccount(accountId);
+  const from = parsePaymentAccount(payment.from);
+  const to = parsePaymentAccount(payment.to);
+  const conversation = parsePaymentAccount(payment.conversation);
+  if (from !== owner || conversation !== to) {
+    throw new Error("Pending payment does not belong to this account and conversation.");
+  }
   const normalized: PendingPayment = {
     ...payment,
     transactionId: parsePaymentTransactionId(payment.transactionId).sdkId,
@@ -131,31 +136,65 @@ function confirmedKey(accountId: string): string {
   return `${CONFIRMED_PAYMENT_KEY}:${accountId}`;
 }
 
-function readConfirmed(accountId: string): Set<string> {
+interface ConfirmedPaymentRecord {
+  id: string;
+  conversation: string;
+}
+
+function readConfirmed(accountId: string): ConfirmedPaymentRecord[] {
   try {
     const raw = localStorage.getItem(confirmedKey(accountId));
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-    return new Set(Array.isArray(parsed) ? parsed.filter((item) => typeof item === "string") : []);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((item) => {
+      if (typeof item === "string") return [{ id: item, conversation: "" }];
+      if (item && typeof item === "object" && typeof (item as ConfirmedPaymentRecord).id === "string") {
+        return [{
+          id: (item as ConfirmedPaymentRecord).id,
+          conversation: typeof (item as ConfirmedPaymentRecord).conversation === "string"
+            ? (item as ConfirmedPaymentRecord).conversation
+            : "",
+        }];
+      }
+      return [];
+    });
   } catch {
-    return new Set();
+    return [];
   }
+}
+
+export function confirmedPaymentConversation(accountId: string, transactionId: string): string | null {
+  const owner = parsePaymentAccount(accountId);
+  const mirrorId = parsePaymentTransactionId(transactionId).mirrorId;
+  return readConfirmed(owner).find((row) => row.id === mirrorId)?.conversation ?? null;
 }
 
 export function hasConfirmedPayment(accountId: string, transactionId: string): boolean {
   const owner = parsePaymentAccount(accountId);
   const mirrorId = parsePaymentTransactionId(transactionId).mirrorId;
-  if (readConfirmed(owner).has(mirrorId)) return true;
+  if (readConfirmed(owner).some((row) => row.id === mirrorId)) return true;
   return getPendingPayment(owner, transactionId)?.confirmed === true;
 }
 
 /** Returns false when this tx id was already marked confirmed. */
-export function markPaymentConfirmed(accountId: string, transactionId: string): boolean {
+export function markPaymentConfirmed(
+  accountId: string,
+  transactionId: string,
+  conversation = "",
+): boolean {
   const owner = parsePaymentAccount(accountId);
   const mirrorId = parsePaymentTransactionId(transactionId).mirrorId;
   const confirmed = readConfirmed(owner);
-  if (confirmed.has(mirrorId)) return false;
-  confirmed.add(mirrorId);
-  localStorage.setItem(confirmedKey(owner), JSON.stringify([...confirmed]));
+  const existing = confirmed.find((row) => row.id === mirrorId);
+  if (existing) {
+    if (!existing.conversation && conversation) {
+      existing.conversation = conversation;
+      localStorage.setItem(confirmedKey(owner), JSON.stringify(confirmed));
+    }
+    return false;
+  }
+  confirmed.push({ id: mirrorId, conversation });
+  localStorage.setItem(confirmedKey(owner), JSON.stringify(confirmed));
   const current = getPendingPayment(owner, transactionId);
   if (current && !current.confirmed) {
     persistPendingPayment(owner, { ...current, confirmed: true, status: "confirmed" });

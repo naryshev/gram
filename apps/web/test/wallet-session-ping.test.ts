@@ -48,6 +48,10 @@ describe("WalletConnect dead-session detection", () => {
     await expect(pingWalletSession(connector({ ping }), "0.0.1234", 50)).resolves.toBe(false);
   });
 
+  it("treats a missing ping method as liveness unknown, not alive", async () => {
+    await expect(pingWalletSession(connector({}), "0.0.1234", 50)).resolves.toBe(false);
+  });
+
   it("refuses to proceed when the session ping fails", async () => {
     const ping = vi.fn(async () => {
       throw new Error("Ping request expired without receiving any acknowledgement");

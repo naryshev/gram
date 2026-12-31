@@ -212,7 +212,11 @@ describe("floating 3-pane shell", () => {
   });
 
   it("renders confirmed HBAR receipts as payment pills", async () => {
-    useSession.getState().appendMessage("0.0.5678", { from: "0.0.1234", amount: "15" });
+    useSession.getState().appendMessage("0.0.5678", {
+      from: "0.0.1234",
+      amount: "15",
+      paymentStatus: "confirmed",
+    });
     renderApp("/chats/0.0.5678", signedInRuntime());
     expect((await screen.findAllByText("15 ℏ sent · Confirmed")).length).toBeGreaterThan(0);
     expect(document.querySelector(".pay-receipt")).toBeTruthy();
