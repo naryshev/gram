@@ -530,7 +530,12 @@ export function ThreadInspector() {
 
           {target.kind === "group" && activeGroup ? (
             <div className="stack">
-              {admin ? (
+              {admin &&
+              !(
+                activeGroup.serverId &&
+                activeGroup.kind === "group" &&
+                !activeGroup.isAnnouncement
+              ) ? (
                 <GroupInvitePanel group={activeGroup} accountId={session.accountId} compact />
               ) : null}
               <button

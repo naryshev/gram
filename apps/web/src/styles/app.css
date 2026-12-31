@@ -6923,3 +6923,75 @@ button.auth-status-trigger[aria-expanded="true"] {
     scale: none;
   }
 }
+
+/* Community group share sheet */
+.group-share-sheet-inner {
+  min-height: 0;
+  height: auto;
+  max-height: calc(100dvh - max(12px, env(safe-area-inset-top)));
+}
+.group-share-layer .group-share-sheet {
+  align-self: flex-end;
+}
+.group-share-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 8px 16px calc(20px + env(safe-area-inset-bottom));
+  overflow: auto;
+}
+.group-share-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.group-share-option {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 14px 14px;
+  border: 1px solid var(--line, rgba(0, 0, 0, 0.08));
+  border-radius: 14px;
+  background: var(--surface, var(--canvas));
+  color: var(--ink);
+  text-align: left;
+  cursor: pointer;
+}
+.group-share-option span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.group-share-option small,
+.group-share-friend small {
+  color: var(--muted, var(--ink-muted, inherit));
+  font-size: 13px;
+}
+.group-share-friend-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.group-share-friend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  cursor: pointer;
+}
+.group-share-friend.is-selected {
+  background: color-mix(in srgb, var(--accent, #6b4ea0) 12%, transparent);
+}
+.group-share-friend-copy {
+  display: flex;
+  flex-direction: column;
+}
+.group-share-link-actions {
+  display: flex;
+  gap: 8px;
+}

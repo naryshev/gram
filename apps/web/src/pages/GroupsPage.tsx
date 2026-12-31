@@ -14,7 +14,9 @@ import { useRuntime } from "../components/RuntimeProvider.js";
 import { useSplashRelease } from "../state/splash-release.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
 import { GroupInvitePanel } from "../components/GroupInvitePanel.js";
-import { resolveGroupDisplay } from "../lib/group-settings.js";
+import { GroupShareSheet } from "../components/GroupShareSheet.js";
+import { GramIcon } from "../components/GramIcons.js";
+import { isGroupAdmin, resolveGroupDisplay } from "../lib/group-settings.js";
 import { isPhantomSelfGroup, parseMemberAccounts } from "../lib/groups.js";
 import { groupThreadKey, useSession } from "../state/session.js";
 import { useShell } from "../state/shell.js";
@@ -34,6 +36,7 @@ export function GroupsPage() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const mergeThread = useSession((state) => state.mergeThread);
   const appendMessage = useSession((state) => state.appendMessage);
   const allGroups = sessionGroups.length > 0 ? sessionGroups : runtime.chat.listGroups();
@@ -117,6 +120,11 @@ export function GroupsPage() {
 
   if (group) {
     const display = resolveGroupDisplay(group, groupSettings[group.id]);
+    // Community group chats (attached groups and General) use the header share sheet
+    // instead of the inline "Invite people" panel.
+    const communityGroup =
+      Boolean(group.serverId) && group.kind === "group" && !group.isAnnouncement;
+    const canShare = communityGroup && isGroupAdmin(group, current.accountId);
     const subtitle = display.about
       ? `${memberCount} members · ${display.about}`
       : `${memberCount} members`;
@@ -130,10 +138,24 @@ export function GroupsPage() {
             subtitle={subtitle}
             selectionMode={msgActions.selectionMode}
             onExitSelection={msgActions.exitSelection}
+            actions={
+              communityGroup && canShare ? (
+                <button
+                  className="icon-btn"
+                  type="button"
+                  aria-label="Share group"
+                  aria-haspopup="dialog"
+                  aria-expanded={shareOpen}
+                  onClick={() => setShareOpen(true)}
+                >
+                  <GramIcon name="share" size={20} />
+                </button>
+              ) : null
+            }
           />
           <div className="log" role="log" tabIndex={0} aria-label="Group messages">
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>
-            {group.members.length <= 1 && group.owner === current.accountId ? (
+            {!communityGroup && group.members.length <= 1 && group.owner === current.accountId ? (
               <GroupInvitePanel group={group} accountId={current.accountId} />
             ) : null}
             {visibleBubbles.map((bubble, index) => (
@@ -196,6 +218,13 @@ export function GroupsPage() {
               }}
             />
           )}
+          {shareOpen && communityGroup && canShare ? (
+            <GroupShareSheet
+              group={group}
+              accountId={current.accountId}
+              onClose={() => setShareOpen(false)}
+            />
+          ) : null}
           <DeleteMessagesSheet
             messages={msgActions.deleteSheetMessages}
             canDeleteForEveryone={msgActions.canDeleteSheetForEveryone}

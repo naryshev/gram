@@ -207,6 +207,9 @@ export const invites = pgTable("invites", {
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   autoApprove: boolean("auto_approve").notNull().default(false),
+  targetConversationId: text("target_conversation_id").references(() => conversations.id, {
+    onDelete: "set null",
+  }),
 });
 
 export const inviteRedemptions = pgTable(
