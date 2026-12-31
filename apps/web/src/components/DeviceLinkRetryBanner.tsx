@@ -4,6 +4,8 @@ import { isHederaWalletSession } from "../adapters/hedera-session.js";
 import { assertMainnetSession, connectWallet } from "../adapters/chain-wallet.js";
 import { openHashPackApp, walletSessionIsLive } from "../adapters/wallet-connect.js";
 import { useRuntime } from "./RuntimeProvider.js";
+import { DEVICE_LIMIT_NOTICE } from "../lib/config.js";
+import { DeviceCapPanel } from "./DeviceCapPanel.js";
 
 export const DEVICE_LINK_RETRY_MESSAGE =
   "This device isn't linked yet. Sign in HashPack to link it.";
@@ -158,6 +160,9 @@ export function DeviceLinkRetryBanner() {
           ? DEVICE_LINK_WAITING_MESSAGE
           : DEVICE_LINK_RETRY_MESSAGE;
 
+  const capBlocked =
+    error === DEVICE_LIMIT_NOTICE || /5 active devices|device limit/i.test(error);
+
   return (
     <div className="device-link-retry" role="status" data-testid="device-link-retry">
       <span className="device-link-retry-text">{message}</span>
@@ -180,6 +185,7 @@ export function DeviceLinkRetryBanner() {
           </button>
         )}
       </div>
+      {capBlocked ? <DeviceCapPanel wallet={session} onContinue={retry} /> : null}
     </div>
   );
 }

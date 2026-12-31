@@ -1,5 +1,7 @@
 import { useRuntime } from "./RuntimeProvider.js";
 import { retryOutboxItem } from "../lib/send-outbox.js";
+import { openHashPackApp } from "../adapters/wallet-connect.js";
+import { resolveReceiptState, useTopicReceipts } from "../lib/read-receipts.js";
 import {
   useEffect,
   useRef,
@@ -88,6 +90,7 @@ export function MessageRow({
   const runtime = useRuntime();
   const [menuOpen, setMenuOpen] = useState(false);
   const [pressing, setPressing] = useState(false);
+  useTopicReceipts(message.topicId);
   const wrapRef = useRef<HTMLDivElement>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
@@ -224,7 +227,29 @@ export function MessageRow({
     >
       {checkbox}
       <div className="message-row-content">
-        {sentStamp || editedStamp || message.pending || message.sending || message.sendFailed ? (
+        {(() => {
+          const isGroup = threadKey.startsWith("group:");
+          const receiptState = resolveReceiptState(message, {
+            mine,
+            isGroup,
+            topicId: message.topicId,
+            myAccountId: currentAccountId,
+            otherMemberCount: isGroup
+              ? Math.max(
+                  0,
+                  (useSession.getState().groups.find((g) => g.id === threadKey.slice("group:".length))?.members.length ?? 0) - 1,
+                )
+              : 1,
+          });
+          const showMeta =
+            Boolean(sentStamp) ||
+            Boolean(editedStamp) ||
+            Boolean(message.pending) ||
+            Boolean(message.sending) ||
+            Boolean(message.waitingWallet) ||
+            Boolean(message.sendFailed) ||
+            receiptState !== "none";
+          return showMeta ? (
           <div className="message-meta-line">
             {editedStamp ? (
               <span className="message-edited-meta" data-testid="message-edited-label">
@@ -263,6 +288,41 @@ export function MessageRow({
                 Sending…
               </span>
             ) : null}
+            {message.waitingWallet ? (
+              <span className="message-waiting-wallet" data-testid="message-waiting-wallet" role="status">
+                <span>Waiting for wallet approval</span>
+                <button
+                  type="button"
+                  className="message-open-wallet"
+                  data-testid="message-open-wallet"
+                  onClick={() => {
+                    const accountId = useSession.getState().session?.accountId;
+                    if (accountId) openHashPackApp(accountId);
+                  }}
+                >
+                  Open HashPack
+                </button>
+              </span>
+            ) : null}
+            {receiptState === "delivered" ? (
+              <span
+                className="message-receipt message-receipt-delivered"
+                data-testid="receipt-delivered"
+                aria-label="Delivered"
+                title="Delivered"
+              >
+                ✓
+              </span>
+            ) : receiptState === "seen" ? (
+              <span
+                className="message-receipt message-receipt-seen"
+                data-testid="receipt-seen"
+                aria-label="Seen"
+                title="Seen"
+              >
+                ✓✓
+              </span>
+            ) : null}
             {message.sendFailed && message.id ? (
               <button
                 type="button"
@@ -292,7 +352,8 @@ export function MessageRow({
               </span>
             ) : null}
           </div>
-        ) : null}
+          ) : null;
+        })()}
         <div className="message-row-body">
           {mine ? menuTrigger : null}
           <div

@@ -12,15 +12,20 @@ export interface OutboxItem {
   peer: string;
   text: string;
   sentAt: string;
-  status: "sending" | "failed";
+  status: "sending" | "waiting-wallet" | "failed";
   error?: string;
 }
 
 type OutboxMap = Record<string, OutboxItem[]>;
 
 const PREFIX = "gram-send-outbox:";
+/** Stop retrying an unsent message after this window and surface a tap-to-retry failure. */
+export const OUTBOX_WAIT_TIMEOUT_MS = 22_000;
+const RETRY_INTERVAL_MS = 1500;
+
 let snapshot: { accountId: AccountId | null; items: OutboxMap } = { accountId: null, items: {} };
 const listeners = new Set<() => void>();
+const attemptStartedAt = new Map<string, number>();
 
 function emit(): void {
   for (const l of listeners) l();
@@ -99,21 +104,35 @@ export function enqueueOutbox(accountId: AccountId, peer: string, text: string):
     sentAt: new Date().toISOString(),
     status: "sending",
   };
+  attemptStartedAt.set(item.id, Date.now());
   update(accountId, peer, (list) => [...list, item]);
   return item;
 }
 
 export function removeOutboxItem(accountId: AccountId, peer: string, id: string): void {
+  attemptStartedAt.delete(id);
   update(accountId, peer, (list) => list.filter((item) => item.id !== id));
 }
 
 export function markOutboxFailed(accountId: AccountId, peer: string, id: string, error: string): void {
+  attemptStartedAt.delete(id);
   update(accountId, peer, (list) =>
     list.map((item) => (item.id === id ? { ...item, status: "failed", error } : item)),
   );
 }
 
+export function markOutboxWaitingWallet(accountId: AccountId, peer: string, id: string): void {
+  update(accountId, peer, (list) =>
+    list.map((item) =>
+      item.id === id && item.status !== "waiting-wallet"
+        ? { ...item, status: "waiting-wallet", error: undefined }
+        : item,
+    ),
+  );
+}
+
 export function markOutboxSending(accountId: AccountId, peer: string, id: string): void {
+  attemptStartedAt.set(id, Date.now());
   update(accountId, peer, (list) =>
     list.map((item) => (item.id === id ? { ...item, status: "sending", error: undefined } : item)),
   );
@@ -126,6 +145,7 @@ export function outboxBubble(accountId: AccountId, item: OutboxItem): ChatBubble
     text: item.text,
     sentAt: item.sentAt,
     sending: item.status === "sending",
+    waitingWallet: item.status === "waiting-wallet",
     sendFailed: item.status === "failed",
   };
 }
@@ -171,6 +191,12 @@ function isNotReadyError(cause: unknown): boolean {
   );
 }
 
+function hasTimedOut(item: OutboxItem): boolean {
+  const started = attemptStartedAt.get(item.id) ?? Date.parse(item.sentAt);
+  if (!Number.isFinite(started)) return false;
+  return Date.now() - started >= OUTBOX_WAIT_TIMEOUT_MS;
+}
+
 function scheduleRetry(chat: ChatService, accountId: AccountId, peer: string): void {
   const key = `${accountId}:${peer}`;
   if (retryTimers.has(key)) return;
@@ -179,14 +205,15 @@ function scheduleRetry(chat: ChatService, accountId: AccountId, peer: string): v
     setTimeout(() => {
       retryTimers.delete(key);
       void flushOutbox(chat, accountId, peer);
-    }, 1500),
+    }, RETRY_INTERVAL_MS),
   );
 }
 
 /**
  * Deliver queued optimistic messages for one thread, in order, single-flight per
- * account+thread. Messages wait (still "sending") while the thread is not ready and
- * are marked failed only on a real send failure.
+ * account+thread. Messages wait while the thread is not ready, show "Waiting for
+ * wallet approval" when a device link is pending, and fail cleanly after
+ * OUTBOX_WAIT_TIMEOUT_MS instead of spinning forever.
  */
 export function flushOutbox(chat: ChatService, accountId: AccountId, peer: string): Promise<void> {
   const key = `${accountId}:${peer}`;
@@ -194,13 +221,30 @@ export function flushOutbox(chat: ChatService, accountId: AccountId, peer: strin
   if (existing) return existing;
   const task = (async () => {
     for (;;) {
-      const next = outboxFor(accountId, peer).find((item) => item.status === "sending");
+      const next = outboxFor(accountId, peer).find(
+        (item) => item.status === "sending" || item.status === "waiting-wallet",
+      );
       if (!next) return;
+      if (!attemptStartedAt.has(next.id)) {
+        const parsed = Date.parse(next.sentAt);
+        attemptStartedAt.set(next.id, Number.isFinite(parsed) ? parsed : Date.now());
+      }
       if (chat.whenReady) await chat.whenReady();
       // Account-switch guard: never deliver this account's queued messages as another account.
       const active = useSession.getState().session?.accountId;
       if (active && active !== accountId) return;
       const self = peer === accountId;
+
+      if (!self && chat.deviceLinkPending?.()) {
+        if (hasTimedOut(next)) {
+          markOutboxFailed(accountId, peer, next.id, "Wallet approval timed out. Tap to retry.");
+          continue;
+        }
+        markOutboxWaitingWallet(accountId, peer, next.id);
+        scheduleRetry(chat, accountId, peer);
+        return;
+      }
+
       const known = chat.hasKnownDm ? chat.hasKnownDm(peer) : Boolean(chat.hasActiveDm?.(peer));
       if (!self && !known && !chat.hasActiveDm?.(peer)) {
         // No DM thread yet.
@@ -209,7 +253,10 @@ export function flushOutbox(chat: ChatService, accountId: AccountId, peer: strin
           try {
             lookupActive = Boolean((await chat.lookupWallet(peer)).gramDeviceActive);
           } catch {
-            // Directory unavailable: keep waiting instead of queueing a pending DM.
+            if (hasTimedOut(next)) {
+              markOutboxFailed(accountId, peer, next.id, "Could not reach directory. Tap to retry.");
+              continue;
+            }
             scheduleRetry(chat, accountId, peer);
             return;
           }
@@ -219,7 +266,7 @@ export function flushOutbox(chat: ChatService, accountId: AccountId, peer: strin
               removeOutboxItem(accountId, peer, next.id);
               for (const l of deliveredListeners) l(peer, { ...bubble, id: next.id }, next.id);
             } catch (cause) {
-              if (isNotReadyError(cause)) {
+              if (isNotReadyError(cause) && !hasTimedOut(next)) {
                 scheduleRetry(chat, accountId, peer);
                 return;
               }
@@ -234,8 +281,25 @@ export function flushOutbox(chat: ChatService, accountId: AccountId, peer: strin
           }
         }
       }
-      if (!self && chat.ensureDmMls) await chat.ensureDmMls(peer).catch(() => false);
+      if (!self && chat.ensureDmMls) {
+        const hasMls = await chat.ensureDmMls(peer).catch(() => false);
+        if (!hasMls) {
+          // Placeholder DM on a new/re-linked device with no local MLS state: establish a fresh MLS session.
+          try {
+            await chat.openPeer(peer);
+          } catch {
+            // checked below
+          }
+        }
+      }
       if (chat.isThreadReady && !chat.isThreadReady(peer)) {
+        if (hasTimedOut(next)) {
+          markOutboxFailed(accountId, peer, next.id, "Message could not be sent. Tap to retry.");
+          continue;
+        }
+        if (chat.deviceLinkPending?.()) {
+          markOutboxWaitingWallet(accountId, peer, next.id);
+        }
         scheduleRetry(chat, accountId, peer);
         return;
       }
@@ -245,7 +309,10 @@ export function flushOutbox(chat: ChatService, accountId: AccountId, peer: strin
         const bubble: ChatBubble = sent ?? { id: next.id, from: accountId, text: next.text };
         for (const l of deliveredListeners) l(peer, { ...bubble, id: bubble.id ?? next.id }, next.id);
       } catch (cause) {
-        if (isNotReadyError(cause)) {
+        if (isNotReadyError(cause) && !hasTimedOut(next)) {
+          if (chat.deviceLinkPending?.()) {
+            markOutboxWaitingWallet(accountId, peer, next.id);
+          }
           scheduleRetry(chat, accountId, peer);
           return;
         }

@@ -5,6 +5,7 @@ import {
   encodeBase64Url,
   encodeEnvelope,
   encodeKeyRevokeBody,
+  deviceRevokeSigningBytes,
   buildRevocationText,
   parseBindingText,
   type AccountId,
@@ -81,7 +82,6 @@ import {
   activeBindingsForAccount,
   deviceRows,
   readServerDeviceLabel,
-  wouldExceedDeviceCap,
   type DeviceRow,
 } from "./devices.js";
 import { groupAvatarHash } from "./group-avatar.js";
@@ -208,6 +208,11 @@ import type { ConversationAvatarResponse, ConversationSummary } from "@gram/api-
 import { apiErrorMessage, createGramApiSession, type GramApiSession } from "./api-session.js";
 import { createTopicSync, type TopicSync } from "./ws-sync.js";
 import { markStartupEnd, markStartupStart } from "./startup-timing.js";
+import { installationId, INSTALLATION_HEADER } from "./installation.js";
+import { enqueuePendingRevoke, pendingRevokesFor, removePendingRevoke } from "./pending-revokes.js";
+import { readStoredTokens } from "./api-session.js";
+import { applyReceiptEvent, setConversationReceipts } from "./read-receipts.js";
+import { readGramSettings } from "./gram-settings.js";
 
 export interface MessageReaction {
   emoji: string;
@@ -251,6 +256,14 @@ export interface ChatBubble {
   sending?: boolean;
   /** Optimistic outgoing message that failed to send; UI offers tap to retry. */
   sendFailed?: boolean;
+  /** Optimistic outgoing message waiting on wallet approval (device link). */
+  waitingWallet?: boolean;
+  /** Relay topic sequence & topicId for monotonic receipt matching (PR #70). */
+  sequence?: number;
+  topicId?: string;
+  /** Delivery/read receipt status (PR #70). */
+  delivered?: boolean;
+  seenBy?: AccountId[];
 }
 
 export interface AddGroupMembersOptions {
@@ -342,6 +355,16 @@ export interface ChatService {
   listDevices(): Promise<DeviceRow[]>;
   currentDeviceId(): string | null;
   revokeDevice(deviceId: string): Promise<void>;
+  /** List active devices using a wallet signature when the 5-device cap blocks linking. */
+  listDevicesWithWallet?(
+    wallet: WalletSession,
+  ): Promise<Array<{ deviceId: string; name: string; linkedAt: string; lastSeen: string }>>;
+  /** Revoke a device using a wallet-signed nonce challenge (fallback / cap screen). */
+  revokeDeviceWithWallet?(wallet: WalletSession, deviceId: string): Promise<void>;
+  /** Fetch member receipt watermarks for a conversation (GET /v1/conversations/:id/receipts). */
+  loadReceipts?(conversationId: string): Promise<void>;
+  /** Acknowledge delivered/seen sequence watermarks (honors sendReadReceipts setting). */
+  ackReceipts?(conversationId: string, body: { deliveredSeq?: number; seenSeq?: number }): Promise<void>;
   listGroups(): GroupRecord[];
   createGroup(name: string, members: string[]): Promise<GroupRecord>;
   renameGroup?(groupId: string, name: string): Promise<GroupRecord>;
@@ -667,7 +690,13 @@ export function createChatService(
 ): ChatService {
   const apiUrl = options.apiUrl === undefined ? gramApiUrl() : options.apiUrl;
   const baseFetch = options.fetch ?? fetch;
-  const fetchImpl: typeof fetch = (input, init) => retryTransientFetch(input, init);
+  const fetchImpl: typeof fetch = (input, init) => {
+    const id = installationId();
+    if (!id) return retryTransientFetch(input, init);
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    headers.set(INSTALLATION_HEADER, id);
+    return retryTransientFetch(input, { ...init, headers });
+  };
   let apiSession: GramApiSession | null = apiUrl
     ? createGramApiSession({ baseUrl: apiUrl, fetch: fetchImpl })
     : null;
@@ -1074,6 +1103,7 @@ export function createChatService(
   let session: HederaWalletSession | null = null;
   const threads = new Map<string, ThreadState>();
   const groups = new Map<string, GroupRecord>();
+  const topicConversationIds = new Map<string, string>();
   let directoryCursor = 0;
   const bindings: VerifiedBinding[] = [];
   const revoked = new Set<string>();
@@ -1548,6 +1578,9 @@ export function createChatService(
     }
     if (isStale(epoch, accountId) || apiSession !== api) return false;
     if (!listed || !Array.isArray(listed.conversations)) return false;
+    for (const conv of listed.conversations) {
+      if (conv.topicId && conv.id) topicConversationIds.set(conv.topicId, conv.id);
+    }
 
     // Include anything saved for this account that is not in memory yet, only when
     // the account is actually a member.
@@ -1940,6 +1973,8 @@ export function createChatService(
         role: conv.role,
         members: [...conv.members],
         kind: conv.kind === "channel" ? "channel" : "group",
+        ...(conv.serverId ? { serverId: conv.serverId } : {}),
+        ...(conv.isAnnouncement ? { isAnnouncement: true } : {}),
         lastServerName: serverValue,
         ...(serverAvatar !== undefined ? { lastServerAvatar: serverAvatar } : {}),
       };
@@ -2270,7 +2305,7 @@ export function createChatService(
     return Boolean(topicId && parseAccountId(topicId).ok);
   }
 
-  async function submitEnvelope(topicId: string, payload: Uint8Array, explicit = false): Promise<LedgerMessage> {
+  async function submitEnvelope(topicId: string, payload: Uint8Array, explicit = false): Promise<LedgerMessage & { delivered?: boolean }> {
     if (!isRemoteTopicId(topicId)) {
       throw new Error("Remote topic submit requires a 0.0.x topic ID.");
     }
@@ -2287,6 +2322,7 @@ export function createChatService(
       lastSeq: posted.lastSeq,
       consensusTimestamp: posted.consensusTimestamp,
       payload,
+      delivered: posted.delivered,
     };
   }
 
@@ -2437,7 +2473,11 @@ export function createChatService(
     topicSync?.stop();
     topicSync = createTopicSync({
       client: apiSession.client,
-      onEvent: () => {
+      onEvent: (event) => {
+        if (event?.type === "receipt") {
+          applyReceiptEvent(event);
+          return;
+        }
         notifyRealtime();
       },
       onOpen: () => {
@@ -2494,6 +2534,135 @@ export function createChatService(
       sig: pending.sig,
       keyType: pending.keyType,
     });
+    await revokeReplacedInstallationDevice(api).catch(() => {});
+  }
+
+  async function revokeReplacedInstallationDevice(api: GramApiSession): Promise<void> {
+    if (!apiUrl || !storedDevice) return;
+    const token = api.tokens?.access;
+    if (!token) return;
+    const response = await baseFetch(`${apiUrl.replace(/\/$/, "")}/v1/devices/replaced`, {
+      headers: {
+        authorization: `Bearer ${token}`,
+        [INSTALLATION_HEADER]: installationId(),
+      },
+    });
+    if (!response.ok) return;
+    const body = (await response.json()) as { deviceId?: string | null; deviceSigningKeyHex?: string };
+    if (!body.deviceId || !body.deviceSigningKeyHex || body.deviceId === storedDevice.material.deviceId) return;
+    const text = buildRevocationText({
+      network: "mainnet",
+      account: session?.accountId ?? "",
+      deviceId: body.deviceId,
+      deviceSigningKeyHex: body.deviceSigningKeyHex,
+      dirTopic: activeDirectoryTopic ?? directoryTopic ?? "",
+      issuedAt: utcStamp(new Date()),
+      nonce: nonceHex(),
+    });
+    const signature = await storedDevice.suite.signature.sign(
+      storedDevice.privatePackage.signaturePrivateKey,
+      deviceRevokeSigningBytes(text),
+    );
+    const envelope = encodeBase64Url(
+      encodeEnvelope({
+        ver: 1,
+        kind: EnvelopeKind.KEY_REVOKE,
+        offchain: false,
+        body: encodeKeyRevokeBody({
+          v: 1,
+          by: "device",
+          signerDeviceId: storedDevice.material.deviceId,
+          text,
+          sig: encodeBase64Url(signature),
+        }),
+      }),
+    );
+    await explicitApiClient(api).devicesRevoke({ envelope });
+  }
+
+  async function flushPendingRevokesForAccount(
+    accountId: AccountId,
+    api: GramApiSession,
+  ): Promise<void> {
+    const queued = pendingRevokesFor(accountId);
+    for (const item of queued) {
+      try {
+        await explicitApiClient(api).devicesRevoke({ envelope: item.envelope });
+        removePendingRevoke(accountId, item.deviceId);
+      } catch (cause) {
+        if (cause instanceof ApiError && (cause.status === 404 || cause.status === 400)) {
+          removePendingRevoke(accountId, item.deviceId);
+        }
+      }
+    }
+  }
+
+  async function revokeDeviceOnSignOut(accountId: AccountId): Promise<void> {
+    if (!apiUrl) return;
+    const dir = activeDirectoryTopic ?? directoryTopic;
+    if (!dir) return;
+    let dev: StoredDevice | null = session?.accountId === accountId ? storedDevice : null;
+    if (!dev) {
+      try {
+        dev = await loadDevice(keyStoreFor(`${accountId}:device`), accountId);
+      } catch {
+        dev = null;
+      }
+    }
+    if (!dev) return;
+    const deviceId = dev.material.deviceId;
+    const pkBytes = dev.material.publicPackage.leafNode.signaturePublicKey;
+    const pkHex = Array.from(pkBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    const text = buildRevocationText({
+      network: "mainnet",
+      account: accountId,
+      deviceId,
+      deviceSigningKeyHex: pkHex,
+      dirTopic: dir,
+      issuedAt: utcStamp(new Date()),
+      nonce: nonceHex(),
+    });
+    const signature = await dev.suite.signature.sign(
+      dev.privatePackage.signaturePrivateKey,
+      deviceRevokeSigningBytes(text),
+    );
+    const envelope = encodeBase64Url(
+      encodeEnvelope({
+        ver: 1,
+        kind: EnvelopeKind.KEY_REVOKE,
+        offchain: false,
+        body: encodeKeyRevokeBody({
+          v: 1,
+          by: "device",
+          signerDeviceId: deviceId,
+          text,
+          sig: encodeBase64Url(signature),
+        }),
+      }),
+    );
+    const token =
+      (session?.accountId === accountId ? apiSession?.tokens?.access : null) ??
+      readStoredTokens(accountId)?.access ??
+      null;
+    if (!token) {
+      enqueuePendingRevoke({ accountId, deviceId, envelope, queuedAt: new Date().toISOString() });
+      return;
+    }
+    try {
+      const response = await baseFetch(`${apiUrl.replace(/\/$/, "")}/v1/devices/revoke-self`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ envelope }),
+      });
+      if (!response.ok && response.status !== 404) {
+        enqueuePendingRevoke({ accountId, deviceId, envelope, queuedAt: new Date().toISOString() });
+      }
+    } catch {
+      enqueuePendingRevoke({ accountId, deviceId, envelope, queuedAt: new Date().toISOString() });
+    }
   }
 
   async function bindDeviceIfNeeded(
@@ -2555,10 +2724,8 @@ export function createChatService(
       if (!isStale(epoch, next.accountId)) deviceBindRequired = true; if (session) markAccountNeedsResign(session.accountId, true);
       throw new Error(DEVICE_LINK_REQUIRED_MESSAGE);
     }
-    const activeCount = own.devices.filter((item) => item.status === "active").length;
-    if (wouldExceedDeviceCap(activeCount, false)) {
-      throw new Error(DEVICE_LIMIT_NOTICE);
-    }
+    // The server enforces the 5-device cap and allows re-linking the same installation
+    // to replace its previous device, so do not dead-end here before prepare.
     const prepared = await api.client.devicesPrepare({
       account: next.accountId,
       devicePk: devicePkB64(device),
@@ -3117,8 +3284,12 @@ export function createChatService(
       if (parsed.accountId === current.accountId) return openSelfInternal(explicit);
       const account = await mirror.getAccount(parsed.accountId);
       if (!account) throw new Error(`Account ${parsed.accountId} was not found on Hedera mainnet.`);
-      const existing = threads.get(parsed.accountId);
-      if (existing) return { topicId: existing.topicId, status: "Thread ready." };
+      let existing = threads.get(parsed.accountId);
+      if (existing && !existing.mls && engine) {
+        await restoreMlsIfMissing(parsed.accountId);
+        existing = threads.get(parsed.accountId);
+      }
+      if (existing?.mls) return { topicId: existing.topicId, status: "Thread ready." };
       if (!apiSession) return { topicId: null, status: MISSING_API_NOTICE };
       watchedAccounts.add(parsed.accountId);
       await syncDirectory();
@@ -3306,8 +3477,13 @@ export function createChatService(
             }),
             // Pull groups created on other devices (never throws).
             syncServerGroups(epoch, next.accountId, api, interactiveDeviceLink),
+            // Pull communities from GET /v1/servers on every login/cold start so new devices see them.
+            syncServerCommunities(epoch, next.accountId, api, interactiveDeviceLink).catch(() => {}),
             // Pull pending DM metadata and flush any newly ready recipients.
             syncPendingDmsInternal(epoch, next.accountId, api, true),
+            // Complete any installation-replacement or queued sign-out revokes now that auth is active.
+            revokeReplacedInstallationDevice(api).catch(() => {}),
+            flushPendingRevokesForAccount(next.accountId, api).catch(() => {}),
           ]);
           const deviceSync = (async () => {
             // Replenish this device's KeyPackage after every successful login, even if
@@ -3485,6 +3661,7 @@ export function createChatService(
         // Self notes are stored locally; sendText creates MLS if needed. No relay token required.
         return Boolean(engine);
       }
+      if (deviceBindRequired) return false;
       return Boolean(threads.get(peer)?.mls);
     },
 
@@ -3580,12 +3757,13 @@ export function createChatService(
     async loadThread(peer, loadOptions) {
       const interactive = loadOptions?.interactiveDeviceLink !== false;
       priorityRestoreKey = peer;
-      const thread = threads.get(peer);
+      let thread = threads.get(peer);
       const current = session;
       if (engine && (!thread || !thread.mls)) {
         // Lazy per-thread MLS restore for a placeholder left by the server sync,
         // or for a saved thread the background restore has not reached yet.
         await restoreMlsIfMissing(peer);
+        thread = threads.get(peer);
       }
       if (!engine && current) {
         // Engine not created yet (cold start): show cached history instead of throwing.
@@ -3783,6 +3961,8 @@ export function createChatService(
               from: decoded.sender,
               text: app.body,
               consensusTimestamp: message.consensusTimestamp,
+              sequence: message.lastSeq,
+              topicId: thread.topicId,
             };
             newBubbles.push(textBubble);
             working = [...working, textBubble];
@@ -3793,6 +3973,13 @@ export function createChatService(
       }
       await persistThread(peer, thread);
       if (session?.accountId !== current.accountId) return working;
+      const convId = topicConversationIds.get(thread.topicId);
+      if (convId && apiSession) {
+        void this.loadReceipts?.(convId);
+        if (thread.cursor > 0) {
+          void this.ackReceipts?.(convId, { deliveredSeq: thread.cursor, seenSeq: thread.cursor });
+        }
+      }
       const drained = drainPendingControls(current.accountId, peer, working);
       if (drained.mutated.length > 0) {
         working = drained.bubbles;
@@ -3871,6 +4058,9 @@ export function createChatService(
             from: current.accountId,
             text,
             consensusTimestamp: posted.consensusTimestamp,
+            sequence: posted.lastSeq,
+            topicId: thread.topicId,
+            delivered: posted.delivered ?? true,
           };
           if (session?.accountId === current.accountId) {
             rememberBubbles(current.accountId, peer, [sentBubble]);
@@ -3879,6 +4069,10 @@ export function createChatService(
           return sentBubble;
         }
         await persistThread(peer, thread);
+        if (peer === current.accountId) {
+          const notes = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
+          return notes.find((b) => b.id === msgId) ?? { id: msgId, from: current.accountId, text };
+        }
       } catch (cause) {
         thread.mls = previous;
         throw cause;
@@ -4199,6 +4393,104 @@ export function createChatService(
       }
       resetDirectoryState();
       await syncDirectory();
+    },
+
+    async loadReceipts(conversationId) {
+      if (!apiSession) return;
+      try {
+        const res = await apiSession.client.conversationsReceiptsGet(conversationId);
+        if (res.topicId) {
+          topicConversationIds.set(res.topicId, res.conversationId);
+          setConversationReceipts(res.topicId, res.receipts);
+        }
+      } catch {
+        // Non-fatal: receipts are best-effort.
+      }
+    },
+
+    async ackReceipts(conversationId, body) {
+      if (!apiSession || !session) return;
+      const allowSeen = readGramSettings(session.accountId).sendReadReceipts;
+      const payload: { deliveredSeq?: number; seenSeq?: number } = {};
+      if (typeof body.deliveredSeq === "number" && body.deliveredSeq > 0) {
+        payload.deliveredSeq = body.deliveredSeq;
+      }
+      if (allowSeen && typeof body.seenSeq === "number" && body.seenSeq > 0) {
+        payload.seenSeq = body.seenSeq;
+      }
+      if (payload.deliveredSeq === undefined && payload.seenSeq === undefined) return;
+      try {
+        const res = await apiSession.client.conversationsReceiptsAck(conversationId, payload);
+        if (res.topicId) {
+          topicConversationIds.set(res.topicId, res.conversationId);
+          setConversationReceipts(res.topicId, [res.receipt]);
+        }
+      } catch {
+        // Non-fatal: receipts are best-effort.
+      }
+    },
+
+    async listDevicesWithWallet(wallet) {
+      if (!apiUrl) throw new Error(MISSING_API_NOTICE);
+      const base = apiUrl.replace(/\/$/, "");
+      const account = await mirror.getAccount(wallet.accountId);
+      if (!account || (account.keyType !== "ED25519" && account.keyType !== "ECDSA_SECP256K1")) {
+        throw new Error("This account key type cannot manage Gram devices.");
+      }
+      const keyType = account.keyType === "ED25519" ? "ed25519" : "ecdsa";
+      const chRes = await baseFetch(`${base}/v1/devices/manage/challenge`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ account: wallet.accountId, action: "list" }),
+      });
+      if (!chRes.ok) throw new Error("Could not prepare device list challenge.");
+      const ch = (await chRes.json()) as { nonce: string; text: string };
+      const signed = await wallet.signMessage(ch.text);
+      const listRes = await baseFetch(`${base}/v1/devices/manage/list`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          account: wallet.accountId,
+          nonce: ch.nonce,
+          sig: signed.signatureMapB64url,
+          keyType,
+        }),
+      });
+      if (!listRes.ok) throw new Error("Could not load devices for this account.");
+      const data = (await listRes.json()) as {
+        devices: Array<{ deviceId: string; name: string; linkedAt: string; lastSeen: string }>;
+      };
+      return data.devices ?? [];
+    },
+
+    async revokeDeviceWithWallet(wallet, deviceId) {
+      if (!apiUrl) throw new Error(MISSING_API_NOTICE);
+      const base = apiUrl.replace(/\/$/, "");
+      const account = await mirror.getAccount(wallet.accountId);
+      if (!account || (account.keyType !== "ED25519" && account.keyType !== "ECDSA_SECP256K1")) {
+        throw new Error("This account key type cannot revoke a Gram device.");
+      }
+      const keyType = account.keyType === "ED25519" ? "ed25519" : "ecdsa";
+      const chRes = await baseFetch(`${base}/v1/devices/manage/challenge`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ account: wallet.accountId, action: "revoke", deviceId }),
+      });
+      if (!chRes.ok) throw new Error("Could not prepare device revoke challenge.");
+      const ch = (await chRes.json()) as { nonce: string; text: string };
+      const signed = await wallet.signMessage(ch.text);
+      const revRes = await baseFetch(`${base}/v1/devices/revoke-wallet`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          account: wallet.accountId,
+          deviceId,
+          nonce: ch.nonce,
+          sig: signed.signatureMapB64url,
+          keyType,
+        }),
+      });
+      if (!revRes.ok) throw new Error("Could not revoke that device.");
     },
 
     listGroups() {
@@ -5172,6 +5464,8 @@ export function createChatService(
 
     async signOutAccount(accountId) {
       const isCurrent = session?.accountId === accountId;
+      // Revoke this device on the server while its token and signing key are still present.
+      await revokeDeviceOnSignOut(accountId).catch(() => {});
       apiSession?.clearAccount(accountId);
       clearAccountLocalData(accountId);
       // Device secret + MLS state for this account only (namespaces "<account>:...").
@@ -5261,7 +5555,10 @@ export function createChatService(
       hydrateLocalGroups(accountId);
       if (apiSession) {
         // Passive: auth recovery for this refresh's own requests never prompts HashPack.
-        await syncServerGroups(epoch, accountId, apiSession, false);
+        await Promise.all([
+          syncServerGroups(epoch, accountId, apiSession, false),
+          syncServerCommunities(epoch, accountId, apiSession, false).catch(() => {}),
+        ]);
         if (isStale(epoch, accountId)) return;
       }
       // Restore any group MLS state not in memory yet, concurrently (bounded).

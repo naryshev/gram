@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import type { Message } from "../lib/message-actions.js";
 import { formatMessageClock, sentAtFromBubble } from "../lib/message-ux.js";
+import { readReceiptsEnabled, seenByForMessage, useTopicReceipts } from "../lib/read-receipts.js";
+import { useSession } from "../state/session.js";
 
 function formatFullTime(iso: string | undefined): string {
   if (!iso) return "";
@@ -30,7 +32,10 @@ export function MessageInfoDialog({
     return () => document.removeEventListener("keydown", onKey);
   }, [message, onClose]);
 
+  const myAccountId = useSession((state) => state.session?.accountId ?? null);
+  useTopicReceipts(message?.topicId);
   if (!message) return null;
+  const seenBy = seenByForMessage(message, message.topicId, myAccountId);
 
   const history = message.editHistory ?? [];
 
@@ -72,6 +77,12 @@ export function MessageInfoDialog({
             <dt>Sent</dt>
             <dd>{formatFullTime(sentAtFromBubble(message))}</dd>
           </div>
+          {readReceiptsEnabled() && seenBy.length > 0 ? (
+            <div data-testid="message-info-seen-by">
+              <dt>Seen by ({seenBy.length})</dt>
+              <dd>{seenBy.join(", ")}</dd>
+            </div>
+          ) : null}
           {message.editedAt && !message.deleted ? (
             <div>
               <dt>Last edited</dt>

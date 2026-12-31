@@ -32,6 +32,33 @@ import {
   type DeviceLabelHeaders,
 } from "./device-label.js";
 
+
+const INSTALLATION_ID = /^[A-Za-z0-9_-]{16,80}$/;
+
+/** Installation ids are client-generated, not secret, and never used for auth. */
+export function normalizeInstallationId(raw: unknown): string | null {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === "string" && INSTALLATION_ID.test(value) ? value : null;
+}
+
+async function replaceableDevice(
+  db: Database,
+  account: string,
+  installationId: string | null,
+  exceptDeviceId?: string,
+) {
+  if (!installationId) return null;
+  const rows = await db
+    .select()
+    .from(devices)
+    .where(and(eq(devices.account, account), eq(devices.installationId, installationId)));
+  return (
+    rows.find(
+      (row) => row.status === "active" && (!exceptDeviceId || row.deviceId !== exceptDeviceId),
+    ) ?? null
+  );
+}
+
 const PREPARE_TTL_MS = 30 * 60 * 1000;
 const BINDING_SKEW_MS = 5 * 60 * 1000;
 
@@ -68,6 +95,7 @@ export async function prepareDevice(
   account: string,
   devicePk: string,
   labelInput?: { deviceLabel?: string | null; headers?: DeviceLabelHeaders },
+  installationId: string | null = null,
 ) {
   const key = await runtime.relay.getAccountKey(account);
   if (key.type === "UNSUPPORTED") {
@@ -77,7 +105,10 @@ export async function prepareDevice(
   if (existingPk[0]) {
     throw new HttpError(409, ErrorCode.CONFLICT, "device signing key is already bound");
   }
-  if ((await activeDeviceCount(db, account)) >= MAX_DEVICES_PER_ACCOUNT) {
+  if (
+    (await activeDeviceCount(db, account)) >= MAX_DEVICES_PER_ACCOUNT &&
+    !(await replaceableDevice(db, account, installationId))
+  ) {
     throw new HttpError(409, ErrorCode.DEVICE_LIMIT_REACHED, "account already has 5 active devices");
   }
   const deviceId = deviceIdFromPk(devicePk);
@@ -108,6 +139,7 @@ export async function prepareDevice(
       inboxTopic,
       deviceLabel,
       expiresAt,
+      installationId,
     })
     .onConflictDoUpdate({
       target: [devicePrepares.account, devicePrepares.devicePk],
@@ -116,6 +148,7 @@ export async function prepareDevice(
         expiresAt,
         deviceId,
         deviceLabel: sql`coalesce(${devicePrepares.deviceLabel}, excluded.device_label)`,
+        installationId,
       },
     });
   const issuedAt = isoNow();
@@ -188,10 +221,7 @@ async function assertBindingPolicy(
   if (same[0]?.status === "revoked") {
     throw new HttpError(409, ErrorCode.CONFLICT, "revoked device cannot be reactivated");
   }
-  if (!same[0] && (await activeDeviceCount(db, parsed.account)) >= MAX_DEVICES_PER_ACCOUNT) {
-    throw new HttpError(409, ErrorCode.DEVICE_LIMIT_REACHED, "account already has 5 active devices");
-  }
-  return { parsed, devicePk };
+  return { parsed, devicePk, same: same[0] ?? null };
 }
 
 export async function registerDevice(
@@ -205,7 +235,7 @@ export async function registerDevice(
     headers?: DeviceLabelHeaders;
   },
 ) {
-  const { parsed, devicePk } = await assertBindingPolicy(db, runtime, input.text);
+  const { parsed, devicePk, same } = await assertBindingPolicy(db, runtime, input.text);
   const prepare = await db
     .select()
     .from(devicePrepares)
@@ -216,6 +246,11 @@ export async function registerDevice(
   }
   if (prepare[0].expiresAt.getTime() <= Date.now()) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "device prepare has expired");
+  }
+  const installationId = prepare[0].installationId ?? null;
+  const previous = await replaceableDevice(db, parsed.account, installationId, parsed.deviceId);
+  if (!same && !previous && (await activeDeviceCount(db, parsed.account)) >= MAX_DEVICES_PER_ACCOUNT) {
+    throw new HttpError(409, ErrorCode.DEVICE_LIMIT_REACHED, "account already has 5 active devices");
   }
   const accountKey = await runtime.relay.getAccountKey(parsed.account);
   const expectedType = keyTypeFromMirror(accountKey);
@@ -288,6 +323,7 @@ export async function registerDevice(
       linkedConsensusTs: submitted.consensusTimestamp,
       dirTopic: runtime.directoryTopic,
       deviceLabel,
+      installationId,
     })
     .onConflictDoUpdate({
       target: [devices.account, devices.deviceId],
@@ -301,8 +337,12 @@ export async function registerDevice(
         linkedConsensusTs: submitted.consensusTimestamp,
         inboxTopic: resolvedInboxTopic,
         deviceLabel,
+        ...(installationId ? { installationId } : {}),
       },
     });
+  // Same installation re-linked: the previous device is revoked by the client right after
+  // this registration, with a KEY_REVOKE signed by the newly linked device (see
+  // replacedDeviceForInstallation). Peers then verify that revocation.
   runtime.hub.publishDir({ type: "dir", account: parsed.account });
   return {
     sequence: submitted.lastSeq,

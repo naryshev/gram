@@ -12,6 +12,7 @@ export interface GramSettings {
   messageNotifications: boolean;
   /** Show unread badges for groups. */
   groupNotifications: boolean;
+  sendReadReceipts: boolean;
   /** Downscale/compress photos before upload (standard) or send originals (hd). */
   uploadQuality: UploadQuality;
 }
@@ -20,6 +21,7 @@ export const DEFAULT_GRAM_SETTINGS: GramSettings = {
   enterToSend: true,
   messageNotifications: true,
   groupNotifications: true,
+  sendReadReceipts: true,
   uploadQuality: "standard",
 };
 
@@ -39,6 +41,7 @@ function normalize(raw: unknown): GramSettings {
     enterToSend: bool("enterToSend"),
     messageNotifications: bool("messageNotifications"),
     groupNotifications: bool("groupNotifications"),
+    sendReadReceipts: bool("sendReadReceipts"),
     uploadQuality: source.uploadQuality === "hd" ? "hd" : "standard",
   };
 }

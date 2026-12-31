@@ -636,6 +636,19 @@ function NotificationsPage() {
           id="group-notifications"
         />
       </Group>
+      <Group
+        title="Read receipts"
+        footer="When turned off, other people will not see when you have read their messages."
+      >
+        <ToggleRow
+          icon="chats"
+          tone="blue"
+          label="Send read receipts"
+          checked={settings.sendReadReceipts}
+          onChange={(next) => update({ sendReadReceipts: next })}
+          id="send-read-receipts"
+        />
+      </Group>
     </>
   );
 }
