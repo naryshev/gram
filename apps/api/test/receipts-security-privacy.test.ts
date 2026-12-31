@@ -192,7 +192,19 @@ describe("receipt revocation, concurrency and read-receipt privacy", () => {
         ),
       ).toEqual([]);
 
-      const rejoin = await call(member, "POST", `/v1/invites/${code}/join`);
+      let rejoinCode = code;
+      if (action === "kick") {
+        const oldLink = await call(member, "POST", `/v1/invites/${code}/join`);
+        expect(oldLink.statusCode, oldLink.body).toBe(410);
+        expect((oldLink.json() as { error: { code: string } }).error.code).toBe("INVITE_REVOKED");
+
+        const newInvite = await call(owner, "POST", `/v1/servers/${community.id}/invites`);
+        expect(newInvite.statusCode, newInvite.body).toBe(200);
+        rejoinCode = (newInvite.json() as { code: string }).code;
+        expect(rejoinCode).not.toBe(code);
+      }
+
+      const rejoin = await call(member, "POST", `/v1/invites/${rejoinCode}/join`);
       expect(rejoin.statusCode, rejoin.body).toBe(200);
       const after = await call(
         member,
