@@ -96,6 +96,7 @@ export async function prepareDevice(
   devicePk: string,
   labelInput?: { deviceLabel?: string | null; headers?: DeviceLabelHeaders },
   installationId: string | null = null,
+  declareReplace = false,
 ) {
   const key = await runtime.relay.getAccountKey(account);
   if (key.type === "UNSUPPORTED") {
@@ -105,8 +106,15 @@ export async function prepareDevice(
   if (existingPk[0]) {
     throw new HttpError(409, ErrorCode.CONFLICT, "device signing key is already bound");
   }
+  // R2-C1: at the cap, prepare proceeds only when the request declares a replacement AND
+  // this installation still has an active device. Prepare stays advisory: register verifies
+  // the signed replacement and enforces the cap inside the locked transaction.
   if ((await activeDeviceCount(db, account)) >= MAX_DEVICES_PER_ACCOUNT) {
-    throw new HttpError(409, ErrorCode.DEVICE_LIMIT_REACHED, "account already has 5 active devices");
+    const replaceable =
+      declareReplace && installationId ? await replaceableDevice(db, account, installationId) : null;
+    if (!replaceable) {
+      throw new HttpError(409, ErrorCode.DEVICE_LIMIT_REACHED, "account already has 5 active devices");
+    }
   }
   const deviceId = deviceIdFromPk(devicePk);
   const prior = await db
@@ -221,6 +229,61 @@ async function assertBindingPolicy(
   return { parsed, devicePk, same: same[0] ?? null };
 }
 
+type VerifiedReplacement = {
+  deviceId: string;
+  envelopeB64: string;
+  bytes: Uint8Array;
+};
+
+/**
+ * Verify a signed replacement KEY_REVOKE for the prior active device of the same
+ * (account, installation). Does not submit anything.
+ */
+async function verifyReplacementRevoke(
+  txDb: Database,
+  runtime: ApiRuntime,
+  accountKey: Awaited<ReturnType<ApiRuntime["relay"]["getAccountKey"]>>,
+  account: string,
+  previous: { deviceId: string },
+  envelopeB64: string,
+): Promise<VerifiedReplacement> {
+  const revBytes = decodeBase64Url(envelopeB64);
+  const revEnv = revBytes && revBytes.length <= MAX_ENVELOPE_BYTES ? decodeEnvelope(revBytes) : null;
+  const revBody =
+    revEnv && !revEnv.offchain && revEnv.kind === EnvelopeKind.KEY_REVOKE
+      ? decodeKeyRevokeBody(revEnv.body)
+      : null;
+  const revParsed = revBody ? parseRevocationText(revBody.text) : null;
+  if (
+    !revBytes ||
+    !revBody ||
+    !revParsed ||
+    revParsed.network !== "mainnet" ||
+    revParsed.dirTopic !== runtime.directoryTopic ||
+    revParsed.account !== account ||
+    revParsed.deviceId !== previous.deviceId
+  ) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "replaceRevokeEnvelope does not match replaced device");
+  }
+  if (revBody.by === "wallet") {
+    if (!verifyWalletSignature({ text: revBody.text, signatureMapB64url: revBody.sig, key: accountKey })) {
+      throw new HttpError(401, ErrorCode.UNAUTHORIZED, "wallet signature verification failed");
+    }
+  } else {
+    const signer = await txDb
+      .select()
+      .from(devices)
+      .where(and(eq(devices.account, account), eq(devices.deviceId, revBody.signerDeviceId)))
+      .limit(1);
+    const pk = signer[0]?.status === "active" ? decodeBase64Url(signer[0].devicePk) : null;
+    const sig = decodeBase64Url(revBody.sig);
+    if (!pk || !sig || sig.length !== 64 || !ed25519.verify(sig, deviceRevokeSigningBytes(revBody.text), pk)) {
+      throw new HttpError(401, ErrorCode.UNAUTHORIZED, "device revoke signature verification failed");
+    }
+  }
+  return { deviceId: previous.deviceId, envelopeB64, bytes: revBytes };
+}
+
 export async function registerDevice(
   db: Database,
   runtime: ApiRuntime,
@@ -299,69 +362,32 @@ export async function registerDevice(
       }
     }
 
-    // B2: If a signed replaceRevokeEnvelope is provided for a prior active device on the same
-    // (account, installation_id), atomically verify, publish to HCS, and revoke it inside this tx.
+    // B2/R2-C1: verify (but do not yet publish) a signed replacement for the prior active
+    // device of the same (account, installation_id).
     const previous = await replaceableDevice(txDb, parsed.account, installationId, parsed.deviceId);
+    let replacement: VerifiedReplacement | null = null;
     if (previous && input.replaceRevokeEnvelope) {
-      const revBytes = decodeBase64Url(input.replaceRevokeEnvelope);
-      const revEnv = revBytes && revBytes.length <= MAX_ENVELOPE_BYTES ? decodeEnvelope(revBytes) : null;
-      const revBody =
-        revEnv && !revEnv.offchain && revEnv.kind === EnvelopeKind.KEY_REVOKE
-          ? decodeKeyRevokeBody(revEnv.body)
-          : null;
-      const revParsed = revBody ? parseRevocationText(revBody.text) : null;
-      if (
-        !revBytes ||
-        !revBody ||
-        !revParsed ||
-        revParsed.network !== "mainnet" ||
-        revParsed.dirTopic !== runtime.directoryTopic ||
-        revParsed.account !== parsed.account ||
-        revParsed.deviceId !== previous.deviceId
-      ) {
-        throw new HttpError(400, ErrorCode.INVALID_REQUEST, "replaceRevokeEnvelope does not match replaced device");
-      }
-      if (revBody.by === "wallet") {
-        if (!verifyWalletSignature({ text: revBody.text, signatureMapB64url: revBody.sig, key: accountKey })) {
-          throw new HttpError(401, ErrorCode.UNAUTHORIZED, "wallet signature verification failed");
-        }
-      } else {
-        const signer = await txDb
-          .select()
-          .from(devices)
-          .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, revBody.signerDeviceId)))
-          .limit(1);
-        const pk = signer[0]?.status === "active" ? decodeBase64Url(signer[0].devicePk) : null;
-        const sig = decodeBase64Url(revBody.sig);
-        if (!pk || !sig || sig.length !== 64 || !ed25519.verify(sig, deviceRevokeSigningBytes(revBody.text), pk)) {
-          throw new HttpError(401, ErrorCode.UNAUTHORIZED, "device revoke signature verification failed");
-        }
-      }
-      const revSubmitted = await runtime.relay.submit(runtime.directoryTopic, revBytes, { maxChunks: 4 });
-      await persistSubmit(txDb, runtime.relay, runtime.directoryTopic, revSubmitted.firstSeq, revSubmitted.lastSeq);
-      await txDb
-        .update(devices)
-        .set({
-          status: "revoked",
-          revokedAt: new Date(),
-          revokedSeq: revSubmitted.lastSeq,
-          revokedConsensusTs: revSubmitted.consensusTimestamp,
-          revokeEnvelope: input.replaceRevokeEnvelope,
-        })
-        .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, previous.deviceId)));
-      await revokeDeviceTokens(txDb, parsed.account, previous.deviceId);
-      await txDb
-        .delete(keyPackages)
-        .where(and(eq(keyPackages.account, parsed.account), eq(keyPackages.deviceId, previous.deviceId)));
-      replacedDeviceId = previous.deviceId;
+      replacement = await verifyReplacementRevoke(
+        txDb,
+        runtime,
+        accountKey,
+        parsed.account,
+        previous,
+        input.replaceRevokeEnvelope,
+      );
     }
 
-    // Strict cap enforcement after any atomic replacement revoke: never exceed MAX_DEVICES_PER_ACCOUNT.
+    // Strict cap enforcement: a new device is allowed at the cap only with a verified replacement.
     const countNow = await activeDeviceCount(txDb, parsed.account);
-    if (!same && countNow >= MAX_DEVICES_PER_ACCOUNT) {
+    const replacing = replacement !== null;
+    if (!same && countNow - (replacing ? 1 : 0) >= MAX_DEVICES_PER_ACCOUNT) {
       throw new HttpError(409, ErrorCode.DEVICE_LIMIT_REACHED, "account already has 5 active devices");
     }
 
+    // N-R2-1: publish the binding BEFORE the replacement revoke. If the binding submit fails,
+    // nothing was revoked on HCS. If the revoke submit then fails, the transaction rolls back
+    // and the only ledger artifact is an orphan binding for a device the directory never
+    // activates, which is harmless; the old device stays active everywhere.
     const submitted = await runtime.relay.submit(runtime.directoryTopic, envelope, { maxChunks: 6 });
     await persistSubmit(
       txDb,
@@ -370,6 +396,27 @@ export async function registerDevice(
       submitted.firstSeq,
       submitted.lastSeq,
     );
+
+    if (replacement) {
+      const revSubmitted = await runtime.relay.submit(runtime.directoryTopic, replacement.bytes, { maxChunks: 4 });
+      await persistSubmit(txDb, runtime.relay, runtime.directoryTopic, revSubmitted.firstSeq, revSubmitted.lastSeq);
+      await txDb
+        .update(devices)
+        .set({
+          status: "revoked",
+          revokedAt: new Date(),
+          revokedSeq: revSubmitted.lastSeq,
+          revokedConsensusTs: revSubmitted.consensusTimestamp,
+          revokeEnvelope: replacement.envelopeB64,
+        })
+        .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, replacement.deviceId)));
+      await revokeDeviceTokens(txDb, parsed.account, replacement.deviceId);
+      await txDb
+        .delete(keyPackages)
+        .where(and(eq(keyPackages.account, parsed.account), eq(keyPackages.deviceId, replacement.deviceId)));
+      replacedDeviceId = replacement.deviceId;
+    }
+
     const now = new Date();
     await txDb.insert(accounts).values({ account: parsed.account, network: "mainnet" }).onConflictDoNothing();
     await txDb

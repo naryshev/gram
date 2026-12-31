@@ -639,6 +639,7 @@ export function ChatsPage() {
           />
           <MessageInfoDialog
             message={msgActions.infoMessage}
+            threadKey={peerId}
             onClose={msgActions.closeInfo}
           />
         </section>

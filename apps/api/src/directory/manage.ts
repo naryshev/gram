@@ -256,3 +256,27 @@ export async function replacedDeviceForInstallation(
     deviceSigningKeyHex: raw ? Buffer.from(raw).toString("hex") : "",
   };
 }
+
+/**
+ * R2-C1: the active device this installation would replace, for a browser that has no
+ * device token yet. Bound to the installation id the browser presents; returns null
+ * when the installation has no active device on this account.
+ */
+export async function replaceCandidateForInstallation(
+  db: Database,
+  account: string,
+  installationId: string | null,
+) {
+  if (!installationId) return { deviceId: null as string | null };
+  const rows = await db
+    .select()
+    .from(devices)
+    .where(and(eq(devices.account, account), eq(devices.installationId, installationId)));
+  const previous = rows.find((row) => row.status === "active");
+  if (!previous) return { deviceId: null as string | null };
+  const raw = decodeBase64Url(previous.devicePk);
+  return {
+    deviceId: previous.deviceId,
+    deviceSigningKeyHex: raw ? Buffer.from(raw).toString("hex") : "",
+  };
+}

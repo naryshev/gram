@@ -19,9 +19,12 @@ function formatFullTime(iso: string | undefined): string {
 export function MessageInfoDialog({
   message,
   onClose,
+  threadKey,
 }: {
   message: Message | null;
   onClose(): void;
+  /** "group:<id>" for groups, or the peer account for a DM. */
+  threadKey?: string;
 }) {
   useEffect(() => {
     if (!message) return;
@@ -36,8 +39,24 @@ export function MessageInfoDialog({
   const groups = useSession((state) => state.groups);
   useTopicReceipts(message?.topicId);
   if (!message) return null;
-  const matchingGroup = message.topicId ? groups.find((g) => g.topicId === message.topicId) : undefined;
-  const seenBy = seenByForMessage(message, message.topicId, myAccountId, matchingGroup?.members ?? null);
+  const matchingGroup = threadKey?.startsWith("group:")
+    ? groups.find((g) => g.id === threadKey.slice("group:".length))
+    : message.topicId
+      ? groups.find((g) => g.topicId === message.topicId)
+      : undefined;
+  // N-R2-2: only current members count. Groups use their member list; DMs allow only the
+  // peer; an unresolved group allows nobody rather than every stored receipt.
+  const isGroupThread = threadKey ? threadKey.startsWith("group:") : Boolean(matchingGroup);
+  const allowedMembers: readonly string[] = matchingGroup
+    ? matchingGroup.members
+    : isGroupThread
+      ? []
+      : threadKey
+        ? [threadKey]
+        : message.from !== myAccountId
+          ? [message.from]
+          : [];
+  const seenBy = seenByForMessage(message, message.topicId, myAccountId, allowedMembers);
 
   const history = message.editHistory ?? [];
 

@@ -39,6 +39,7 @@ import {
   createManageChallenge,
   listDevicesWithWallet,
   replacedDeviceForInstallation,
+  replaceCandidateForInstallation,
   revokeDeviceWithWalletChallenge,
 } from "../directory/manage.js";
 import { decodeBase64Url, decodeEnvelope, decodeKeyRevokeBody, EnvelopeKind, parseRevocationText } from "@gram/protocol";
@@ -87,6 +88,7 @@ export const deviceRoutes: FastifyPluginAsync<{
           headers: request.headers,
         },
         normalizeInstallationId(request.headers["x-gram-installation-id"]),
+        request.headers["x-gram-replace-device"] === "1",
       );
     },
   );
@@ -184,6 +186,27 @@ export const deviceRoutes: FastifyPluginAsync<{
     rateLimiter.hit(`manage-list:${request.ip}`, 20, 60_000);
     return listDevicesWithWallet(opts.db, opts.runtime, request.body);
   });
+
+  typed.get(
+    "/v1/devices/replace-candidate",
+    {
+      schema: {
+        querystring: z.object({ account: z.string().regex(/^0\.0\.(0|[1-9][0-9]*)$/) }).strict(),
+      },
+    },
+    async (request) => {
+      // Unauthenticated like prepare. The installation id is a random 128-bit value that
+      // only the browser holding it knows; the returned device id and signing key are
+      // already public directory data. Lets a wiped browser sign the replacement revoke
+      // before it has a device token.
+      rateLimiter.hit(`replace-candidate:${request.ip}`, 20, 60_000);
+      return replaceCandidateForInstallation(
+        opts.db,
+        request.query.account,
+        normalizeInstallationId(request.headers["x-gram-installation-id"]),
+      );
+    },
+  );
 
   typed.get(
     "/v1/devices/replaced",

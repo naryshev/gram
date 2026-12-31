@@ -187,4 +187,41 @@ describe("read receipts (PR #70 contract + C3/C4/C5)", () => {
     expect(pendingRevokesFor(ME)).toEqual([]);
     expect(pendingRevokesFor(PEER).map((r) => r.deviceId)).toEqual(["dev-b"]);
   });
+
+  it("treats seenSeq null as delivered-only (reciprocal opt-out) and lets a later null hide an earlier seen", () => {
+    const msg = { delivered: true, sequence: 10, topicId: TOPIC };
+    applyReceiptEvent({
+      type: "receipt",
+      conversationId: "conv-1",
+      topicId: TOPIC,
+      account: PEER,
+      deliveredSeq: 10,
+      seenSeq: null,
+      updatedAt: "2026-12-31T18:00:00.000Z",
+    });
+    expect(resolveReceiptState(msg, { mine: true, topicId: TOPIC, myAccountId: ME })).toBe("delivered");
+    expect(seenByForMessage(msg, TOPIC, ME)).toEqual([]);
+
+    applyReceiptEvent({
+      type: "receipt",
+      conversationId: "conv-1",
+      topicId: TOPIC,
+      account: PEER,
+      deliveredSeq: 10,
+      seenSeq: 10,
+      updatedAt: "2026-12-31T18:01:00.000Z",
+    });
+    expect(resolveReceiptState(msg, { mine: true, topicId: TOPIC, myAccountId: ME })).toBe("seen");
+
+    applyReceiptEvent({
+      type: "receipt",
+      conversationId: "conv-1",
+      topicId: TOPIC,
+      account: PEER,
+      deliveredSeq: 10,
+      seenSeq: null,
+      updatedAt: "2026-12-31T18:02:00.000Z",
+    });
+    expect(resolveReceiptState(msg, { mine: true, topicId: TOPIC, myAccountId: ME })).toBe("delivered");
+  });
 });

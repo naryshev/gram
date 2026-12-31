@@ -23,7 +23,8 @@ export function setReadReceiptsEnabledForTest(value: boolean | null): void {
 export interface MemberReceiptWatermark {
   account: string;
   deliveredSeq: number;
-  seenSeq: number;
+  /** Null when read receipts are hidden (reciprocal opt-out): show delivered only. */
+  seenSeq: number | null;
   updatedAt: string;
 }
 
@@ -62,11 +63,19 @@ function mergeWatermark(
   next: MemberReceiptWatermark,
 ): MemberReceiptWatermark {
   if (!current) return next;
+  // seenSeq is authoritative per update: null means hidden now (sender or viewer opted out),
+  // so it replaces any earlier seen watermark instead of being maxed.
+  const newer = next.updatedAt >= current.updatedAt;
+  const seenSeq = newer
+    ? next.seenSeq
+    : next.seenSeq === null || current.seenSeq === null
+      ? current.seenSeq
+      : Math.max(current.seenSeq, next.seenSeq);
   return {
     account: next.account,
     deliveredSeq: Math.max(current.deliveredSeq, next.deliveredSeq),
-    seenSeq: Math.max(current.seenSeq, next.seenSeq),
-    updatedAt: next.updatedAt >= current.updatedAt ? next.updatedAt : current.updatedAt,
+    seenSeq,
+    updatedAt: newer ? next.updatedAt : current.updatedAt,
   };
 }
 
@@ -102,6 +111,15 @@ export function applyReceiptEvent(event: WsReceiptEvent): void {
   emit();
 }
 
+/** Drop receipt state for topics that are no longer accessible (left/kicked community). */
+export function dropTopicReceipts(topicIds: readonly string[]): void {
+  let changed = false;
+  for (const topicId of topicIds) {
+    if (receiptsByTopic.delete(topicId)) changed = true;
+  }
+  if (changed) emit();
+}
+
 export function clearReceiptsStore(): void {
   receiptsByTopic.clear();
   emit();
@@ -126,7 +144,7 @@ export function seenByForMessage(
     for (const row of Object.values(map)) {
       if (myAccountId && row.account === myAccountId) continue;
       if (allowed && !allowed.has(row.account)) continue;
-      if (row.seenSeq >= seq) seen.add(row.account);
+      if (row.seenSeq !== null && row.seenSeq >= seq) seen.add(row.account);
     }
   }
   return [...seen];

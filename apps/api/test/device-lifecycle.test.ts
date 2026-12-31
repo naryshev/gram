@@ -406,4 +406,90 @@ describe("device lifecycle: revoke-self, wallet KEY_REVOKE, cap race & atomic re
     expect(spoofed.statusCode).toBe(200);
     expect((spoofed.json() as { deviceId: string | null }).deviceId).toBeNull();
   });
+
+  it("R2-C1: at 5 active devices, prepare proceeds only when replace is declared for the same installation, and a signed replace keeps 5", async () => {
+    const account = uniqueAccount();
+    const wallet = generateAccountKey();
+    api().fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
+
+    const installA = "install_relink_a_11111111";
+    const first = await linkDevice(account, wallet, installA);
+    expect(first.registered?.statusCode).toBe(200);
+    for (let i = 0; i < 4; i++) {
+      const extra = await linkDevice(account, wallet, `install_relink_other_${i}_2222`);
+      expect(extra.registered?.statusCode).toBe(200);
+    }
+
+    const prepare = (installation: string, declare: boolean) => {
+      const device = generateDevice();
+      const headers: Record<string, string> = { "x-gram-installation-id": installation };
+      if (declare) headers["x-gram-replace-device"] = "1";
+      return api().app
+        .inject({
+          remoteAddress: `10.9.${Math.floor(seq / 200) % 250}.${(seq++ % 200) + 1}`,
+          method: "POST",
+          url: "/v1/devices/prepare",
+          headers,
+          payload: { account, devicePk: device.devicePk },
+        })
+        .then((prepared) => ({ device, prepared, headers }));
+    };
+
+    // Without declaring a replace, prepare at the cap is refused even for the same installation.
+    expect((await prepare(installA, false)).prepared.statusCode).toBe(409);
+    // Declaring a replace for an installation with no active device is refused.
+    expect((await prepare("install_unknown_99999999", true)).prepared.statusCode).toBe(409);
+
+    // Declaring a replace for the same installation proceeds at the cap.
+    const relink = await prepare(installA, true);
+    expect(relink.prepared.statusCode).toBe(200);
+    const prep = relink.prepared.json() as { template: string; dirTopic: string };
+
+    // The wiped browser learns which device it replaces.
+    const cand = await api().app.inject({
+      method: "GET",
+      url: `/v1/devices/replace-candidate?account=${account}`,
+      headers: { "x-gram-installation-id": installA },
+    });
+    expect(cand.statusCode).toBe(200);
+    expect((cand.json() as { deviceId: string }).deviceId).toBe(first.device.deviceId);
+
+    const register = (replaceRevokeEnvelope?: string) =>
+      api().app.inject({
+        remoteAddress: `10.8.${Math.floor(seq / 200) % 250}.${(seq++ % 200) + 1}`,
+        method: "POST",
+        url: "/v1/devices/register",
+        headers: relink.headers,
+        payload: {
+          text: prep.template,
+          sig: signWalletText(wallet.secretKey, prep.template),
+          keyType: "ed25519",
+          ...(replaceRevokeEnvelope ? { replaceRevokeEnvelope } : {}),
+        },
+      });
+
+    // Register without the signed replacement is still refused at the cap.
+    expect((await register()).statusCode).toBe(409);
+
+    // Wallet-signed replacement revoke for the old same-installation device.
+    const text = buildRevocationText({
+      network: "mainnet",
+      account,
+      deviceId: first.device.deviceId,
+      deviceSigningKeyHex: Buffer.from(first.device.publicKey).toString("hex"),
+      dirTopic: prep.dirTopic,
+      issuedAt: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+      nonce: "ef".repeat(16),
+    });
+    const { envelope } = makeWalletRevokeEnvelope(wallet, text);
+    expect((await register(envelope)).statusCode).toBe(200);
+
+    const dir = await api().app.inject({ method: "GET", url: `/v1/directory/${account}` });
+    const rows = (dir.json() as { devices: Array<{ deviceId: string; status: string; revocation?: unknown }> }).devices;
+    expect(rows.filter((r) => r.status === "active")).toHaveLength(5);
+    const oldRow = rows.find((r) => r.deviceId === first.device.deviceId);
+    expect(oldRow?.status).toBe("revoked");
+    expect(oldRow?.revocation).toBeTruthy();
+    expect(rows.find((r) => r.deviceId === relink.device.deviceId)?.status).toBe("active");
+  });
 });

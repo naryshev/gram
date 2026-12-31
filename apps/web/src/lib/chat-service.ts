@@ -211,8 +211,8 @@ import { markStartupEnd, markStartupStart } from "./startup-timing.js";
 import { installationId, INSTALLATION_HEADER } from "./installation.js";
 import { enqueuePendingRevoke, pendingRevokesFor, removePendingRevoke } from "./pending-revokes.js";
 import { readStoredTokens } from "./api-session.js";
-import { applyReceiptEvent, clearReceiptsStore, setConversationReceipts } from "./read-receipts.js";
-import { readGramSettings } from "./gram-settings.js";
+import { applyReceiptEvent, clearReceiptsStore, dropTopicReceipts, setConversationReceipts } from "./read-receipts.js";
+import { readGramSettings, writeGramSettings } from "./gram-settings.js";
 
 export interface MessageReaction {
   emoji: string;
@@ -365,6 +365,10 @@ export interface ChatService {
   loadReceipts?(conversationId: string): Promise<void>;
   /** Acknowledge delivered/seen sequence watermarks (honors sendReadReceipts setting). */
   ackReceipts?(conversationId: string, body: { deliveredSeq?: number; seenSeq?: number }): Promise<void>;
+  /** Account-wide read-receipts setting (GET /v1/me/settings/read-receipts). */
+  getReadReceiptsSetting?(): Promise<boolean>;
+  /** Update the account-wide read-receipts setting (PATCH /v1/me/settings/read-receipts). */
+  setReadReceiptsSetting?(readReceipts: boolean): Promise<boolean>;
   listGroups(): GroupRecord[];
   createGroup(name: string, members: string[]): Promise<GroupRecord>;
   renameGroup?(groupId: string, name: string): Promise<GroupRecord>;
@@ -1104,6 +1108,8 @@ export function createChatService(
   const threads = new Map<string, ThreadState>();
   const groups = new Map<string, GroupRecord>();
   const topicConversationIds = new Map<string, string>();
+  /** Highest sequence observed per topic, so receipt acks never exceed the topic head (400). */
+  const topicHeadSeq = new Map<string, number>();
   let directoryCursor = 0;
   const bindings: VerifiedBinding[] = [];
   const revoked = new Set<string>();
@@ -1278,9 +1284,8 @@ export function createChatService(
       if (isStale(epoch, accountId) || apiSession !== api) return listServers(accountId);
     }
 
-    if (listed.servers.length === 0 && existingList.length > 0) {
-      return existingList;
-    }
+    // N-R2-3: a successful GET /v1/servers is authoritative, so an empty list clears the
+    // cache (the user left or lost every community elsewhere). Fetch errors returned early above.
     const mapped = listed.servers.map((srv) =>
       mapApiServerToRecord(
         srv,
@@ -1998,6 +2003,11 @@ export function createChatService(
         !serverListedGroupIds.has(group.id) &&
         !serverListedGroupTopics.has(group.topicId);
       if (!notMember && !removedOnServer) continue;
+      if (group.topicId) {
+        dropTopicReceipts([group.topicId]);
+        topicConversationIds.delete(group.topicId);
+        topicHeadSeq.delete(group.topicId);
+      }
       groups.delete(id);
       nextServerPending.delete(id);
       clearPendingGroupForAccount(accountId, id);
@@ -2025,8 +2035,11 @@ export function createChatService(
     if (bubblesChanged) {
       writeAccountJson(BUBBLE_KEY, accountId, cachedBubbles);
     }
-    if (changed) persistGroups(accountId);
-    else if (serverPendingByGroup.size > 0) emitGroups();
+    if (changed) {
+      persistGroups(accountId);
+      // Stop WebSocket delivery for conversations this account can no longer access.
+      topicSync?.update(watchedTopics());
+    } else if (serverPendingByGroup.size > 0) emitGroups();
 
     // Push any local-only offline pending invites up to the server now that we're online.
     for (const item of pendingSyncUploads) {
@@ -2503,6 +2516,8 @@ export function createChatService(
     text: string;
     sig: string;
     keyType: "ed25519" | "ecdsa";
+    /** Wallet-signed KEY_REVOKE for the prior device of this installation (R2-C1). */
+    replaceRevokeEnvelope?: string;
   };
   /**
    * A HashPack-approved binding whose POST /v1/devices/register failed on the network.
@@ -2532,12 +2547,93 @@ export function createChatService(
   ): Promise<void> {
     // retryTransientFetch retries /v1/devices/register on iOS "Load failed" with the
     // same body, so the already-approved signature is reused.
-    await api.client.devicesRegister({
-      text: pending.text,
-      sig: pending.sig,
-      keyType: pending.keyType,
-    });
+    if (pending.replaceRevokeEnvelope && apiUrl) {
+      // Register with the signed replacement so the server revokes the old
+      // same-installation device atomically inside the locked register transaction.
+      const response = await fetchImpl(`${apiUrl.replace(/\/$/, "")}/v1/devices/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          text: pending.text,
+          sig: pending.sig,
+          keyType: pending.keyType,
+          replaceRevokeEnvelope: pending.replaceRevokeEnvelope,
+        }),
+      });
+      if (!response.ok) {
+        let message = "Could not link this device.";
+        try {
+          const body = (await response.json()) as { error?: { message?: string } };
+          if (body.error?.message) message = body.error.message;
+        } catch {
+          // keep default
+        }
+        throw new ApiError(response.status, "REGISTER_FAILED" as never, message, null);
+      }
+    } else {
+      await api.client.devicesRegister({
+        text: pending.text,
+        sig: pending.sig,
+        keyType: pending.keyType,
+      });
+    }
     await revokeReplacedInstallationDevice(api).catch(() => {});
+  }
+
+  async function lookupReplaceCandidate(
+    accountId: string,
+  ): Promise<{ deviceId: string; deviceSigningKeyHex: string } | null> {
+    if (!apiUrl || !installationId()) return null;
+    try {
+      const response = await fetchImpl(
+        `${apiUrl.replace(/\/$/, "")}/v1/devices/replace-candidate?account=${encodeURIComponent(accountId)}`,
+      );
+      if (!response.ok) return null;
+      const body = (await response.json()) as { deviceId?: string | null; deviceSigningKeyHex?: string };
+      if (!body.deviceId || !body.deviceSigningKeyHex) return null;
+      return { deviceId: body.deviceId, deviceSigningKeyHex: body.deviceSigningKeyHex };
+    } catch {
+      return null;
+    }
+  }
+
+  async function signReplacementRevoke(
+    wallet: HederaWalletSession,
+    accountId: string,
+    candidate: { deviceId: string; deviceSigningKeyHex: string },
+    dirTopic: string,
+    keyType: "ed25519" | "ecdsa",
+  ): Promise<string | undefined> {
+    const text = buildRevocationText({
+      network: "mainnet",
+      account: accountId,
+      deviceId: candidate.deviceId,
+      deviceSigningKeyHex: candidate.deviceSigningKeyHex,
+      dirTopic,
+      issuedAt: utcStamp(new Date()),
+      nonce: nonceHex(),
+    });
+    try {
+      const signed = await wallet.signMessage(text);
+      return encodeBase64Url(
+        encodeEnvelope({
+          ver: 1,
+          kind: EnvelopeKind.KEY_REVOKE,
+          offchain: false,
+          body: encodeKeyRevokeBody({
+            v: 1,
+            by: "wallet",
+            kt: keyType,
+            text,
+            sig: signed.signatureMapB64url,
+          }),
+        }),
+      );
+    } catch {
+      // User declined the replacement signature: continue without it. Below the cap the
+      // follow-up revoke still runs; at the cap register returns 409 and the cap panel opens.
+      return undefined;
+    }
   }
 
   async function revokeReplacedInstallationDevice(api: GramApiSession): Promise<void> {
@@ -2729,10 +2825,25 @@ export function createChatService(
     }
     // The server enforces the 5-device cap and allows re-linking the same installation
     // to replace its previous device, so do not dead-end here before prepare.
-    const prepared = await api.client.devicesPrepare({
-      account: next.accountId,
-      devicePk: devicePkB64(device),
-    });
+    // R2-C1: if this installation still has an active device, declare a replacement so
+    // prepare can proceed at the cap, and have the wallet sign that device's KEY_REVOKE.
+    const replaceCandidate = await lookupReplaceCandidate(next.accountId);
+    let prepared: Awaited<ReturnType<typeof api.client.devicesPrepare>>;
+    try {
+      prepared = await api.client.devicesPrepare({
+        account: next.accountId,
+        devicePk: devicePkB64(device),
+      });
+    } catch (cause) {
+      if (!(replaceCandidate && cause instanceof ApiError && cause.status === 409) || !apiUrl) throw cause;
+      const response = await fetchImpl(`${apiUrl.replace(/\/$/, "")}/v1/devices/prepare`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-gram-replace-device": "1" },
+        body: JSON.stringify({ account: next.accountId, devicePk: devicePkB64(device) }),
+      });
+      if (!response.ok) throw cause;
+      prepared = (await response.json()) as typeof prepared;
+    }
     rememberDirectoryTopic(prepared.dirTopic);
     inboxTopic = prepared.inboxTopic;
     const account = await mirror.getAccount(next.accountId);
@@ -2752,12 +2863,24 @@ export function createChatService(
       }
       throw new Error(DEVICE_LINK_REQUIRED_MESSAGE);
     }
+    const keyType = account.keyType === "ED25519" ? "ed25519" : "ecdsa";
+    let replaceRevokeEnvelope: string | undefined;
+    if (replaceCandidate && replaceCandidate.deviceId !== device.material.deviceId) {
+      replaceRevokeEnvelope = await signReplacementRevoke(
+        next,
+        next.accountId,
+        replaceCandidate,
+        prepared.dirTopic,
+        keyType,
+      );
+    }
     const approved: PendingDeviceRegistration = {
       accountId: next.accountId,
       deviceId: device.material.deviceId,
       text: prepared.template,
       sig: signed.signatureMapB64url,
-      keyType: account.keyType === "ED25519" ? "ed25519" : "ecdsa",
+      keyType,
+      ...(replaceRevokeEnvelope ? { replaceRevokeEnvelope } : {}),
     };
     if (!isStale(epoch, next.accountId)) pendingDeviceRegistration = approved;
     try {
@@ -3401,6 +3524,8 @@ export function createChatService(
         threads.clear();
         groups.clear();
         topicConversationIds.clear();
+        topicHeadSeq.clear();
+      topicHeadSeq.clear();
         clearReceiptsStore();
         threadActivity.clear();
         clearGroupSyncMemory();
@@ -3804,6 +3929,9 @@ export function createChatService(
       let messages: LedgerMessage[];
       try {
         messages = await readTopic(thread.topicId, thread.cursor, interactive);
+        for (const m of messages) {
+          topicHeadSeq.set(thread.topicId, Math.max(topicHeadSeq.get(thread.topicId) ?? 0, m.lastSeq));
+        }
       } finally {
         markStartupEnd("history-fetch", peer);
       }
@@ -3981,8 +4109,10 @@ export function createChatService(
       const convId = topicConversationIds.get(thread.topicId);
       if (convId && apiSession) {
         void this.loadReceipts?.(convId);
-        if (thread.cursor > 0) {
-          void this.ackReceipts?.(convId, { deliveredSeq: thread.cursor, seenSeq: thread.cursor });
+        const head = topicHeadSeq.get(thread.topicId);
+        const ackSeq = head === undefined ? thread.cursor : Math.min(thread.cursor, head);
+        if (ackSeq > 0) {
+          void this.ackReceipts?.(convId, { deliveredSeq: ackSeq, seenSeq: ackSeq });
         }
       }
       const drained = drainPendingControls(current.accountId, peer, working);
@@ -4433,6 +4563,27 @@ export function createChatService(
       } catch {
         // Non-fatal: receipts are best-effort.
       }
+    },
+
+    async getReadReceiptsSetting() {
+      const accountId = session?.accountId ?? null;
+      if (!apiSession) return readGramSettings(accountId).sendReadReceipts;
+      try {
+        const res = await apiSession.client.readReceiptsSettingsGet();
+        if (accountId) writeGramSettings(accountId, { sendReadReceipts: res.readReceipts });
+        return res.readReceipts;
+      } catch {
+        return readGramSettings(accountId).sendReadReceipts;
+      }
+    },
+
+    async setReadReceiptsSetting(readReceipts) {
+      const accountId = session?.accountId ?? null;
+      if (accountId) writeGramSettings(accountId, { sendReadReceipts: readReceipts });
+      if (!apiSession) return readReceipts;
+      const res = await apiSession.client.readReceiptsSettingsUpdate({ readReceipts });
+      if (accountId) writeGramSettings(accountId, { sendReadReceipts: res.readReceipts });
+      return res.readReceipts;
     },
 
     async listDevicesWithWallet(wallet) {
@@ -5072,7 +5223,10 @@ export function createChatService(
       if (apiSession) {
         await withApiAuth(() => explicitApiClient(apiSession!).serversDelete(serverId));
         deleteServerRecord(serverId, current.accountId);
-        await syncServerGroups(lifecycle, current.accountId, apiSession, true).catch(() => {});
+        await Promise.all([
+          syncServerGroups(lifecycle, current.accountId, apiSession, true).catch(() => {}),
+          syncServerCommunities(lifecycle, current.accountId, apiSession, true).catch(() => {}),
+        ]);
         emitCommunities();
         return;
       }
@@ -5440,6 +5594,7 @@ export function createChatService(
       threads.clear();
       groups.clear();
       topicConversationIds.clear();
+      topicHeadSeq.clear();
       clearReceiptsStore();
       threadActivity.clear();
       clearGroupSyncMemory();
@@ -5475,6 +5630,7 @@ export function createChatService(
       threads.clear();
       groups.clear();
       topicConversationIds.clear();
+      topicHeadSeq.clear();
       clearReceiptsStore();
       threadActivity.clear();
       clearGroupSyncMemory();
@@ -5516,6 +5672,8 @@ export function createChatService(
         threads.clear();
         groups.clear();
         topicConversationIds.clear();
+        topicHeadSeq.clear();
+      topicHeadSeq.clear();
         clearReceiptsStore();
         threadActivity.clear();
         clearGroupSyncMemory();

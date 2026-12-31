@@ -32,6 +32,8 @@ interface TopicMessage {
 export interface FakeV1 {
   fetch: typeof fetch;
   directoryTopic: string;
+  /** Account behind a bearer access token, for tests that stub individual endpoints. */
+  accountForToken(authorization: string | null): string | null;
 }
 
 function json(data: unknown, status = 200): Response {
@@ -71,7 +73,7 @@ export function createFakeV1(options: { directoryTopic?: string; enableConversat
   const dms = new Map<string, { conversationId: string; topicId: string }>();
   const packages = new Map<string, string[]>();
   const lastResort = new Map<string, string>();
-  const servers = new Set<string>();
+  const servers = new Map<string, { name: string; owner: string }>();
   const invites = new Map<
     string,
     { serverId: string | null; conversationId: string | null; expires: string }
@@ -681,13 +683,17 @@ export function createFakeV1(options: { directoryTopic?: string; enableConversat
 
     if (method === "GET" && path === "/v1/servers") {
       if (!device) return error(401, "UNAUTHORIZED", "missing access token");
-      return json({ servers: [] });
+      return json({
+        servers: [...servers.entries()]
+          .filter(([, srv]) => srv.owner === device.account)
+          .map(([id, srv]) => ({ id, name: srv.name, owner: srv.owner, role: "owner" })),
+      });
     }
 
     if (method === "POST" && path === "/v1/servers") {
       if (!device) return error(401, "UNAUTHORIZED", "missing access token");
       const id = `server-${nextServer++}`;
-      servers.add(id);
+      servers.set(id, { name: typeof body.name === "string" ? body.name : "Community", owner: device.account });
       return json({ id, name: body.name, owner: device.account });
     }
 
@@ -812,7 +818,15 @@ export function createFakeV1(options: { directoryTopic?: string; enableConversat
     return error(404, "NOT_FOUND", `no fake route for ${method} ${path}`);
   };
 
-  return { fetch: fetchImpl, directoryTopic };
+  return {
+    fetch: fetchImpl,
+    directoryTopic,
+    accountForToken(authorization) {
+      const token = authorization?.replace(/^Bearer\s+/i, "") ?? "";
+      const row = tokens.get(token);
+      return row?.kind === "access" ? row.account : null;
+    },
+  };
 }
 
 export function apiChatOptions(fake: FakeV1) {
