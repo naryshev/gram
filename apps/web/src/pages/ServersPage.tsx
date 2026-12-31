@@ -226,6 +226,7 @@ export function ServersPage() {
             }
             title={title}
             subtitle={community.name}
+            typingThreadKey={activeThreadKey}
             backTo={`/servers/${community.id}`}
           />
           <div className="log" role="log" aria-live="polite">
@@ -262,6 +263,7 @@ export function ServersPage() {
           {canPostHere && activeChannelGroup ? (
             <MessageComposer
               conversationId={activeChannelGroup.id}
+              typingThreadKey={activeThreadKey}
               placeholder={isAnnouncementChannel ? "Send an announcement" : "Message"}
               inputAriaLabel={isAnnouncementChannel ? "Announcement message" : "Channel message"}
               allowPayment={false}

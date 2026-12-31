@@ -326,3 +326,8 @@ export const ReadReceiptsSettingsSchema = z
   })
   .strict();
 export type ReadReceiptsSettings = z.infer<typeof ReadReceiptsSettingsSchema>;
+
+export const TypingIndicatorsSettingsSchema = z
+  .object({ typingIndicators: z.boolean() })
+  .strict();
+export type TypingIndicatorsSettings = z.infer<typeof TypingIndicatorsSettingsSchema>;

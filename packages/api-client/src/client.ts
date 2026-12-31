@@ -49,6 +49,8 @@ import {
   ConversationReceiptsListResponseSchema,
   ReadReceiptsSettingsSchema,
   type ReadReceiptsSettings,
+  TypingIndicatorsSettingsSchema,
+  type TypingIndicatorsSettings,
   type ConversationReceiptAckRequest,
   type ConversationReceiptAckResponse,
   type ConversationReceiptsListResponse,
@@ -234,6 +236,10 @@ export interface ApiClient {
   conversationsReceiptsGet(id: string): Promise<ConversationReceiptsListResponse>;
   readReceiptsSettingsGet(): Promise<ReadReceiptsSettings>;
   readReceiptsSettingsUpdate(body: ReadReceiptsSettings): Promise<ReadReceiptsSettings>;
+  typingIndicatorsSettingsGet(): Promise<TypingIndicatorsSettings>;
+  typingIndicatorsSettingsUpdate(
+    body: TypingIndicatorsSettings,
+  ): Promise<TypingIndicatorsSettings>;
   conversationsReceiptsAck(
     id: string,
     body: ConversationReceiptAckRequest,
@@ -438,6 +444,15 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       request("POST", "/v1/groups", { body, schema: GroupsCreateResponseSchema }),
     conversationsList: () =>
       request("GET", "/v1/conversations", { schema: ConversationsListResponseSchema }),
+    typingIndicatorsSettingsGet: () =>
+      request("GET", "/v1/me/settings/typing-indicators", {
+        schema: TypingIndicatorsSettingsSchema,
+      }),
+    typingIndicatorsSettingsUpdate: (body) =>
+      request("PATCH", "/v1/me/settings/typing-indicators", {
+        body,
+        schema: TypingIndicatorsSettingsSchema,
+      }),
     readReceiptsSettingsGet: () =>
       request("GET", "/v1/me/settings/read-receipts", { schema: ReadReceiptsSettingsSchema }),
     readReceiptsSettingsUpdate: (body) =>

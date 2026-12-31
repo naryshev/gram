@@ -211,6 +211,12 @@ export class WsHub {
     return sent;
   }
 
+  topicClients(topicId: string): Client[] {
+    return [...(this.topicSubscribers.get(topicId) ?? [])].filter(
+      (client) => this.topicSubscribers.get(topicId)?.has(client) && client.socket.readyState === 1,
+    );
+  }
+
   publishDir(event: WsDirEvent): void {
     if (this.clients.size === 0) return;
     const payload = JSON.stringify(event);

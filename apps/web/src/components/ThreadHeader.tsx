@@ -4,11 +4,13 @@ import { parseAccountId } from "../lib/account.js";
 import { useShell } from "../state/shell.js";
 import { VerifiedMark } from "./VerifiedMark.js";
 import { useMobileThreadBack } from "./MobileThreadContext.js";
+import { TypingIndicator } from "./TypingIndicator.js";
 
 export function ThreadHeader({
   avatar,
   title,
   subtitle,
+  typingThreadKey,
   verified = false,
   showInspector = true,
   profileAccountId,
@@ -20,6 +22,7 @@ export function ThreadHeader({
   avatar: ReactNode;
   title: ReactNode;
   subtitle?: ReactNode;
+  typingThreadKey?: string;
   verified?: boolean;
   showInspector?: boolean;
   profileAccountId?: string;
@@ -35,6 +38,15 @@ export function ThreadHeader({
   const openProfileCard = useShell((state) => state.openProfileCard);
   const mobileThreadBack = useMobileThreadBack();
   const [searchOpen, setSearchOpen] = useState(false);
+  const typingHeader = typingThreadKey ? (
+    <TypingIndicator
+      threadKey={typingThreadKey}
+      header
+      fallback={subtitle ? <p className="note">{subtitle}</p> : null}
+    />
+  ) : subtitle ? (
+    <p className="note">{subtitle}</p>
+  ) : null;
   const parsedProfile = profileAccountId ? parseAccountId(profileAccountId) : null;
   const canOpenProfile = Boolean(parsedProfile?.ok) && !selectionMode;
 
@@ -79,7 +91,7 @@ export function ThreadHeader({
                 <strong>{title}</strong>
                 {verified ? <VerifiedMark tone="gold" /> : null}
               </div>
-              {subtitle ? <p className="note">{subtitle}</p> : null}
+              {typingHeader}
             </div>
           </button>
         ) : (
@@ -90,7 +102,7 @@ export function ThreadHeader({
                 <strong>{title}</strong>
                 {verified ? <VerifiedMark tone="gold" /> : null}
               </div>
-              {subtitle ? <p className="note">{subtitle}</p> : null}
+              {typingHeader}
             </div>
           </>
         )}
