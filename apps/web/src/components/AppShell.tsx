@@ -358,7 +358,7 @@ function HeaderAuthStatus() {
 function SignedOutChatsEmpty() {
   return (
     <div className="sidebar-scroll">
-      <div className="signed-out-empty" data-testid="signed-out-chats">
+      <div className="signed-out-empty chats-card" data-testid="signed-out-chats">
         <span className="signed-out-empty-badge">
           <span className="auth-status-dot" aria-hidden="true" />
           Signed out

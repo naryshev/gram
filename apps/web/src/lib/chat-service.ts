@@ -382,6 +382,18 @@ export interface ChatService {
   getReadReceiptsSetting?(): Promise<boolean>;
   /** Update the account-wide read-receipts setting (PATCH /v1/me/settings/read-receipts). */
   setReadReceiptsSetting?(readReceipts: boolean): Promise<boolean>;
+  /**
+   * Strict read of the account-wide read-receipts setting: rejects when the GET fails
+   * (unlike getReadReceiptsSetting, which falls back to the local cache).
+   */
+  loadReadReceiptsSetting?(): Promise<boolean>;
+  /**
+   * Typing-indicators setting (GET /v1/me/settings/typing-indicators).
+   * Resolves null when the endpoint is unavailable (non-2xx, signed out, offline).
+   */
+  getTypingIndicatorsSetting?(): Promise<boolean | null>;
+  /** Update the typing-indicators setting (PATCH /v1/me/settings/typing-indicators). */
+  setTypingIndicatorsSetting?(typingIndicators: boolean): Promise<boolean>;
   /** Ephemeral typing indicators for the current realtime session. */
   getTypingIndicators?(): TypingIndicators | null;
   subscribeTypingSession?(listener: () => void): () => void;
@@ -5111,6 +5123,30 @@ export function createChatService(
       } catch {
         return readGramSettings(accountId).sendReadReceipts;
       }
+    },
+
+    async loadReadReceiptsSetting() {
+      if (!apiSession) throw new Error("Not signed in to Gram.");
+      const accountId = session?.accountId ?? null;
+      const res = await apiSession.client.readReceiptsSettingsGet();
+      if (accountId) writeGramSettings(accountId, { sendReadReceipts: res.readReceipts });
+      return res.readReceipts;
+    },
+
+    async getTypingIndicatorsSetting() {
+      if (!apiSession || !apiUrl) return null;
+      try {
+        const res = await apiSession.client.typingIndicatorsSettingsGet();
+        return typeof res.typingIndicators === "boolean" ? res.typingIndicators : null;
+      } catch {
+        return null;
+      }
+    },
+
+    async setTypingIndicatorsSetting(typingIndicators) {
+      if (!apiSession || !apiUrl) return typingIndicators;
+      const res = await apiSession.client.typingIndicatorsSettingsUpdate({ typingIndicators });
+      return res.typingIndicators;
     },
 
     async setReadReceiptsSetting(readReceipts) {

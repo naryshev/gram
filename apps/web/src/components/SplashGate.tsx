@@ -69,6 +69,19 @@ export function SplashGate({ children }: { children: ReactNode }) {
   const [waiting, setWaiting] = useState(false);
   const [check, setCheck] = useState<CheckState>(session ? "signed-in" : "pending");
   const tappedRef = useRef(false);
+  const exitTimerRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (exitTimerRef.current !== null) {
+        window.clearTimeout(exitTimerRef.current);
+        exitTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const initialVisible = useRef(visible);
   useLayoutEffect(() => {
@@ -112,13 +125,18 @@ export function SplashGate({ children }: { children: ReactNode }) {
       if (state === "signed-out" && !deepLink) navigate("/connect", { replace: true });
       else if (state === "signed-in" && here === "/") navigate("/chats", { replace: true });
       releaseSplash();
-      const finish = () => setVisible(false);
+      const finish = () => {
+        exitTimerRef.current = null;
+        if (!mountedRef.current) return;
+        setVisible(false);
+      };
       if (prefersReducedMotion()) {
         finish();
         return;
       }
       setLeaving(true);
-      window.setTimeout(finish, EXIT_MS);
+      if (exitTimerRef.current !== null) window.clearTimeout(exitTimerRef.current);
+      exitTimerRef.current = window.setTimeout(finish, EXIT_MS);
     },
     [location.pathname, navigate],
   );

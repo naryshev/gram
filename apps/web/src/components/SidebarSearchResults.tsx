@@ -245,67 +245,69 @@ export function SidebarSearchResults({ query }: { query: string }) {
 
   return (
     <div className="sidebar-scroll search-results">
-      {walletError ? (
-        <p className="hint err" role="alert">
-          {walletError}
-        </p>
-      ) : null}
-      {channels.length > 0 ? (
-        <section className="search-section" aria-label="CHANNELS">
-          <h2 className="search-section-title">CHANNELS</h2>
-          {channels.map((channel) => (
-            <NavLink
-              key={channel.id}
-              className="thread-row"
-              to={channel.href}
-              aria-label={channel.name}
-            >
-              <span className="avatar thread-avatar" aria-hidden="true">
-                {channel.name.slice(0, 1).toUpperCase()}
-              </span>
-              <span className="thread-row-copy">
-                <b>{channel.name}</b>
-                <small>{channel.preview}</small>
-              </span>
-            </NavLink>
-          ))}
-        </section>
-      ) : null}
-      {chats.length > 0 ? (
-        <section className="search-section" aria-label="CHATS">
-          <h2 className="search-section-title">CHATS</h2>
-          {chats.map((chat) => (
-            <SearchChatRow key={chat.id} chat={chat} />
-          ))}
-        </section>
-      ) : null}
-      {wallets.length > 0 ? (
-        <section className="search-section" aria-label="WALLETS">
-          <h2 className="search-section-title">WALLETS</h2>
-          {wallets.map((wallet) => (
-            <SearchWalletRow key={wallet.account} wallet={wallet} />
-          ))}
-        </section>
-      ) : null}
-      {messages.length > 0 ? (
-        <section className="search-section" aria-label="MESSAGES">
-          <h2 className="search-section-title">MESSAGES</h2>
-          {messages.map((hit, index) => (
-            <NavLink
-              key={`${hit.threadId}-${index}`}
-              className="thread-row"
-              to={hit.href}
-              aria-label={`${hit.title}: ${hit.snippet}`}
-            >
-              <span className="thread-row-copy">
-                <b>{hit.title}</b>
-                <small>{hit.snippet}</small>
-              </span>
-            </NavLink>
-          ))}
-        </section>
-      ) : null}
+        <div className="chats-card chats-search-card">
+        {walletError ? (
+          <p className="hint err" role="alert">
+            {walletError}
+          </p>
+        ) : null}
+        {channels.length > 0 ? (
+          <section className="search-section" aria-label="CHANNELS">
+            <h2 className="search-section-title">CHANNELS</h2>
+            {channels.map((channel) => (
+              <NavLink
+                key={channel.id}
+                className="thread-row"
+                to={channel.href}
+                aria-label={channel.name}
+              >
+                <span className="avatar thread-avatar" aria-hidden="true">
+                  {channel.name.slice(0, 1).toUpperCase()}
+                </span>
+                <span className="thread-row-copy">
+                  <b>{channel.name}</b>
+                  <small>{channel.preview}</small>
+                </span>
+              </NavLink>
+            ))}
+          </section>
+        ) : null}
+        {chats.length > 0 ? (
+          <section className="search-section" aria-label="CHATS">
+            <h2 className="search-section-title">CHATS</h2>
+            {chats.map((chat) => (
+              <SearchChatRow key={chat.id} chat={chat} />
+            ))}
+          </section>
+        ) : null}
+        {wallets.length > 0 ? (
+          <section className="search-section" aria-label="WALLETS">
+            <h2 className="search-section-title">WALLETS</h2>
+            {wallets.map((wallet) => (
+              <SearchWalletRow key={wallet.account} wallet={wallet} />
+            ))}
+          </section>
+        ) : null}
+        {messages.length > 0 ? (
+          <section className="search-section" aria-label="MESSAGES">
+            <h2 className="search-section-title">MESSAGES</h2>
+            {messages.map((hit, index) => (
+              <NavLink
+                key={`${hit.threadId}-${index}`}
+                className="thread-row"
+                to={hit.href}
+                aria-label={`${hit.title}: ${hit.snippet}`}
+              >
+                <span className="thread-row-copy">
+                  <b>{hit.title}</b>
+                  <small>{hit.snippet}</small>
+                </span>
+              </NavLink>
+            ))}
+          </section>
+        ) : null}
       {empty ? <p className="note">{SEARCH_EMPTY_COPY}</p> : null}
+      </div>
     </div>
   );
 }

@@ -34,9 +34,40 @@ export type GramIconName =
   | "back"
   | "share"
   | "doc"
-  | "external";
+  | "external"
+  | "lock"
+  | "typing"
+  | "photo"
+  | "hd";
 
 const PATHS: Record<GramIconName, ReactNode> = {
+  lock: (
+    <>
+      <rect x="5" y="10.5" width="14" height="9.5" rx="2.2" />
+      <path d="M8.5 10.5V7.8a3.5 3.5 0 0 1 7 0v2.7" />
+      <path d="M12 14.3v2" />
+    </>
+  ),
+  typing: (
+    <>
+      <path d="M5.5 5h13A2.5 2.5 0 0 1 21 7.5v7a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3.5V17h0A2.5 2.5 0 0 1 3 14.5v-7A2.5 2.5 0 0 1 5.5 5Z" />
+      <path d="M8 11h.01M12 11h.01M16 11h.01" />
+    </>
+  ),
+  photo: (
+    <>
+      <rect x="3.5" y="5" width="17" height="14" rx="2.2" />
+      <circle cx="9" cy="10" r="1.6" />
+      <path d="m20.5 16-4.8-4.8L7 19" />
+    </>
+  ),
+  hd: (
+    <>
+      <rect x="3" y="5.5" width="18" height="13" rx="2.2" />
+      <path d="M7 9.5v5M10.5 9.5v5M7 12h3.5" />
+      <path d="M13.5 9.5v5h1.3a2.5 2.5 0 0 0 0-5h-1.3Z" />
+    </>
+  ),
   reply: (
     <>
       <path d="M9 7 4 12l5 5" />
@@ -85,9 +116,9 @@ const PATHS: Record<GramIconName, ReactNode> = {
   ),
   more: (
     <>
-      <circle cx="5.5" cy="12" r="1.1" fill="currentColor" />
-      <circle cx="12" cy="12" r="1.1" fill="currentColor" />
-      <circle cx="18.5" cy="12" r="1.1" fill="currentColor" />
+      <path d="M5.5 12h.01" />
+      <path d="M12 12h.01" />
+      <path d="M18.5 12h.01" />
     </>
   ),
   search: (
@@ -163,7 +194,7 @@ const PATHS: Record<GramIconName, ReactNode> = {
   theme: (
     <>
       <circle cx="12" cy="12" r="8.5" />
-      <path d="M12 3.5v17a8.5 8.5 0 0 0 0-17Z" fill="currentColor" stroke="none" />
+      <path d="M12 3.5v17a8.5 8.5 0 0 0 0-17Z" />
     </>
   ),
   keyboard: (

@@ -1,5 +1,6 @@
 import { MAX_DEVICES_PER_ACCOUNT } from "@gram/protocol";
 import { useEffect, useState } from "react";
+import { GramIcon } from "./GramIcons.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import {
   deviceDisplayName,
@@ -62,6 +63,9 @@ export function DevicesPanel() {
           });
           return (
             <li key={device.deviceId} className="device-row">
+              <span className="ios-row-icon device-row-icon" aria-hidden="true">
+                <GramIcon name="devices" size={22} />
+              </span>
               <div className="device-meta">
                 <strong className="device-name">{name}</strong>
                 {device.current ? <span className="badge">This device</span> : null}
