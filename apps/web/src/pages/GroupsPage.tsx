@@ -1,5 +1,5 @@
 import { MAX_GROUP_ACCOUNTS } from "@gram/protocol";
-import { useEffect, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ThreadAvatar } from "../components/ConversationSidebar.js";
@@ -7,7 +7,7 @@ import { DeleteMessagesSheet } from "../components/DeleteMessagesSheet.js";
 import { MessageComposer } from "../components/MessageComposer.js";
 import { MessageEditBar } from "../components/MessageEditBar.js";
 import { MessageInfoDialog } from "../components/MessageInfoDialog.js";
-import { MessageRow } from "../components/MessageRow.js";
+import { MessageRow, MessageTimeSeparator } from "../components/MessageRow.js";
 import { SelectionBar } from "../components/SelectionBar.js";
 import { useMessageActions } from "../hooks/useMessageActions.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
@@ -137,8 +137,9 @@ export function GroupsPage() {
               <GroupInvitePanel group={group} accountId={current.accountId} />
             ) : null}
             {visibleBubbles.map((bubble, index) => (
-              <MessageRow
-                key={bubble.id ?? `${bubble.from}-${index}`}
+              <Fragment key={bubble.id ?? `${bubble.from}-${index}`}>
+                <MessageTimeSeparator messages={visibleBubbles} index={index} />
+                <MessageRow
                 threadKey={threadKey}
                 message={bubble}
                 mine={bubble.from === current.accountId}
@@ -155,6 +156,7 @@ export function GroupsPage() {
                   </div>
                 )}
               </MessageRow>
+              </Fragment>
             ))}
           </div>
           {msgActions.editingMessage ? (

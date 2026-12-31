@@ -255,7 +255,7 @@ describe("iOS Settings", () => {
     });
     expect(copy.querySelector("svg.gram-icon")).not.toBeNull();
     expect(copy.textContent).not.toContain("⧉");
-    for (const item of document.querySelectorAll(".mcm-item")) {
+    for (const item of document.querySelectorAll(".cmp-item")) {
       expect(item.querySelector("svg")).not.toBeNull();
     }
   });

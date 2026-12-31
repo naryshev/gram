@@ -2,15 +2,17 @@ import type { CSSProperties } from "react";
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent as ReactKeyboardEvent,
-  type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
 import type { ChatBubble } from "../lib/chat-service.js";
-import { QUICK_REACTIONS } from "../lib/message-ux.js";
+import { formatFullMessageTime, messageDate } from "../lib/message-time.js";
+import { QUICK_REACTIONS, sentAtFromBubble } from "../lib/message-ux.js";
 import { GramIcon, type GramIconName } from "./GramIcons.js";
 import "./message-context-menu.css";
 
@@ -30,7 +32,6 @@ export type MenuActionCallbacks = {
 
 export interface MessageContextMenuProps extends MenuActionCallbacks {
   message: Message;
-  /** The live bubble element the menu lifts (a clone is rendered above the overlay). */
   anchor: HTMLElement | null;
   mine: boolean;
   /** Element focus returns to when the menu closes. */
@@ -41,87 +42,150 @@ export interface MessageContextMenuProps extends MenuActionCallbacks {
   onReact(msg: Message, emoji: string): void;
   onForward?(msg: Message): void;
   onStar?(msg: Message): void;
-  /** Extra content revealed by "More…", e.g. the message timestamp. */
-  moreDetails?: ReactNode;
+  mobile?: boolean;
+  mode?: "actions" | "reactions";
 }
 
-const EXIT_MS = 180;
-const GAP = 10;
-const EDGE = 12;
-const BAR_H = 56;
+const EDGE = 8;
+const GAP = 6;
+
+function subscribePointer(callback: () => void) {
+  if (typeof window.matchMedia !== "function") return () => {};
+  const query = window.matchMedia("(pointer: coarse)");
+  query.addEventListener?.("change", callback);
+  return () => query.removeEventListener?.("change", callback);
+}
+
+export function isCoarsePointer(): boolean {
+  return typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+}
+
+export function useCoarsePointer(): boolean {
+  return useSyncExternalStore(subscribePointer, isCoarsePointer, () => false);
+}
+
 const PICKER_EMOJIS = [
-  "😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "🙃", "😉", "😊",
-  "😇", "🥰", "😍", "🤩", "😘", "😗", "😚", "😋", "😛", "😜", "🤪", "😝",
-  "🤗", "🤭", "🤫", "🤔", "🫡", "🤐", "🤨", "😐", "😑", "😶", "😏", "😒",
-  "🙄", "😬", "🤥", "😌", "😔", "😪", "🤤", "😴", "😷", "🤒", "🤕", "🤢",
-  "🤮", "🥵", "🥶", "🥴", "😵", "🤯", "🤠", "🥳", "🥸", "😎", "🤓", "🧐",
-  "😕", "😟", "🙁", "😮", "😯", "😲", "😳", "🥺", "😦", "😧", "😨", "😰",
-  "😥", "😢", "😭", "😱", "😖", "😣", "😞", "😓", "😩", "😫", "🥱", "😤",
-  "😡", "😠", "🤬", "👍", "👎", "👏", "🙌", "🙏", "🤝", "💪", "🫶", "❤️",
-  "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "💔", "❣️", "💕", "💯", "🔥",
-  "✨", "🎉", "🎊", "⭐", "🌟", "✅", "❌", "👀", "🤷", "🤦", "💀", "🙈",
+  "😀",
+  "😃",
+  "😄",
+  "😁",
+  "😆",
+  "😅",
+  "🤣",
+  "😂",
+  "🙂",
+  "🙃",
+  "😉",
+  "😊",
+  "😇",
+  "🥰",
+  "😍",
+  "🤩",
+  "😘",
+  "😗",
+  "😚",
+  "😋",
+  "😛",
+  "😜",
+  "🤪",
+  "😝",
+  "🤗",
+  "🤭",
+  "🤫",
+  "🤔",
+  "🫡",
+  "🤐",
+  "🤨",
+  "😐",
+  "😑",
+  "😶",
+  "😏",
+  "😒",
+  "🙄",
+  "😬",
+  "🤥",
+  "😌",
+  "😔",
+  "😪",
+  "🤤",
+  "😴",
+  "😷",
+  "🤒",
+  "🤕",
+  "🤢",
+  "🤮",
+  "🥵",
+  "🥶",
+  "🥴",
+  "😵",
+  "🤯",
+  "🤠",
+  "🥳",
+  "🥸",
+  "😎",
+  "🤓",
+  "🧐",
+  "😕",
+  "😟",
+  "🙁",
+  "😮",
+  "😯",
+  "😲",
+  "😳",
+  "🥺",
+  "😦",
+  "😧",
+  "😨",
+  "😰",
+  "😥",
+  "😢",
+  "😭",
+  "😱",
+  "😖",
+  "😣",
+  "😞",
+  "😓",
+  "😩",
+  "😫",
+  "🥱",
+  "😤",
+  "😡",
+  "😠",
+  "🤬",
+  "👍",
+  "👎",
+  "👏",
+  "🙌",
+  "🙏",
+  "🤝",
+  "💪",
+  "🫶",
+  "❤️",
+  "🧡",
+  "💛",
+  "💚",
+  "💙",
+  "💜",
+  "🖤",
+  "🤍",
+  "💔",
+  "❣️",
+  "💕",
+  "💯",
+  "🔥",
+  "✨",
+  "🎉",
+  "🎊",
+  "⭐",
+  "🌟",
+  "✅",
+  "❌",
+  "👀",
+  "🤷",
+  "🤦",
+  "💀",
+  "🙈",
 ];
-
-function prefersReducedMotion(): boolean {
-  return (
-    typeof window.matchMedia === "function" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches
-  );
-}
-
-interface Layout {
-  barTop: number;
-  bubbleTop: number;
-  bubbleLeft: number;
-  bubbleWidth: number;
-  bubbleHeight: number;
-  bubbleMaxHeight: number;
-  menuTop: number;
-  menuLeft: number;
-  menuWidth: number;
-  originX: number;
-}
-
-function computeLayout(
-  anchor: DOMRect,
-  bubbleSize: { width: number; height: number },
-  menuSize: { width: number; height: number },
-  mine: boolean,
-): Layout {
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  const safeTop = EDGE;
-  const safeBottom = EDGE;
-  const menuWidth = Math.min(menuSize.width || 260, vw - EDGE * 2);
-  const menuHeight = menuSize.height || 380;
-  const available = vh - safeTop - safeBottom;
-  const fixed = BAR_H + GAP + GAP + menuHeight;
-  const bubbleMaxHeight = Math.max(44, Math.min(bubbleSize.height, available - fixed));
-  const bubbleHeight = Math.min(bubbleSize.height, bubbleMaxHeight);
-  const stack = BAR_H + GAP + bubbleHeight + GAP + menuHeight;
-  let barTop = anchor.top - GAP - BAR_H;
-  const overflowBottom = barTop + stack - (vh - safeBottom);
-  if (overflowBottom > 0) barTop -= overflowBottom;
-  if (barTop < safeTop) barTop = safeTop;
-  const bubbleTop = barTop + BAR_H + GAP;
-  const bubbleWidth = Math.min(bubbleSize.width, vw - EDGE * 2);
-  let bubbleLeft = mine ? anchor.right - bubbleWidth : anchor.left;
-  bubbleLeft = Math.min(Math.max(bubbleLeft, EDGE), vw - EDGE - bubbleWidth);
-  let menuLeft = mine ? bubbleLeft + bubbleWidth - menuWidth : bubbleLeft;
-  menuLeft = Math.min(Math.max(menuLeft, EDGE), vw - EDGE - menuWidth);
-  return {
-    barTop,
-    bubbleTop,
-    bubbleLeft,
-    bubbleWidth,
-    bubbleHeight,
-    bubbleMaxHeight,
-    menuTop: bubbleTop + bubbleHeight + GAP,
-    menuLeft,
-    menuWidth,
-    originX: mine ? bubbleLeft + bubbleWidth : bubbleLeft,
-  };
-}
 
 export function MessageContextMenu(props: MessageContextMenuProps) {
   const {
@@ -139,138 +203,126 @@ export function MessageContextMenu(props: MessageContextMenuProps) {
     onDelete,
     onSelectMultiple,
     onInfo,
-    moreDetails,
+    mobile = false,
+    mode = "actions",
   } = props;
-  const [phase, setPhase] = useState<"enter" | "open" | "closing">("enter");
-  const [layout, setLayout] = useState<Layout | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const closedRef = useRef(false);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
-  const [cloneHtml, setCloneHtml] = useState("");
-  const [cloneClass, setCloneClass] = useState("bubble");
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
-  const barRef = useRef<HTMLDivElement>(null);
-  const closingRef = useRef(false);
-  const reduced = prefersReducedMotion();
+  const headerId = useId();
+  const reactionsOnly = mode === "reactions";
 
-  useLayoutEffect(() => {
-    if (!anchor) return;
-    const clone = anchor.cloneNode(true) as HTMLElement;
-    clone.removeAttribute("id");
-    clone.querySelectorAll("[id]").forEach((node) => node.removeAttribute("id"));
-    setCloneHtml(clone.innerHTML);
-    setCloneClass(anchor.className || "bubble");
-  }, [anchor]);
+  const date = messageDate(message) ?? new Date(sentAtFromBubble(message));
 
   const measure = useCallback(() => {
-    if (!anchor) return;
+    const root = rootRef.current;
+    if (!root || !anchor) return;
     const rect = anchor.getBoundingClientRect();
-    const menu = menuRef.current;
-    setLayout(
-      computeLayout(
-        rect,
-        { width: rect.width, height: rect.height },
-        {
-          width: menu?.offsetWidth || 260,
-          height: menu?.offsetHeight || 380,
-        },
-        mine,
-      ),
-    );
-  }, [anchor, mine, moreOpen, pickerOpen]);
+    const width = root.offsetWidth;
+    const height = root.offsetHeight;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    let above = rect.top - GAP - height >= EDGE;
+    let top = above ? rect.top - GAP - height : rect.bottom + GAP;
+    if (!above && top + height > vh - EDGE) {
+      // Neither side fits: use whichever side has more room, clamped to the viewport.
+      if (rect.top > vh - rect.bottom) {
+        above = true;
+        top = EDGE;
+      } else {
+        top = vh - EDGE - height;
+      }
+    }
+    let left = mine ? rect.right - width : rect.left;
+    left = Math.max(EDGE, Math.min(left, vw - width - EDGE));
+    top = Math.max(EDGE, Math.min(top, vh - height - EDGE));
+    root.style.top = `${top}px`;
+    root.style.left = `${left}px`;
+    root.style.transformOrigin = `${mine ? "right" : "left"} ${above ? "bottom" : "top"}`;
+    root.style.visibility = "visible";
+  }, [anchor, mine]);
 
   useLayoutEffect(() => {
     measure();
-  }, [measure, cloneHtml]);
+  }, [measure, pickerOpen]);
 
-  useEffect(() => {
-    const onResize = () => measure();
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, [measure]);
+  useLayoutEffect(() => {
+    const first =
+      rootRef.current?.querySelector<HTMLElement>(
+        reactionsOnly ? "[data-reaction]" : '[role="menuitem"]',
+      ) ?? rootRef.current?.querySelector<HTMLElement>("button");
+    (first ?? rootRef.current)?.focus({ preventScroll: true });
+  }, [reactionsOnly]);
 
-  useEffect(() => {
-    const id = window.requestAnimationFrame(() => {
-      window.requestAnimationFrame(() => setPhase((p) => (p === "enter" ? "open" : p)));
-    });
-    return () => window.cancelAnimationFrame(id);
-  }, []);
-
-  const finishClose = useCallback(() => {
-    onClose();
-    const target = returnFocus;
-    window.setTimeout(() => {
-      if (target && document.contains(target)) target.focus({ preventScroll: true });
-    }, 0);
-  }, [onClose, returnFocus]);
-
-  const requestClose = useCallback(() => {
-    if (closingRef.current) return;
-    closingRef.current = true;
-    if (reduced) {
-      finishClose();
-      return;
+  const restoreFocus = useCallback(() => {
+    if (returnFocus && document.contains(returnFocus)) {
+      returnFocus.focus({ preventScroll: true });
     }
-    setPhase("closing");
-    window.setTimeout(finishClose, EXIT_MS);
-  }, [finishClose, reduced]);
+  }, [returnFocus]);
+
+  const close = useCallback(
+    (restore: boolean) => {
+      if (closedRef.current) return;
+      closedRef.current = true;
+      onClose();
+      if (restore) restoreFocus();
+    },
+    [onClose, restoreFocus],
+  );
 
   useEffect(() => {
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-    const first = dialogRef.current?.querySelector<HTMLElement>("[data-reaction]");
-    first?.focus({ preventScroll: true });
-    return () => {
-      document.body.style.overflow = previousOverflow;
+    const onPointer = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target || rootRef.current?.contains(target)) return;
+      // The trigger toggles the menu itself on click.
+      if (returnFocus?.classList.contains("message-actions") && returnFocus.contains(target))
+        return;
+      close(false);
     };
-  }, []);
-
-  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
+        event.stopPropagation();
         if (pickerOpen) {
           setPickerOpen(false);
+          rootRef.current?.querySelector<HTMLElement>(".cmp-more-emoji")?.focus();
           return;
         }
-        requestClose();
+        close(true);
       }
     };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [pickerOpen, requestClose]);
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && rootRef.current?.contains(event.target)) return;
+      if (anchor && !document.contains(anchor)) {
+        close(false);
+        return;
+      }
+      measure();
+    };
+    document.addEventListener("pointerdown", onPointer, true);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("resize", measure);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer, true);
+      document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("resize", measure);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [anchor, close, measure, pickerOpen, returnFocus]);
+
+  useEffect(() => {
+    if (pickerOpen) {
+      rootRef.current
+        ?.querySelector<HTMLElement>(".cmp-picker-grid button")
+        ?.focus({ preventScroll: true });
+    }
+  }, [pickerOpen]);
 
   const run = (action: () => void) => {
+    if (closedRef.current) return;
+    close(true);
     action();
-    requestClose();
-  };
-
-  const onMenuKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    const items = [
-      ...(dialogRef.current?.querySelectorAll<HTMLElement>(
-        '[data-reaction]:not([disabled]), [role="menuitem"]:not([disabled])',
-      ) ?? []),
-    ];
-    if (items.length === 0) return;
-    const index = items.findIndex((item) => item === document.activeElement);
-    if (event.key === "ArrowDown" || event.key === "ArrowRight") {
-      event.preventDefault();
-      items[(index + 1) % items.length]?.focus();
-    } else if (event.key === "ArrowUp" || event.key === "ArrowLeft") {
-      event.preventDefault();
-      items[(index - 1 + items.length) % items.length]?.focus();
-    } else if (event.key === "Home") {
-      event.preventDefault();
-      items[0]?.focus();
-    } else if (event.key === "End") {
-      event.preventDefault();
-      items[items.length - 1]?.focus();
-    } else if (event.key === "Tab") {
-      // Keep focus inside the dialog.
-      event.preventDefault();
-      const dir = event.shiftKey ? -1 : 1;
-      items[(index + dir + items.length) % items.length]?.focus();
-    }
   };
 
   const actions: Array<{
@@ -279,88 +331,82 @@ export function MessageContextMenu(props: MessageContextMenuProps) {
     icon: GramIconName;
     handler?: (msg: Message) => void;
     danger?: boolean;
-    hidden?: boolean;
-    separatorBefore?: boolean;
   }> = [
-    { id: "reply", label: "Reply", icon: "reply", handler: onReply },
     { id: "forward", label: "Forward", icon: "forward", handler: onForward },
-    { id: "select", label: "Select multiple", icon: "select", handler: onSelectMultiple },
     { id: "copy", label: "Copy", icon: "copy", handler: onCopy },
-    { id: "edit", label: "Edit", icon: "edit", handler: onEdit, hidden: !mine },
+    ...(mobile ? [{ id: "reply", label: "Reply", icon: "reply" as const, handler: onReply }] : []),
+    { id: "edit", label: "Edit", icon: "edit", handler: mine ? onEdit : undefined },
+    { id: "select", label: "Select", icon: "select", handler: onSelectMultiple },
     { id: "info", label: "Info", icon: "info", handler: onInfo },
     { id: "star", label: "Star", icon: "star", handler: onStar },
     {
       id: "delete",
-      label: "Delete",
+      label: mine ? "Unsend" : "Delete",
       icon: "delete",
       handler: onDelete ? (msg) => onDelete([msg]) : undefined,
       danger: true,
     },
   ];
 
-  const react = (emoji: string) => run(() => onReact(message, emoji));
+  const onMenuKey = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === "Tab") {
+      close(true);
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) {
+      return;
+    }
+    const active = document.activeElement as HTMLElement | null;
+    const inMenu = !!active?.closest('[role="menu"]');
+    const horizontal = event.key === "ArrowLeft" || event.key === "ArrowRight";
+    let selector: string;
+    if (pickerOpen) selector = ".cmp-picker-grid button";
+    else if (reactionsOnly) selector = "[data-reaction]";
+    else if (horizontal && !inMenu) selector = "[data-reaction]";
+    else selector = '[role="menuitem"]';
+    const items = [...(rootRef.current?.querySelectorAll<HTMLElement>(selector) ?? [])].filter(
+      (item) => !item.hasAttribute("disabled"),
+    );
+    if (items.length === 0) return;
+    event.preventDefault();
+    const index = items.findIndex((item) => item === active);
+    let next: number;
+    if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = items.length - 1;
+    else if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+      next = index < 0 ? 0 : (index + 1) % items.length;
+    } else {
+      next = index < 0 ? items.length - 1 : (index - 1 + items.length) % items.length;
+    }
+    items[next]?.focus({ preventScroll: false });
+  };
 
-  const style = layout
-    ? ({
-        "--mcm-bar-top": `${layout.barTop}px`,
-        "--mcm-bubble-top": `${layout.bubbleTop}px`,
-        "--mcm-bubble-left": `${layout.bubbleLeft}px`,
-        "--mcm-bubble-width": `${layout.bubbleWidth}px`,
-        "--mcm-bubble-max-height": `${layout.bubbleMaxHeight}px`,
-        "--mcm-menu-top": `${layout.menuTop}px`,
-        "--mcm-menu-left": `${layout.menuLeft}px`,
-        "--mcm-menu-width": `${layout.menuWidth}px`,
-      } as CSSProperties)
-    : undefined;
+  const react = (emoji: string) => run(() => onReact(message, emoji));
 
   return createPortal(
     <div
-      ref={dialogRef}
-      className={`mcm-root mcm-${phase}${pickerOpen ? " mcm-picker-open" : ""}${mine ? " mcm-mine" : ""}${reduced ? " mcm-reduced" : ""}`}
-      role="dialog"
-      aria-modal="true"
-      aria-label="Message actions"
-      style={style}
+      ref={rootRef}
+      className={`cmp-root${mobile ? " cmp-mobile" : ""}${reactionsOnly ? " cmp-reactions-only" : ""}`}
+      role={reactionsOnly || mobile ? "dialog" : undefined}
+      aria-label={reactionsOnly ? "Add reaction" : mobile ? "Message actions" : undefined}
+      tabIndex={-1}
+      style={{ visibility: "hidden" } as CSSProperties}
       onKeyDown={onMenuKey}
+      onContextMenu={(event) => event.preventDefault()}
     >
-      <div className="mcm-backdrop" data-testid="mcm-backdrop" onClick={requestClose} />
-      <div
-        ref={barRef}
-        className="mcm-reactions"
-        role="group"
-        aria-label="Quick reactions"
-        style={pickerOpen ? { visibility: "hidden" } : undefined}
-      >
-        {QUICK_REACTIONS.map((emoji) => (
-          <button
-            key={emoji}
-            type="button"
-            data-reaction=""
-            aria-label={`React with ${emoji}`}
-            onClick={() => react(emoji)}
-          >
-            {emoji}
-          </button>
-        ))}
-        <button
-          type="button"
-          className="mcm-more-emoji"
-          aria-label="More emoji"
-          aria-expanded={pickerOpen}
-          onClick={() => setPickerOpen(true)}
-        >
-          +
-        </button>
-      </div>
       {pickerOpen ? (
-        <div className="mcm-picker" role="dialog" aria-label="Emoji picker">
-          <div className="mcm-picker-head">
+        <div className="cmp-picker" role="dialog" aria-label="Emoji picker">
+          <div className="cmp-picker-head">
             <span>Pick a reaction</span>
-            <button type="button" aria-label="Close emoji picker" onClick={() => setPickerOpen(false)}>
+            <button
+              type="button"
+              aria-label="Close emoji picker"
+              onClick={() => setPickerOpen(false)}
+            >
               ×
             </button>
           </div>
-          <div className="mcm-picker-grid">
+          <div className="cmp-picker-grid">
             {PICKER_EMOJIS.map((emoji, index) => (
               <button
                 key={`${emoji}-${index}`}
@@ -373,64 +419,67 @@ export function MessageContextMenu(props: MessageContextMenuProps) {
             ))}
           </div>
         </div>
-      ) : null}
-      <div
-        className={`mcm-bubble-clone ${cloneClass}`}
-        aria-hidden="true"
-        style={{ maxHeight: layout ? layout.bubbleMaxHeight : undefined }}
-        dangerouslySetInnerHTML={{ __html: cloneHtml }}
-      />
-      <div
-        ref={menuRef}
-        className="mcm-menu"
-        role="menu"
-        aria-label="Message actions list"
-      >
-        {actions
-          .filter((action) => !action.hidden)
-          .map((action) => {
-            const handler = action.handler;
-            return (
+      ) : (
+        <>
+          {mobile || reactionsOnly ? (
+            <div className="cmp-reactions" role="group" aria-label="Quick reactions">
+              {QUICK_REACTIONS.map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  data-reaction=""
+                  aria-label={`React with ${emoji}`}
+                  onClick={() => react(emoji)}
+                >
+                  {emoji}
+                </button>
+              ))}
               <button
-                key={action.id}
                 type="button"
-                role="menuitem"
-                className={`mcm-item${action.danger ? " mcm-danger" : ""}`}
-                disabled={!handler}
-                aria-disabled={!handler || undefined}
-                data-action={action.id}
-                onClick={() => {
-                  if (!handler) return;
-                  run(() => handler(message));
-                }}
+                className="cmp-more-emoji"
+                data-reaction=""
+                aria-label="More emoji"
+                aria-expanded={pickerOpen}
+                onClick={() => setPickerOpen(true)}
               >
-                <span className="mcm-item-label">{action.label}</span>
-                <span className="mcm-item-icon" aria-hidden="true">
-                  <GramIcon name={action.icon} size={22} />
-                </span>
+                +
               </button>
-            );
-          })}
-        <div className="mcm-separator" role="separator" />
-        <button
-          type="button"
-          role="menuitem"
-          className="mcm-item"
-          data-action="more"
-          aria-expanded={moreOpen}
-          onClick={() => setMoreOpen((open) => !open)}
-        >
-          <span className="mcm-item-label">More…</span>
-          <span className="mcm-item-icon" aria-hidden="true">
-            <GramIcon name="more" size={22} />
-          </span>
-        </button>
-        {moreOpen ? (
-          <div className="mcm-more-details" role="note">
-            {moreDetails ?? "No more actions yet"}
-          </div>
-        ) : null}
-      </div>
+            </div>
+          ) : null}
+          {!reactionsOnly ? (
+            <div
+              className="cmp-content"
+              role="menu"
+              aria-label="Message actions"
+              aria-describedby={headerId}
+            >
+              <div className="cmp-header" id={headerId}>
+                <time dateTime={date.toISOString()}>{formatFullMessageTime(date)}</time>
+              </div>
+              <div className="cmp-list">
+                {actions.map((action) => {
+                  const handler = action.handler;
+                  if (!handler) return null;
+                  return (
+                    <button
+                      key={action.id}
+                      type="button"
+                      role="menuitem"
+                      tabIndex={-1}
+                      className={`cmp-item${action.danger ? " cmp-danger" : ""}`}
+                      data-action={action.id}
+                      onClick={() => run(() => handler(message))}
+                    >
+                      <span>{action.label}</span>
+                      <GramIcon name={action.icon} size={18} />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+        </>
+      )}
     </div>,
     document.body,
   );

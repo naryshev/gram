@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
@@ -52,20 +52,22 @@ describe("message action menu, tombstones, timestamps, and reactions", () => {
     const row = outgoing.closest(".message-row");
     expect(row).not.toBeNull();
     const actions = within(row as HTMLElement).getByRole("button", { name: "Message actions" });
-    expect(actions).toHaveTextContent("⋯");
-    expect(actions).not.toHaveTextContent("⋮");
-    expect(actions).toHaveAttribute("aria-haspopup", "dialog");
+    expect(actions.querySelector("svg")).not.toBeNull();
+    expect(actions).toHaveAttribute("aria-haspopup", "menu");
     const incoming = within(screen.getByRole("log", { name: "Messages" }))
       .getByText("hey")
       .closest(".message-row") as HTMLElement;
-    expect(within(incoming).getByRole("button", { name: "Message actions" })).toHaveTextContent("⋯");
+    expect(within(incoming).getByRole("button", { name: "Message actions" }).querySelector("svg")).not.toBeNull();
 
-    await user.click(actions);
-    const menu = await screen.findByRole("dialog", { name: "Message actions" });
+    await user.click(within(row as HTMLElement).getByRole("button", { name: "Add reaction" }));
+    const menu = await screen.findByRole("dialog", { name: "Add reaction" });
     for (const emoji of QUICK_REACTIONS) {
       expect(within(menu).getByRole("button", { name: `React with ${emoji}` })).toBeInTheDocument();
     }
-    expect(within(menu).getByRole("menuitem", { name: "Delete" })).toBeInTheDocument();
+    fireEvent.keyDown(document, { key: "Escape" });
+    await user.click(actions);
+    const actionMenu = await screen.findByRole("menu", { name: "Message actions" });
+    expect(within(actionMenu).getByRole("menuitem", { name: "Unsend" })).toBeInTheDocument();
   });
 
   it("closes the action menu on Escape and outside click", async () => {
@@ -78,17 +80,17 @@ describe("message action menu, tombstones, timestamps, and reactions", () => {
       name: "Message actions",
     });
     await user.click(actions);
-    expect(screen.getByRole("dialog", { name: "Message actions" })).toBeInTheDocument();
+    expect(screen.getByRole("menu", { name: "Message actions" })).toBeInTheDocument();
     await user.keyboard("{Escape}");
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Message actions" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("menu", { name: "Message actions" })).not.toBeInTheDocument();
     });
 
     await user.click(actions);
-    expect(screen.getByRole("dialog", { name: "Message actions" })).toBeInTheDocument();
-    await user.click(screen.getByTestId("mcm-backdrop"));
+    expect(screen.getByRole("menu", { name: "Message actions" })).toBeInTheDocument();
+    fireEvent.pointerDown(document.body);
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Message actions" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("menu", { name: "Message actions" })).not.toBeInTheDocument();
     });
   });
 
@@ -104,18 +106,20 @@ describe("message action menu, tombstones, timestamps, and reactions", () => {
     expect(css).toMatch(/@media \(hover:\s*none\)[\s\S]*\.message-actions \{[^}]*opacity:\s*1/);
   });
 
-  it("shows sent message timestamps above outgoing bubbles", async () => {
+  it("shows one centered timestamp for a group and none beside each bubble", async () => {
     seedThread();
     renderApp("/chats/0.0.5678", composerRuntime());
     const outgoing = await screen.findByText("yo");
-    const row = outgoing.closest(".message-row") as HTMLElement;
-    const stamp = within(row).getByText(/\d{1,2}:\d{2}/);
-    expect(stamp).toHaveClass("message-stamp");
-    expect(row).toHaveClass("me");
-    expect(css).toMatch(/\.message-row\.me \.message-stamp \{[^}]*text-align:\s*right/);
+    const log = screen.getByRole("log", { name: "Messages" });
+    expect(outgoing.closest(".message-row")).toHaveClass("me");
+    expect(within(log).getAllByTestId("message-time-separator")).toHaveLength(1);
+    for (const row of log.querySelectorAll(".message-row")) {
+      expect(row.querySelector("time")).toBeNull();
+      expect(row.textContent).not.toMatch(/\d{1,2}:\d{2}/);
+    }
   });
 
-  it("replaces a deleted message with an in-place placeholder and original timestamp", async () => {
+  it("replaces a deleted message with an in-place placeholder without a timestamp", async () => {
     const user = userEvent.setup();
     seedThread();
     renderApp("/chats/0.0.5678", composerRuntime());
@@ -123,7 +127,7 @@ describe("message action menu, tombstones, timestamps, and reactions", () => {
     const outgoing = await screen.findByText("yo");
     const row = outgoing.closest(".message-row") as HTMLElement;
     await user.click(within(row).getByRole("button", { name: "Message actions" }));
-    await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+    await user.click(screen.getByRole("menuitem", { name: "Unsend" }));
     await user.click(await screen.findByRole("button", { name: "Delete for me" }));
 
     expect(screen.queryByText("yo")).not.toBeInTheDocument();
@@ -132,7 +136,7 @@ describe("message action menu, tombstones, timestamps, and reactions", () => {
     const deleted = placeholder.closest(".message-row") as HTMLElement;
     expect(deleted).toHaveClass("is-deleted");
     expect(deleted).toHaveClass("me");
-    expect(within(deleted).getByText(/\d{1,2}:\d{2}/)).toHaveClass("bubble-meta-time");
+    expect(deleted.querySelector("time")).toBeNull();
     expect(within(deleted).queryByRole("button", { name: "Message actions" })).not.toBeInTheDocument();
   });
 
@@ -146,7 +150,7 @@ describe("message action menu, tombstones, timestamps, and reactions", () => {
         name: "Message actions",
       }),
     );
-    await user.click(screen.getByRole("menuitem", { name: "Delete" }));
+    await user.click(screen.getByRole("menuitem", { name: "Unsend" }));
     await user.click(await screen.findByRole("button", { name: "Delete for me" }));
     await screen.findByText("🚫 You deleted this message");
 
@@ -173,7 +177,7 @@ describe("message action menu, tombstones, timestamps, and reactions", () => {
 
     const outgoing = await screen.findByText("yo");
     const row = outgoing.closest(".message-row") as HTMLElement;
-    await user.click(within(row).getByRole("button", { name: "Message actions" }));
+    await user.click(within(row).getByRole("button", { name: "Add reaction" }));
     await user.click(screen.getByRole("button", { name: "React with 👍" }));
 
     const badge = await screen.findByRole("button", { name: "👍 reaction" });

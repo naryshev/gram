@@ -12,14 +12,37 @@ import {
 import { createPortal } from "react-dom";
 import type { ChatBubble } from "../lib/chat-service.js";
 import type { MessageActionCallbacks } from "../lib/message-actions.js";
-import {
-  deletedPlaceholderCopy,
-  formatMessageClock,
-  sentAtFromBubble,
-} from "../lib/message-ux.js";
+import { deletedPlaceholderCopy, formatMessageClock, sentAtFromBubble } from "../lib/message-ux.js";
+import { formatGroupTime, groupTimestampAt } from "../lib/message-time.js";
 import { clearReplyQuote, setReplyQuote, useReplyQuote } from "../lib/reply-quote.js";
 import { useSession } from "../state/session.js";
-import { copyMessageText, MessageContextMenu } from "./MessageContextMenu.js";
+import {
+  copyMessageText,
+  isCoarsePointer,
+  MessageContextMenu,
+  useCoarsePointer,
+} from "./MessageContextMenu.js";
+import { GramIcon } from "./GramIcons.js";
+
+export function MessageTimeSeparator({
+  messages,
+  index,
+}: {
+  messages: readonly ChatBubble[];
+  index: number;
+}) {
+  const date = groupTimestampAt(messages, index);
+  if (!date) return null;
+  return (
+    <time
+      className="message-time-separator"
+      data-testid="message-time-separator"
+      dateTime={date.toISOString()}
+    >
+      {formatGroupTime(date)}
+    </time>
+  );
+}
 
 const LONG_PRESS_MS = 400;
 const LONG_PRESS_MOVE_PX = 10;
@@ -89,6 +112,11 @@ export function MessageRow({
   const toggleReaction = useSession((state) => state.toggleReaction);
   const runtime = useRuntime();
   const [menuOpen, setMenuOpen] = useState(false);
+  const coarse = useCoarsePointer();
+  const [menuKind, setMenuKind] = useState<{ mobile: boolean; mode: "actions" | "reactions" }>({
+    mobile: false,
+    mode: "actions",
+  });
   const [pressing, setPressing] = useState(false);
   useTopicReceipts(message.topicId);
   const wrapRef = useRef<HTMLDivElement>(null);
@@ -99,7 +127,7 @@ export function MessageRow({
   const longPressed = useRef(false);
   const reactions = message.reactions?.filter((reaction) => reaction.accounts.length > 0) ?? [];
   const sentStamp = formatMessageClock(sentAtFromBubble(message));
-  const editedStamp = message.editedAt ? formatMessageClock(message.editedAt) : "";
+  const edited = Boolean(message.editedAt);
 
   const clearPress = () => {
     if (pressTimer.current !== null) {
@@ -112,9 +140,14 @@ export function MessageRow({
 
   useEffect(() => () => clearPress(), []);
 
-  const openMenu = (trigger: HTMLElement | null) => {
+  const openMenu = (
+    trigger: HTMLElement | null,
+    mode: "actions" | "reactions" = "actions",
+    touch = false,
+  ) => {
     if (selectionMode) return;
     triggerRef.current = trigger;
+    setMenuKind({ mobile: coarse || isCoarsePointer() || touch, mode });
     setMenuOpen(true);
   };
 
@@ -134,7 +167,7 @@ export function MessageRow({
       } catch {
         // Vibration is optional.
       }
-      openMenu(bubbleRef.current);
+      openMenu(bubbleRef.current, "actions", event.pointerType === "touch");
     }, LONG_PRESS_MS);
   };
 
@@ -187,14 +220,6 @@ export function MessageRow({
           <div className="message-bubble-wrap">
             <div className={`bubble bubble-deleted${mine ? " me" : ""}`}>
               <span className="bubble-deleted-copy">{placeholder}</span>
-              {sentStamp ? (
-                <time
-                  className="bubble-meta-time"
-                  dateTime={message.sentAt ?? message.consensusTimestamp}
-                >
-                  {sentStamp}
-                </time>
-              ) : null}
             </div>
           </div>
         </div>
@@ -206,17 +231,50 @@ export function MessageRow({
     mine && typeof message.text === "string" && !message.attachment && !message.amount;
 
   const menuTrigger = selectionMode ? null : (
-    <div className="message-actions-wrap" ref={wrapRef}>
+    <div
+      className={`message-actions-wrap${coarse ? " is-touch" : ""}${menuOpen ? " is-open" : ""}`}
+      ref={wrapRef}
+      role="group"
+      aria-label="Message options"
+    >
       <button
         className="message-actions"
         type="button"
         aria-label="Message actions"
-        aria-haspopup="dialog"
-        aria-expanded={menuOpen}
-        onClick={(event) => openMenu(event.currentTarget)}
+        title="Message actions"
+        aria-haspopup="menu"
+        aria-expanded={menuOpen && menuKind.mode === "actions"}
+        onClick={(event) => {
+          if (menuOpen && menuKind.mode === "actions") setMenuOpen(false);
+          else openMenu(event.currentTarget);
+        }}
       >
-        ⋯
+        <GramIcon name="moreVertical" size={18} />
       </button>
+      {!coarse ? (
+        <>
+          <button
+            className="message-actions"
+            type="button"
+            aria-label="Reply"
+            title="Reply"
+            onClick={() => setReplyQuote(threadKey, message)}
+          >
+            <GramIcon name="reply" size={18} />
+          </button>
+          <button
+            className="message-actions"
+            type="button"
+            aria-label="Add reaction"
+            title="Add reaction"
+            aria-haspopup="dialog"
+            aria-expanded={menuOpen && menuKind.mode === "reactions"}
+            onClick={(event) => openMenu(event.currentTarget, "reactions")}
+          >
+            <GramIcon name="smile" size={18} />
+          </button>
+        </>
+      ) : null}
     </div>
   );
 
@@ -248,8 +306,7 @@ export function MessageRow({
               : 1,
           });
           const showMeta =
-            Boolean(sentStamp) ||
-            Boolean(editedStamp) ||
+            edited ||
             Boolean(message.pending) ||
             Boolean(message.sending) ||
             Boolean(message.waitingWallet) ||
@@ -257,17 +314,10 @@ export function MessageRow({
             receiptState !== "none";
           return showMeta ? (
           <div className="message-meta-line">
-            {editedStamp ? (
+            {edited ? (
               <span className="message-edited-meta" data-testid="message-edited-label">
-                Edited {editedStamp}
+                Edited
               </span>
-            ) : sentStamp ? (
-              <time
-                className="message-stamp"
-                dateTime={message.sentAt ?? message.consensusTimestamp}
-              >
-                {sentStamp}
-              </time>
             ) : null}
             {message.pending ? (
               <span
@@ -374,7 +424,12 @@ export function MessageRow({
               if (selectionMode) return;
               event.preventDefault();
               clearPress();
-              openMenu(bubbleRef.current);
+              const native = event.nativeEvent as PointerEvent;
+              openMenu(
+                bubbleRef.current,
+                "actions",
+                longPressed.current || native.pointerType === "touch",
+              );
             }}
             onClickCapture={(event) => {
               if (longPressed.current) {
@@ -409,9 +464,12 @@ export function MessageRow({
         <MessageContextMenu
           message={message}
           anchor={
-            bubbleRef.current?.querySelector<HTMLElement>(".bubble, .pay-receipt") ??
-            bubbleRef.current
+            !menuKind.mobile && wrapRef.current
+              ? wrapRef.current
+              : bubbleRef.current
           }
+          mobile={menuKind.mobile}
+          mode={menuKind.mode}
           mine={mine}
           returnFocus={triggerRef.current}
           onClose={() => setMenuOpen(false)}
@@ -428,13 +486,6 @@ export function MessageRow({
           }}
           onSelectMultiple={actions?.onSelectMultiple}
           onInfo={actions?.onInfo}
-          moreDetails={
-            sentStamp ? (
-              <time dateTime={message.sentAt ?? message.consensusTimestamp}>
-                {editedStamp ? `Edited ${editedStamp}` : `Sent ${sentStamp}`}
-              </time>
-            ) : undefined
-          }
         />
       ) : null}
       <ReplyQuoteBanner threadKey={threadKey} owner={message} />

@@ -41,14 +41,14 @@ describe("message context menu", () => {
     const bubble = (await bubbleText("hey")).closest(".message-bubble-wrap") as HTMLElement;
     fireEvent.pointerDown(bubble, { pointerType: "touch", button: 0, clientX: 40, clientY: 200 });
     expect(bubble).toHaveClass("mcm-pressing");
-    expect(await screen.findByRole("dialog", { name: "Message actions" })).toBeInTheDocument();
+    expect(await screen.findByRole("menu", { name: "Message actions" })).toBeInTheDocument();
   });
 
   it("opens on contextmenu (right-click)", async () => {
     renderApp("/chats/0.0.5678", composerRuntime());
     const bubble = (await bubbleText("hey")).closest(".message-bubble-wrap") as HTMLElement;
     fireEvent.contextMenu(bubble);
-    expect(await screen.findByRole("dialog", { name: "Message actions" })).toBeInTheDocument();
+    expect(await screen.findByRole("menu", { name: "Message actions" })).toBeInTheDocument();
   });
 
   it("opens from the ⋯ button and shows Edit only on own messages", async () => {
@@ -56,21 +56,21 @@ describe("message context menu", () => {
     renderApp("/chats/0.0.5678", composerRuntime());
     const own = (await bubbleText("yo")).closest(".message-row") as HTMLElement;
     await user.click(within(own).getByRole("button", { name: "Message actions" }));
-    let dialog = await screen.findByRole("dialog", { name: "Message actions" });
+    let dialog = await screen.findByRole("menu", { name: "Message actions" });
     expect(within(dialog).getByRole("menuitem", { name: "Edit" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("menuitem", { name: "Reply" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("menuitem", { name: "Select multiple" })).toBeEnabled();
+    expect(within(dialog).queryByRole("menuitem", { name: "Reply" })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("menuitem", { name: "Select" })).toBeEnabled();
     expect(within(dialog).getByRole("menuitem", { name: "Info" })).toBeEnabled();
-    expect(within(dialog).getByRole("menuitem", { name: "Forward" })).toBeDisabled();
-    expect(within(dialog).getByRole("menuitem", { name: "Star" })).toBeDisabled();
+    expect(within(dialog).queryByRole("menuitem", { name: "Forward" })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("menuitem", { name: "Star" })).not.toBeInTheDocument();
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Message actions" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("menu", { name: "Message actions" })).not.toBeInTheDocument();
     });
 
     const incoming = (await bubbleText("hey")).closest(".message-row") as HTMLElement;
     await user.click(within(incoming).getByRole("button", { name: "Message actions" }));
-    dialog = await screen.findByRole("dialog", { name: "Message actions" });
+    dialog = await screen.findByRole("menu", { name: "Message actions" });
     expect(within(dialog).queryByRole("menuitem", { name: "Edit" })).not.toBeInTheDocument();
   });
 
@@ -80,10 +80,10 @@ describe("message context menu", () => {
     const own = (await bubbleText("yo")).closest(".message-row") as HTMLElement;
     const trigger = within(own).getByRole("button", { name: "Message actions" });
     await user.click(trigger);
-    await screen.findByRole("dialog", { name: "Message actions" });
+    await screen.findByRole("menu", { name: "Message actions" });
     fireEvent.keyDown(document, { key: "Escape" });
     await waitFor(() => {
-      expect(screen.queryByRole("dialog", { name: "Message actions" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("menu", { name: "Message actions" })).not.toBeInTheDocument();
     });
     await waitFor(() => expect(trigger).toHaveFocus());
   });
