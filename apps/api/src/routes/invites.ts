@@ -128,7 +128,7 @@ export const inviteRoutes: FastifyPluginAsync<{
     },
     async (request, reply) => {
       rateLimiter.hit(`server-delete:${request.device!.account}`, 10, 60_000);
-      await deleteServer(opts.db, request.params.id, request.device!.account);
+      await deleteServer(opts.db, request.params.id, request.device!.account, opts.runtime.hub);
       return reply.status(204).send();
     },
   );
@@ -141,7 +141,7 @@ export const inviteRoutes: FastifyPluginAsync<{
     },
     async (request, reply) => {
       rateLimiter.hit(`server-leave:${request.device!.account}`, 20, 60_000);
-      await leaveServer(opts.db, request.params.id, request.device!.account);
+      await leaveServer(opts.db, request.params.id, request.device!.account, opts.runtime.hub);
       return reply.status(204).send();
     },
   );
@@ -159,6 +159,7 @@ export const inviteRoutes: FastifyPluginAsync<{
         request.params.id,
         request.device!.account,
         request.params.account,
+        opts.runtime.hub,
       );
       return reply.status(204).send();
     },

@@ -173,6 +173,7 @@ export const TopicsMessagesPostResponseSchema = z
     lastSeq: SequenceSchema,
     consensusTimestamp: ConsensusTimestampSchema,
     topicId: TopicIdSchema,
+    delivered: z.boolean().optional(),
   })
   .strict();
 
@@ -264,3 +265,64 @@ export type ConversationKind = z.infer<typeof ConversationKindSchema>;
 export type ConversationRole = z.infer<typeof ConversationRoleSchema>;
 export type ConversationSummary = z.infer<typeof ConversationSummarySchema>;
 export type ConversationsListResponse = z.infer<typeof ConversationsListResponseSchema>;
+
+/** Maximum length of an opaque/encrypted per-member read marker (unpadded base64url, <= 384 bytes decoded). */
+export const RECEIPT_OPAQUE_MARKER_MAX_LENGTH = 512;
+
+export const ConversationReceiptAckRequestSchema = z
+  .object({
+    deliveredSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+    seenSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+    opaqueMarker: UnpaddedBase64UrlSchema.max(RECEIPT_OPAQUE_MARKER_MAX_LENGTH)
+      .nullable()
+      .optional(),
+  })
+  .strict()
+  .refine(
+    (value) =>
+      value.deliveredSeq !== undefined ||
+      value.seenSeq !== undefined ||
+      value.opaqueMarker !== undefined,
+    { message: "must provide at least one of deliveredSeq, seenSeq, or opaqueMarker" },
+  );
+
+export const ConversationReceiptSchema = z
+  .object({
+    account: AccountIdSchema,
+    deliveredSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    /** Null when read receipts are disabled by this member or by the caller. */
+    seenSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable(),
+    opaqueMarker: z.string().nullable().optional(),
+    updatedAt: z.iso.datetime(),
+  })
+  .strict();
+
+export const ConversationReceiptAckResponseSchema = z
+  .object({
+    conversationId: ConversationIdSchema,
+    topicId: TopicIdSchema,
+    receipt: ConversationReceiptSchema,
+  })
+  .strict();
+
+export const ConversationReceiptsListResponseSchema = z
+  .object({
+    conversationId: ConversationIdSchema,
+    topicId: TopicIdSchema,
+    receipts: z.array(ConversationReceiptSchema),
+  })
+  .strict();
+
+export type ConversationReceiptAckRequest = z.infer<typeof ConversationReceiptAckRequestSchema>;
+export type ConversationReceipt = z.infer<typeof ConversationReceiptSchema>;
+export type ConversationReceiptAckResponse = z.infer<typeof ConversationReceiptAckResponseSchema>;
+export type ConversationReceiptsListResponse = z.infer<
+  typeof ConversationReceiptsListResponseSchema
+>;
+
+export const ReadReceiptsSettingsSchema = z
+  .object({
+    readReceipts: z.boolean(),
+  })
+  .strict();
+export type ReadReceiptsSettings = z.infer<typeof ReadReceiptsSettingsSchema>;

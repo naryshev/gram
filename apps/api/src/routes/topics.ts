@@ -8,6 +8,9 @@ import {
   ConversationPendingCompleteResponseSchema,
   ConversationPendingParamsSchema,
   ConversationPendingRemoveResponseSchema,
+  ConversationReceiptAckRequestSchema,
+  ConversationReceiptAckResponseSchema,
+  ConversationReceiptsListResponseSchema,
   ConversationUpdateRequestSchema,
   ConversationUpdateResponseSchema,
   ConversationsAclRequestSchema,
@@ -51,6 +54,10 @@ import {
   completePendingMember,
   removePendingMember,
 } from "../conversations/pending.js";
+import {
+  ackConversationReceipt,
+  getConversationReceipts,
+} from "../conversations/receipts.js";
 
 const TopicsCreateRequestSchema = z
   .object({
@@ -234,6 +241,54 @@ export const topicRoutes: FastifyPluginAsync<{
     },
   );
 
+  typed.get(
+    "/v1/conversations/:id/receipts",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: ConversationIdParamsSchema,
+        response: { 200: ConversationReceiptsListResponseSchema, 404: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      rateLimiter.hit("receipt-get:" + request.device!.account, 120, 60_000);
+      rateLimiter.hit(
+        "receipt-get-device:" + request.device!.account + ":" + request.device!.deviceId,
+        120,
+        60_000,
+      );
+      return getConversationReceipts(opts.db, request.params.id, request.device!.account);
+    },
+  );
+
+  typed.post(
+    "/v1/conversations/:id/receipts",
+    {
+      preHandler: guards.requireAccess,
+      bodyLimit: 4 * 1024,
+      schema: {
+        params: ConversationIdParamsSchema,
+        body: ConversationReceiptAckRequestSchema,
+        response: {
+          200: ConversationReceiptAckResponseSchema,
+          400: ErrorBodySchema,
+          404: ErrorBodySchema,
+        },
+      },
+    },
+    async (request) => {
+      rateLimiter.hit("receipt-ack:" + request.device!.account, 120, 60_000);
+      rateLimiter.hit("receipt-ack-device:" + request.device!.deviceId, 120, 60_000);
+      return ackConversationReceipt(
+        opts.db,
+        opts.runtime,
+        request.params.id,
+        request.device!.account,
+        request.body,
+      );
+    },
+  );
+
   typed.put(
     "/v1/conversations/:id/acl",
     {
@@ -280,6 +335,7 @@ export const topicRoutes: FastifyPluginAsync<{
         request.params.topicId,
         request.body.envelope,
         key,
+        request.log,
       );
     },
   );

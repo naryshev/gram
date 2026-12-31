@@ -1,4 +1,4 @@
-import { and, asc, eq, gt } from "drizzle-orm";
+import { and, asc, desc, eq, gt } from "drizzle-orm";
 import { reassembleChunks, type RawChunk } from "@gram/ledger";
 import { encodeBase64Url, type LedgerMessage } from "@gram/protocol";
 import type { Database, DbExecutor } from "../db/client.js";
@@ -29,12 +29,14 @@ export async function backfillTopic(
   relay: HcsRelay,
   topicId: string,
 ): Promise<RawChunk[]> {
-  const existing = await db
+  if (relay.persistsToCache) return [];
+  const latest = await db
     .select({ sequence: hcsCache.sequence })
     .from(hcsCache)
     .where(eq(hcsCache.topicId, topicId))
-    .orderBy(asc(hcsCache.sequence));
-  const after = existing[existing.length - 1]?.sequence ?? 0;
+    .orderBy(desc(hcsCache.sequence))
+    .limit(1);
+  const after = latest[0]?.sequence ?? 0;
   const fetched = await relay.getChunks(topicId, { afterSequence: after, limit: 100 });
   await cacheChunks(db, fetched);
   return fetched;
@@ -44,12 +46,14 @@ export async function loadCachedChunks(
   db: Database,
   topicId: string,
   after: number,
+  maxChunks?: number,
 ): Promise<RawChunk[]> {
-  const rows = await db
+  const baseQuery = db
     .select()
     .from(hcsCache)
     .where(and(eq(hcsCache.topicId, topicId), gt(hcsCache.sequence, after)))
     .orderBy(asc(hcsCache.sequence));
+  const rows = maxChunks !== undefined ? await baseQuery.limit(maxChunks) : await baseQuery;
   return rows.map((row) => ({
     topicId: row.topicId,
     sequenceNumber: row.sequence,
@@ -73,6 +77,7 @@ export async function persistSubmit(
   firstSeq: number,
   lastSeq: number,
 ): Promise<RawChunk[]> {
+  if (relay.persistsToCache) return [];
   const chunks = await relay.getChunks(topicId, {
     afterSequence: Math.max(0, firstSeq - 1),
     limit: Math.max(1, lastSeq - firstSeq + 8),

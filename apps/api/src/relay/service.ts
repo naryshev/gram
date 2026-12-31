@@ -8,7 +8,7 @@ import {
 } from "@gram/protocol";
 import type { Database, DbExecutor } from "../db/client.js";
 import type { HcsRelay } from "./types.js";
-import { acl, conversationPendingMembers, conversations, devices, idempotency, serverMembers } from "../db/schema.js";
+import { acl, conversationPendingMembers, conversationReceipts, conversations, devices, idempotency, serverMembers } from "../db/schema.js";
 import { validateConversationAvatar } from "../conversations/avatar.js";
 import { HttpError } from "../errors.js";
 import { randomNonce } from "../auth/crypto.js";
@@ -30,7 +30,7 @@ export type TopicInfo =
   | { kind: "conversation"; conversation: typeof conversations.$inferSelect }
   | { kind: "unknown" };
 
-function decodeEnvelopeBytes(envelopeB64: string): Uint8Array {
+function decodeEnvelopeWithMeta(envelopeB64: string) {
   const bytes = decodeBase64Url(envelopeB64);
   if (!bytes) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "envelope must be unpadded base64url");
   if (bytes.length > MAX_ENVELOPE_BYTES) {
@@ -38,15 +38,20 @@ function decodeEnvelopeBytes(envelopeB64: string): Uint8Array {
   }
   const decoded = decodeEnvelope(bytes);
   if (!decoded) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "envelope header is invalid");
-  return bytes;
+  return { bytes, decoded };
 }
 
 export async function topicKind(db: Database, runtime: ApiRuntime, topicId: string): Promise<TopicInfo> {
   if (topicId === runtime.directoryTopic) return { kind: "directory" };
-  const inbox = await db.select().from(devices).where(eq(devices.inboxTopic, topicId)).limit(1);
-  if (inbox[0]) return { kind: "inbox", account: inbox[0].account };
+  // Check conversations first (unique index on topic_id); >99% of traffic is conversation topics.
   const conv = await db.select().from(conversations).where(eq(conversations.topicId, topicId)).limit(1);
   if (conv[0]) return { kind: "conversation", conversation: conv[0] };
+  const inbox = await db
+    .select({ account: devices.account })
+    .from(devices)
+    .where(eq(devices.inboxTopic, topicId))
+    .limit(1);
+  if (inbox[0]) return { kind: "inbox", account: inbox[0].account };
   return { kind: "unknown" };
 }
 
@@ -56,23 +61,94 @@ export async function authorizeTopicAccess(
   topicId: string,
   account: string,
 ): Promise<TopicInfo> {
-  const info = await topicKind(db, runtime, topicId);
-  if (info.kind === "unknown" || info.kind === "directory") {
+  if (topicId === runtime.directoryTopic) {
     throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown topic");
   }
-  if (info.kind === "inbox") {
-    if (info.account !== account) {
+  // Single indexed LEFT JOIN covers conversation lookup + ACL check in one round-trip.
+  const convRows = await db
+    .select({
+      conversation: conversations,
+      aclRole: acl.role,
+    })
+    .from(conversations)
+    .leftJoin(acl, and(eq(acl.conversationId, conversations.id), eq(acl.account, account)))
+    .where(eq(conversations.topicId, topicId))
+    .limit(1);
+  if (convRows[0]) {
+    if (!convRows[0].aclRole) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
+    }
+    return { kind: "conversation", conversation: convRows[0].conversation };
+  }
+  const inbox = await db
+    .select({ account: devices.account })
+    .from(devices)
+    .where(eq(devices.inboxTopic, topicId))
+    .limit(1);
+  if (inbox[0]) {
+    if (inbox[0].account !== account) {
       throw new HttpError(403, ErrorCode.FORBIDDEN, "inbox topic is not owned by this account");
     }
-    return info;
+    return { kind: "inbox", account: inbox[0].account };
   }
-  const allowed = await db
-    .select()
-    .from(acl)
-    .where(and(eq(acl.conversationId, info.conversation.id), eq(acl.account, account)))
-    .limit(1);
-  if (!allowed[0]) throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
-  return info;
+  throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown topic");
+}
+
+/**
+ * Batched topic authorization for WebSocket subscriptions (1-2 DB queries total
+ * instead of 3N sequential queries). Throws 404/403 if any topic is unauthorized.
+ */
+export async function authorizeTopicsBatch(
+  db: Database,
+  runtime: ApiRuntime,
+  topicIds: readonly string[],
+  account: string,
+): Promise<void> {
+  const unique = [...new Set(topicIds)];
+  if (unique.length === 0) return;
+  if (unique.includes(runtime.directoryTopic)) {
+    throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown topic");
+  }
+  const convRows = await db
+    .select({
+      topicId: conversations.topicId,
+      aclRole: acl.role,
+    })
+    .from(conversations)
+    .leftJoin(acl, and(eq(acl.conversationId, conversations.id), eq(acl.account, account)))
+    .where(inArray(conversations.topicId, unique));
+
+  const convByTopic = new Map(convRows.map((row) => [row.topicId, row.aclRole]));
+  const remaining: string[] = [];
+  for (const topicId of unique) {
+    if (convByTopic.has(topicId)) {
+      if (!convByTopic.get(topicId)) {
+        throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
+      }
+    } else {
+      remaining.push(topicId);
+    }
+  }
+  if (remaining.length === 0) return;
+
+  const inboxRows = await db
+    .select({ inboxTopic: devices.inboxTopic, account: devices.account })
+    .from(devices)
+    .where(inArray(devices.inboxTopic, remaining));
+  const inboxByTopic = new Map(
+    inboxRows
+      .filter((row): row is { inboxTopic: string; account: string } => row.inboxTopic !== null)
+      .map((row) => [row.inboxTopic, row.account]),
+  );
+  for (const topicId of remaining) {
+    const owner = inboxByTopic.get(topicId);
+    if (!owner) {
+      throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown topic");
+    }
+    if (owner !== account) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, "inbox topic is not owned by this account");
+    }
+  }
 }
 
 export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
@@ -495,6 +571,10 @@ async function assertAnnouncementPoster(
   }
 }
 
+export interface SubmitLogSink {
+  info(obj: Record<string, unknown>, msg: string): void;
+}
+
 export async function submitTopicMessage(
   db: Database,
   runtime: ApiRuntime,
@@ -503,35 +583,41 @@ export async function submitTopicMessage(
   topicId: string,
   envelopeB64: string,
   idempotencyKey: string | undefined,
+  log?: SubmitLogSink,
 ) {
+  const t0 = performance.now();
   if (idempotencyKey !== undefined && !IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "invalid Idempotency-Key header");
   }
   rateLimiter.hit(`relay:${caller.account}`, config.relayMsgsPerMin, 60_000);
   rateLimiter.hit(`relay-device:${caller.deviceId}`, config.relayMsgsPerMin, 60_000);
-  const bytes = decodeEnvelopeBytes(envelopeB64);
-  const decoded = decodeEnvelope(bytes);
-  if (!decoded) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "envelope header is invalid");
+  const { bytes, decoded } = decodeEnvelopeWithMeta(envelopeB64);
   if (decoded.kind === EnvelopeKind.KEY_BINDING || decoded.kind === EnvelopeKind.KEY_REVOKE) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "directory envelopes use /v1/directory/submit");
   }
-  const info = await topicKind(db, runtime, topicId);
-  if (info.kind === "directory") {
+  if (topicId === runtime.directoryTopic) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "use directory endpoints for the directory topic");
   }
-  if (info.kind === "inbox") {
-    if (decoded.kind !== EnvelopeKind.MLS_WELCOME) {
-      throw new HttpError(400, ErrorCode.INVALID_REQUEST, "inbox topics accept MLS_WELCOME only");
+
+  // Single indexed LEFT JOIN covers conversation lookup + ACL role in 1 DB round-trip.
+  const convRows = await db
+    .select({
+      conversation: conversations,
+      aclRole: acl.role,
+    })
+    .from(conversations)
+    .leftJoin(acl, and(eq(acl.conversationId, conversations.id), eq(acl.account, caller.account)))
+    .where(eq(conversations.topicId, topicId))
+    .limit(1);
+
+  let info: TopicInfo;
+  if (convRows[0]) {
+    if (!convRows[0].aclRole) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
     }
-  } else if (info.kind === "conversation") {
-    const allowed = await db
-      .select()
-      .from(acl)
-      .where(and(eq(acl.conversationId, info.conversation.id), eq(acl.account, caller.account)))
-      .limit(1);
-    if (!allowed[0]) throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
-    if (info.conversation.isAnnouncement) {
-      const aclAdmin = allowed[0].role === "owner" || allowed[0].role === "admin";
+    const conversation = convRows[0].conversation;
+    if (conversation.isAnnouncement) {
+      const aclAdmin = convRows[0].aclRole === "owner" || convRows[0].aclRole === "admin";
       if (!aclAdmin) {
         throw new HttpError(
           403,
@@ -539,13 +625,13 @@ export async function submitTopicMessage(
           "only community owners or admins can post announcements",
         );
       }
-      if (info.conversation.serverId) {
+      if (conversation.serverId) {
         const srvMember = await db
           .select({ role: serverMembers.role, status: serverMembers.status })
           .from(serverMembers)
           .where(
             and(
-              eq(serverMembers.serverId, info.conversation.serverId),
+              eq(serverMembers.serverId, conversation.serverId),
               eq(serverMembers.account, caller.account),
             ),
           )
@@ -565,9 +651,22 @@ export async function submitTopicMessage(
     if (decoded.kind !== EnvelopeKind.MLS_APP && decoded.kind !== EnvelopeKind.MLS_COMMIT) {
       throw new HttpError(400, ErrorCode.INVALID_REQUEST, "conversation topics accept MLS_APP or MLS_COMMIT");
     }
+    info = { kind: "conversation", conversation };
   } else {
-    throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown topic");
+    const inbox = await db
+      .select({ account: devices.account })
+      .from(devices)
+      .where(eq(devices.inboxTopic, topicId))
+      .limit(1);
+    if (!inbox[0]) {
+      throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown topic");
+    }
+    if (decoded.kind !== EnvelopeKind.MLS_WELCOME) {
+      throw new HttpError(400, ErrorCode.INVALID_REQUEST, "inbox topics accept MLS_WELCOME only");
+    }
+    info = { kind: "inbox", account: inbox[0].account };
   }
+  const tAuth = performance.now();
 
   if (idempotencyKey) {
     const claimed = await db
@@ -586,17 +685,33 @@ export async function submitTopicMessage(
     }
   }
 
-  const submitAndPersist = async (db: DbExecutor, relay: HcsRelay = runtime.relay) => {
+  const submitAndPersist = async (executor: DbExecutor, relay: HcsRelay = runtime.relay) => {
+    const tBeforeSubmit = performance.now();
     const submitted = await relay.submit(topicId, bytes, { maxChunks: 6 });
-    await persistSubmit(db, relay, topicId, submitted.firstSeq, submitted.lastSeq);
-    const response: SubmitResponse = {
+    if (!relay.persistsToCache) {
+      await persistSubmit(executor, relay, topicId, submitted.firstSeq, submitted.lastSeq);
+    }
+    const tAfterSubmit = performance.now();
+    const response: SubmitResponse & { delivered: true } = {
       firstSeq: submitted.firstSeq,
       lastSeq: submitted.lastSeq,
       consensusTimestamp: submitted.consensusTimestamp,
       topicId,
+      delivered: true,
     };
+    // Fan out immediately after durable store so subscribed recipients receive the WS frame
+    // without waiting on the idempotency-row update.
+    const recipients = runtime.hub.publishMsg({
+      type: "msg",
+      topicId,
+      firstSeq: submitted.firstSeq,
+      lastSeq: submitted.lastSeq,
+      consensusTimestamp: submitted.consensusTimestamp,
+      payload: envelopeB64,
+    });
+    const tAfterFanout = performance.now();
     if (idempotencyKey) {
-      await db
+      await executor
         .update(idempotency)
         .set({ status: "done", response })
         .where(
@@ -607,14 +722,17 @@ export async function submitTopicMessage(
           ),
         );
     }
-    runtime.hub.publishMsg({
-      type: "msg",
-      topicId,
-      firstSeq: submitted.firstSeq,
-      lastSeq: submitted.lastSeq,
-      consensusTimestamp: submitted.consensusTimestamp,
-      payload: envelopeB64,
-    });
+    log?.info(
+      {
+        event: "msg_fanout",
+        authMs: Math.round((tAuth - t0) * 10) / 10,
+        submitMs: Math.round((tAfterSubmit - tBeforeSubmit) * 10) / 10,
+        fanoutMs: Math.round((tAfterFanout - tAfterSubmit) * 10) / 10,
+        totalMs: Math.round((tAfterFanout - t0) * 10) / 10,
+        recipients,
+      },
+      "message stored and fanned out",
+    );
     return response;
   };
 
@@ -648,8 +766,6 @@ export async function submitTopicMessage(
   }
 }
 
-
-
 export async function getTopicMessages(
   db: Database,
   runtime: ApiRuntime,
@@ -659,8 +775,11 @@ export async function getTopicMessages(
   limit: number,
 ) {
   await authorizeTopicAccess(db, runtime, topicId, account);
-  await backfillTopic(db, runtime.relay, topicId);
-  const chunks = await loadCachedChunks(db, topicId, after);
+  if (!runtime.relay.persistsToCache) {
+    await backfillTopic(db, runtime.relay, topicId);
+  }
+  const maxChunks = Math.min(Math.max(limit, 1) * 6 + 6, 600);
+  const chunks = await loadCachedChunks(db, topicId, after, maxChunks);
   const messages = reassembleAfter(chunks, after, limit);
   return { messages: encodeMessages(messages) };
 }
@@ -716,6 +835,16 @@ export async function updateAcl(
     }
     for (const account of remove) {
       await tx.delete(acl).where(and(eq(acl.conversationId, conversationId), eq(acl.account, account)));
+    }
+    if (remove.length > 0) {
+      await tx
+        .delete(conversationReceipts)
+        .where(
+          and(
+            eq(conversationReceipts.conversationId, conversationId),
+            inArray(conversationReceipts.account, remove),
+          ),
+        );
     }
     // An explicit ACL change supersedes any pending invite for the same account, so a
     // stale pending row can never bring back a removed member through complete.

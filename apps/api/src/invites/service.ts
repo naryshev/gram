@@ -9,12 +9,14 @@ import {
   type Server,
   type ServerAvatarResponse,
   type ServerGroupSummary,
+  type WsConversationDetachedEvent,
 } from "@gram/api-client";
 import type { Database } from "../db/client.js";
 import {
   acl,
   channels,
   conversationPendingMembers,
+  conversationReceipts,
   conversations,
   inviteRedemptions,
   invites,
@@ -24,11 +26,9 @@ import {
 import { HttpError } from "../errors.js";
 import { randomNonce } from "../auth/crypto.js";
 import type { ApiRuntime } from "../runtime.js";
+import type { WsHub } from "../ws/hub.js";
 import { sanitizeConversationName } from "../relay/service.js";
-import {
-  conversationAvatarHash,
-  validateConversationAvatar,
-} from "../conversations/avatar.js";
+import { conversationAvatarHash, validateConversationAvatar } from "../conversations/avatar.js";
 
 const DEFAULT_TTL_MS = INVITE_DEFAULT_TTL_SECONDS * 1000;
 const MAX_TTL_MS = INVITE_MAX_TTL_SECONDS * 1000;
@@ -343,16 +343,30 @@ export async function createServer(
 }
 
 export async function listServers(db: Database, callerAccount: string): Promise<{ servers: Server[] }> {
-  const memberships = await db
-    .select({ serverId: serverMembers.serverId, role: serverMembers.role })
-    .from(serverMembers)
-    .where(and(eq(serverMembers.account, callerAccount), eq(serverMembers.status, "member")));
-  if (memberships.length === 0) return { servers: [] };
+  // Include both active server_members rows and any server owned directly by the account
+  // (consistent with getServer), so freshly linked devices always see every community.
+  const [memberships, owned] = await Promise.all([
+    db
+      .select({ serverId: serverMembers.serverId, role: serverMembers.role })
+      .from(serverMembers)
+      .where(and(eq(serverMembers.account, callerAccount), eq(serverMembers.status, "member"))),
+    db
+      .select({ id: servers.id })
+      .from(servers)
+      .where(eq(servers.owner, callerAccount)),
+  ]);
+  const roleByServer = new Map<string, "owner" | "admin" | "member">();
+  for (const m of memberships) {
+    roleByServer.set(m.serverId, normalizeServerRole(m.role));
+  }
+  for (const row of owned) {
+    if (!roleByServer.has(row.id)) {
+      roleByServer.set(row.id, "owner");
+    }
+  }
+  if (roleByServer.size === 0) return { servers: [] };
 
-  const roleByServer = new Map<string, "owner" | "admin" | "member">(
-    memberships.map((m) => [m.serverId, normalizeServerRole(m.role)]),
-  );
-  const serverIds = memberships.map((m) => m.serverId);
+  const serverIds = [...roleByServer.keys()];
   const rows = await db
     .select()
     .from(servers)
@@ -504,8 +518,9 @@ export async function deleteServer(
   db: Database,
   serverId: string,
   callerAccount: string,
+  hub?: WsHub,
 ): Promise<void> {
-  await db.transaction(async (tx) => {
+  const revoked = await db.transaction(async (tx) => {
     const locked = await tx.execute(
       sql`SELECT id, owner FROM servers WHERE id = ${serverId} FOR UPDATE`,
     );
@@ -544,13 +559,24 @@ export async function deleteServer(
 
     // Hide Announcements conversations and revoke all ACLs so nobody can read/post.
     const announcementConvs = await tx
-      .select({ id: conversations.id })
+      .select({ id: conversations.id, topicId: conversations.topicId })
       .from(conversations)
       .where(and(eq(conversations.serverId, serverId), eq(conversations.isAnnouncement, true)));
     const annIds = announcementConvs.map((c) => c.id);
+    let revokedAnnouncements: Array<{ account: string; topicId: string }> = [];
     if (annIds.length > 0) {
-      await tx.delete(conversationPendingMembers).where(inArray(conversationPendingMembers.conversationId, annIds));
-      await tx.delete(acl).where(inArray(acl.conversationId, annIds));
+      await tx
+        .delete(conversationPendingMembers)
+        .where(inArray(conversationPendingMembers.conversationId, annIds));
+      const removed = await tx
+        .delete(acl)
+        .where(inArray(acl.conversationId, annIds))
+        .returning({ conversationId: acl.conversationId, account: acl.account });
+      const topicById = new Map(announcementConvs.map((c) => [c.id, c.topicId]));
+      revokedAnnouncements = removed.map((row) => ({
+        account: row.account,
+        topicId: topicById.get(row.conversationId)!,
+      }));
       await tx
         .update(conversations)
         .set({ hiddenAt: new Date(), serverId: null, channelId: null })
@@ -558,40 +584,176 @@ export async function deleteServer(
     }
 
     // Detach remaining groups back to standalone so members do not lose their E2EE history.
-    await tx
+    const detached = await tx
       .update(conversations)
       .set({ serverId: null, channelId: null })
-      .where(eq(conversations.serverId, serverId));
+      .where(eq(conversations.serverId, serverId))
+      .returning({
+        id: conversations.id,
+        topicId: conversations.topicId,
+        hiddenAt: conversations.hiddenAt,
+      });
 
     await tx.delete(serverMembers).where(eq(serverMembers.serverId, serverId));
     await tx.delete(servers).where(eq(servers.id, serverId));
+    return { revokedAnnouncements, detached: detached.filter((c) => c.hiddenAt === null) };
   });
+  // General and attached groups become standalone and keep their members.
+  // Notify former Announcements subscribers before dropping those subscriptions.
+  try {
+    if (hub && revoked.detached.length > 0) {
+      const former = new Map<string, Set<string>>();
+      for (const entry of revoked.revokedAnnouncements) {
+        let members = former.get(entry.topicId);
+        if (!members) {
+          members = new Set();
+          former.set(entry.topicId, members);
+        }
+        members.add(entry.account);
+      }
+      await publishDetachedConversations(
+        db,
+        hub,
+        serverId,
+        revoked.detached,
+        [...former].map(([topicId, members]) => ({ topicId, members })),
+      );
+    }
+  } finally {
+    for (const entry of revoked.revokedAnnouncements) {
+      hub?.unsubscribeAccount(entry.account, entry.topicId);
+    }
+  }
+}
+
+type DetachedConversation = { id: string; topicId: string };
+type AnnouncementRecipients = { topicId: string; members: ReadonlySet<string> };
+
+/** Called only after commit. Rechecks current ACLs before notifying subscribers. */
+async function publishDetachedConversations(
+  db: Database,
+  hub: WsHub,
+  serverId: string,
+  detached: readonly DetachedConversation[],
+  formerAnnouncements?: readonly AnnouncementRecipients[],
+): Promise<void> {
+  if (detached.length === 0) return;
+  const announcementConvs = formerAnnouncements
+    ? []
+    : await db
+        .select({ id: conversations.id, topicId: conversations.topicId })
+        .from(conversations)
+        .where(
+          and(
+            eq(conversations.serverId, serverId),
+            eq(conversations.isAnnouncement, true),
+            isNull(conversations.hiddenAt),
+          ),
+        );
+  const ids = [...detached, ...announcementConvs].map((c) => c.id);
+  const rows = await db
+    .select({ conversationId: acl.conversationId, account: acl.account })
+    .from(acl)
+    .where(inArray(acl.conversationId, ids));
+  const byConversation = new Map<string, Set<string>>();
+  for (const row of rows) {
+    let members = byConversation.get(row.conversationId);
+    if (!members) {
+      members = new Set();
+      byConversation.set(row.conversationId, members);
+    }
+    members.add(row.account);
+  }
+  const announcements: readonly AnnouncementRecipients[] =
+    formerAnnouncements ??
+    announcementConvs.map((c) => ({
+      topicId: c.topicId,
+      members: byConversation.get(c.id) ?? new Set<string>(),
+    }));
+  for (const c of detached) {
+    const event: WsConversationDetachedEvent = {
+      type: "conversation_detached",
+      conversationId: c.id,
+      topicId: c.topicId,
+      serverId,
+    };
+    hub.publishConversationDetached(event, byConversation.get(c.id) ?? new Set(), announcements);
+  }
 }
 
 async function revokeCommunityAccessInTx(
   tx: Parameters<Parameters<Database["transaction"]>[0]>[0],
   serverId: string,
   account: string,
-): Promise<void> {
+  action: "leave" | "kick",
+): Promise<{ revokedTopics: string[]; detached: DetachedConversation[] }> {
   await tx
     .delete(serverMembers)
     .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.account, account)));
 
-  // Revoke Announcements ACL access immediately.
-  const annConvs = await tx
-    .select({ id: conversations.id })
+  // The caller holds the community row lock. Lock conversations as attach/detach and ACL changes do.
+  const communityConvs = await tx
+    .select({
+      id: conversations.id,
+      topicId: conversations.topicId,
+      isAnnouncement: conversations.isAnnouncement,
+      hiddenAt: conversations.hiddenAt,
+    })
     .from(conversations)
-    .where(and(eq(conversations.serverId, serverId), eq(conversations.isAnnouncement, true)));
-  if (annConvs.length > 0) {
+    .where(eq(conversations.serverId, serverId))
+    .orderBy(conversations.id)
+    .for("update");
+  const [community] = await tx
+    .select({
+      announcementsConversationId: servers.announcementsConversationId,
+      generalConversationId: servers.generalConversationId,
+    })
+    .from(servers)
+    .where(eq(servers.id, serverId))
+    .limit(1);
+  // Only a voluntary leave keeps groups owned by the departing account.
+  // A kick revokes every community conversation, including groups the kicked account owns.
+  const ownedRows = await tx
+    .select({ conversationId: acl.conversationId })
+    .from(acl)
+    .innerJoin(conversations, eq(conversations.id, acl.conversationId))
+    .where(
+      and(
+        eq(conversations.serverId, serverId),
+        eq(acl.account, account),
+        eq(acl.role, "owner"),
+      ),
+    );
+  const owned = new Set(
+    action === "leave" ? ownedRows.map((row) => row.conversationId) : [],
+  );
+  const detached = communityConvs.filter(
+    (c) =>
+      owned.has(c.id) &&
+      !c.isAnnouncement &&
+      c.id !== community?.announcementsConversationId &&
+      c.id !== community?.generalConversationId,
+  );
+  const detachedIds = new Set(detached.map((c) => c.id));
+  if (detachedIds.size > 0) {
+    // Keep groups owned by the voluntarily leaving account as standalone groups, with all ACL and receipts.
     await tx
-      .delete(acl)
+      .update(conversations)
+      .set({ serverId: null, channelId: null })
+      .where(inArray(conversations.id, [...detachedIds]));
+  }
+
+  // Revoke every remaining community conversation: Announcements, General and other groups.
+  const revoked = communityConvs.filter((c) => !detachedIds.has(c.id));
+  if (revoked.length > 0) {
+    const ids = revoked.map((c) => c.id);
+    await tx.delete(acl).where(and(inArray(acl.conversationId, ids), eq(acl.account, account)));
+    await tx
+      .delete(conversationReceipts)
       .where(
         and(
-          inArray(
-            acl.conversationId,
-            annConvs.map((c) => c.id),
-          ),
-          eq(acl.account, account),
+          inArray(conversationReceipts.conversationId, ids),
+          eq(conversationReceipts.account, account),
         ),
       );
   }
@@ -602,29 +764,32 @@ async function revokeCommunityAccessInTx(
     .from(conversations)
     .where(eq(conversations.serverId, serverId));
   if (serverConvs.length > 0) {
-    await tx
-      .delete(conversationPendingMembers)
-      .where(
-        and(
-          inArray(
-            conversationPendingMembers.conversationId,
-            serverConvs.map((c) => c.id),
-          ),
-          eq(conversationPendingMembers.account, account),
+    await tx.delete(conversationPendingMembers).where(
+      and(
+        inArray(
+          conversationPendingMembers.conversationId,
+          serverConvs.map((c) => c.id),
         ),
-      );
+        eq(conversationPendingMembers.account, account),
+      ),
+    );
   }
+  return {
+    revokedTopics: revoked.map((c) => c.topicId),
+    detached: detached
+      .filter((c) => c.hiddenAt === null)
+      .map((c) => ({ id: c.id, topicId: c.topicId })),
+  };
 }
 
 export async function leaveServer(
   db: Database,
   serverId: string,
   callerAccount: string,
+  hub?: WsHub,
 ): Promise<void> {
-  await db.transaction(async (tx) => {
-    const locked = await tx.execute(
-      sql`SELECT id FROM servers WHERE id = ${serverId} FOR UPDATE`,
-    );
+  const topics = await db.transaction(async (tx) => {
+    const locked = await tx.execute(sql`SELECT id FROM servers WHERE id = ${serverId} FOR UPDATE`);
     if ((locked as unknown as Array<{ id: string }>).length === 0) {
       throw new HttpError(403, ErrorCode.FORBIDDEN, ACCESS_DENIED_MESSAGE);
     }
@@ -643,8 +808,10 @@ export async function leaveServer(
         "community owner must delete the community before leaving",
       );
     }
-    await revokeCommunityAccessInTx(tx, serverId, callerAccount);
+    return revokeCommunityAccessInTx(tx, serverId, callerAccount, "leave");
   });
+  for (const topicId of topics.revokedTopics) hub?.unsubscribeAccount(callerAccount, topicId);
+  if (hub) await publishDetachedConversations(db, hub, serverId, topics.detached);
 }
 
 export async function removeServerMember(
@@ -652,11 +819,10 @@ export async function removeServerMember(
   serverId: string,
   callerAccount: string,
   targetAccount: string,
+  hub?: WsHub,
 ): Promise<void> {
-  await db.transaction(async (tx) => {
-    const locked = await tx.execute(
-      sql`SELECT id FROM servers WHERE id = ${serverId} FOR UPDATE`,
-    );
+  const topics = await db.transaction(async (tx) => {
+    const locked = await tx.execute(sql`SELECT id FROM servers WHERE id = ${serverId} FOR UPDATE`);
     if ((locked as unknown as Array<{ id: string }>).length === 0) {
       throw new HttpError(403, ErrorCode.FORBIDDEN, ACCESS_DENIED_MESSAGE);
     }
@@ -681,11 +847,16 @@ export async function removeServerMember(
     if (target.role === "owner") {
       throw new HttpError(403, ErrorCode.FORBIDDEN, "cannot remove the community owner");
     }
-    if (target.role === "admin" && actor.role !== "owner") {
-      throw new HttpError(403, ErrorCode.FORBIDDEN, "only the owner can remove an admin");
+    if (target.role === "admin") {
+      throw new HttpError(
+        403,
+        ErrorCode.FORBIDDEN,
+        "community admins cannot be removed; the owner must demote the admin first",
+      );
     }
-    await revokeCommunityAccessInTx(tx, serverId, targetAccount);
+    return revokeCommunityAccessInTx(tx, serverId, targetAccount, "kick");
   });
+  for (const topicId of topics.revokedTopics) hub?.unsubscribeAccount(targetAccount, topicId);
 }
 
 export async function createServerGroup(

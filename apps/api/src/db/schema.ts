@@ -3,6 +3,8 @@ import {
   bigint,
   boolean,
   customType,
+  check,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -28,6 +30,7 @@ const bytea = customType<{ data: Uint8Array; driverData: Buffer }>({
 export const accounts = pgTable("accounts", {
   account: text("account").primaryKey(),
   network: text("network").notNull(),
+  readReceiptsEnabled: boolean("read_receipts_enabled").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -109,6 +112,37 @@ export const conversationPendingMembers = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [primaryKey({ columns: [table.conversationId, table.account] })],
+);
+
+export const conversationReceipts = pgTable(
+  "conversation_receipts",
+  {
+    conversationId: text("conversation_id")
+      .notNull()
+      .references(() => conversations.id, { onDelete: "cascade" }),
+    account: text("account").notNull(),
+    deliveredSeq: bigint("delivered_seq", { mode: "number" }).notNull().default(0),
+    seenSeq: bigint("seen_seq", { mode: "number" }).default(0),
+    opaqueMarker: text("opaque_marker"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.conversationId, table.account] }),
+    foreignKey({
+      name: "conversation_receipts_acl_fk",
+      columns: [table.conversationId, table.account],
+      foreignColumns: [acl.conversationId, acl.account],
+    }).onDelete("cascade"),
+    index("conversation_receipts_account_idx").on(table.account),
+    check(
+      "conversation_receipts_opaque_marker_length_check",
+      sql`${table.opaqueMarker} IS NULL OR char_length(${table.opaqueMarker}) <= 512`,
+    ),
+    check(
+      "conversation_receipts_seen_delivered_check",
+      sql`${table.seenSeq} IS NULL OR ${table.seenSeq} <= ${table.deliveredSeq}`,
+    ),
+  ],
 );
 
 export const deviceConversations = pgTable(
