@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useRuntime } from "./RuntimeProvider.js";
+import { useTypingIndicators } from "./TypingIndicator.js";
 import { HbarPaymentStepper } from "./HbarPaymentStepper.js";
 import { assertAttachmentPlaintextSize } from "../lib/attachments.js";
 import { MISSING_BLOB_STORE_NOTICE } from "../lib/config.js";
@@ -12,6 +13,7 @@ type ComposerMode = "text" | "pay";
 
 export function MessageComposer({
   conversationId,
+  typingThreadKey,
   inputAriaLabel,
   disabled,
   allowPayment,
@@ -22,6 +24,7 @@ export function MessageComposer({
   onSendPayment,
 }: {
   conversationId: string;
+  typingThreadKey?: string;
   placeholder: string;
   inputAriaLabel: string;
   disabled?: boolean;
@@ -33,6 +36,13 @@ export function MessageComposer({
   onSendPayment?: (raw: string) => Promise<void>;
 }) {
   const runtime = useRuntime();
+  const typing = useTypingIndicators();
+  const typingKey = typingThreadKey ?? conversationId;
+  useEffect(() => {
+    return () => {
+      typing?.stop(typingKey);
+    };
+  }, [typing, typingKey]);
   const paymentPeer = useShell((state) => state.paymentPeer);
   const clearPayment = useShell((state) => state.clearPayment);
   const [draft, setDraft] = useState("");
@@ -110,6 +120,7 @@ export function MessageComposer({
     event.preventDefault();
     const text = draft.trim();
     if (!text || disabled || busy || sendLockRef.current) return;
+    typing?.stop(typingKey);
     const startedFor = conversationRef.current;
     sendLockRef.current = true;
     setBusy(true);
@@ -272,7 +283,11 @@ export function MessageComposer({
               if (!readGramSettings(useSession.getState().session?.accountId).enterToSend) event.preventDefault();
             }}
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              typing?.input(typingKey, event.target.value);
+            }}
+            onBlur={() => typing?.stop(typingKey)}
             maxLength={280}
             autoComplete="off"
             aria-label={inputAriaLabel}

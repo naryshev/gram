@@ -12,6 +12,7 @@ import {
 import type { Database } from "../db/client.js";
 import { createAuthGuards } from "../auth/middleware.js";
 import { rateLimiter } from "../rate-limit.js";
+import type { ApiRuntime } from "../runtime.js";
 import {
   dismissIncomingPendingDm,
   listPendingDms,
@@ -26,6 +27,7 @@ export const PENDING_DM_IP_WRITE_WINDOW_MS = 60 * 60 * 1000;
 export const pendingDmRoutes: FastifyPluginAsync<{
   db: Database;
   jwtSecret: string;
+  runtime?: ApiRuntime;
 }> = async (app, opts) => {
   const typed = app.withTypeProvider<ZodTypeProvider>();
   const guards = createAuthGuards(opts.db, opts.jwtSecret);
@@ -93,7 +95,9 @@ export const pendingDmRoutes: FastifyPluginAsync<{
       rateLimiter.hit(`pending-dm-ip:${request.ip}`, PENDING_DM_IP_WRITE_LIMIT, PENDING_DM_IP_WRITE_WINDOW_MS);
       rateLimiter.hit(`pending-dm-dismiss:${caller}`, 60, 60_000);
       // Note: user blocking does not exist in apps/api yet; if added later, record the block here too.
-      return dismissIncomingPendingDm(opts.db, caller, request.params.sender);
+      const dismissed = await dismissIncomingPendingDm(opts.db, caller, request.params.sender);
+      opts.runtime?.hub.publishAccountEvent(caller, { type: "chat_state", scope: "pending" });
+      return dismissed;
     },
   );
 };

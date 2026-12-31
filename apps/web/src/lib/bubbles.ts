@@ -30,6 +30,9 @@ function mergeTwoBubbles(existing: ChatBubble, incoming: ChatBubble): ChatBubble
     id: existing.id ?? incoming.id,
     sentAt: existing.sentAt ?? incoming.sentAt,
     consensusTimestamp: existing.consensusTimestamp ?? incoming.consensusTimestamp,
+    ...(incoming.sequence !== undefined || existing.sequence !== undefined
+      ? { sequence: incoming.sequence ?? existing.sequence }
+      : {}),
     text: takeIncomingEdit ? incoming.text : (existing.text ?? incoming.text),
     editedAt: takeIncomingEdit ? incoming.editedAt : (existing.editedAt ?? incoming.editedAt),
     editRev: Math.max(existingRev, incomingRev) || undefined,

@@ -70,11 +70,51 @@ export const WsConversationDetachedEventSchema = z
   })
   .strict();
 
+export const WsTypingClientMessageSchema = z.union([
+  z
+    .object({
+      type: z.literal("typing"),
+      topicId: TopicIdSchema,
+      state: z.enum(["start", "stop"]),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("typing"),
+      conversationId: ConversationIdSchema,
+      state: z.enum(["start", "stop"]),
+    })
+    .strict(),
+]);
+
+export const WsTypingEventSchema = z
+  .object({
+    type: z.literal("typing"),
+    conversationId: ConversationIdSchema,
+    topicId: TopicIdSchema,
+    account: AccountIdSchema,
+    state: z.enum(["start", "stop"]),
+  })
+  .strict();
+
+/**
+ * Sent only to the sockets of the account whose chat-list state or settings changed.
+ * Carries no content; clients re-read GET /v1/me/chat-state.
+ */
+export const WsChatStateEventSchema = z
+  .object({
+    type: z.literal("chat_state"),
+    scope: z.enum(["threads", "settings", "pending"]),
+  })
+  .strict();
+
 export const WsServerEventSchema = z.discriminatedUnion("type", [
   WsMsgEventSchema,
   WsDirEventSchema,
   WsReceiptEventSchema,
   WsConversationDetachedEventSchema,
+  WsTypingEventSchema,
+  WsChatStateEventSchema,
 ]);
 
 export type WsTicketResponse = z.infer<typeof WsTicketResponseSchema>;
@@ -83,4 +123,7 @@ export type WsMsgEvent = z.infer<typeof WsMsgEventSchema>;
 export type WsDirEvent = z.infer<typeof WsDirEventSchema>;
 export type WsReceiptEvent = z.infer<typeof WsReceiptEventSchema>;
 export type WsConversationDetachedEvent = z.infer<typeof WsConversationDetachedEventSchema>;
+export type WsChatStateEvent = z.infer<typeof WsChatStateEventSchema>;
 export type WsServerEvent = z.infer<typeof WsServerEventSchema>;
+export type WsTypingClientMessage = z.infer<typeof WsTypingClientMessageSchema>;
+export type WsTypingEvent = z.infer<typeof WsTypingEventSchema>;

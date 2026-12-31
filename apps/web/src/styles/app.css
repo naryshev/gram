@@ -5661,6 +5661,90 @@ select {
   opacity: 0.7;
   cursor: default;
 }
+/* Device limit: one full sheet, with the linked devices listed inline. */
+.device-link-retry.device-link-retry-cap {
+  display: block;
+  padding: 0;
+  background: var(--elevated);
+  max-height: calc(100dvh - 40px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+.device-link-retry-cap .device-cap-panel {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 16px;
+  border: 0;
+  gap: 12px;
+}
+.device-link-retry-cap .device-cap-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.device-link-retry-cap .device-cap-copy {
+  font-size: 0.9rem;
+  line-height: 1.4;
+}
+.device-link-retry-cap .device-cap-list {
+  gap: 0;
+}
+.device-link-retry-cap .device-cap-row {
+  flex-wrap: wrap;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.device-link-retry-cap .device-cap-row:last-child {
+  border-bottom: 0;
+}
+.device-link-retry-cap .device-cap-info {
+  flex: 1 1 140px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.device-link-retry-cap .device-cap-actions {
+  flex-wrap: wrap;
+}
+.device-link-retry.device-link-retry-cap button {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 767px) {
+  .device-link-retry.device-link-retry-cap {
+    left: 0;
+    right: 0;
+    bottom: calc(88px + env(safe-area-inset-bottom, 0px));
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    border-left: 0;
+    border-right: 0;
+    border-radius: 20px 20px 0 0;
+    max-height: calc(
+      100dvh - 88px - env(safe-area-inset-bottom, 0px) - max(8px, env(safe-area-inset-top, 0px))
+    );
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
+  }
+  .device-link-retry-cap .device-cap-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .device-link-retry.device-link-retry-cap .device-cap-actions button {
+    width: 100%;
+  }
+}
+html:has(.device-link-retry-cap) .connect-device-cap-error {
+  display: none;
+}
+
 /* Reserve room so the toast never covers the last rows of the page. */
 .app-frame:has(.device-link-retry) .split-shell {
   padding-bottom: calc(160px + env(safe-area-inset-bottom, 0px));

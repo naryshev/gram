@@ -31,6 +31,7 @@ export const accounts = pgTable("accounts", {
   account: text("account").primaryKey(),
   network: text("network").notNull(),
   readReceiptsEnabled: boolean("read_receipts_enabled").notNull().default(true),
+  typingIndicatorsEnabled: boolean("typing_indicators_enabled").notNull().default(true),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -403,4 +404,28 @@ export const deviceManageChallenges = pgTable("device_manage_challenges", {
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
   consumedAt: timestamp("consumed_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+/** Per-account chat-list state (migration 0021). Scoped to one account only. */
+export const accountChatThreads = pgTable(
+  "account_chat_threads",
+  {
+    account: text("account").notNull(),
+    threadKey: text("thread_key").notNull(),
+    hidden: boolean("hidden").notNull().default(false),
+    hiddenAt: timestamp("hidden_at", { withTimezone: true }),
+    clearedUpToSeq: bigint("cleared_up_to_seq", { mode: "number" }).notNull().default(0),
+    markedUnread: boolean("marked_unread").notNull().default(false),
+    readUpTo: integer("read_up_to"),
+    muted: boolean("muted"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.account, table.threadKey] })],
+);
+
+/** Allow-listed per-account client settings (migration 0021). */
+export const accountClientSettings = pgTable("account_client_settings", {
+  account: text("account").primaryKey(),
+  settings: jsonb("settings").notNull().default({}),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
