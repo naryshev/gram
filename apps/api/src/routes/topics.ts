@@ -252,6 +252,11 @@ export const topicRoutes: FastifyPluginAsync<{
     },
     async (request) => {
       rateLimiter.hit("receipt-get:" + request.device!.account, 120, 60_000);
+      rateLimiter.hit(
+        "receipt-get-device:" + request.device!.account + ":" + request.device!.deviceId,
+        120,
+        60_000,
+      );
       return getConversationReceipts(opts.db, request.params.id, request.device!.account);
     },
   );

@@ -20,11 +20,15 @@ export interface Client {
   account: string;
   deviceId: string;
   topics: Set<string>;
+  /** Undefined until loaded; seen information is withheld unless explicitly true. */
+  readReceipts?: boolean;
 }
 
 export class WsHub {
   private readonly clients = new Set<Client>();
   private readonly topicSubscribers = new Map<string, Set<Client>>();
+  private privacyRevision = 0;
+  private revocationRevision = 0;
   private readonly maxSocketsPerDevice: number;
   private readonly maxTopicsPerSocket: number;
 
@@ -95,7 +99,23 @@ export class WsHub {
     }
   }
 
+  get privacyVersion(): number {
+    return this.privacyRevision;
+  }
+
+  get revocationVersion(): number {
+    return this.revocationRevision;
+  }
+
+  setAccountReadReceipts(account: string, enabled: boolean): void {
+    this.privacyRevision += 1;
+    for (const client of this.clients) {
+      if (client.account === account) client.readReceipts = enabled;
+    }
+  }
+
   unsubscribeAccount(account: string, topicId: string): void {
+    this.revocationRevision += 1;
     const subs = this.topicSubscribers.get(topicId);
     if (!subs) return;
     for (const client of [...subs]) {
@@ -121,14 +141,41 @@ export class WsHub {
     return sent;
   }
 
+  removeClientSubscription(client: Client, topicId: string): void {
+    client.topics.delete(topicId);
+    const subs = this.topicSubscribers.get(topicId);
+    if (subs) {
+      subs.delete(client);
+      if (subs.size === 0) this.topicSubscribers.delete(topicId);
+    }
+  }
+
   publishReceipt(event: WsReceiptEvent): number {
     const subs = this.topicSubscribers.get(event.topicId);
     if (!subs || subs.size === 0) return 0;
-    const payload = JSON.stringify(event);
+    const updatedAt = new Date(
+      Math.floor(new Date(event.updatedAt).getTime() / 60_000) * 60_000,
+    ).toISOString();
+    let authorDisabled = false;
+    for (const client of this.clients) {
+      if (client.account === event.account && client.readReceipts === false) {
+        authorDisabled = true;
+        break;
+      }
+    }
+    const { opaqueMarker, ...rest } = event;
+    const hidden = JSON.stringify({ ...rest, seenSeq: null, updatedAt });
+    const visible = authorDisabled
+      ? hidden
+      : JSON.stringify({
+          ...rest,
+          ...(opaqueMarker !== undefined ? { opaqueMarker } : {}),
+          updatedAt,
+        });
     let sent = 0;
     for (const client of subs) {
       if (client.socket.readyState === 1) {
-        client.socket.send(payload);
+        client.socket.send(client.readReceipts === true ? visible : hidden);
         sent += 1;
       }
     }

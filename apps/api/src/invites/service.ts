@@ -25,11 +25,9 @@ import {
 import { HttpError } from "../errors.js";
 import { randomNonce } from "../auth/crypto.js";
 import type { ApiRuntime } from "../runtime.js";
+import type { WsHub } from "../ws/hub.js";
 import { sanitizeConversationName } from "../relay/service.js";
-import {
-  conversationAvatarHash,
-  validateConversationAvatar,
-} from "../conversations/avatar.js";
+import { conversationAvatarHash, validateConversationAvatar } from "../conversations/avatar.js";
 
 const DEFAULT_TTL_MS = INVITE_DEFAULT_TTL_SECONDS * 1000;
 const MAX_TTL_MS = INVITE_MAX_TTL_SECONDS * 1000;
@@ -519,8 +517,9 @@ export async function deleteServer(
   db: Database,
   serverId: string,
   callerAccount: string,
+  hub?: WsHub,
 ): Promise<void> {
-  await db.transaction(async (tx) => {
+  const revoked = await db.transaction(async (tx) => {
     const locked = await tx.execute(
       sql`SELECT id, owner FROM servers WHERE id = ${serverId} FOR UPDATE`,
     );
@@ -559,13 +558,24 @@ export async function deleteServer(
 
     // Hide Announcements conversations and revoke all ACLs so nobody can read/post.
     const announcementConvs = await tx
-      .select({ id: conversations.id })
+      .select({ id: conversations.id, topicId: conversations.topicId })
       .from(conversations)
       .where(and(eq(conversations.serverId, serverId), eq(conversations.isAnnouncement, true)));
     const annIds = announcementConvs.map((c) => c.id);
+    let revokedAnnouncements: Array<{ account: string; topicId: string }> = [];
     if (annIds.length > 0) {
-      await tx.delete(conversationPendingMembers).where(inArray(conversationPendingMembers.conversationId, annIds));
-      await tx.delete(acl).where(inArray(acl.conversationId, annIds));
+      await tx
+        .delete(conversationPendingMembers)
+        .where(inArray(conversationPendingMembers.conversationId, annIds));
+      const removed = await tx
+        .delete(acl)
+        .where(inArray(acl.conversationId, annIds))
+        .returning({ conversationId: acl.conversationId, account: acl.account });
+      const topicById = new Map(announcementConvs.map((c) => [c.id, c.topicId]));
+      revokedAnnouncements = removed.map((row) => ({
+        account: row.account,
+        topicId: topicById.get(row.conversationId)!,
+      }));
       await tx
         .update(conversations)
         .set({ hiddenAt: new Date(), serverId: null, channelId: null })
@@ -580,31 +590,37 @@ export async function deleteServer(
 
     await tx.delete(serverMembers).where(eq(serverMembers.serverId, serverId));
     await tx.delete(servers).where(eq(servers.id, serverId));
+    return revokedAnnouncements;
   });
+  // General and attached groups become standalone and keep their members.
+  for (const entry of revoked) hub?.unsubscribeAccount(entry.account, entry.topicId);
 }
 
 async function revokeCommunityAccessInTx(
   tx: Parameters<Parameters<Database["transaction"]>[0]>[0],
   serverId: string,
   account: string,
-): Promise<void> {
+): Promise<string[]> {
   await tx
     .delete(serverMembers)
     .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.account, account)));
 
-  // Revoke Announcements ACL access immediately.
-  const annConvs = await tx
-    .select({ id: conversations.id })
+  // Revoke every community conversation: Announcements, General and attached groups.
+  const revoked = await tx
+    .select({ id: conversations.id, topicId: conversations.topicId })
     .from(conversations)
-    .where(and(eq(conversations.serverId, serverId), eq(conversations.isAnnouncement, true)));
-  if (annConvs.length > 0) {
-    const annIds = annConvs.map((c) => c.id);
-    await tx
-      .delete(acl)
-      .where(and(inArray(acl.conversationId, annIds), eq(acl.account, account)));
+    .where(eq(conversations.serverId, serverId));
+  if (revoked.length > 0) {
+    const ids = revoked.map((c) => c.id);
+    await tx.delete(acl).where(and(inArray(acl.conversationId, ids), eq(acl.account, account)));
     await tx
       .delete(conversationReceipts)
-      .where(and(inArray(conversationReceipts.conversationId, annIds), eq(conversationReceipts.account, account)));
+      .where(
+        and(
+          inArray(conversationReceipts.conversationId, ids),
+          eq(conversationReceipts.account, account),
+        ),
+      );
   }
 
   // Clear pending group join requests in this community.
@@ -613,29 +629,27 @@ async function revokeCommunityAccessInTx(
     .from(conversations)
     .where(eq(conversations.serverId, serverId));
   if (serverConvs.length > 0) {
-    await tx
-      .delete(conversationPendingMembers)
-      .where(
-        and(
-          inArray(
-            conversationPendingMembers.conversationId,
-            serverConvs.map((c) => c.id),
-          ),
-          eq(conversationPendingMembers.account, account),
+    await tx.delete(conversationPendingMembers).where(
+      and(
+        inArray(
+          conversationPendingMembers.conversationId,
+          serverConvs.map((c) => c.id),
         ),
-      );
+        eq(conversationPendingMembers.account, account),
+      ),
+    );
   }
+  return revoked.map((c) => c.topicId);
 }
 
 export async function leaveServer(
   db: Database,
   serverId: string,
   callerAccount: string,
+  hub?: WsHub,
 ): Promise<void> {
-  await db.transaction(async (tx) => {
-    const locked = await tx.execute(
-      sql`SELECT id FROM servers WHERE id = ${serverId} FOR UPDATE`,
-    );
+  const topics = await db.transaction(async (tx) => {
+    const locked = await tx.execute(sql`SELECT id FROM servers WHERE id = ${serverId} FOR UPDATE`);
     if ((locked as unknown as Array<{ id: string }>).length === 0) {
       throw new HttpError(403, ErrorCode.FORBIDDEN, ACCESS_DENIED_MESSAGE);
     }
@@ -654,8 +668,9 @@ export async function leaveServer(
         "community owner must delete the community before leaving",
       );
     }
-    await revokeCommunityAccessInTx(tx, serverId, callerAccount);
+    return revokeCommunityAccessInTx(tx, serverId, callerAccount);
   });
+  for (const topicId of topics) hub?.unsubscribeAccount(callerAccount, topicId);
 }
 
 export async function removeServerMember(
@@ -663,11 +678,10 @@ export async function removeServerMember(
   serverId: string,
   callerAccount: string,
   targetAccount: string,
+  hub?: WsHub,
 ): Promise<void> {
-  await db.transaction(async (tx) => {
-    const locked = await tx.execute(
-      sql`SELECT id FROM servers WHERE id = ${serverId} FOR UPDATE`,
-    );
+  const topics = await db.transaction(async (tx) => {
+    const locked = await tx.execute(sql`SELECT id FROM servers WHERE id = ${serverId} FOR UPDATE`);
     if ((locked as unknown as Array<{ id: string }>).length === 0) {
       throw new HttpError(403, ErrorCode.FORBIDDEN, ACCESS_DENIED_MESSAGE);
     }
@@ -695,8 +709,9 @@ export async function removeServerMember(
     if (target.role === "admin" && actor.role !== "owner") {
       throw new HttpError(403, ErrorCode.FORBIDDEN, "only the owner can remove an admin");
     }
-    await revokeCommunityAccessInTx(tx, serverId, targetAccount);
+    return revokeCommunityAccessInTx(tx, serverId, targetAccount);
   });
+  for (const topicId of topics) hub?.unsubscribeAccount(targetAccount, topicId);
 }
 
 export async function createServerGroup(

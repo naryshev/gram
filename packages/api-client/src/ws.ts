@@ -52,7 +52,8 @@ export const WsReceiptEventSchema = z
     topicId: TopicIdSchema,
     account: AccountIdSchema,
     deliveredSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
-    seenSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    /** Null when read receipts are disabled by the sender or the recipient. */
+    seenSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable(),
     opaqueMarker: z.string().nullable().optional(),
     updatedAt: z.iso.datetime(),
   })

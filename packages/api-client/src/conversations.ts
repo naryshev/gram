@@ -290,7 +290,8 @@ export const ConversationReceiptSchema = z
   .object({
     account: AccountIdSchema,
     deliveredSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
-    seenSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
+    /** Null when read receipts are disabled by this member or by the caller. */
+    seenSeq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).nullable(),
     opaqueMarker: z.string().nullable().optional(),
     updatedAt: z.iso.datetime(),
   })
@@ -315,4 +316,13 @@ export const ConversationReceiptsListResponseSchema = z
 export type ConversationReceiptAckRequest = z.infer<typeof ConversationReceiptAckRequestSchema>;
 export type ConversationReceipt = z.infer<typeof ConversationReceiptSchema>;
 export type ConversationReceiptAckResponse = z.infer<typeof ConversationReceiptAckResponseSchema>;
-export type ConversationReceiptsListResponse = z.infer<typeof ConversationReceiptsListResponseSchema>;
+export type ConversationReceiptsListResponse = z.infer<
+  typeof ConversationReceiptsListResponseSchema
+>;
+
+export const ReadReceiptsSettingsSchema = z
+  .object({
+    readReceipts: z.boolean(),
+  })
+  .strict();
+export type ReadReceiptsSettings = z.infer<typeof ReadReceiptsSettingsSchema>;

@@ -9,6 +9,7 @@ import { consumeWsTicket, issueWsTicket } from "../auth/tickets.js";
 import { HttpError } from "../errors.js";
 import { rateLimiter } from "../rate-limit.js";
 import { authorizeTopicsBatch } from "../relay/service.js";
+import { getReadReceiptsSettings } from "../conversations/receipts.js";
 
 export const MAX_PENDING_WS_FRAMES = 8;
 const WS_HEARTBEAT_INTERVAL_MS = 30_000;
@@ -87,15 +88,34 @@ export const wsRoutes: FastifyPluginAsync<{
       void (async () => {
         try {
           const parsed = WsSubscribeMessageSchema.parse(JSON.parse(raw));
+          const hub = opts.runtime.hub;
+          const revision = hub.revocationVersion;
           await authorizeTopicsBatch(opts.db, opts.runtime, parsed.sub, client!.account);
-          opts.runtime.hub.subscribe(client!, parsed.sub);
+          hub.subscribe(client!, parsed.sub);
+          // A removal between authorization and subscription must not leave the socket subscribed.
+          if (hub.revocationVersion !== revision) {
+            try {
+              await authorizeTopicsBatch(opts.db, opts.runtime, parsed.sub, client!.account);
+            } catch (err) {
+              for (const topicId of parsed.sub) {
+                try {
+                  await authorizeTopicsBatch(opts.db, opts.runtime, [topicId], client!.account);
+                } catch {
+                  hub.removeClientSubscription(client!, topicId);
+                }
+              }
+              throw err;
+            }
+          }
           socket.send(JSON.stringify({ type: "sub", topics: parsed.sub }));
         } catch (err) {
           if (err instanceof HttpError && err.code === "RATE_LIMITED") {
             socket.send(JSON.stringify({ error: { code: "RATE_LIMITED", message: err.message } }));
             return;
           }
-          socket.send(JSON.stringify({ error: { code: "FORBIDDEN", message: "unauthorized topic" } }));
+          socket.send(
+            JSON.stringify({ error: { code: "FORBIDDEN", message: "unauthorized topic" } }),
+          );
         }
       })();
     };
@@ -117,6 +137,17 @@ export const wsRoutes: FastifyPluginAsync<{
         const claims = await consumeWsTicket(opts.db, query.ticket);
         if (closed) return;
         client = opts.runtime.hub.add(socket, claims.account, claims.deviceId);
+        // Load privacy before processing subscriptions, retrying if a toggle raced the read.
+        for (;;) {
+          const version = opts.runtime.hub.privacyVersion;
+          const settings = await getReadReceiptsSettings(opts.db, claims.account);
+          if (version === opts.runtime.hub.privacyVersion) {
+            client.readReceipts = settings.readReceipts;
+            break;
+          }
+          if (closed) return;
+        }
+        if (closed) return;
         for (const raw of pending) handle(raw);
         pending.length = 0;
       } catch (err) {

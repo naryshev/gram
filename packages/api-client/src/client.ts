@@ -47,6 +47,8 @@ import {
   ConversationPendingCompleteResponseSchema,
   ConversationReceiptAckResponseSchema,
   ConversationReceiptsListResponseSchema,
+  ReadReceiptsSettingsSchema,
+  type ReadReceiptsSettings,
   type ConversationReceiptAckRequest,
   type ConversationReceiptAckResponse,
   type ConversationReceiptsListResponse,
@@ -230,6 +232,8 @@ export interface ApiClient {
   ): Promise<ConversationPendingCompleteResponse>;
   conversationsList(): Promise<ConversationsListResponse>;
   conversationsReceiptsGet(id: string): Promise<ConversationReceiptsListResponse>;
+  readReceiptsSettingsGet(): Promise<ReadReceiptsSettings>;
+  readReceiptsSettingsUpdate(body: ReadReceiptsSettings): Promise<ReadReceiptsSettings>;
   conversationsReceiptsAck(
     id: string,
     body: ConversationReceiptAckRequest,
@@ -434,6 +438,13 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       request("POST", "/v1/groups", { body, schema: GroupsCreateResponseSchema }),
     conversationsList: () =>
       request("GET", "/v1/conversations", { schema: ConversationsListResponseSchema }),
+    readReceiptsSettingsGet: () =>
+      request("GET", "/v1/me/settings/read-receipts", { schema: ReadReceiptsSettingsSchema }),
+    readReceiptsSettingsUpdate: (body) =>
+      request("PATCH", "/v1/me/settings/read-receipts", {
+        body,
+        schema: ReadReceiptsSettingsSchema,
+      }),
     conversationsReceiptsGet: (id) =>
       request("GET", `/v1/conversations/${encodeURIComponent(id)}/receipts`, {
         schema: ConversationReceiptsListResponseSchema,

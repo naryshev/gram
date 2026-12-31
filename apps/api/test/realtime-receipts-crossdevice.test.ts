@@ -145,6 +145,15 @@ describe("realtime fanout, message receipts, and cross-device membership", () =>
       // Drain Alice's own WS copy of msg
       await aliceMsgP;
 
+      // Store two more messages without extra WS frames so later receipts stay within the head.
+      await ctx.sql`
+        INSERT INTO hcs_cache (topic_id, sequence, consensus_ts, payload, initial_transaction_id, chunk_number, chunk_total)
+        SELECT topic_id, sequence + n, consensus_ts, payload, initial_transaction_id || '-' || n, 1, 1
+        FROM hcs_cache CROSS JOIN generate_series(1, 2) AS n
+        WHERE topic_id = ${dm.topicId} AND sequence = ${sent.lastSeq}
+      `;
+      await ctx.sql`UPDATE relay_topics SET next_seq = next_seq + 2 WHERE topic_id = ${dm.topicId}`;
+
       // Bob acks deliveredSeq=1, then seenSeq=2 with opaqueMarker
       const aliceReceipt1P = nextWsJson(aliceWs);
       const ack1Res = await ctx.app.inject({
@@ -264,7 +273,7 @@ describe("realtime fanout, message receipts, and cross-device membership", () =>
         method: "POST",
         url: `/v1/conversations/${grp.conversationId}/receipts`,
         headers: { authorization: `Bearer ${bobTok.access}` },
-        payload: { seenSeq: 2 },
+        payload: { deliveredSeq: 0 },
       });
       expect(grpAck.statusCode).toBe(200);
 
@@ -319,7 +328,7 @@ describe("realtime fanout, message receipts, and cross-device membership", () =>
         method: "POST",
         url: `/v1/conversations/${dm.conversationId}/receipts`,
         headers: { authorization: `Bearer ${aliceTok.access}` },
-        payload: { deliveredSeq: i },
+        payload: { deliveredSeq: 0 },
       });
       status = res.statusCode;
       if (status === 429) break;
@@ -401,7 +410,16 @@ describe("realtime fanout, message receipts, and cross-device membership", () =>
       headers: { authorization: `Bearer ${tokB.access}` },
     });
     expect(convListRes.statusCode).toBe(200);
-    const convs = (convListRes.json() as { conversations: Array<{ id: string; serverId: string | null; isAnnouncement: boolean; messageCount: number }> }).conversations;
+    const convs = (
+      convListRes.json() as {
+        conversations: Array<{
+          id: string;
+          serverId: string | null;
+          isAnnouncement: boolean;
+          messageCount: number;
+        }>;
+      }
+    ).conversations;
     const convIds = new Set(convs.map((c) => c.id));
     expect(convIds.has(dm.conversationId)).toBe(true);
     expect(convIds.has(group.conversationId)).toBe(true);
