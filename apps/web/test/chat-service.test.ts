@@ -173,7 +173,8 @@ function createFakeLedger() {
         "@hiero-ledger/sdk"
       );
       const tx = Transaction.fromBytes(new Uint8Array(bytes));
-      const transactionId = `${accountId}@${1_700_000_000 + nextTx}.00000000${nextTx}`;
+      const frozenId = tx.transactionId?.toString();
+      const transactionId = frozenId || `${accountId}@${1_700_000_000 + nextTx}.00000000${nextTx}`;
       nextTx += 1;
       if (tx instanceof TopicCreateTransaction) {
         const topicId = `0.0.${nextTopic++}`;

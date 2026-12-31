@@ -1,4 +1,8 @@
 import type { AccountId, LedgerMessage, TopicId } from "@gram/protocol";
+import {
+  normalizeMirrorTransactionId as normalizeLedgerTransactionId,
+  parseMirrorTransactionBody,
+} from "@gram/ledger";
 import { parseAccountId } from "./account.js";
 import { MIRROR_BASE } from "./config.js";
 import { formatTinybars } from "./hbar.js";
@@ -54,16 +58,6 @@ interface MirrorChunkRow {
 interface MirrorMessagesResponse {
   messages?: MirrorChunkRow[];
   links?: { next?: string | null };
-}
-
-interface MirrorTransactionsResponse {
-  transactions?: Array<{
-    consensus_timestamp?: string;
-    entity_id?: string | null;
-    transaction_id?: string;
-    result?: string;
-    transfers?: Array<{ account?: string; amount?: number | string }>;
-  }>;
 }
 
 function decodeBase64(value: string): Uint8Array {
@@ -141,7 +135,11 @@ export function tinybarsToHbar(tinybars: bigint): string {
 }
 
 export function normalizeMirrorTransactionId(transactionId: string): string {
-  return transactionId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
+  try {
+    return normalizeLedgerTransactionId(transactionId);
+  } catch {
+    return transactionId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
+  }
 }
 
 /** Stable redemption key: mirror transaction id plus the receipt consensus time. */
@@ -217,20 +215,14 @@ export function createMirrorClient(fetchImpl: typeof fetch = fetch): MirrorClien
       const response = await fetchWithBackoff(fetchImpl, `${MIRROR_BASE}/transactions/${normalized}`);
       if (response.status === 404) return null;
       if (!response.ok) throw new Error(`Mirror transaction lookup failed (${response.status})`);
-      const body = (await response.json()) as MirrorTransactionsResponse;
-      const row = body.transactions?.[0];
-      if (!row) return null;
-      const transfers: MirrorTransfer[] = [];
-      for (const transfer of row.transfers ?? []) {
-        if (!transfer.account || transfer.amount === undefined) continue;
-        transfers.push({ account: transfer.account, tinybars: BigInt(transfer.amount) });
-      }
+      const parsed = parseMirrorTransactionBody(await response.json());
+      if (!parsed) return null;
       return {
-        transactionId: row.transaction_id ?? transactionId,
-        entityId: row.entity_id ?? null,
-        consensusTimestamp: row.consensus_timestamp ?? null,
-        result: row.result ?? null,
-        transfers,
+        transactionId: parsed.transactionId || transactionId,
+        entityId: parsed.entityId,
+        consensusTimestamp: parsed.consensusTimestamp,
+        result: parsed.result,
+        transfers: parsed.transfers,
       };
     },
   };

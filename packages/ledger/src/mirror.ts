@@ -5,6 +5,11 @@ import { parseAccountId, parseTopicId } from "./ids.js";
 import { HEDERA_MAX_CHUNKS, reassembleChunks } from "./reassembler.js";
 import { assertSafeSequenceLiterals, parseSequenceNumber } from "./sequence.js";
 import type { AccountKey, ChunkQuery, ChunkReader, MirrorReader, RawChunk } from "./types.js";
+import {
+  parseHederaTransactionId,
+  parseMirrorTransactionBody,
+  type MirrorTransactionRecord,
+} from "./transaction.js";
 import { watchTopic, type WatchOptions } from "./watch.js";
 
 /** Mainnet mirror REST root. CH-4. */
@@ -173,6 +178,21 @@ export class RestMirrorReader implements MirrorReader, ChunkReader {
     this.random = options.random ?? Math.random;
     this.signal = options.signal;
     this.watchOptions = { signal: options.signal, ...options.watch };
+  }
+
+  /**
+   * Look up a crypto transaction by id. 404 means the mirror has not ingested it yet.
+   * Rejects `0x` identifiers before any request.
+   */
+  async getTransaction(transactionId: string): Promise<MirrorTransactionRecord | null> {
+    const parsed = parseHederaTransactionId(transactionId);
+    try {
+      const body = await this.getJson<unknown>(`${this.baseUrl}/transactions/${parsed.mirrorId}`);
+      return parseMirrorTransactionBody(body);
+    } catch (error) {
+      if (error instanceof LedgerError && error.status === 404) return null;
+      throw error;
+    }
   }
 
   async getAccountKey(account: AccountId): Promise<AccountKey> {

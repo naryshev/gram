@@ -85,6 +85,6 @@ describe("unified message composer", () => {
     renderApp("/chats/0.0.5678", runtime);
     const input = await screen.findByLabelText("Message");
     await user.type(input, "hello composer{Enter}");
-    expect(sendText).toHaveBeenCalledWith("0.0.5678", "hello composer");
+    expect(sendText).toHaveBeenCalledWith("0.0.5678", "hello composer", expect.any(String));
   });
 });

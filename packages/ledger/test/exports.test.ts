@@ -10,5 +10,7 @@ describe("package exports", () => {
     expect(typeof ledger.createMirrorReader).toBe("function");
     expect(typeof ledger.splitChunks).toBe("function");
     expect(typeof ledger.detectSequenceGaps).toBe("function");
+    expect(typeof ledger.parseHederaTransactionId).toBe("function");
+    expect(typeof ledger.normalizeMirrorTransactionId).toBe("function");
   });
 });

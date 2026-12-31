@@ -1,0 +1,69 @@
+import {
+  parseHederaTransactionId,
+  transactionIdsEqual,
+  type ParsedTransactionId,
+} from "@gram/ledger";
+import { parseAccountId } from "./account.js";
+import { MAX_TINYBARS } from "./hbar.js";
+
+export type PaymentNetwork = "mainnet";
+
+export type PaymentUiStatus =
+  | "sending"
+  | "pending"
+  | "confirming"
+  | "confirmed"
+  | "failed"
+  | "unverified"
+  | "rejected";
+
+export function parsePaymentAccount(raw: string): string {
+  const parsed = parseAccountId(raw);
+  if (!parsed.ok) throw new Error(parsed.message);
+  return parsed.accountId;
+}
+
+export function parsePaymentTransactionId(raw: string): ParsedTransactionId {
+  try {
+    return parseHederaTransactionId(raw);
+  } catch (cause) {
+    const message = cause instanceof Error ? cause.message : "Invalid transaction ID.";
+    throw new Error(message);
+  }
+}
+
+export function paymentTransactionIdsEqual(left: string, right: string): boolean {
+  return transactionIdsEqual(left, right);
+}
+
+/**
+ * Amounts travel as integer tinybars. JSON numbers must be safe integers;
+ * strings must be canonical positive integers within Hedera supply.
+ */
+export function parseTinybarsAmount(raw: unknown): bigint {
+  if (typeof raw === "bigint") {
+    if (raw <= 0n) throw new Error("Enter an HBAR amount greater than zero.");
+    if (raw > MAX_TINYBARS) throw new Error("That HBAR amount is above the Hedera supply.");
+    return raw;
+  }
+  if (typeof raw === "number") {
+    if (!Number.isSafeInteger(raw) || raw <= 0) {
+      throw new Error("HBAR amounts must be safe integer tinybars.");
+    }
+    return parseTinybarsAmount(BigInt(raw));
+  }
+  if (typeof raw === "string" && /^[1-9][0-9]*$/.test(raw)) {
+    return parseTinybarsAmount(BigInt(raw));
+  }
+  throw new Error("HBAR amounts must be safe integer tinybars.");
+}
+
+export function parsePaymentNetwork(raw: unknown): PaymentNetwork {
+  if (raw === undefined || raw === null || raw === "mainnet") return "mainnet";
+  throw new Error("Gram payments are Hedera mainnet only.");
+}
+
+export function hashscanTransactionUrl(transactionId: string): string {
+  const parsed = parsePaymentTransactionId(transactionId);
+  return `https://hashscan.io/mainnet/transaction/${parsed.sdkId}`;
+}

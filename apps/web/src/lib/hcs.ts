@@ -13,6 +13,9 @@ async function freezeBytes(build: () => Promise<{ toBytes(): Uint8Array }>): Pro
   return tx.toBytes();
 }
 
+/** Mainnet consensus nodes used only to freeze a client-generated payment transaction. */
+const MAINNET_FREEZE_NODES = ["0.0.3", "0.0.4", "0.0.5", "0.0.6"] as const;
+
 async function waitForEntity(mirror: MirrorClient, transactionId: string): Promise<string> {
   for (let attempt = 0; attempt < 20; attempt++) {
     const row = await mirror.getTransaction(transactionId);
@@ -50,25 +53,37 @@ export async function submitTopicMessage(
   return session.executeTransaction(bytes);
 }
 
+export async function buildFrozenHbarTransfer(
+  fromAccount: string,
+  toAccount: string,
+  tinybars: bigint,
+): Promise<{ bytes: Uint8Array; transactionId: string }> {
+  const from = parseAccountId(fromAccount);
+  const to = parseAccountId(toAccount);
+  if (!from.ok) throw new Error(from.message);
+  if (!to.ok) throw new Error(to.message);
+  if (tinybars <= 0n) throw new Error("Enter an HBAR amount greater than zero.");
+  const { AccountId, Hbar, TransactionId, TransferTransaction } = await sdk();
+  const amount = Hbar.fromTinybars(tinybars.toString());
+  const debit = Hbar.fromTinybars((-tinybars).toString());
+  const transactionId = TransactionId.generate(from.accountId);
+  const tx = new TransferTransaction()
+    .addHbarTransfer(from.accountId, debit)
+    .addHbarTransfer(to.accountId, amount)
+    .setTransactionId(transactionId)
+    .setNodeAccountIds(MAINNET_FREEZE_NODES.map((id) => AccountId.fromString(id)));
+  tx.freeze();
+  return { bytes: tx.toBytes(), transactionId: transactionId.toString() };
+}
+
 export async function transferHbar(
   session: HederaWalletSession,
   toAccount: string,
   tinybars: bigint,
 ): Promise<{ transactionId: string }> {
-  const from = parseAccountId(session.accountId);
-  const to = parseAccountId(toAccount);
-  if (!from.ok) throw new Error(from.message);
-  if (!to.ok) throw new Error(to.message);
-  if (tinybars <= 0n) throw new Error("Enter an HBAR amount greater than zero.");
-  const { Hbar, TransferTransaction } = await sdk();
-  const amount = Hbar.fromTinybars(tinybars.toString());
-  const debit = Hbar.fromTinybars((-tinybars).toString());
-  const bytes = await freezeBytes(async () =>
-    new TransferTransaction()
-      .addHbarTransfer(from.accountId, debit)
-      .addHbarTransfer(to.accountId, amount),
-  );
-  return session.executeTransaction(bytes);
+  const frozen = await buildFrozenHbarTransfer(session.accountId, toAccount, tinybars);
+  const sent = await session.executeTransaction(frozen.bytes);
+  return { transactionId: sent.transactionId || frozen.transactionId };
 }
 
 function netTinybars(

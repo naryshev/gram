@@ -47,6 +47,8 @@ export function perAccountStorageKeys(accountId: string): string[] {
     "gram-cursors",
     "gram-thread-starts",
     "gram-payments",
+    "gram-pending-payments",
+    "gram-confirmed-payments",
     "gram-groups",
     "gram-self-notes",
     "gram-self-bubbles",

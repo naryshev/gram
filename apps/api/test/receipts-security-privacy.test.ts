@@ -193,15 +193,20 @@ describe("receipt revocation, concurrency and read-receipt privacy", () => {
       ).toEqual([]);
 
       const rejoin = await call(member, "POST", `/v1/invites/${code}/join`);
-      expect(rejoin.statusCode, rejoin.body).toBe(200);
-      const after = await call(
-        member,
-        "GET",
-        `/v1/conversations/${community.announcementsConversationId}/receipts`,
-      );
-      expect(after.statusCode, after.body).toBe(200);
-      const list = (after.json() as { receipts: Array<{ account: string }> }).receipts;
-      expect(list.map((r) => r.account)).toEqual([owner.account]);
+      if (action === "kick") {
+        // A kick records a community removal; the old invite cannot be reused.
+        expect(rejoin.statusCode, rejoin.body).toBe(410);
+      } else {
+        expect(rejoin.statusCode, rejoin.body).toBe(200);
+        const after = await call(
+          member,
+          "GET",
+          `/v1/conversations/${community.announcementsConversationId}/receipts`,
+        );
+        expect(after.statusCode, after.body).toBe(200);
+        const list = (after.json() as { receipts: Array<{ account: string }> }).receipts;
+        expect(list.map((r) => r.account)).toEqual([owner.account]);
+      }
       expect((await receiptRows(member.account)).map((r) => r.conversation_id)).toEqual([
         control.conversationId,
       ]);
