@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import {
   COMMUNITY_DESCRIPTION_MAX,
   COMMUNITY_ICON_MAX,
@@ -542,10 +542,27 @@ export async function deleteServer(
 
     // Clear invites & redemptions for this community.
     const serverInvites = await tx
-      .select({ code: invites.code })
+      .select({ code: invites.code, targetConversationId: invites.targetConversationId })
       .from(invites)
       .where(eq(invites.serverId, serverId));
     const codes = serverInvites.map((i) => i.code);
+    const targetIds = [
+      ...new Set(
+        serverInvites.flatMap((i) => (i.targetConversationId ? [i.targetConversationId] : [])),
+      ),
+    ];
+    // Lock conversations before invites and pending rows, matching redemption and
+    // pending completion (which locks the conversation before removing a pending row).
+    await tx
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(
+        targetIds.length > 0
+          ? or(eq(conversations.serverId, serverId), inArray(conversations.id, targetIds))
+          : eq(conversations.serverId, serverId),
+      )
+      .orderBy(asc(conversations.id))
+      .for("update");
     if (codes.length > 0) {
       await tx
         .select({ code: invites.code })

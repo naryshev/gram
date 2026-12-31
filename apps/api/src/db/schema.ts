@@ -114,6 +114,7 @@ export const conversationPendingMembers = pgTable(
     invitedBy: text("invited_by").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     inviteCode: text("invite_code").references(() => invites.code, { onDelete: "set null" }),
+    adminAdded: boolean("admin_added").notNull().default(false),
   },
   (table) => [
     primaryKey({ columns: [table.conversationId, table.account] }),

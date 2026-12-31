@@ -109,7 +109,7 @@ export async function addPendingMember(
 
     const inserted = await tx
       .insert(conversationPendingMembers)
-      .values({ conversationId, account, invitedBy: caller })
+      .values({ conversationId, account, invitedBy: caller, adminAdded: true })
       .returning({
         account: conversationPendingMembers.account,
         invitedBy: conversationPendingMembers.invitedBy,
@@ -196,7 +196,7 @@ export async function completePendingMember(
     const pending = await tx
       .select({
         account: conversationPendingMembers.account,
-        inviteCode: conversationPendingMembers.inviteCode,
+        adminAdded: conversationPendingMembers.adminAdded,
       })
       .from(conversationPendingMembers)
       .where(
@@ -223,9 +223,9 @@ export async function completePendingMember(
         .insert(acl)
         .values({ conversationId, account, role: "member" })
         .onConflictDoNothing();
-      // Entries created by redeeming a link are completed automatically by the client.
+      // Self-joins and link joins are completed automatically by the client.
       // Only an explicit admin/owner pending add clears an earlier removal.
-      if (!pending[0]?.inviteCode) {
+      if (pending[0]?.adminAdded) {
         await tx
           .delete(conversationRemovals)
           .where(

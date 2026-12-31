@@ -5,6 +5,9 @@ ALTER TABLE invites ADD COLUMN IF NOT EXISTS target_conversation_id TEXT REFEREN
 -- Pending rows created by redeeming a targeted invite, so revoking that invite can drop them (C2).
 ALTER TABLE conversation_pending_members ADD COLUMN IF NOT EXISTS invite_code TEXT REFERENCES invites(code) ON DELETE SET NULL;
 
+-- True only for an explicit add by a conversation owner or admin.
+ALTER TABLE conversation_pending_members ADD COLUMN IF NOT EXISTS admin_added BOOLEAN NOT NULL DEFAULT false;
+
 -- Server-side record of removal from a group (B2).
 CREATE TABLE IF NOT EXISTS conversation_removals (
   conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
