@@ -1,4 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useThreadScroll } from "../hooks/useThreadScroll.js";
+import { ThreadLog } from "../components/ThreadLog.js";
 import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ThreadAvatar } from "../components/ConversationSidebar.js";
@@ -356,6 +358,12 @@ export function ChatsPage() {
   const stickToBottom = useRef(true);
   const stickPeer = useRef<string | null>(null);
   const stickAccount = useRef<string | null>(null);
+  const threadScroll = useThreadScroll({
+    threadKey: peerId || null,
+    messages: visibleMessages,
+    selfId: session?.accountId,
+    external: { logRef, stickToBottom },
+  });
 
   useLayoutEffect(() => {
     const accountId = session?.accountId ?? null;
@@ -571,8 +579,11 @@ export function ChatsPage() {
               </span>
             </div>
           ) : null}
-          <div
-            ref={logRef}
+          <ThreadLog
+            logRef={logRef}
+            showScrollDown={threadScroll.showScrollDown}
+            unreadBelow={threadScroll.unreadBelow}
+            onJumpToLatest={threadScroll.jumpToLatest}
             className="log"
             role="log"
             tabIndex={0}
@@ -614,7 +625,7 @@ export function ChatsPage() {
                 </Fragment>
               );
             })}
-          </div>
+          </ThreadLog>
           {msgActions.editingMessage ? (
             <MessageEditBar
               message={msgActions.editingMessage}

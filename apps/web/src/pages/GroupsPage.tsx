@@ -1,4 +1,6 @@
 import { MAX_GROUP_ACCOUNTS } from "@gram/protocol";
+import { useThreadScroll } from "../hooks/useThreadScroll.js";
+import { ThreadLog } from "../components/ThreadLog.js";
 import { Fragment, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
@@ -81,6 +83,11 @@ export function GroupsPage() {
   const memberCount = group?.members.length ?? 0;
 
   const msgActions = useMessageActions(group ? groupThreadKey(group.id) : null, visibleBubbles);
+  const threadScroll = useThreadScroll({
+    threadKey: threadKey || null,
+    messages: visibleBubbles,
+    selfId: session?.accountId,
+  });
 
   if (!session) {
     return (
@@ -153,7 +160,16 @@ export function GroupsPage() {
               ) : null
             }
           />
-          <div className="log" role="log" tabIndex={0} aria-label="Group messages">
+          <ThreadLog
+            logRef={threadScroll.logRef}
+            showScrollDown={threadScroll.showScrollDown}
+            unreadBelow={threadScroll.unreadBelow}
+            onJumpToLatest={threadScroll.jumpToLatest}
+            className="log"
+            role="log"
+            tabIndex={0}
+            aria-label="Group messages"
+          >
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>
             {!communityGroup && group.members.length <= 1 && group.owner === current.accountId ? (
               <GroupInvitePanel group={group} accountId={current.accountId} />
@@ -180,7 +196,7 @@ export function GroupsPage() {
               </MessageRow>
               </Fragment>
             ))}
-          </div>
+          </ThreadLog>
           {msgActions.editingMessage ? (
             <MessageEditBar
               message={msgActions.editingMessage}
