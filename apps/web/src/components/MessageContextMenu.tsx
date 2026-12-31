@@ -406,7 +406,7 @@ export function MessageContextMenu(props: MessageContextMenuProps) {
               >
                 <span className="mcm-item-label">{action.label}</span>
                 <span className="mcm-item-icon" aria-hidden="true">
-                  <GramIcon name={action.icon} size={20} />
+                  <GramIcon name={action.icon} size={22} />
                 </span>
               </button>
             );
@@ -422,7 +422,7 @@ export function MessageContextMenu(props: MessageContextMenuProps) {
         >
           <span className="mcm-item-label">More…</span>
           <span className="mcm-item-icon" aria-hidden="true">
-            <GramIcon name="more" size={20} />
+            <GramIcon name="more" size={22} />
           </span>
         </button>
         {moreOpen ? (

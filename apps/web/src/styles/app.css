@@ -6218,3 +6218,81 @@ select {
   color: #fff !important;
   border-color: var(--err) !important;
 }
+
+/* Unified Chats canvas: same card as Contacts (.card), with Contacts' hairline row separators. */
+.chat-list-pane,
+.mobile-swipe-pane.mobile-chats-pane {
+  background: var(--canvas);
+}
+
+.chat-list-pane .sidebar-scroll {
+  margin: -3px;
+  padding: 3px;
+}
+
+.chat-list-pane .chats-card {
+  background: var(--card);
+  color: var(--ink);
+  border-radius: 20px;
+  border: 1px solid var(--card-border);
+  box-shadow: var(--card-shadow);
+}
+
+.chat-list-pane .conversation-list.chats-card {
+  gap: 0;
+  padding: 0;
+}
+
+.chats-card > * + * {
+  border-top: 1px solid var(--line);
+}
+
+.chats-card .pending-requests-list > * + *,
+.chats-card .pending-incoming-section > .thread-row-item + .thread-row-item,
+.chats-card .search-section > .thread-row + .thread-row,
+.chats-card .search-section > .search-wallet-row + .search-wallet-row {
+  border-top: 1px solid var(--line);
+}
+
+.chat-list-pane .chats-card .thread-row {
+  border-radius: 0;
+  padding-inline-start: 12px;
+}
+
+.chat-list-pane .chats-card > .thread-row-item:first-child > .thread-row {
+  border-start-start-radius: 19px;
+  border-start-end-radius: 19px;
+}
+
+.chat-list-pane .chats-card > .thread-row-item:last-child > .thread-row {
+  border-end-start-radius: 19px;
+  border-end-end-radius: 19px;
+}
+
+.chats-card > p {
+  margin: 0;
+  padding: 18px 18px 20px;
+}
+
+.chat-list-pane > .sidebar-scroll > p.chats-card {
+  margin: 0;
+  padding: 18px 18px 20px;
+}
+
+.chats-search-card {
+  display: grid;
+  padding: 6px 0;
+}
+
+.chats-search-card:empty {
+  display: none;
+}
+
+.chats-search-card .search-section {
+  margin-bottom: 0;
+  padding-inline: 12px;
+}
+
+.chat-list-pane .signed-out-empty.chats-card {
+  margin: 0;
+}

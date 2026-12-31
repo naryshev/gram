@@ -71,7 +71,7 @@ function messageOf(cause: unknown, fallback: string): string {
 function RowIcon({ name, tone }: { name: GramIconName; tone: string }) {
   return (
     <span className={"ios-row-icon ios-tone-" + tone} aria-hidden="true">
-      <GramIcon name={name} size={18} />
+      <GramIcon name={name} size={22} />
     </span>
   );
 }
@@ -1006,7 +1006,7 @@ export function SettingsPage() {
                     aria-busy={loginPending || undefined}
                     onClick={() => void logIn()}
                   >
-                    <GramIcon name="login" size={18} />
+                    <GramIcon name="login" size={22} />
                     {loginPending ? "Connecting…" : "Log in"}
                   </button>
                 ) : (

@@ -501,7 +501,7 @@ export function ConversationSidebar() {
   if (!session) {
     return (
       <div className="sidebar-scroll">
-        <p className="note">Connect a wallet to open Saved Notes, DMs, and groups.</p>
+        <p className="note chats-card">Connect a wallet to open Saved Notes, DMs, and groups.</p>
       </div>
     );
   }
@@ -589,7 +589,7 @@ export function ConversationSidebar() {
   if (filter === "requests") {
     return (
       <div className="sidebar-scroll">
-        <nav className="conversation-list" aria-label="Message requests">
+        <nav className="conversation-list chats-card" aria-label="Message requests">
           {incomingRequests.length === 0 ? (
             <p className="note">No pending message requests.</p>
           ) : (
@@ -604,7 +604,7 @@ export function ConversationSidebar() {
 
   return (
     <div className="sidebar-scroll">
-      <nav className="conversation-list" aria-label="Conversations">
+      <nav className="conversation-list chats-card" aria-label="Conversations">
         {filter === "all" && incomingRequests.length > 0 ? (
           <section className="pending-requests-section" aria-label="Message requests">
             <button

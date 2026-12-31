@@ -85,9 +85,9 @@ const PATHS: Record<GramIconName, ReactNode> = {
   ),
   more: (
     <>
-      <circle cx="5.5" cy="12" r="1.1" fill="currentColor" />
-      <circle cx="12" cy="12" r="1.1" fill="currentColor" />
-      <circle cx="18.5" cy="12" r="1.1" fill="currentColor" />
+      <path d="M5.5 12h.01" />
+      <path d="M12 12h.01" />
+      <path d="M18.5 12h.01" />
     </>
   ),
   search: (
@@ -163,7 +163,7 @@ const PATHS: Record<GramIconName, ReactNode> = {
   theme: (
     <>
       <circle cx="12" cy="12" r="8.5" />
-      <path d="M12 3.5v17a8.5 8.5 0 0 0 0-17Z" fill="currentColor" stroke="none" />
+      <path d="M12 3.5v17a8.5 8.5 0 0 0 0-17Z" />
     </>
   ),
   keyboard: (

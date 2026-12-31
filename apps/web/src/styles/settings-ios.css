@@ -155,17 +155,19 @@ a.ios-row:active,
   justify-content: center;
   width: 30px;
   height: 30px;
-  border-radius: 8px;
   flex: none;
-  color: #fff;
+  background: transparent;
+  color: var(--ink);
 }
 
-.ios-tone-plum { background: #5b2a86; }
-.ios-tone-gold { background: #d99a00; }
-.ios-tone-green { background: #2e8b57; }
-.ios-tone-blue { background: #2f6fd6; }
-.ios-tone-red { background: #d64545; }
-.ios-tone-gray { background: light-dark(#8a7a92, #6b5a74); }
+.ios-row-danger > .ios-row-icon {
+  color: light-dark(#c62828, #ff7b7b);
+}
+
+.ios-row-icon svg.gram-icon,
+.ios-row-icon svg.gram-icon * {
+  fill: none;
+}
 
 .ios-row-text {
   display: flex;
