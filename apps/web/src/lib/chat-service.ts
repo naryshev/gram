@@ -2499,6 +2499,56 @@ export function createChatService(
     }
   }
 
+
+  /**
+   * Server-created solo groups (including community Announcements) are listed
+   * without local MLS state. The sole owner/admin can start a one-member MLS
+   * group so they can post before anyone else joins. Do not replace MLS state
+   * when the topic already has envelopes, and never do this for a non-admin
+   * posting to Announcements.
+   */
+  async function ensureSoloGroupMls(groupId: string): Promise<void> {
+    const current = session;
+    if (!current || !engine) return;
+    const group = groups.get(groupId);
+    if (!group || !isAccountMember(group.members, current.accountId)) return;
+    const key = `group:${groupId}`;
+    await restoreMlsIfMissing(key);
+    if (threads.get(key)?.mls) return;
+    const members = [...new Set(group.members)];
+    if (members.length !== 1 || members[0] !== current.accountId) return;
+    if (group.isAnnouncement) {
+      const announcementAdmin =
+        group.role === "owner" ||
+        group.role === "admin" ||
+        (group.role === undefined && group.owner === current.accountId);
+      if (!announcementAdmin) return;
+    }
+    const topicId = threads.get(key)?.topicId ?? group.topicId;
+    if (!isRemoteTopicId(topicId)) return;
+    const epoch = lifecycle;
+    let existing: LedgerMessage[];
+    try {
+      existing = await readTopic(topicId, 0, false);
+    } catch {
+      return;
+    }
+    if (isStale(epoch, current.accountId)) return;
+    if (existing.length > 0) return;
+    if (!engine || threads.get(key)?.mls) return;
+    const opened = await engine.createGroup([]);
+    if (isStale(epoch, current.accountId) || threads.get(key)?.mls) return;
+    const previous = threads.get(key);
+    const thread = {
+      topicId,
+      mls: opened.state,
+      cursor: previous?.cursor ?? 0,
+      startedAt: previous?.startedAt ?? nowConsensusTimestamp(),
+    };
+    threads.set(key, thread);
+    await persistThread(key, thread);
+  }
+
   async function restoreThread(topicId: string): Promise<ClientState | null> {
     if (!session) return null;
     const store = keyStoreFor(`${session.accountId}:${topicId}`);
@@ -6590,7 +6640,11 @@ export function createChatService(
     },
 
     async sendGroupText(groupId, text, id) {
-      const thread = threads.get(`group:${groupId}`);
+      let thread = threads.get(`group:${groupId}`);
+      if (!thread?.mls) {
+        await ensureSoloGroupMls(groupId);
+        thread = threads.get(`group:${groupId}`);
+      }
       if (!thread?.mls) throw new Error("Open the group after both wallets are ready.");
       await syncDirectory();
       assertLocalDeviceActive();

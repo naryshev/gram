@@ -1,4 +1,6 @@
 import { Fragment, useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import { useThreadScroll } from "../hooks/useThreadScroll.js";
+import { ThreadLog } from "../components/ThreadLog.js";
 import { Link, useNavigate, useParams } from "react-router";
 import { COMMUNITY_DESCRIPTION_MAX, COMMUNITY_NAME_MAX, type ServerGroupSummary } from "@gram/api-client";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
@@ -193,6 +195,12 @@ export function ServersPage() {
     };
   }, [activeChannelGroup, mergeThread, runtime.chat, session, splashReleased]);
 
+  const threadScroll = useThreadScroll({
+    threadKey: activeThreadKey || null,
+    messages: visibleBubbles,
+    selfId: session?.accountId,
+  });
+
   if (!session) {
     return (
       <section className="card stack">
@@ -229,7 +237,15 @@ export function ServersPage() {
             typingThreadKey={activeThreadKey}
             backTo={`/servers/${community.id}`}
           />
-          <div className="log" role="log" aria-live="polite">
+          <ThreadLog
+            logRef={threadScroll.logRef}
+            showScrollDown={threadScroll.showScrollDown}
+            unreadBelow={threadScroll.unreadBelow}
+            onJumpToLatest={threadScroll.jumpToLatest}
+            className="log"
+            role="log"
+            aria-live="polite"
+          >
             {visibleBubbles.length === 0 ? (
               <div className="community-empty-log">
                 <p className="note">
@@ -260,7 +276,7 @@ export function ServersPage() {
                 </Fragment>
               );
             })}
-          </div>
+          </ThreadLog>
 
           {canPostHere && activeChannelGroup ? (
             <MessageComposer
