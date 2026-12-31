@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { parseAccountId } from "../lib/account.js";
 import type { SmartSearchState } from "../lib/smart-search.js";
 
-export type ChatListFilter = "all" | "unread" | "friends" | "groups" | "communities" | "requests";
+export type ChatListFilter = "all" | "friends" | "groups" | "communities" | "requests";
 
 interface ShellState {
   search: string;

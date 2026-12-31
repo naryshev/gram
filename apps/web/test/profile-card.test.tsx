@@ -1,4 +1,5 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { useShell } from "../src/state/shell.js";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
@@ -117,7 +118,7 @@ describe("Profile Cards", () => {
     expect(within(dialog).getByRole("button", { name: "Send HBAR" })).toBeInTheDocument();
   });
 
-  it("opens your own Profile Card from the rail avatar with You, Settings, and Copy", async () => {
+  it("opens your own Profile Card with You, Settings, and Copy", async () => {
     const user = userEvent.setup();
     const writeText = vi.fn(async () => undefined);
     Object.defineProperty(navigator, "clipboard", {
@@ -125,8 +126,8 @@ describe("Profile Cards", () => {
       value: { writeText },
     });
     renderApp("/chats/0.0.1234", signedInRuntime());
-    const footer = await screen.findByTestId("profile-footer");
-    await user.click(within(footer).getByRole("button", { name: "Your profile" }));
+    await screen.findByRole("navigation", { name: "App" });
+    act(() => useShell.getState().openProfileCard("0.0.1234"));
     const dialog = await openDialog();
     expect(within(dialog).getByText("wunno.ħ")).toBeInTheDocument();
     expect(within(dialog).getByRole("link", { name: "You" })).toHaveAttribute(

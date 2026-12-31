@@ -146,7 +146,7 @@ describe("multi-account switcher & session isolation", () => {
     expect(await screen.findByText("Account A private message", { selector: ".bubble" })).toBeInTheDocument();
 
     // Open top-left ••• account menu
-    await user.click(screen.getByRole("button", { name: "Accounts menu" }));
+    await user.click(screen.getByRole("button", { name: /Accounts menu/ }));
     const switcher = await screen.findByTestId("account-switcher");
 
     const rowA = switcher.querySelector('[data-account-id="0.0.1001"]') as HTMLElement;

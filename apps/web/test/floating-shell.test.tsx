@@ -1,4 +1,5 @@
-import { screen, within } from "@testing-library/react";
+import { act, screen, within } from "@testing-library/react";
+import { useShell } from "../src/state/shell.js";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
@@ -60,11 +61,10 @@ describe("floating 3-pane shell", () => {
     expect(shell?.textContent ?? "").not.toMatch(/^\s*Gram\s*$/);
   });
 
-  it("anchors a compact verified profile footer with Settings in the left card", async () => {
-    const user = userEvent.setup();
+  it("shows a verified own profile card and Settings in the left rail", async () => {
     renderApp("/chats/0.0.1234", signedInRuntime());
-    const footer = await screen.findByTestId("profile-footer");
-    await user.click(within(footer).getByRole("button", { name: "Your profile" }));
+    await screen.findByRole("navigation", { name: "App" });
+    act(() => useShell.getState().openProfileCard("0.0.1234"));
     const dialog = await screen.findByRole("dialog", { name: /profile/i });
     expect(await within(dialog).findByText("wunno.ħ")).toBeInTheDocument();
     expect(within(dialog).getByLabelText("Verified")).toBeInTheDocument();
