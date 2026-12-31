@@ -15,6 +15,25 @@ import { createAuthGuards } from "../auth/middleware.js";
 import { rateLimiter } from "../rate-limit.js";
 import { getChatState, updateChatThreadState, updateClientSettings } from "../chat-state/service.js";
 
+const CHAT_STATE_WINDOW_MS = 60_000;
+// Every write notifies all of the account's devices, and each one re-reads the snapshot.
+const CHAT_STATE_LIMITS = {
+  read: { device: 120, account: 360 },
+  write: { device: 240, account: 480 },
+} as const;
+
+function limitChatState(device: { account: string; deviceId: string }, kind: "read" | "write"): string {
+  const limits = CHAT_STATE_LIMITS[kind];
+  // Check the device first so a device that is already blocked doesn't consume the account ceiling.
+  rateLimiter.hit(
+    "chat-state-" + kind + "-device:" + JSON.stringify([device.account, device.deviceId]),
+    limits.device,
+    CHAT_STATE_WINDOW_MS,
+  );
+  rateLimiter.hit("chat-state-" + kind + ":" + device.account, limits.account, CHAT_STATE_WINDOW_MS);
+  return device.account;
+}
+
 /** Per-account chat-list state. Every route uses the caller's own account from the access token. */
 export const chatStateRoutes: FastifyPluginAsync<{
   db: Database;
@@ -31,8 +50,7 @@ export const chatStateRoutes: FastifyPluginAsync<{
       schema: { response: { 200: ChatStateResponseSchema, 401: ErrorBodySchema } },
     },
     async (request) => {
-      const account = request.device!.account;
-      rateLimiter.hit("chat-state-read:" + account, 120, 60_000);
+      const account = limitChatState(request.device!, "read");
       return getChatState(opts.db, account);
     },
   );
@@ -49,8 +67,7 @@ export const chatStateRoutes: FastifyPluginAsync<{
       },
     },
     async (request) => {
-      const account = request.device!.account;
-      rateLimiter.hit("chat-state-write:" + account, 240, 60_000);
+      const account = limitChatState(request.device!, "write");
       const saved = await updateChatThreadState(opts.db, account, request.params.threadKey, request.body);
       opts.runtime.hub.publishAccountEvent(account, { type: "chat_state", scope: "threads" });
       return saved;
@@ -68,8 +85,7 @@ export const chatStateRoutes: FastifyPluginAsync<{
       },
     },
     async (request) => {
-      const account = request.device!.account;
-      rateLimiter.hit("chat-state-write:" + account, 240, 60_000);
+      const account = limitChatState(request.device!, "write");
       const saved = await updateClientSettings(opts.db, account, request.body);
       opts.runtime.hub.publishAccountEvent(account, { type: "chat_state", scope: "settings" });
       return saved;

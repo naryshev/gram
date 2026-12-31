@@ -18,7 +18,7 @@ import {
 } from "@gram/api-client";
 import type { Database } from "../db/client.js";
 import { devices, keyPackages, pendingDms } from "../db/schema.js";
-import { HttpError } from "../errors.js";
+import { HttpError, utcDayEnd } from "../errors.js";
 import { randomNonce } from "../auth/crypto.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -218,6 +218,7 @@ export async function upsertPendingDm(
           429,
           ErrorCode.RATE_LIMITED,
           "too many open pending DM recipients",
+          now.getTime() + 60_000,
         );
       }
 
@@ -238,6 +239,7 @@ export async function upsertPendingDm(
             429,
             ErrorCode.RATE_LIMITED,
             "recipient pending DM inbox is full",
+            now.getTime() + 60_000,
           );
         }
       }
@@ -250,6 +252,7 @@ export async function upsertPendingDm(
         429,
         ErrorCode.RATE_LIMITED,
         "daily pending DM message limit exceeded",
+        utcDayEnd(day),
       );
     }
 

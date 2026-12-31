@@ -3,7 +3,7 @@ import { ErrorCode, BLOB_SIZE_CAPS } from "@gram/api-client";
 import { encodeBase64Url } from "@gram/protocol";
 import type { Database } from "../db/client.js";
 import { acl, blobs } from "../db/schema.js";
-import { HttpError } from "../errors.js";
+import { HttpError, nextUtcMidnight, utcDayEnd } from "../errors.js";
 import type { ApiConfig } from "../config.js";
 import type { BlobStore } from "./store.js";
 
@@ -35,7 +35,7 @@ export async function presignUpload(
     throw new HttpError(400, ErrorCode.PAYLOAD_TOO_LARGE, `size exceeds the ${input.purpose} cap`);
   }
   if (input.size > config.blobDailyQuotaBytes) {
-    throw new HttpError(429, ErrorCode.QUOTA_EXCEEDED, "daily blob quota exceeded");
+    throw new HttpError(429, ErrorCode.QUOTA_EXCEEDED, "daily blob quota exceeded", nextUtcMidnight());
   }
   if (input.conversationId) {
     const member = await db
@@ -58,7 +58,7 @@ export async function presignUpload(
   `);
   const rows = claimed as unknown as Array<{ bytes: number }>;
   if (rows.length === 0) {
-    throw new HttpError(429, ErrorCode.QUOTA_EXCEEDED, "daily blob quota exceeded");
+    throw new HttpError(429, ErrorCode.QUOTA_EXCEEDED, "daily blob quota exceeded", utcDayEnd(day));
   }
   const blobId = newBlobId();
   await db.insert(blobs).values({
