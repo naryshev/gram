@@ -5416,9 +5416,7 @@ select {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  border-top: 1px solid var(--line);
-  border-bottom: 1px solid var(--line);
-  padding: 8px 0;
+  padding: 0;
 }
 
 .account-switcher-list {
