@@ -197,6 +197,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
       }
       callback(null, false);
     },
+    methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     credentials: true,
     exposedHeaders: ["ETag"],
   });
