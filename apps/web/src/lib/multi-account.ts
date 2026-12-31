@@ -2,6 +2,7 @@ import type { AccountId, Network } from "@gram/protocol";
 import { isHederaWalletSession, type HederaWalletSession } from "../adapters/hedera-session.js";
 import type { WalletConnector, WalletSession } from "../adapters/interfaces.js";
 import { assertMainnetSession } from "../adapters/chain-wallet.js";
+import { connectAdditionalWallet, hasLiveWalletSession } from "../adapters/wallet-connect.js";
 import { isJwtExpired, readStoredTokens, writeStoredTokens } from "./api-session.js";
 import { clearPendingControls, pendingControlsStorageKey } from "./message-control.js";
 import { friendsStorageKey } from "./friends.js";
@@ -336,7 +337,7 @@ export function sessionForStoredAccount(
   async function requireLive(): Promise<HederaWalletSession> {
     const currentLive = getLiveWalletSession(entry.accountId);
     if (currentLive && isHederaWalletSession(currentLive)) return currentLive;
-    const reconnected = assertMainnetSession(await connector.connect());
+    const reconnected = assertMainnetSession(hasLiveWalletSession() ? await connectAdditionalWallet() : await connector.connect());
     if (reconnected.accountId !== entry.accountId) {
       throw new Error(
         `Connected wallet ${reconnected.accountId} does not match ${entry.accountId}. Switch to ${entry.accountId} in your wallet and try again.`,

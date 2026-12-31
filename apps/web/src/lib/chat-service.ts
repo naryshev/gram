@@ -5,6 +5,7 @@ import {
   encodeBase64Url,
   encodeEnvelope,
   encodeKeyRevokeBody,
+  deviceRevokeSigningBytes,
   buildRevocationText,
   parseBindingText,
   type AccountId,
@@ -26,6 +27,7 @@ import {
   type FriendRequestsListResponse,
   type PendingDmOutgoing,
   type Server as ApiServer,
+  type WsConversationDetachedEvent,
   type ServerAvatarResponse,
 } from "@gram/api-client";
 import type { ClientState } from "ts-mls";
@@ -81,7 +83,6 @@ import {
   activeBindingsForAccount,
   deviceRows,
   readServerDeviceLabel,
-  wouldExceedDeviceCap,
   type DeviceRow,
 } from "./devices.js";
 import { groupAvatarHash } from "./group-avatar.js";
@@ -208,6 +209,11 @@ import type { ConversationAvatarResponse, ConversationSummary } from "@gram/api-
 import { apiErrorMessage, createGramApiSession, type GramApiSession } from "./api-session.js";
 import { createTopicSync, type TopicSync } from "./ws-sync.js";
 import { markStartupEnd, markStartupStart } from "./startup-timing.js";
+import { installationId, INSTALLATION_HEADER } from "./installation.js";
+import { enqueuePendingRevoke, pendingRevokesFor, removePendingRevoke } from "./pending-revokes.js";
+import { readStoredTokens } from "./api-session.js";
+import { applyReceiptEvent, clearReceiptsStore, dropTopicReceipts, setConversationReceipts } from "./read-receipts.js";
+import { readGramSettings, writeGramSettings } from "./gram-settings.js";
 
 export interface MessageReaction {
   emoji: string;
@@ -251,6 +257,14 @@ export interface ChatBubble {
   sending?: boolean;
   /** Optimistic outgoing message that failed to send; UI offers tap to retry. */
   sendFailed?: boolean;
+  /** Optimistic outgoing message waiting on wallet approval (device link). */
+  waitingWallet?: boolean;
+  /** Relay topic sequence & topicId for monotonic receipt matching (PR #70). */
+  sequence?: number;
+  topicId?: string;
+  /** Delivery/read receipt status (PR #70). */
+  delivered?: boolean;
+  seenBy?: AccountId[];
 }
 
 export interface AddGroupMembersOptions {
@@ -342,6 +356,20 @@ export interface ChatService {
   listDevices(): Promise<DeviceRow[]>;
   currentDeviceId(): string | null;
   revokeDevice(deviceId: string): Promise<void>;
+  /** List active devices using a wallet signature when the 5-device cap blocks linking. */
+  listDevicesWithWallet?(
+    wallet: WalletSession,
+  ): Promise<Array<{ deviceId: string; name: string; linkedAt: string; lastSeen: string }>>;
+  /** Revoke a device using a wallet-signed nonce challenge (fallback / cap screen). */
+  revokeDeviceWithWallet?(wallet: WalletSession, deviceId: string): Promise<void>;
+  /** Fetch member receipt watermarks for a conversation (GET /v1/conversations/:id/receipts). */
+  loadReceipts?(conversationId: string): Promise<void>;
+  /** Acknowledge delivered/seen sequence watermarks (honors sendReadReceipts setting). */
+  ackReceipts?(conversationId: string, body: { deliveredSeq?: number; seenSeq?: number }): Promise<void>;
+  /** Account-wide read-receipts setting (GET /v1/me/settings/read-receipts). */
+  getReadReceiptsSetting?(): Promise<boolean>;
+  /** Update the account-wide read-receipts setting (PATCH /v1/me/settings/read-receipts). */
+  setReadReceiptsSetting?(readReceipts: boolean): Promise<boolean>;
   listGroups(): GroupRecord[];
   createGroup(name: string, members: string[]): Promise<GroupRecord>;
   renameGroup?(groupId: string, name: string): Promise<GroupRecord>;
@@ -667,7 +695,13 @@ export function createChatService(
 ): ChatService {
   const apiUrl = options.apiUrl === undefined ? gramApiUrl() : options.apiUrl;
   const baseFetch = options.fetch ?? fetch;
-  const fetchImpl: typeof fetch = (input, init) => retryTransientFetch(input, init);
+  const fetchImpl: typeof fetch = (input, init) => {
+    const id = installationId();
+    if (!id) return retryTransientFetch(input, init);
+    const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+    headers.set(INSTALLATION_HEADER, id);
+    return retryTransientFetch(input, { ...init, headers });
+  };
   let apiSession: GramApiSession | null = apiUrl
     ? createGramApiSession({ baseUrl: apiUrl, fetch: fetchImpl })
     : null;
@@ -1074,6 +1108,16 @@ export function createChatService(
   let session: HederaWalletSession | null = null;
   const threads = new Map<string, ThreadState>();
   const groups = new Map<string, GroupRecord>();
+  const topicConversationIds = new Map<string, string>();
+  /** Highest sequence observed per topic, so receipt acks never exceed the topic head (400). */
+  const topicHeadSeq = new Map<string, number>();
+  /** Detached conversations removed from view until the server confirms current access. */
+  const pendingDetached = new Map<
+    string,
+    { groups: GroupRecord[]; threads: Map<string, ThreadState>; topics: Set<string> }
+  >();
+  let detachRevision = 0;
+  let detachedRefreshScheduled = false;
   let directoryCursor = 0;
   const bindings: VerifiedBinding[] = [];
   const revoked = new Set<string>();
@@ -1117,6 +1161,9 @@ export function createChatService(
   }
 
   function clearGroupSyncMemory(): void {
+    pendingDetached.clear();
+    detachRevision += 1;
+    detachedRefreshScheduled = false;
     serverPendingByGroup.clear();
     serverPendingKnownGroups.clear();
     completingPendingKeys.clear();
@@ -1127,6 +1174,39 @@ export function createChatService(
   /** Reassembly buffers for group photo parts received from other members. */
   const photoParts = new Map<string, Map<number, GroupPhotoPart>>();
   const groupListeners = new Set<(groups: GroupRecord[]) => void>();
+
+  function removeDetachedCommunityEntries(
+    accountId: string,
+    entries: ReadonlyArray<{ id: string; localId?: string; topicId: string | null }>,
+  ): void {
+    if (entries.length === 0) return;
+    const ids = new Set(entries.flatMap((e) => (e.localId ? [e.id, e.localId] : [e.id])));
+    const topics = new Set(entries.flatMap((e) => (e.topicId ? [e.topicId] : [])));
+    let changed = false;
+    const next = listServers(accountId).map((server) => {
+      const keptGroups = (server.groups ?? []).filter(
+        (g) => !ids.has(g.id) && !(g.topicId && topics.has(g.topicId)),
+      );
+      const keptChannels = (server.channels ?? []).filter(
+        (c) => !ids.has(c.groupId) && !ids.has(c.id),
+      );
+      if (
+        keptGroups.length === (server.groups ?? []).length &&
+        keptChannels.length === (server.channels ?? []).length
+      )
+        return server;
+      changed = true;
+      return {
+        ...server,
+        ...(server.groups ? { groups: keptGroups } : {}),
+        channels: keptChannels,
+      };
+    });
+    if (changed) {
+      replaceServers(next, accountId);
+      emitCommunities();
+    }
+  }
 
   function emitCommunities(): void {
     const list = session ? listServers(session.accountId) : [];
@@ -1183,6 +1263,7 @@ export function createChatService(
     api: GramApiSession,
     interactive = false,
   ): Promise<ServerRecord[]> {
+    const startedAtDetach = detachRevision;
     let listed: { servers: ApiServer[] };
     try {
       listed = interactive
@@ -1248,6 +1329,10 @@ export function createChatService(
       if (isStale(epoch, accountId) || apiSession !== api) return listServers(accountId);
     }
 
+    // A list requested before a detach event may still contain the attached group.
+    if (startedAtDetach !== detachRevision) return listServers(accountId);
+    // N-R2-3: a successful GET /v1/servers is authoritative, so an empty list clears the
+    // cache (the user left or lost every community elsewhere). Fetch errors returned early above.
     const mapped = listed.servers.map((srv) =>
       mapApiServerToRecord(
         srv,
@@ -1443,10 +1528,18 @@ export function createChatService(
     }
     await mapBounded(jobs, RESTORE_CONCURRENCY, async ({ key, topicId }) => {
       if (stale()) return;
+      const startedAtDetach = detachRevision;
       const mls = await restoreThread(topicId);
       // A logout / account switch while restoring must not write this account's
       // topics into the shared maps now owned by the next account.
       if (stale()) return;
+      if (
+        startedAtDetach !== detachRevision &&
+        key.startsWith("group:") &&
+        !groups.has(key.slice("group:".length)) &&
+        !threads.has(key)
+      )
+        return;
       const existing = threads.get(key);
       if (existing) {
         // GET /v1/conversations sync can add a DM/group placeholder with mls: null
@@ -1538,6 +1631,7 @@ export function createChatService(
     interactive = true,
   ): Promise<boolean> {
     if (!api) return false;
+    const startedAtDetach = detachRevision;
     let listed: { conversations: ConversationSummary[] };
     try {
       listed = interactive
@@ -1547,7 +1641,11 @@ export function createChatService(
       return false;
     }
     if (isStale(epoch, accountId) || apiSession !== api) return false;
+    if (startedAtDetach !== detachRevision) return false;
     if (!listed || !Array.isArray(listed.conversations)) return false;
+    for (const conv of listed.conversations) {
+      if (conv.topicId && conv.id) topicConversationIds.set(conv.topicId, conv.id);
+    }
 
     // Include anything saved for this account that is not in memory yet, only when
     // the account is actually a member.
@@ -1755,6 +1853,34 @@ export function createChatService(
         if (isStale(epoch, accountId) || apiSession !== api) return false;
       }
     }
+    if (startedAtDetach !== detachRevision) return false;
+    // Reuse the previous local identity only when the server confirms this account is still
+    // a member, so the restored thread keeps its decrypted history and encryption state.
+    const restoredDetached: Array<{ groupId: string; topicId: string; thread?: ThreadState }> = [];
+    for (const [conversationId, removed] of pendingDetached) {
+      const conv = memberConversations.find((c) => c.id === conversationId);
+      if (conv) {
+        const previous = removed.groups.find((g) => g.id === conv.id || g.topicId === conv.topicId);
+        if (previous && !groups.has(previous.id)) groups.set(previous.id, previous);
+        const groupId = previous?.id ?? conv.id;
+        restoredDetached.push({
+          groupId,
+          topicId: conv.topicId,
+          thread: removed.threads.get("group:" + groupId),
+        });
+      } else {
+        for (const previous of removed.groups) {
+          const key = "group:" + previous.id;
+          if (key in cachedBubbles) {
+            delete cachedBubbles[key];
+            bubblesChanged = true;
+          }
+          clearPendingGroupForAccount(accountId, previous.id);
+        }
+      }
+    }
+    pendingDetached.clear();
+
     const nextServerPending = new Map<string, PendingGroupMember[]>();
     const pendingSyncUploads: Array<{ groupId: string; account: string }> = [];
     for (const conv of memberConversations) {
@@ -1880,6 +2006,13 @@ export function createChatService(
           serverId: conv.serverId ?? existing.serverId,
           isAnnouncement: conv.isAnnouncement ?? existing.isAnnouncement,
         };
+        // Explicit null: the server says this is a standalone group now (for example, its
+        // owner voluntarily left the community). An omitted field keeps the local value.
+        if (conv.serverId === null) {
+          delete next.serverId;
+          delete next.channelId;
+          if (next.kind === "channel" && !next.isAnnouncement) next.kind = "group";
+        }
         if (Object.keys(removedMembers).length > 0) next.removedMembers = removedMembers;
         if (existing.pendingName !== undefined && serverValue !== existing.pendingName) {
           // A rename made on this device wins until the server list reflects it.
@@ -1916,6 +2049,8 @@ export function createChatService(
           removedChanged ||
           existing.role !== next.role ||
           existing.serverId !== next.serverId ||
+          existing.kind !== next.kind ||
+          existing.channelId !== next.channelId ||
           existing.isAnnouncement !== next.isAnnouncement ||
           !Object.prototype.hasOwnProperty.call(existing, "lastServerName") ||
           next.lastServerName !== existing.lastServerName ||
@@ -1939,7 +2074,12 @@ export function createChatService(
         owner,
         role: conv.role,
         members: [...conv.members],
-        kind: conv.kind === "channel" ? "channel" : "group",
+        kind:
+          conv.kind === "channel" && (conv.serverId !== null || conv.isAnnouncement)
+            ? "channel"
+            : "group",
+        ...(conv.serverId ? { serverId: conv.serverId } : {}),
+        ...(conv.isAnnouncement ? { isAnnouncement: true } : {}),
         lastServerName: serverValue,
         ...(serverAvatar !== undefined ? { lastServerAvatar: serverAvatar } : {}),
       };
@@ -1951,6 +2091,26 @@ export function createChatService(
       changed = true;
     }
 
+    // Clear stale community entries too, including when this device missed the detach event.
+    const cachedCommunityGroups = new Set(
+      listServers(accountId).flatMap((community) => (community.groups ?? []).map((g) => g.id)),
+    );
+    const standaloneGroups: Array<{ id: string; localId?: string; topicId: string }> = [];
+    for (const conv of memberConversations) {
+      if (conv.kind === "dm" || conv.serverId !== null) continue;
+      const group = [...groups.values()].find(
+        (g) => g.id === conv.id || g.topicId === conv.topicId,
+      );
+      if (
+        group &&
+        !group.serverId &&
+        (cachedCommunityGroups.has(conv.id) || cachedCommunityGroups.has(group.id))
+      ) {
+        standaloneGroups.push({ id: conv.id, localId: group.id, topicId: conv.topicId });
+      }
+    }
+    removeDetachedCommunityEntries(accountId, standaloneGroups);
+
     // Reconcile cached groups & channels: purge any remote entry the server no longer lists,
     // or any record lacking caller membership.
     for (const [id, group] of [...groups.entries()]) {
@@ -1960,6 +2120,11 @@ export function createChatService(
         !serverListedGroupIds.has(group.id) &&
         !serverListedGroupTopics.has(group.topicId);
       if (!notMember && !removedOnServer) continue;
+      if (group.topicId) {
+        dropTopicReceipts([group.topicId]);
+        topicConversationIds.delete(group.topicId);
+        topicHeadSeq.delete(group.topicId);
+      }
       groups.delete(id);
       nextServerPending.delete(id);
       clearPendingGroupForAccount(accountId, id);
@@ -1987,8 +2152,41 @@ export function createChatService(
     if (bubblesChanged) {
       writeAccountJson(BUBBLE_KEY, accountId, cachedBubbles);
     }
-    if (changed) persistGroups(accountId);
-    else if (serverPendingByGroup.size > 0) emitGroups();
+    if (changed) {
+      persistGroups(accountId);
+      // Stop WebSocket delivery for conversations this account can no longer access.
+      topicSync?.update(watchedTopics());
+    } else if (serverPendingByGroup.size > 0) emitGroups();
+
+    if (restoredDetached.length > 0) {
+      const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, accountId, {});
+      const starts = readAccountJson<Record<string, string>>(THREAD_START_KEY, accountId, {});
+      await mapBounded(
+        restoredDetached,
+        RESTORE_CONCURRENCY,
+        async ({ groupId, topicId, thread }) => {
+          const key = "group:" + groupId;
+          const valid = () =>
+            !isStale(epoch, accountId) &&
+            apiSession === api &&
+            startedAtDetach === detachRevision &&
+            groups.get(groupId)?.topicId === topicId &&
+            !threads.has(key);
+          if (!valid()) return;
+          const mls = thread?.mls ?? (await restoreThread(topicId));
+          if (!valid()) return;
+          threads.set(key, {
+            topicId,
+            mls,
+            cursor: thread?.cursor ?? cursors[topicId] ?? 0,
+            startedAt: thread?.startedAt ?? starts[topicId] ?? nowConsensusTimestamp(),
+          });
+        },
+      );
+      if (isStale(epoch, accountId) || apiSession !== api) return false;
+      topicSync?.update(watchedTopics());
+      emitThreadPeers(accountId);
+    }
 
     // Push any local-only offline pending invites up to the server now that we're online.
     for (const item of pendingSyncUploads) {
@@ -2270,7 +2468,7 @@ export function createChatService(
     return Boolean(topicId && parseAccountId(topicId).ok);
   }
 
-  async function submitEnvelope(topicId: string, payload: Uint8Array, explicit = false): Promise<LedgerMessage> {
+  async function submitEnvelope(topicId: string, payload: Uint8Array, explicit = false): Promise<LedgerMessage & { delivered?: boolean }> {
     if (!isRemoteTopicId(topicId)) {
       throw new Error("Remote topic submit requires a 0.0.x topic ID.");
     }
@@ -2287,6 +2485,7 @@ export function createChatService(
       lastSeq: posted.lastSeq,
       consensusTimestamp: posted.consensusTimestamp,
       payload,
+      delivered: posted.delivered,
     };
   }
 
@@ -2431,13 +2630,137 @@ export function createChatService(
     return upgraded;
   }
 
+  function handleConversationDetached(event: WsConversationDetachedEvent): void {
+    if (!session || !apiSession) return;
+    const accountId = session.accountId;
+    const epoch = lifecycle;
+    const api = apiSession;
+    detachRevision += 1;
+
+    const topics = new Set<string>();
+    // topicId is null for Announcements subscribers who are not members of this group.
+    if (event.topicId) topics.add(event.topicId);
+    for (const [topic, conversationId] of topicConversationIds) {
+      if (conversationId === event.conversationId) topics.add(topic);
+    }
+
+    const candidates = new Map<string, GroupRecord>();
+    for (const group of readAccountJson<GroupRecord[]>(GROUP_KEY, accountId, [])) {
+      candidates.set(group.id, group);
+    }
+    for (const group of groups.values()) candidates.set(group.id, group);
+    const removedGroups = [...candidates.values()].filter(
+      (group) =>
+        group.id === event.conversationId ||
+        (event.topicId !== null && group.topicId === event.topicId) ||
+        topics.has(group.topicId),
+    );
+    for (const group of removedGroups) {
+      if (group.topicId) topics.add(group.topicId);
+    }
+
+    const previous = pendingDetached.get(event.conversationId);
+    const snapshot = previous ?? {
+      groups: [] as GroupRecord[],
+      threads: new Map<string, ThreadState>(),
+      topics: new Set<string>(),
+    };
+    for (const topic of topics) {
+      if (topic !== inboxTopic) snapshot.topics.add(topic);
+    }
+    for (const group of removedGroups) {
+      if (!snapshot.groups.some((g) => g.id === group.id)) snapshot.groups.push(group);
+    }
+
+    const removedKeys = new Set(removedGroups.map((group) => "group:" + group.id));
+    removedKeys.add("group:" + event.conversationId);
+    for (const [key, thread] of threads) {
+      if (
+        removedKeys.has(key) ||
+        (key !== accountId && thread.topicId !== inboxTopic && snapshot.topics.has(thread.topicId))
+      ) {
+        if (!snapshot.threads.has(key)) snapshot.threads.set(key, { ...thread });
+        threads.delete(key);
+        removedKeys.add(key);
+      }
+    }
+    for (const group of removedGroups) {
+      groups.delete(group.id);
+      serverPendingByGroup.delete(group.id);
+      threadActivity.delete("group:" + group.id);
+    }
+    pendingDetached.set(event.conversationId, snapshot);
+
+    writeAccountJson(
+      GROUP_KEY,
+      accountId,
+      readAccountJson<GroupRecord[]>(GROUP_KEY, accountId, []).filter(
+        (group) => !removedGroups.some((removed) => removed.id === group.id),
+      ),
+    );
+    const storedThreads = readAccountJson<Record<string, string>>(THREAD_KEY, accountId, {});
+    let storedThreadsChanged = false;
+    for (const [key, topic] of Object.entries(storedThreads)) {
+      if (key !== accountId && (removedKeys.has(key) || snapshot.topics.has(topic))) {
+        delete storedThreads[key];
+        storedThreadsChanged = true;
+      }
+    }
+    if (storedThreadsChanged) writeAccountJson(THREAD_KEY, accountId, storedThreads);
+
+    const droppedTopics = [...snapshot.topics];
+    dropTopicReceipts(droppedTopics);
+    for (const topic of droppedTopics) {
+      topicConversationIds.delete(topic);
+      topicHeadSeq.delete(topic);
+    }
+
+    removeDetachedCommunityEntries(accountId, [
+      { id: event.conversationId, topicId: event.topicId },
+      ...removedGroups.map((group) => ({ id: group.id, topicId: group.topicId })),
+    ]);
+    emitGroups();
+    emitThreadActivity();
+    emitThreadPeers(accountId);
+    topicSync?.update(watchedTopics());
+
+    // Deleting a community sends one event per group; refresh both lists once for the burst.
+    if (detachedRefreshScheduled) return;
+    detachedRefreshScheduled = true;
+    queueMicrotask(() => {
+      if (isStale(epoch, accountId) || apiSession !== api) return;
+      detachedRefreshScheduled = false;
+      void (async () => {
+        await Promise.all([
+          syncServerGroups(epoch, accountId, api, false),
+          syncServerCommunities(epoch, accountId, api, false),
+        ]);
+        if (isStale(epoch, accountId) || apiSession !== api) return;
+        topicSync?.update(watchedTopics());
+        notifyRealtime();
+      })().catch(() => {});
+    });
+  }
+
   function startRealtime(): void {
     if (!apiSession) return;
     markStartupStart("realtime-connect");
     topicSync?.stop();
+    const realtimeApi = apiSession;
+    const realtimeEpoch = lifecycle;
     topicSync = createTopicSync({
       client: apiSession.client,
-      onEvent: () => {
+      onEvent: (event) => {
+        if (event?.type === "conversation_detached") {
+          if (apiSession === realtimeApi && lifecycle === realtimeEpoch) {
+            handleConversationDetached(event);
+          }
+          return;
+        }
+        if (event?.type === "receipt") {
+          applyReceiptEvent(event);
+          return;
+        }
         notifyRealtime();
       },
       onOpen: () => {
@@ -2460,6 +2783,8 @@ export function createChatService(
     text: string;
     sig: string;
     keyType: "ed25519" | "ecdsa";
+    /** Wallet-signed KEY_REVOKE for the prior device of this installation (R2-C1). */
+    replaceRevokeEnvelope?: string;
   };
   /**
    * A HashPack-approved binding whose POST /v1/devices/register failed on the network.
@@ -2489,11 +2814,221 @@ export function createChatService(
   ): Promise<void> {
     // retryTransientFetch retries /v1/devices/register on iOS "Load failed" with the
     // same body, so the already-approved signature is reused.
-    await api.client.devicesRegister({
-      text: pending.text,
-      sig: pending.sig,
-      keyType: pending.keyType,
+    if (pending.replaceRevokeEnvelope && apiUrl) {
+      // Register with the signed replacement so the server revokes the old
+      // same-installation device atomically inside the locked register transaction.
+      const response = await fetchImpl(`${apiUrl.replace(/\/$/, "")}/v1/devices/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          text: pending.text,
+          sig: pending.sig,
+          keyType: pending.keyType,
+          replaceRevokeEnvelope: pending.replaceRevokeEnvelope,
+        }),
+      });
+      if (!response.ok) {
+        let message = "Could not link this device.";
+        try {
+          const body = (await response.json()) as { error?: { message?: string } };
+          if (body.error?.message) message = body.error.message;
+        } catch {
+          // keep default
+        }
+        throw new ApiError(response.status, "REGISTER_FAILED" as never, message, null);
+      }
+    } else {
+      await api.client.devicesRegister({
+        text: pending.text,
+        sig: pending.sig,
+        keyType: pending.keyType,
+      });
+    }
+    await revokeReplacedInstallationDevice(api).catch(() => {});
+  }
+
+  async function lookupReplaceCandidate(
+    accountId: string,
+  ): Promise<{ deviceId: string; deviceSigningKeyHex: string } | null> {
+    if (!apiUrl || !installationId()) return null;
+    try {
+      const response = await fetchImpl(
+        `${apiUrl.replace(/\/$/, "")}/v1/devices/replace-candidate?account=${encodeURIComponent(accountId)}`,
+      );
+      if (!response.ok) return null;
+      const body = (await response.json()) as { deviceId?: string | null; deviceSigningKeyHex?: string };
+      if (!body.deviceId || !body.deviceSigningKeyHex) return null;
+      return { deviceId: body.deviceId, deviceSigningKeyHex: body.deviceSigningKeyHex };
+    } catch {
+      return null;
+    }
+  }
+
+  async function signReplacementRevoke(
+    wallet: HederaWalletSession,
+    accountId: string,
+    candidate: { deviceId: string; deviceSigningKeyHex: string },
+    dirTopic: string,
+    keyType: "ed25519" | "ecdsa",
+  ): Promise<string | undefined> {
+    const text = buildRevocationText({
+      network: "mainnet",
+      account: accountId,
+      deviceId: candidate.deviceId,
+      deviceSigningKeyHex: candidate.deviceSigningKeyHex,
+      dirTopic,
+      issuedAt: utcStamp(new Date()),
+      nonce: nonceHex(),
     });
+    try {
+      const signed = await wallet.signMessage(text);
+      return encodeBase64Url(
+        encodeEnvelope({
+          ver: 1,
+          kind: EnvelopeKind.KEY_REVOKE,
+          offchain: false,
+          body: encodeKeyRevokeBody({
+            v: 1,
+            by: "wallet",
+            kt: keyType,
+            text,
+            sig: signed.signatureMapB64url,
+          }),
+        }),
+      );
+    } catch {
+      // User declined the replacement signature: continue without it. Below the cap the
+      // follow-up revoke still runs; at the cap register returns 409 and the cap panel opens.
+      return undefined;
+    }
+  }
+
+  async function revokeReplacedInstallationDevice(api: GramApiSession): Promise<void> {
+    if (!apiUrl || !storedDevice) return;
+    const token = api.tokens?.access;
+    if (!token) return;
+    const response = await baseFetch(`${apiUrl.replace(/\/$/, "")}/v1/devices/replaced`, {
+      headers: {
+        authorization: `Bearer ${token}`,
+        [INSTALLATION_HEADER]: installationId(),
+      },
+    });
+    if (!response.ok) return;
+    const body = (await response.json()) as { deviceId?: string | null; deviceSigningKeyHex?: string };
+    if (!body.deviceId || !body.deviceSigningKeyHex || body.deviceId === storedDevice.material.deviceId) return;
+    const text = buildRevocationText({
+      network: "mainnet",
+      account: session?.accountId ?? "",
+      deviceId: body.deviceId,
+      deviceSigningKeyHex: body.deviceSigningKeyHex,
+      dirTopic: activeDirectoryTopic ?? directoryTopic ?? "",
+      issuedAt: utcStamp(new Date()),
+      nonce: nonceHex(),
+    });
+    const signature = await storedDevice.suite.signature.sign(
+      storedDevice.privatePackage.signaturePrivateKey,
+      deviceRevokeSigningBytes(text),
+    );
+    const envelope = encodeBase64Url(
+      encodeEnvelope({
+        ver: 1,
+        kind: EnvelopeKind.KEY_REVOKE,
+        offchain: false,
+        body: encodeKeyRevokeBody({
+          v: 1,
+          by: "device",
+          signerDeviceId: storedDevice.material.deviceId,
+          text,
+          sig: encodeBase64Url(signature),
+        }),
+      }),
+    );
+    await explicitApiClient(api).devicesRevoke({ envelope });
+  }
+
+  async function flushPendingRevokesForAccount(
+    accountId: AccountId,
+    api: GramApiSession,
+  ): Promise<void> {
+    const queued = pendingRevokesFor(accountId);
+    for (const item of queued) {
+      try {
+        await explicitApiClient(api).devicesRevoke({ envelope: item.envelope });
+        removePendingRevoke(accountId, item.deviceId);
+      } catch (cause) {
+        if (cause instanceof ApiError && (cause.status === 404 || cause.status === 400)) {
+          removePendingRevoke(accountId, item.deviceId);
+        }
+      }
+    }
+  }
+
+  async function revokeDeviceOnSignOut(accountId: AccountId): Promise<void> {
+    if (!apiUrl) return;
+    const dir = activeDirectoryTopic ?? directoryTopic;
+    if (!dir) return;
+    let dev: StoredDevice | null = session?.accountId === accountId ? storedDevice : null;
+    if (!dev) {
+      try {
+        dev = await loadDevice(keyStoreFor(`${accountId}:device`), accountId);
+      } catch {
+        dev = null;
+      }
+    }
+    if (!dev) return;
+    const deviceId = dev.material.deviceId;
+    const pkBytes = dev.material.publicPackage.leafNode.signaturePublicKey;
+    const pkHex = Array.from(pkBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    const text = buildRevocationText({
+      network: "mainnet",
+      account: accountId,
+      deviceId,
+      deviceSigningKeyHex: pkHex,
+      dirTopic: dir,
+      issuedAt: utcStamp(new Date()),
+      nonce: nonceHex(),
+    });
+    const signature = await dev.suite.signature.sign(
+      dev.privatePackage.signaturePrivateKey,
+      deviceRevokeSigningBytes(text),
+    );
+    const envelope = encodeBase64Url(
+      encodeEnvelope({
+        ver: 1,
+        kind: EnvelopeKind.KEY_REVOKE,
+        offchain: false,
+        body: encodeKeyRevokeBody({
+          v: 1,
+          by: "device",
+          signerDeviceId: deviceId,
+          text,
+          sig: encodeBase64Url(signature),
+        }),
+      }),
+    );
+    const token =
+      (session?.accountId === accountId ? apiSession?.tokens?.access : null) ??
+      readStoredTokens(accountId)?.access ??
+      null;
+    if (!token) {
+      enqueuePendingRevoke({ accountId, deviceId, envelope, queuedAt: new Date().toISOString() });
+      return;
+    }
+    try {
+      const response = await baseFetch(`${apiUrl.replace(/\/$/, "")}/v1/devices/revoke-self`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ envelope }),
+      });
+      if (!response.ok && response.status !== 404) {
+        enqueuePendingRevoke({ accountId, deviceId, envelope, queuedAt: new Date().toISOString() });
+      }
+    } catch {
+      enqueuePendingRevoke({ accountId, deviceId, envelope, queuedAt: new Date().toISOString() });
+    }
   }
 
   async function bindDeviceIfNeeded(
@@ -2555,14 +3090,27 @@ export function createChatService(
       if (!isStale(epoch, next.accountId)) deviceBindRequired = true; if (session) markAccountNeedsResign(session.accountId, true);
       throw new Error(DEVICE_LINK_REQUIRED_MESSAGE);
     }
-    const activeCount = own.devices.filter((item) => item.status === "active").length;
-    if (wouldExceedDeviceCap(activeCount, false)) {
-      throw new Error(DEVICE_LIMIT_NOTICE);
+    // The server enforces the 5-device cap and allows re-linking the same installation
+    // to replace its previous device, so do not dead-end here before prepare.
+    // R2-C1: if this installation still has an active device, declare a replacement so
+    // prepare can proceed at the cap, and have the wallet sign that device's KEY_REVOKE.
+    const replaceCandidate = await lookupReplaceCandidate(next.accountId);
+    let prepared: Awaited<ReturnType<typeof api.client.devicesPrepare>>;
+    try {
+      prepared = await api.client.devicesPrepare({
+        account: next.accountId,
+        devicePk: devicePkB64(device),
+      });
+    } catch (cause) {
+      if (!(replaceCandidate && cause instanceof ApiError && cause.status === 409) || !apiUrl) throw cause;
+      const response = await fetchImpl(`${apiUrl.replace(/\/$/, "")}/v1/devices/prepare`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-gram-replace-device": "1" },
+        body: JSON.stringify({ account: next.accountId, devicePk: devicePkB64(device) }),
+      });
+      if (!response.ok) throw cause;
+      prepared = (await response.json()) as typeof prepared;
     }
-    const prepared = await api.client.devicesPrepare({
-      account: next.accountId,
-      devicePk: devicePkB64(device),
-    });
     rememberDirectoryTopic(prepared.dirTopic);
     inboxTopic = prepared.inboxTopic;
     const account = await mirror.getAccount(next.accountId);
@@ -2582,12 +3130,24 @@ export function createChatService(
       }
       throw new Error(DEVICE_LINK_REQUIRED_MESSAGE);
     }
+    const keyType = account.keyType === "ED25519" ? "ed25519" : "ecdsa";
+    let replaceRevokeEnvelope: string | undefined;
+    if (replaceCandidate && replaceCandidate.deviceId !== device.material.deviceId) {
+      replaceRevokeEnvelope = await signReplacementRevoke(
+        next,
+        next.accountId,
+        replaceCandidate,
+        prepared.dirTopic,
+        keyType,
+      );
+    }
     const approved: PendingDeviceRegistration = {
       accountId: next.accountId,
       deviceId: device.material.deviceId,
       text: prepared.template,
       sig: signed.signatureMapB64url,
-      keyType: account.keyType === "ED25519" ? "ed25519" : "ecdsa",
+      keyType,
+      ...(replaceRevokeEnvelope ? { replaceRevokeEnvelope } : {}),
     };
     if (!isStale(epoch, next.accountId)) pendingDeviceRegistration = approved;
     try {
@@ -3117,8 +3677,12 @@ export function createChatService(
       if (parsed.accountId === current.accountId) return openSelfInternal(explicit);
       const account = await mirror.getAccount(parsed.accountId);
       if (!account) throw new Error(`Account ${parsed.accountId} was not found on Hedera mainnet.`);
-      const existing = threads.get(parsed.accountId);
-      if (existing) return { topicId: existing.topicId, status: "Thread ready." };
+      let existing = threads.get(parsed.accountId);
+      if (existing && !existing.mls && engine) {
+        await restoreMlsIfMissing(parsed.accountId);
+        existing = threads.get(parsed.accountId);
+      }
+      if (existing?.mls) return { topicId: existing.topicId, status: "Thread ready." };
       if (!apiSession) return { topicId: null, status: MISSING_API_NOTICE };
       watchedAccounts.add(parsed.accountId);
       await syncDirectory();
@@ -3226,6 +3790,10 @@ export function createChatService(
       if (switchingAccount || !engine) {
         threads.clear();
         groups.clear();
+        topicConversationIds.clear();
+        topicHeadSeq.clear();
+      topicHeadSeq.clear();
+        clearReceiptsStore();
         threadActivity.clear();
         clearGroupSyncMemory();
         resetDirectoryState();
@@ -3306,8 +3874,13 @@ export function createChatService(
             }),
             // Pull groups created on other devices (never throws).
             syncServerGroups(epoch, next.accountId, api, interactiveDeviceLink),
+            // Pull communities from GET /v1/servers on every login/cold start so new devices see them.
+            syncServerCommunities(epoch, next.accountId, api, interactiveDeviceLink).catch(() => {}),
             // Pull pending DM metadata and flush any newly ready recipients.
             syncPendingDmsInternal(epoch, next.accountId, api, true),
+            // Complete any installation-replacement or queued sign-out revokes now that auth is active.
+            revokeReplacedInstallationDevice(api).catch(() => {}),
+            flushPendingRevokesForAccount(next.accountId, api).catch(() => {}),
           ]);
           const deviceSync = (async () => {
             // Replenish this device's KeyPackage after every successful login, even if
@@ -3485,6 +4058,7 @@ export function createChatService(
         // Self notes are stored locally; sendText creates MLS if needed. No relay token required.
         return Boolean(engine);
       }
+      if (deviceBindRequired) return false;
       return Boolean(threads.get(peer)?.mls);
     },
 
@@ -3580,12 +4154,13 @@ export function createChatService(
     async loadThread(peer, loadOptions) {
       const interactive = loadOptions?.interactiveDeviceLink !== false;
       priorityRestoreKey = peer;
-      const thread = threads.get(peer);
+      let thread = threads.get(peer);
       const current = session;
       if (engine && (!thread || !thread.mls)) {
         // Lazy per-thread MLS restore for a placeholder left by the server sync,
         // or for a saved thread the background restore has not reached yet.
         await restoreMlsIfMissing(peer);
+        thread = threads.get(peer);
       }
       if (!engine && current) {
         // Engine not created yet (cold start): show cached history instead of throwing.
@@ -3621,6 +4196,9 @@ export function createChatService(
       let messages: LedgerMessage[];
       try {
         messages = await readTopic(thread.topicId, thread.cursor, interactive);
+        for (const m of messages) {
+          topicHeadSeq.set(thread.topicId, Math.max(topicHeadSeq.get(thread.topicId) ?? 0, m.lastSeq));
+        }
       } finally {
         markStartupEnd("history-fetch", peer);
       }
@@ -3783,6 +4361,8 @@ export function createChatService(
               from: decoded.sender,
               text: app.body,
               consensusTimestamp: message.consensusTimestamp,
+              sequence: message.lastSeq,
+              topicId: thread.topicId,
             };
             newBubbles.push(textBubble);
             working = [...working, textBubble];
@@ -3793,6 +4373,15 @@ export function createChatService(
       }
       await persistThread(peer, thread);
       if (session?.accountId !== current.accountId) return working;
+      const convId = topicConversationIds.get(thread.topicId);
+      if (convId && apiSession) {
+        void this.loadReceipts?.(convId);
+        const head = topicHeadSeq.get(thread.topicId);
+        const ackSeq = head === undefined ? thread.cursor : Math.min(thread.cursor, head);
+        if (ackSeq > 0) {
+          void this.ackReceipts?.(convId, { deliveredSeq: ackSeq, seenSeq: ackSeq });
+        }
+      }
       const drained = drainPendingControls(current.accountId, peer, working);
       if (drained.mutated.length > 0) {
         working = drained.bubbles;
@@ -3871,6 +4460,9 @@ export function createChatService(
             from: current.accountId,
             text,
             consensusTimestamp: posted.consensusTimestamp,
+            sequence: posted.lastSeq,
+            topicId: thread.topicId,
+            delivered: posted.delivered ?? true,
           };
           if (session?.accountId === current.accountId) {
             rememberBubbles(current.accountId, peer, [sentBubble]);
@@ -3879,6 +4471,10 @@ export function createChatService(
           return sentBubble;
         }
         await persistThread(peer, thread);
+        if (peer === current.accountId) {
+          const notes = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
+          return notes.find((b) => b.id === msgId) ?? { id: msgId, from: current.accountId, text };
+        }
       } catch (cause) {
         thread.mls = previous;
         throw cause;
@@ -4199,6 +4795,141 @@ export function createChatService(
       }
       resetDirectoryState();
       await syncDirectory();
+    },
+
+    async loadReceipts(conversationId) {
+      if (!apiSession) return;
+      try {
+        const res = await apiSession.client.conversationsReceiptsGet(conversationId);
+        if (res.topicId) {
+          topicConversationIds.set(res.topicId, res.conversationId);
+          setConversationReceipts(res.topicId, res.receipts);
+        }
+      } catch {
+        // Non-fatal: receipts are best-effort.
+      }
+    },
+
+    async ackReceipts(conversationId, body) {
+      if (!apiSession || !session) return;
+      const allowSeen = readGramSettings(session.accountId).sendReadReceipts;
+      const payload: { deliveredSeq?: number; seenSeq?: number } = {};
+      if (typeof body.deliveredSeq === "number" && body.deliveredSeq > 0) {
+        payload.deliveredSeq = body.deliveredSeq;
+      }
+      if (allowSeen && typeof body.seenSeq === "number" && body.seenSeq > 0) {
+        payload.seenSeq = body.seenSeq;
+      }
+      if (payload.deliveredSeq === undefined && payload.seenSeq === undefined) return;
+      try {
+        const res = await apiSession.client.conversationsReceiptsAck(conversationId, payload);
+        if (res.topicId) {
+          topicConversationIds.set(res.topicId, res.conversationId);
+          setConversationReceipts(res.topicId, [res.receipt]);
+        }
+      } catch {
+        // Non-fatal: receipts are best-effort.
+      }
+    },
+
+    async getReadReceiptsSetting() {
+      const accountId = session?.accountId ?? null;
+      if (!apiSession) return readGramSettings(accountId).sendReadReceipts;
+      try {
+        const res = await apiSession.client.readReceiptsSettingsGet();
+        if (accountId) writeGramSettings(accountId, { sendReadReceipts: res.readReceipts });
+        return res.readReceipts;
+      } catch {
+        return readGramSettings(accountId).sendReadReceipts;
+      }
+    },
+
+    async setReadReceiptsSetting(readReceipts) {
+      const accountId = session?.accountId ?? null;
+      if (accountId) writeGramSettings(accountId, { sendReadReceipts: readReceipts });
+      if (!apiSession) return readReceipts;
+      const res = await apiSession.client.readReceiptsSettingsUpdate({ readReceipts });
+      if (accountId) writeGramSettings(accountId, { sendReadReceipts: res.readReceipts });
+      return res.readReceipts;
+    },
+
+    async listDevicesWithWallet(wallet) {
+      if (!apiUrl) throw new Error(MISSING_API_NOTICE);
+      const base = apiUrl.replace(/\/$/, "");
+      const account = await mirror.getAccount(wallet.accountId);
+      if (!account || (account.keyType !== "ED25519" && account.keyType !== "ECDSA_SECP256K1")) {
+        throw new Error("This account key type cannot manage Gram devices.");
+      }
+      const keyType = account.keyType === "ED25519" ? "ed25519" : "ecdsa";
+      const chRes = await baseFetch(`${base}/v1/devices/manage/challenge`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ account: wallet.accountId, action: "list" }),
+      });
+      if (!chRes.ok) throw new Error("Could not prepare device list challenge.");
+      const ch = (await chRes.json()) as { nonce: string; text: string };
+      const signed = await wallet.signMessage(ch.text);
+      const listRes = await baseFetch(`${base}/v1/devices/manage/list`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          account: wallet.accountId,
+          nonce: ch.nonce,
+          sig: signed.signatureMapB64url,
+          keyType,
+        }),
+      });
+      if (!listRes.ok) throw new Error("Could not load devices for this account.");
+      const data = (await listRes.json()) as {
+        devices: Array<{ deviceId: string; name: string; linkedAt: string; lastSeen: string }>;
+      };
+      return data.devices ?? [];
+    },
+
+    async revokeDeviceWithWallet(wallet, deviceId) {
+      if (!apiUrl) throw new Error(MISSING_API_NOTICE);
+      const base = apiUrl.replace(/\/$/, "");
+      const account = await mirror.getAccount(wallet.accountId);
+      if (!account || (account.keyType !== "ED25519" && account.keyType !== "ECDSA_SECP256K1")) {
+        throw new Error("This account key type cannot revoke a Gram device.");
+      }
+      const keyType = account.keyType === "ED25519" ? "ed25519" : "ecdsa";
+      const chRes = await baseFetch(`${base}/v1/devices/manage/challenge`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ account: wallet.accountId, action: "revoke", deviceId }),
+      });
+      if (!chRes.ok) throw new Error("Could not prepare device revoke challenge.");
+      const ch = (await chRes.json()) as { nonce: string; text: string };
+      const signed = await wallet.signMessage(ch.text);
+      const envelope = encodeBase64Url(
+        encodeEnvelope({
+          ver: 1,
+          kind: EnvelopeKind.KEY_REVOKE,
+          offchain: false,
+          body: encodeKeyRevokeBody({
+            v: 1,
+            by: "wallet",
+            kt: keyType,
+            text: ch.text,
+            sig: signed.signatureMapB64url,
+          }),
+        }),
+      );
+      const revRes = await baseFetch(`${base}/v1/devices/revoke-wallet`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          account: wallet.accountId,
+          deviceId,
+          nonce: ch.nonce,
+          sig: signed.signatureMapB64url,
+          keyType,
+          envelope,
+        }),
+      });
+      if (!revRes.ok) throw new Error("Could not revoke that device.");
+      resetDirectoryState();
     },
 
     listGroups() {
@@ -4641,7 +5372,25 @@ export function createChatService(
     async refreshCommunities() {
       const current = requireSession();
       if (!apiSession) return listServers(current.accountId);
-      return syncServerCommunities(lifecycle, current.accountId, apiSession, true);
+      const epoch = lifecycle;
+      const api = apiSession;
+      const before = new Map(
+        [...groups.values()]
+          .filter((group) => group.serverId)
+          .map((group) => [group.id, group.serverId!]),
+      );
+      const result = await syncServerCommunities(epoch, current.accountId, api, true);
+      if (isStale(epoch, current.accountId) || apiSession !== api) return result;
+      // A kick sends no detach event. If a community disappeared, let the authoritative
+      // conversation list decide which groups were revoked and which became standalone.
+      const remaining = new Set(result.map((server) => server.id));
+      if ([...before.values()].some((serverId) => !remaining.has(serverId))) {
+        await syncServerGroups(epoch, current.accountId, api, false);
+        if (!isStale(epoch, current.accountId) && apiSession === api) {
+          topicSync?.update(watchedTopics());
+        }
+      }
+      return result;
     },
 
     async createCommunity(input) {
@@ -4759,7 +5508,10 @@ export function createChatService(
       if (apiSession) {
         await withApiAuth(() => explicitApiClient(apiSession!).serversDelete(serverId));
         deleteServerRecord(serverId, current.accountId);
-        await syncServerGroups(lifecycle, current.accountId, apiSession, true).catch(() => {});
+        await Promise.all([
+          syncServerGroups(lifecycle, current.accountId, apiSession, true).catch(() => {}),
+          syncServerCommunities(lifecycle, current.accountId, apiSession, true).catch(() => {}),
+        ]);
         emitCommunities();
         return;
       }
@@ -5126,6 +5878,9 @@ export function createChatService(
       watchedAccounts.clear();
       threads.clear();
       groups.clear();
+      topicConversationIds.clear();
+      topicHeadSeq.clear();
+      clearReceiptsStore();
       threadActivity.clear();
       clearGroupSyncMemory();
       resetDirectoryState();
@@ -5159,6 +5914,9 @@ export function createChatService(
       watchedAccounts.clear();
       threads.clear();
       groups.clear();
+      topicConversationIds.clear();
+      topicHeadSeq.clear();
+      clearReceiptsStore();
       threadActivity.clear();
       clearGroupSyncMemory();
       resetDirectoryState();
@@ -5172,6 +5930,8 @@ export function createChatService(
 
     async signOutAccount(accountId) {
       const isCurrent = session?.accountId === accountId;
+      // Revoke this device on the server while its token and signing key are still present.
+      await revokeDeviceOnSignOut(accountId).catch(() => {});
       apiSession?.clearAccount(accountId);
       clearAccountLocalData(accountId);
       // Device secret + MLS state for this account only (namespaces "<account>:...").
@@ -5196,6 +5956,10 @@ export function createChatService(
         watchedAccounts.clear();
         threads.clear();
         groups.clear();
+        topicConversationIds.clear();
+        topicHeadSeq.clear();
+      topicHeadSeq.clear();
+        clearReceiptsStore();
         threadActivity.clear();
         clearGroupSyncMemory();
         resetDirectoryState();
@@ -5261,7 +6025,10 @@ export function createChatService(
       hydrateLocalGroups(accountId);
       if (apiSession) {
         // Passive: auth recovery for this refresh's own requests never prompts HashPack.
-        await syncServerGroups(epoch, accountId, apiSession, false);
+        await Promise.all([
+          syncServerGroups(epoch, accountId, apiSession, false),
+          syncServerCommunities(epoch, accountId, apiSession, false).catch(() => {}),
+        ]);
         if (isStale(epoch, accountId)) return;
       }
       // Restore any group MLS state not in memory yet, concurrently (bounded).

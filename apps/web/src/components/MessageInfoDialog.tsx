@@ -1,6 +1,8 @@
 import { useEffect } from "react";
 import type { Message } from "../lib/message-actions.js";
 import { formatMessageClock, sentAtFromBubble } from "../lib/message-ux.js";
+import { readReceiptsEnabled, seenByForMessage, useTopicReceipts } from "../lib/read-receipts.js";
+import { useSession } from "../state/session.js";
 
 function formatFullTime(iso: string | undefined): string {
   if (!iso) return "";
@@ -17,9 +19,12 @@ function formatFullTime(iso: string | undefined): string {
 export function MessageInfoDialog({
   message,
   onClose,
+  threadKey,
 }: {
   message: Message | null;
   onClose(): void;
+  /** "group:<id>" for groups, or the peer account for a DM. */
+  threadKey?: string;
 }) {
   useEffect(() => {
     if (!message) return;
@@ -30,7 +35,28 @@ export function MessageInfoDialog({
     return () => document.removeEventListener("keydown", onKey);
   }, [message, onClose]);
 
+  const myAccountId = useSession((state) => state.session?.accountId ?? null);
+  const groups = useSession((state) => state.groups);
+  useTopicReceipts(message?.topicId);
   if (!message) return null;
+  const matchingGroup = threadKey?.startsWith("group:")
+    ? groups.find((g) => g.id === threadKey.slice("group:".length))
+    : message.topicId
+      ? groups.find((g) => g.topicId === message.topicId)
+      : undefined;
+  // N-R2-2: only current members count. Groups use their member list; DMs allow only the
+  // peer; an unresolved group allows nobody rather than every stored receipt.
+  const isGroupThread = threadKey ? threadKey.startsWith("group:") : Boolean(matchingGroup);
+  const allowedMembers: readonly string[] = matchingGroup
+    ? matchingGroup.members
+    : isGroupThread
+      ? []
+      : threadKey
+        ? [threadKey]
+        : message.from !== myAccountId
+          ? [message.from]
+          : [];
+  const seenBy = seenByForMessage(message, message.topicId, myAccountId, allowedMembers);
 
   const history = message.editHistory ?? [];
 
@@ -72,6 +98,12 @@ export function MessageInfoDialog({
             <dt>Sent</dt>
             <dd>{formatFullTime(sentAtFromBubble(message))}</dd>
           </div>
+          {readReceiptsEnabled() && seenBy.length > 0 ? (
+            <div data-testid="message-info-seen-by">
+              <dt>Seen by ({seenBy.length})</dt>
+              <dd>{seenBy.join(", ")}</dd>
+            </div>
+          ) : null}
           {message.editedAt && !message.deleted ? (
             <div>
               <dt>Last edited</dt>

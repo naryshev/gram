@@ -58,6 +58,8 @@ export const devices = pgTable(
     revokeEnvelope: text("revoke_envelope"),
     revokedConsensusTs: text("revoked_consensus_ts"),
     dirTopic: text("dir_topic"),
+    installationId: text("installation_id"),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
   },
   (table) => [
     primaryKey({ columns: [table.account, table.deviceId] }),
@@ -228,6 +230,7 @@ export const devicePrepares = pgTable(
     deviceLabel: text("device_label"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    installationId: text("installation_id"),
   },
   (table) => [primaryKey({ columns: [table.account, table.devicePk] })],
 );
@@ -390,3 +393,14 @@ export const pendingDmDailyUsage = pgTable(
   },
   (table) => [primaryKey({ columns: [table.senderAccount, table.day] })],
 );
+
+export const deviceManageChallenges = pgTable("device_manage_challenges", {
+  nonce: text("nonce").primaryKey(),
+  account: text("account").notNull(),
+  action: text("action").notNull(),
+  deviceId: text("device_id"),
+  text: text("text").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  consumedAt: timestamp("consumed_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});

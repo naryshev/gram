@@ -204,6 +204,7 @@ export function GroupsPage() {
           />
           <MessageInfoDialog
             message={msgActions.infoMessage}
+            threadKey={threadKey}
             onClose={msgActions.closeInfo}
           />
         </section>

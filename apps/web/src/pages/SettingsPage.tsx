@@ -612,8 +612,21 @@ function ChatsSettingsPage() {
 }
 
 function NotificationsPage() {
+  const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const { settings, update } = useGramSettings(session?.accountId ?? null);
+  const accountId = session?.accountId ?? null;
+  useEffect(() => {
+    if (!accountId) return;
+    let cancelled = false;
+    void runtime.chat.getReadReceiptsSetting?.().then((value) => {
+      if (!cancelled && typeof value === "boolean") update({ sendReadReceipts: value });
+    });
+    return () => {
+      cancelled = true;
+    };
+    // Load the account-wide setting once per account.
+  }, [accountId, runtime]);
   return (
     <>
       <Group title="Message notifications" footer="Controls unread badges for direct messages.">
@@ -634,6 +647,25 @@ function NotificationsPage() {
           checked={settings.groupNotifications}
           onChange={(next) => update({ groupNotifications: next })}
           id="group-notifications"
+        />
+      </Group>
+      <Group
+        title="Read receipts"
+        footer="When turned off, other people will not see when you have read their messages."
+      >
+        <ToggleRow
+          icon="chats"
+          tone="blue"
+          label="Send read receipts"
+          checked={settings.sendReadReceipts}
+          onChange={(next) => {
+            update({ sendReadReceipts: next });
+            void runtime.chat.setReadReceiptsSetting?.(next).catch(() => {
+              // Revert the local toggle if the account-wide update failed.
+              update({ sendReadReceipts: !next });
+            });
+          }}
+          id="send-read-receipts"
         />
       </Group>
     </>
