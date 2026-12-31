@@ -207,6 +207,171 @@ describe("receipt revocation, concurrency and read-receipt privacy", () => {
     },
   );
 
+  it.each(["leave", "kick"] as const)(
+    "detaches attached groups owned by the departing account on community %s",
+    async (action) => {
+      const communityOwner = await user();
+      const member = await user();
+      const other = await user();
+      const community = (
+        await call(communityOwner, "POST", "/v1/servers", { name: "Owned groups" })
+      ).json() as {
+        id: string;
+        groups: Array<{ id: string; topicId: string }>;
+      };
+      const code = (
+        (await call(communityOwner, "POST", `/v1/servers/${community.id}/invites`)).json() as {
+          code: string;
+        }
+      ).code;
+      expect((await call(member, "POST", `/v1/invites/${code}/join`)).statusCode).toBe(200);
+
+      async function attach(owner: User, members: User[], name: string) {
+        const created = await call(owner, "POST", "/v1/groups", {
+          name,
+          members: members.map((m) => m.account),
+        });
+        expect(created.statusCode, created.body).toBe(200);
+        const group = created.json() as { conversationId: string; topicId: string };
+        const attached = await call(
+          owner,
+          "POST",
+          `/v1/servers/${community.id}/groups/${group.conversationId}`,
+        );
+        expect([200, 204], attached.body).toContain(attached.statusCode);
+        return group;
+      }
+
+      // Only community admins can attach groups; demote the member again before leaving.
+      const roleUrl = `/v1/servers/${community.id}/members/${member.account}/role`;
+      expect((await call(communityOwner, "PUT", roleUrl, { role: "admin" })).statusCode).toBe(204);
+      const owned = await attach(member, [other], "Owned by departing member");
+      expect((await call(communityOwner, "PUT", roleUrl, { role: "member" })).statusCode).toBe(204);
+      const notOwned = await attach(communityOwner, [member, other], "Owned by community owner");
+      await ctx.sql`INSERT INTO channels (id, server_id, name, conversation_id, is_private)
+        VALUES ('owned-group-channel', ${community.id}, 'Owned', ${owned.conversationId}, false)`;
+      await ctx.sql`UPDATE conversations SET channel_id = 'owned-group-channel'
+        WHERE id = ${owned.conversationId}`;
+
+      const all = [
+        ...community.groups.map((g) => ({ conversationId: g.id, topicId: g.topicId })),
+        owned,
+        notOwned,
+      ];
+      for (const g of community.groups) {
+        await ctx.sql`INSERT INTO acl (conversation_id, account, role)
+          VALUES (${g.id}, ${member.account}, 'member') ON CONFLICT DO NOTHING`;
+      }
+      for (const g of all) {
+        const sender = g.conversationId === owned.conversationId ? other : communityOwner;
+        const head = await send(sender, g.topicId);
+        const ack = await call(member, "POST", `/v1/conversations/${g.conversationId}/receipts`, {
+          seenSeq: head,
+        });
+        expect(ack.statusCode, ack.body).toBe(200);
+      }
+      const otherHead = await send(other, owned.topicId);
+      expect(
+        (
+          await call(other, "POST", `/v1/conversations/${owned.conversationId}/receipts`, {
+            deliveredSeq: otherHead,
+          })
+        ).statusCode,
+      ).toBe(200);
+
+      const aclBefore = await ctx.sql`SELECT account, role FROM acl
+        WHERE conversation_id = ${owned.conversationId} ORDER BY account`;
+      const receiptsBefore = (await receiptRows(member.account)).filter(
+        (r) => r.conversation_id === owned.conversationId,
+      );
+      const otherReceiptsBefore = await receiptRows(other.account);
+      expect(receiptsBefore).toHaveLength(1);
+
+      const memberSocket = await connect(
+        member,
+        all.map((g) => g.topicId),
+      );
+      const otherSocket = await connect(other, [owned.topicId]);
+
+      const res =
+        action === "leave"
+          ? await call(member, "POST", `/v1/servers/${community.id}/leave`)
+          : await call(
+              communityOwner,
+              "DELETE",
+              `/v1/servers/${community.id}/members/${member.account}`,
+            );
+      expect(res.statusCode, res.body).toBe(204);
+
+      const [detached] = await ctx.sql`SELECT server_id, channel_id FROM conversations
+        WHERE id = ${owned.conversationId}`;
+      expect(detached).toMatchObject({ server_id: null, channel_id: null });
+      const aclAfter = await ctx.sql`SELECT account, role FROM acl
+        WHERE conversation_id = ${owned.conversationId} ORDER BY account`;
+      expect([...aclAfter]).toEqual([...aclBefore]);
+      expect(aclAfter.find((r) => r.account === member.account)?.role).toBe("owner");
+      expect([...(await receiptRows(member.account))]).toEqual([...receiptsBefore]);
+      expect([...(await receiptRows(other.account))]).toEqual([...otherReceiptsBefore]);
+
+      const remainingAcl = await ctx.sql`SELECT conversation_id FROM acl
+        WHERE account = ${member.account}`;
+      expect(remainingAcl.map((r) => r.conversation_id)).toEqual([owned.conversationId]);
+      for (const g of all.filter((g) => g.conversationId !== owned.conversationId)) {
+        expect((await call(member, "GET", `/v1/topics/${g.topicId}/messages`)).statusCode).toBe(
+          403,
+        );
+      }
+
+      // Every revoked conversation loses later frames; the detached group keeps delivering them.
+      for (const g of all.filter((g) => g.conversationId !== owned.conversationId)) {
+        const head = await send(communityOwner, g.topicId);
+        expect(
+          (
+            await call(communityOwner, "POST", `/v1/conversations/${g.conversationId}/receipts`, {
+              deliveredSeq: head,
+            })
+          ).statusCode,
+        ).toBe(200);
+      }
+
+      const listed = await call(other, "GET", "/v1/conversations");
+      expect(listed.statusCode).toBe(200);
+      expect(
+        (
+          listed.json() as { conversations: Array<{ id: string; serverId: string | null }> }
+        ).conversations.find((c) => c.id === owned.conversationId),
+      ).toMatchObject({ id: owned.conversationId, serverId: null });
+      expect((await call(other, "GET", `/v1/topics/${owned.topicId}/messages`)).statusCode).toBe(
+        200,
+      );
+
+      const next = await send(other, owned.topicId);
+      expect(
+        (
+          await call(other, "POST", `/v1/conversations/${owned.conversationId}/receipts`, {
+            seenSeq: next,
+          })
+        ).statusCode,
+      ).toBe(200);
+      await until(
+        () =>
+          memberSocket.frames.some((f) => f.type === "receipt" && f.topicId === owned.topicId) &&
+          otherSocket.frames.some((f) => f.type === "receipt" && f.topicId === owned.topicId),
+      );
+      expect(memberSocket.frames.some((f) => f.type === "msg" && f.topicId === owned.topicId)).toBe(
+        true,
+      );
+      expect(
+        memberSocket.frames.filter(
+          (f) => (f.type === "msg" || f.type === "receipt") && f.topicId !== owned.topicId,
+        ),
+      ).toEqual([]);
+      expect(otherSocket.frames.some((f) => f.type === "msg" && f.topicId === owned.topicId)).toBe(
+        true,
+      );
+    },
+  );
+
   it("unsubscribes every member from Announcements when the community is deleted", async () => {
     const owner = await user();
     const community = (await call(owner, "POST", "/v1/servers", { name: "Delete" })).json() as {

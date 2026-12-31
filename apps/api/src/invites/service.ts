@@ -605,11 +605,55 @@ async function revokeCommunityAccessInTx(
     .delete(serverMembers)
     .where(and(eq(serverMembers.serverId, serverId), eq(serverMembers.account, account)));
 
-  // Revoke every community conversation: Announcements, General and attached groups.
-  const revoked = await tx
-    .select({ id: conversations.id, topicId: conversations.topicId })
+  // The caller holds the community row lock. Lock conversations as attach/detach and ACL changes do.
+  const communityConvs = await tx
+    .select({
+      id: conversations.id,
+      topicId: conversations.topicId,
+      isAnnouncement: conversations.isAnnouncement,
+    })
     .from(conversations)
-    .where(eq(conversations.serverId, serverId));
+    .where(eq(conversations.serverId, serverId))
+    .orderBy(conversations.id)
+    .for("update");
+  const [community] = await tx
+    .select({
+      announcementsConversationId: servers.announcementsConversationId,
+      generalConversationId: servers.generalConversationId,
+    })
+    .from(servers)
+    .where(eq(servers.id, serverId))
+    .limit(1);
+  const ownedRows = await tx
+    .select({ conversationId: acl.conversationId })
+    .from(acl)
+    .innerJoin(conversations, eq(conversations.id, acl.conversationId))
+    .where(
+      and(
+        eq(conversations.serverId, serverId),
+        eq(acl.account, account),
+        eq(acl.role, "owner"),
+      ),
+    );
+  const owned = new Set(ownedRows.map((row) => row.conversationId));
+  const detached = communityConvs.filter(
+    (c) =>
+      owned.has(c.id) &&
+      !c.isAnnouncement &&
+      c.id !== community?.announcementsConversationId &&
+      c.id !== community?.generalConversationId,
+  );
+  const detachedIds = new Set(detached.map((c) => c.id));
+  if (detachedIds.size > 0) {
+    // Keep groups owned by the departing account as standalone groups, with all ACL and receipts.
+    await tx
+      .update(conversations)
+      .set({ serverId: null, channelId: null })
+      .where(inArray(conversations.id, [...detachedIds]));
+  }
+
+  // Revoke every remaining community conversation: Announcements, General and other groups.
+  const revoked = communityConvs.filter((c) => !detachedIds.has(c.id));
   if (revoked.length > 0) {
     const ids = revoked.map((c) => c.id);
     await tx.delete(acl).where(and(inArray(acl.conversationId, ids), eq(acl.account, account)));
