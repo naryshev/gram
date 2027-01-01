@@ -68,6 +68,14 @@ export function listOpenPendingPayments(accountId: string): PendingPayment[] {
   );
 }
 
+export function listResumablePendingPayments(accountId: string): PendingPayment[] {
+  return listPendingPayments(accountId).filter(
+    (row) =>
+      !row.replacedBy &&
+      (row.status === "pending" || row.status === "confirming" || row.status === "uncertain"),
+  );
+}
+
 export function getPendingPayment(accountId: string, transactionId: string): PendingPayment | null {
   const wanted = parsePaymentTransactionId(transactionId).mirrorId;
   return (
@@ -334,29 +342,45 @@ const UNCERTAIN_PAYMENT_CAP = 50;
 
 const UNCERTAIN_OVERFLOW_KEY = "gram-uncertain-overflow";
 
-function readOverflowPeers(accountId: string): string[] {
+interface OverflowPeer {
+  peer: string;
+  tinybars?: string;
+}
+
+function readOverflowPeers(accountId: string): OverflowPeer[] {
   try {
     const raw = localStorage.getItem(`${UNCERTAIN_OVERFLOW_KEY}:${accountId}`);
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-    return Array.isArray(parsed) ? parsed.filter((peer): peer is string => typeof peer === "string") : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((item) => {
+      if (typeof item === "string") return [{ peer: item }];
+      if (!item || typeof item !== "object") return [];
+      const row = item as Partial<OverflowPeer>;
+      if (typeof row.peer !== "string") return [];
+      return [{ peer: row.peer, tinybars: typeof row.tinybars === "string" ? row.tinybars : undefined }];
+    });
   } catch {
     return [];
   }
 }
 
-function markOverflowPeer(accountId: string, peer: string): void {
-  const peers = new Set(readOverflowPeers(accountId));
-  peers.add(peer);
-  localStorage.setItem(`${UNCERTAIN_OVERFLOW_KEY}:${accountId}`, JSON.stringify([...peers]));
+function markOverflowPeer(accountId: string, peer: string, tinybars?: string): void {
+  const peers = readOverflowPeers(accountId).filter((item) => item.peer !== peer);
+  peers.push({ peer, tinybars });
+  localStorage.setItem(`${UNCERTAIN_OVERFLOW_KEY}:${accountId}`, JSON.stringify(peers));
 }
 
 export function peerHasUnresolvedOverflow(accountId: string, peer: string): boolean {
-  return readOverflowPeers(parsePaymentAccount(accountId)).includes(peer);
+  return readOverflowPeers(parsePaymentAccount(accountId)).some((item) => item.peer === peer);
+}
+
+export function overflowPaymentAmount(accountId: string, peer: string): string | undefined {
+  return readOverflowPeers(parsePaymentAccount(accountId)).find((item) => item.peer === peer)?.tinybars;
 }
 
 export function clearUnresolvedOverflow(accountId: string, peer: string): void {
   const owner = parsePaymentAccount(accountId);
-  const kept = readOverflowPeers(owner).filter((item) => item !== peer);
+  const kept = readOverflowPeers(owner).filter((item) => item.peer !== peer);
   if (kept.length === 0) localStorage.removeItem(`${UNCERTAIN_OVERFLOW_KEY}:${owner}`);
   else localStorage.setItem(`${UNCERTAIN_OVERFLOW_KEY}:${owner}`, JSON.stringify(kept));
 }
@@ -366,7 +390,9 @@ function capUncertainPayments(accountId: string, rows: UncertainPayment[]): Unce
   const unresolved = rows.filter((row) => !row.resolved);
   const keptUnresolved = [...unresolved].sort((left, right) => right.createdAt - left.createdAt);
   const kept = keptUnresolved.slice(0, UNCERTAIN_PAYMENT_CAP);
-  for (const dropped of keptUnresolved.slice(UNCERTAIN_PAYMENT_CAP)) markOverflowPeer(accountId, dropped.peer);
+  for (const dropped of keptUnresolved.slice(UNCERTAIN_PAYMENT_CAP)) {
+    markOverflowPeer(accountId, dropped.peer, dropped.tinybars);
+  }
   const room = Math.max(0, UNCERTAIN_PAYMENT_CAP - kept.length);
   kept.push(...resolved.sort((left, right) => right.createdAt - left.createdAt).slice(0, room));
   return kept;

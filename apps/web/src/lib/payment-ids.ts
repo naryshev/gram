@@ -84,7 +84,8 @@ export const PAYMENT_ORPHAN_UNCERTAIN_MESSAGE =
 /** Keep looking up an uncertain payment until the mirror answers, or for this long. */
 export const PAYMENT_UNCERTAIN_RETENTION_MS = 24 * 60 * 60 * 1000;
 
-export function paymentUncertainConfirmMessage(amountHbar: string): string {
+export function paymentUncertainConfirmMessage(amountHbar?: string): string {
+  if (!amountHbar) return "An earlier payment may have gone through, send again?";
   return `An earlier payment of ${amountHbar} HBAR may have gone through, send again?`;
 }
 

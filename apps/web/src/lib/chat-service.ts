@@ -225,6 +225,7 @@ import {
   confirmedPaymentConversation,
   hasConfirmedPayment,
   listOpenPendingPayments,
+  listResumablePendingPayments,
   listPendingPayments,
   markPaymentConfirmed,
   markPaymentPosted,
@@ -236,6 +237,7 @@ import {
   clearUncertainPayment,
   clearUnresolvedOverflow,
   listUncertainPayments,
+  overflowPaymentAmount,
   peerHasUnresolvedOverflow,
   rememberUncertainPayment,
 } from "./payment-pending.js";
@@ -4949,6 +4951,7 @@ export function createChatService(
     }
     markPaymentConfirmed(current.accountId, transactionId, peer);
     clearUncertainPayment(current.accountId, transactionId);
+    clearUnresolvedOverflow(current.accountId, peer);
     updatePendingPayment(current.accountId, transactionId, { status: "confirmed", confirmed: true });
     try {
       await announcePaymentInternal(peer, transactionId, tinybars, "confirmed");
@@ -4988,7 +4991,7 @@ export function createChatService(
         void resumePendingPaymentsInternal().catch(() => undefined);
       });
     }
-    for (const pending of listOpenPendingPayments(current.accountId)) {
+    for (const pending of listResumablePendingPayments(current.accountId)) {
       const verified = await pollPaymentConfirmation({
         mirror,
         claim: {
@@ -5085,12 +5088,18 @@ export function createChatService(
       found.set(row.transactionId, row);
     }
     if (peerHasUnresolvedOverflow(accountId, peer) && found.size === 0 && !confirmResend) {
-      throw Object.assign(new Error(paymentUncertainConfirmMessage("1")), {
-        paymentFailure: PAYMENT_RESEND_CONFIRM,
-      });
-    }
-    if (peerHasUnresolvedOverflow(accountId, peer) && confirmResend) {
-      clearUnresolvedOverflow(accountId, peer);
+      const overflowAmount = overflowPaymentAmount(accountId, peer);
+      throw Object.assign(
+        new Error(
+          paymentUncertainConfirmMessage(
+            overflowAmount ? formatTinybars(parseTinybarsAmount(overflowAmount)) : undefined,
+          ),
+        ),
+        {
+          paymentFailure: PAYMENT_RESEND_CONFIRM,
+          paymentConfirmToken: "overflow",
+        },
+      );
     }
     for (const pending of listPendingPayments(accountId)) {
       if (pending.conversation !== peer || pending.replacedBy) continue;
@@ -5118,6 +5127,7 @@ export function createChatService(
         bubble.paymentStatus === "pending" ||
         bubble.paymentStatus === "confirming" ||
         bubble.paymentStatus === "unverified" ||
+        bubble.paymentStatus === "uncertain" ||
         !bubble.paymentStatus;
       if (!uncertainBubble) continue;
       const live = getPendingPayment(accountId, bubble.transactionId);
@@ -5246,6 +5256,7 @@ export function createChatService(
       if (paymentValidStartMs(bubble.transactionId) < since) continue;
       ids.add(bubble.transactionId);
     }
+    if (ids.size === 0 && peerHasUnresolvedOverflow(accountId, peer)) return "overflow";
     return unresolvedConfirmToken([...ids]);
   }
 
@@ -5284,7 +5295,7 @@ export function createChatService(
       if ((options.confirmToken ?? "") !== expected) {
         const uncertain = await guardUncertainPayments(current.accountId, to, false);
         if (uncertain) return uncertain;
-        throw Object.assign(new Error(paymentUncertainConfirmMessage("1")), {
+        throw Object.assign(new Error(paymentUncertainConfirmMessage()), {
           paymentFailure: PAYMENT_RESEND_CONFIRM,
           paymentConfirmToken: expected,
         });
@@ -5469,7 +5480,10 @@ export function createChatService(
           }
         },
       }).then(
-        (sent) => ({ kind: "wallet" as const, sent }),
+        (sent) => {
+          clearUnresolvedOverflow(current.accountId, to);
+          return { kind: "wallet" as const, sent };
+        },
         (cause: unknown) => ({ kind: "wallet-error" as const, cause }),
       );
       const confirmPromise = pollPaymentConfirmation({
@@ -6148,6 +6162,11 @@ export function createChatService(
           // Skip envelopes this device cannot decrypt yet.
         }
       }
+      for (const bubble of working) {
+        if (bubble.transactionId && bubble.paymentStatus === "confirmed") {
+          clearUncertainPayment(current.accountId, bubble.transactionId);
+        }
+      }
       const lookupOrder = working
         .map((bubble, index) => ({ bubble, index }))
         .filter(
@@ -6169,6 +6188,9 @@ export function createChatService(
       }
       const selected = rotated.map(({ bubble }) => bubble);
       for (const bubble of selected) {
+        if (bubble.transactionId && bubble.paymentStatus === "confirmed") {
+          clearUncertainPayment(current.accountId, bubble.transactionId);
+        }
         if (!bubble.transactionId || bubble.paymentStatus === "confirmed" || bubble.deleted) continue;
         if (!bubble.amount) continue;
         try {
@@ -6296,6 +6318,8 @@ export function createChatService(
                 markPaymentConfirmed(current.accountId, bubble.transactionId, peer);
               }
               bubble.paymentStatus = "confirmed";
+              clearUncertainPayment(current.accountId, bubble.transactionId);
+              clearUnresolvedOverflow(current.accountId, peer);
               delete bubble.paymentError;
               delete bubble.paymentAdvisory;
             }
@@ -6630,6 +6654,26 @@ export function createChatService(
       }
       const terminalFailure = Boolean(receipt?.result && receipt.result !== "SUCCESS");
       const expiredMissing = receipt === null && paymentOrphanMayHaveFailed(pending.transactionId);
+      if (receipt) {
+        const verified = verifyPaymentClaim(
+          {
+            transactionId: pending.transactionId,
+            tinybars: pending.tinybars,
+            from: pending.from,
+            to: pending.to,
+            network: pending.network,
+          },
+          receipt,
+        );
+        if (verified.status === "confirmed") {
+          return finalizeConfirmedPayment(
+            pending.conversation,
+            pending.transactionId,
+            parseTinybarsAmount(pending.tinybars),
+            verified.receipt.consensusTimestamp,
+          );
+        }
+      }
       if (receipt === null && !terminalFailure && paymentMayHaveExpired(pending.transactionId) && !options?.confirmResend) {
         throw Object.assign(
           new Error(paymentUncertainConfirmMessage(formatTinybars(parseTinybarsAmount(pending.tinybars)))),
