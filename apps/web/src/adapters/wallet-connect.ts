@@ -3,6 +3,7 @@ import { MISSING_PROJECT_ID_NOTICE, reownProjectId } from "../lib/config.js";
 import { normalizeWalletSignature } from "../lib/signature.js";
 import type { WalletConnector } from "./interfaces.js";
 import type { HederaWalletSession } from "./hedera-session.js";
+import { selectConnectionPath } from "../lib/hashpack-frame.js";
 
 type PairingRecord = {
   topic: string;
@@ -39,6 +40,8 @@ type SignClientLike = {
 
 type ConnectorHandle = {
   openModal(pairingTopic?: string, throwErrorOnReject?: boolean): Promise<unknown>;
+  connectExtension?(extensionId: string, pairingTopic?: string): Promise<unknown>;
+  extensions?: Array<{ id: string; available?: boolean; availableInIframe?: boolean }>;
   connectURI?(pairingTopic?: string): Promise<{ uri?: string; approval: () => Promise<unknown> }>;
   onSessionConnected?(session: unknown): Promise<void>;
   disconnectAll(): Promise<void>;
@@ -1113,6 +1116,23 @@ function existingSession(connector: ConnectorHandle): HederaWalletSession | null
   return sessionFromConnector(connector, parsed.accountId);
 }
 
+
+async function connectViaHashPackIframe(connector: ConnectorHandle): Promise<unknown> {
+  if (!connector.connectExtension) {
+    throw new Error("This wallet library cannot connect inside the HashPack browser.");
+  }
+  const deadline = Date.now() + 4000;
+  let extension = connector.extensions?.find((item) => item.availableInIframe && item.available !== false);
+  while (!extension && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    extension = connector.extensions?.find((item) => item.availableInIframe && item.available !== false);
+  }
+  if (!extension) {
+    throw new Error("HashPack did not respond inside its dApp browser. Close and reopen Gram from HashPack.");
+  }
+  return connector.connectExtension(extension.id);
+}
+
 async function connectFresh(
   projectId: string,
   timeoutMs: number,
@@ -1144,6 +1164,22 @@ async function connectFresh(
     await cleanupStalePairings(connector);
   }
   void nudgeRelayTransport(connector);
+
+  // Inside HashPack's dApp browser the parent speaks the iframe transport.
+  // DAppConnector.connectExtension posts hedera-iframe-connect to window.parent.
+  if (typeof window !== "undefined" && selectConnectionPath(window) === "hashpack-iframe") {
+    const session = await connectViaHashPackIframe(connector);
+    if (generation !== connectGeneration) {
+      throw new Error("Wallet connection was cancelled by logging out. Tap Connect wallet to try again.");
+    }
+    const signer = connector.signers?.[0];
+    if (!signer) throw new Error("WalletConnect did not return a Hedera account");
+    const parsed = parseSignerAccountId(signer.getAccountId().toString());
+    if (!parsed.ok) throw new Error(parsed.message);
+    clearLoggedOutMarker();
+    void session;
+    return sessionFromConnector(connector, parsed.accountId);
+  }
 
   // throwErrorOnReject=true so closing the modal (cancel) rejects promptly.
   const approval = Promise.resolve().then(() => connector.openModal(undefined, true));

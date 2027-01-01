@@ -78,12 +78,12 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
     const byKey = new Map(webRule!.headers.map((h) => [h.key, h.value]));
     expect(byKey.get("Strict-Transport-Security")).toContain("max-age=63072000");
     expect(byKey.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(byKey.get("X-Frame-Options")).toBe("DENY");
+    expect(byKey.has("X-Frame-Options")).toBe(false);
     expect(byKey.get("Referrer-Policy")).toBe("strict-origin-when-cross-origin");
     expect(byKey.get("Permissions-Policy")).toContain("camera=()");
 
     const csp = byKey.get("Content-Security-Policy") ?? "";
-    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).toContain("frame-ancestors 'self' https://wallet.hashpack.app");
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("https://gram-api-production.up.railway.app");
     expect(csp).toContain("https://mainnet-public.mirrornode.hedera.com");
