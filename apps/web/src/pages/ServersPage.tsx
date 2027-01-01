@@ -21,6 +21,7 @@ import { isServerAdmin, type ServerRecord } from "../lib/servers.js";
 import { groupThreadKey, useSession } from "../state/session.js";
 import { useShell } from "../state/shell.js";
 import type { ChatBubble } from "../lib/chat-service.js";
+import { confirmIfFramed } from "../components/FramedConfirm.js";
 
 const EMPTY_BUBBLES: ChatBubble[] = [];
 const EMOJI_PRESETS = ["🏔️", "📚", "🎵", "🚀", "⚡", "🌿", "🎨", "💬", "🏋️", "🌍"];
@@ -436,6 +437,7 @@ export function ServersPage() {
 
   async function handleLeave() {
     if (!community) return;
+    if (!(await confirmIfFramed("Leave this community?"))) return;
     setMenuOpen(false);
     setBusyAction("leave");
     setStatusMessage("");

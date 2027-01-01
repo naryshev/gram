@@ -22,6 +22,7 @@ import { useShell } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { GroupInvitePanel } from "./GroupInvitePanel.js";
 import { VerifiedMark } from "./VerifiedMark.js";
+import { confirmIfFramed } from "./FramedConfirm.js";
 
 const URL_RE = /https?:\/\/[^\s]+/gi;
 
@@ -550,7 +551,9 @@ export function ThreadInspector() {
                 className="ghost"
                 type="button"
                 onClick={() => {
-                  void runtime.chat
+                  void (async () => {
+                    if (!(await confirmIfFramed("Leave this group?"))) return;
+                    void runtime.chat
                     .leaveGroup(activeGroup.id)
                     .then(() => navigate("/groups"))
                     .catch((cause) => {
@@ -559,6 +562,7 @@ export function ThreadInspector() {
                         cause instanceof Error ? cause.message : "Could not leave that group.",
                       );
                     });
+                  })();
                 }}
               >
                 Leave group
@@ -670,7 +674,9 @@ export function ThreadInspector() {
                         className="ghost"
                         type="button"
                         onClick={() => {
-                          void runtime.chat
+                          void (async () => {
+                            if (!(await confirmIfFramed(`Remove ${member} from this group?`))) return;
+                            void runtime.chat
                             .removeGroupMember(activeGroup.id, member)
                             .then(() => {
                               setGroupError(false);
@@ -684,6 +690,7 @@ export function ThreadInspector() {
                                   : "Could not remove that member.",
                               );
                             });
+                          })();
                         }}
                       >
                         Remove

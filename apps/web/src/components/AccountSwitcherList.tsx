@@ -5,6 +5,7 @@ import { useWalletAccounts } from "../lib/accounts.js";
 import { useSession } from "../state/session.js";
 import { useEffect } from "react";
 import { openHashPackForAdditionalPairing, prepareAdditionalWalletPairing } from "../adapters/wallet-connect.js";
+import { confirmIfFramed } from "./FramedConfirm.js";
 
 function initialsFor(label: string): string {
   const clean = label.replace(/^@/, "").trim();
@@ -39,6 +40,7 @@ export function AccountSwitcherList({ onClose }: { onClose(): void }) {
   }
 
   async function handleSignOut(accountId: string) {
+    if (!(await confirmIfFramed(`Sign out ${accountId}?`))) return;
     setBusyAccount(accountId);
     setError("");
     try {

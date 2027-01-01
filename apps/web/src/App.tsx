@@ -3,6 +3,7 @@ import { Route, Routes } from "react-router";
 import type { AppRuntime } from "./adapters/runtime.js";
 import { assertMainnetSession } from "./adapters/chain-wallet.js";
 import { AppShell } from "./components/AppShell.js";
+import { FramedConfirmHost } from "./components/FramedConfirm.js";
 import { SplashGate } from "./components/SplashGate.js";
 import { RuntimeProvider } from "./components/RuntimeProvider.js";
 import { ChatsPage } from "./pages/ChatsPage.js";
@@ -196,6 +197,7 @@ export function App({ runtime }: { runtime: AppRuntime }) {
 
   return (
     <RuntimeProvider runtime={runtime}>
+      <FramedConfirmHost />
       <SplashGate>
       <AppShell>
         <ThreadReadTracker />

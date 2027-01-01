@@ -7374,3 +7374,19 @@ button.auth-status-trigger[aria-expanded="true"] {
     box-sizing: border-box;
   }
 }
+
+dialog.framed-confirm-dialog {
+  max-width: 22rem;
+  padding: 1.25rem;
+  border: 1px solid var(--border, #333);
+  border-radius: 12px;
+}
+dialog.framed-confirm-dialog::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+.framed-confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}

@@ -4,6 +4,7 @@ import { normalizeWalletSignature } from "../lib/signature.js";
 import type { WalletConnector } from "./interfaces.js";
 import type { HederaWalletSession } from "./hedera-session.js";
 import { selectConnectionPath } from "../lib/hashpack-frame.js";
+import { guardConnectorIframeAutoConnect, installHashPackLibraryGuard } from "../lib/hashpack-library-guard.js";
 
 type PairingRecord = {
   topic: string;
@@ -136,6 +137,7 @@ async function loadConnector(projectId: string): Promise<ConnectorHandle> {
   if (!connectorPromise) {
     const pending = (async () => {
       await import("../polyfills.js");
+      installHashPackLibraryGuard();
       const [{ DAppConnector, HederaChainId, HederaJsonRpcMethod, HederaSessionEvent }, { LedgerId }] =
         await Promise.all([
           import("@hashgraph/hedera-wallet-connect"),
@@ -150,6 +152,7 @@ async function loadConnector(projectId: string): Promise<ConnectorHandle> {
         [HederaSessionEvent.ChainChanged, HederaSessionEvent.AccountsChanged],
         [HederaChainId.Mainnet],
       );
+      guardConnectorIframeAutoConnect(connector);
       await connector.init({ logger: "error" });
       // DAppConnector.init swallows its own errors; a missing client means init failed.
       activeConnector = connector as unknown as ConnectorHandle;
@@ -1167,22 +1170,13 @@ async function connectFresh(
 
   // Inside HashPack's dApp browser the parent speaks the iframe transport.
   // DAppConnector.connectExtension posts hedera-iframe-connect to window.parent.
-  if (typeof window !== "undefined" && selectConnectionPath(window) === "hashpack-iframe") {
-    const session = await connectViaHashPackIframe(connector);
-    if (generation !== connectGeneration) {
-      throw new Error("Wallet connection was cancelled by logging out. Tap Connect wallet to try again.");
-    }
-    const signer = connector.signers?.[0];
-    if (!signer) throw new Error("WalletConnect did not return a Hedera account");
-    const parsed = parseSignerAccountId(signer.getAccountId().toString());
-    if (!parsed.ok) throw new Error(parsed.message);
-    clearLoggedOutMarker();
-    void session;
-    return sessionFromConnector(connector, parsed.accountId);
-  }
-
-  // throwErrorOnReject=true so closing the modal (cancel) rejects promptly.
-  const approval = Promise.resolve().then(() => connector.openModal(undefined, true));
+  // Use the same timeout, rejection handling, and post-logout cleanup as the modal path.
+  const inHashPackFrame =
+    typeof window !== "undefined" && selectConnectionPath(window) === "hashpack-iframe";
+  const approval = inHashPackFrame
+    ? Promise.resolve().then(() => connectViaHashPackIframe(connector))
+    : // throwErrorOnReject=true so closing the modal (cancel) rejects promptly.
+      Promise.resolve().then(() => connector.openModal(undefined, true));
   // Keep a late settlement from surfacing as an unhandled rejection.
   approval.catch(() => undefined);
 

@@ -25,6 +25,7 @@ import { resolveSearchQuery } from "../lib/smart-search.js";
 import { VerifiedMark } from "./VerifiedMark.js";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { ChatBubble, ThreadActivity } from "../lib/chat-service.js";
+import { confirmIfFramed } from "./FramedConfirm.js";
 
 function matchesQuery(query: string, ...parts: Array<string | null | undefined>): boolean {
   const needle = query.trim().toLowerCase();
@@ -360,9 +361,12 @@ function SidebarRowMenu({
             type="button"
             role="menuitem"
             onClick={() => {
-              deleteThread(threadKey);
-              setOpen(false);
-              if (active) navigate("/chats");
+              void (async () => {
+                if (!(await confirmIfFramed("Delete this chat?"))) return;
+                deleteThread(threadKey);
+                setOpen(false);
+                if (active) navigate("/chats");
+              })();
             }}
           >
             Delete
