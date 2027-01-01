@@ -5067,7 +5067,6 @@ export function createChatService(
     accountId: string,
     peer: string,
     confirmResend: boolean,
-    replaceTransactionId?: string,
   ): Promise<{ transactionId: string; tinybars: bigint; status?: PaymentUiStatus; bubble?: ChatBubble } | null> {
     const since = Date.now() - PAYMENT_UNCERTAIN_RETENTION_MS;
     const found = new Map<string, { transactionId: string; tinybars: string }>();
@@ -5217,7 +5216,6 @@ export function createChatService(
       current.accountId,
       to,
       Boolean(options?.confirmResend),
-      options?.replaceTransactionId,
     );
     if (uncertain) return uncertain;
     throwIfAborted();
