@@ -40,8 +40,10 @@ export function sendFrameDiagnostics(): void {
       framed = true;
     }
     const userAgent = navigator.userAgent || "";
-    const diagnostic = new URLSearchParams(window.location.search).get("gram_diag") === "1";
-    if (!framed && !/hashpack/i.test(userAgent) && !diagnostic) return;
+    const diagnostic =
+      new URLSearchParams(window.location.search).get("gram_diag") === "1" ||
+      window.location.pathname === "/frame-diag.html";
+    if (!framed && !diagnostic) return;
 
     try {
       if (window.sessionStorage.getItem(SESSION_KEY) === "1") return;

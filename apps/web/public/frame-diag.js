@@ -9,6 +9,11 @@
     return;
   }
 
+  if (Date.now() >= Date.parse("2027-01-31T00:00:00Z")) {
+    document.getElementById("status").textContent = "Diagnostic expired";
+    return;
+  }
+
   function originOnly(value) {
     if (typeof value !== "string" || !value) return "";
     try {

@@ -17,7 +17,7 @@ import { HttpError, retryAfterSeconds, sendError, zodToHttpError } from "./error
 import { authRoutes } from "./routes/auth.js";
 import { blobRoutes } from "./routes/blobs.js";
 import { deviceRoutes } from "./routes/devices.js";
-import { diagnosticRoutes } from "./routes/diagnostics.js";
+import { diagnosticRoutes, enforceDiagnosticsSunset } from "./routes/diagnostics.js";
 import { exploreRoutes } from "./routes/explore.js";
 import { friendRequestRoutes } from "./routes/friend-requests.js";
 import { pendingDmRoutes } from "./routes/pending-dms.js";
@@ -207,6 +207,8 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
     credentials: true,
     exposedHeaders: ["ETag", "Retry-After"],
   };
+  app.addHook("onRequest", enforceDiagnosticsSunset);
+
   await app.register(cors, {
     delegator: async (request: { url: string }) => {
       const path = request.url.split("?")[0];

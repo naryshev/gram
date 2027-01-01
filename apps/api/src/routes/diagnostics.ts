@@ -1,34 +1,95 @@
 import { createHmac, randomBytes } from "node:crypto";
-import type { FastifyPluginAsync, FastifyRequest } from "fastify";
+import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import { HttpError } from "../errors.js";
 import { RateLimiter } from "../rate-limit.js";
+
+export const DIAGNOSTICS_SUNSET = "2027-01-31T00:00:00Z";
+const DIAGNOSTICS_SUNSET_MS = Date.parse(DIAGNOSTICS_SUNSET);
 
 const BODY_LIMIT = 16 * 1024;
 const FIELD_LIMIT = 512;
 const MAX_REPORTS = 20;
+const GLOBAL_LOG_LIMIT = 120;
+
+const CSP_KEYWORDS = new Set([
+  "inline",
+  "eval",
+  "self",
+  "'self'",
+  "wasm-eval",
+  "trusted-types-policy",
+  "trusted-types-sink",
+  "about:blank",
+  "about:srcdoc",
+]);
 
 type RecordValue = Record<string, unknown>;
+
+// Shared by both diagnostic endpoints and every server instance in this process.
+let logTokens = GLOBAL_LOG_LIMIT;
+let lastRefill = Date.now();
+
+function takeLogToken(): boolean {
+  const now = Date.now();
+  if (now > lastRefill) {
+    logTokens = Math.min(
+      GLOBAL_LOG_LIMIT,
+      logTokens + ((now - lastRefill) * GLOBAL_LOG_LIMIT) / 60_000,
+    );
+  }
+  lastRefill = now;
+  if (logTokens < 1) return false;
+  logTokens -= 1;
+  return true;
+}
+
+export function resetDiagnosticsLogLimitForTests(): void {
+  logTokens = GLOBAL_LOG_LIMIT;
+  lastRefill = Date.now();
+}
+
+export function diagnosticsExpired(): boolean {
+  return Date.now() >= DIAGNOSTICS_SUNSET_MS;
+}
+
+export async function enforceDiagnosticsSunset(
+  request: FastifyRequest,
+  _reply: FastifyReply,
+): Promise<void> {
+  const path = request.url.split("?")[0];
+  const route = request.routeOptions.url;
+  const diagnostic =
+    path === "/v1/csp-report" ||
+    path === "/v1/frame-diag" ||
+    route === "/v1/csp-report" ||
+    route === "/v1/frame-diag";
+  if (diagnostic && diagnosticsExpired()) {
+    throw new HttpError(404, "NOT_FOUND", "not found");
+  }
+}
 
 function record(value: unknown): value is RecordValue {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function text(value: unknown): string {
-  return typeof value === "string" ? value.slice(0, FIELD_LIMIT) : "";
+  return typeof value === "string" ? value.replace(/\p{Cc}/gu, "").slice(0, FIELD_LIMIT) : "";
 }
 
 function originOnly(value: unknown): string {
   if (typeof value !== "string" || !value) return "";
+  const clean = value.replace(/\p{Cc}/gu, "").trim();
+  if (!clean) return "";
+  if (CSP_KEYWORDS.has(clean)) return clean;
   try {
-    const url = new URL(value);
+    const url = new URL(clean);
     // Preserve custom app schemes used by mobile webviews, without paths or queries.
-    if (url.origin === "null") {
-      if (url.host && value.toLowerCase().startsWith(url.protocol + "//")) {
-        return text(url.protocol + "//" + url.host);
-      }
-      return text(url.protocol);
+    if (url.protocol === "blob:" && url.origin !== "null") return text(url.origin);
+    if (url.host) {
+      if (url.origin !== "null") return text(url.origin);
+      return text(url.protocol + "//" + url.host);
     }
-    return text(url.origin);
+    return text(url.protocol);
   } catch {
     return "";
   }
@@ -64,7 +125,8 @@ export const diagnosticRoutes: FastifyPluginAsync = async (app) => {
     app.addContentTypeParser(type, { parseAs: "string" }, parse);
   }
 
-  app.addHook("onRequest", async (request) => {
+  app.addHook("onRequest", async (request, reply) => {
+    await enforceDiagnosticsSunset(request, reply);
     if (request.method !== "POST") return;
     const route = request.routeOptions.url ?? request.url.split("?")[0];
     limiter.hit(`diagnostic:${route}:${ipHash(request)}`, 20, 60_000);
@@ -92,16 +154,18 @@ export const diagnosticRoutes: FastifyPluginAsync = async (app) => {
     }
 
     for (const report of reports) {
+      if (diagnosticsExpired()) throw new HttpError(404, "NOT_FOUND", "not found");
+      if (!takeLogToken()) break;
       const userAgent = request.headers["user-agent"];
       app.log.info(
         {
           tag: "csp_violation",
           effectiveDirective: text(report["effective-directive"] ?? report.effectiveDirective),
           violatedDirective: text(report["violated-directive"] ?? report.violatedDirective),
-          blockedUri: text(report["blocked-uri"] ?? report.blockedURL),
-          documentUri: text(report["document-uri"] ?? report.documentURL ?? report.url),
-          referrer: text(report.referrer),
-          sourceFile: text(report["source-file"] ?? report.sourceFile),
+          blockedUri: originOnly(report["blocked-uri"] ?? report.blockedURL),
+          documentUri: originOnly(report["document-uri"] ?? report.documentURL ?? report.url),
+          referrer: originOnly(report.referrer),
+          sourceFile: originOnly(report["source-file"] ?? report.sourceFile),
           userAgent: text(userAgent ?? report.userAgent),
           requestOrigin: originOnly(request.headers.origin),
           ipHash: ipHash(request),
@@ -136,6 +200,9 @@ export const diagnosticRoutes: FastifyPluginAsync = async (app) => {
     ) {
       invalid();
     }
+
+    if (diagnosticsExpired()) throw new HttpError(404, "NOT_FOUND", "not found");
+    if (!takeLogToken()) return reply.code(204).send();
 
     app.log.info(
       {

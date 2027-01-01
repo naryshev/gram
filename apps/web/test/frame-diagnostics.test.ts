@@ -75,9 +75,19 @@ describe("frame diagnostics beacon", () => {
     expect(String(beacon.mock.calls[0]?.[1])).not.toMatch(/secret|0\.0\.12345|private/);
   });
 
-  it.each(["hashpack", "query"])("sends for a top-level %s trigger", (trigger) => {
-    if (trigger === "hashpack") define(navigator, "userAgent", { value: "Mozilla HashPack/2.0" });
-    else window.history.replaceState(null, "", "/?gram_diag=1");
+  it("does not send for a top-level HashPack user agent alone", () => {
+    define(navigator, "userAgent", { value: "Mozilla HashPack/2.0" });
+    send();
+    expect(beacon).not.toHaveBeenCalled();
+
+    define(window, "top", { get: () => ({}) });
+    send();
+    expect(beacon).toHaveBeenCalledTimes(1);
+    expect(payload()).toMatchObject({ framed: true, userAgent: "Mozilla HashPack/2.0" });
+  });
+
+  it.each(["/?gram_diag=1", "/frame-diag.html"])("sends for the top-level diagnostic %s", (url) => {
+    window.history.replaceState(null, "", url);
     send();
     expect(beacon).toHaveBeenCalledTimes(1);
     expect(payload()).toMatchObject({

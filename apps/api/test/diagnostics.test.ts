@@ -1,10 +1,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { DIAGNOSTICS_SUNSET, resetDiagnosticsLogLimitForTests } from "../src/routes/diagnostics.js";
 import { setupApi } from "./helpers.js";
 
 const legacy = {
   "csp-report": {
     "document-uri": "https://app.usegram.app/",
-    referrer: "https://mobile.example/",
+    referrer: "https://mobile.example",
     "violated-directive": "frame-ancestors https://wallet.hashpack.app",
     "effective-directive": "frame-ancestors",
     "blocked-uri": "https://app.usegram.app/",
@@ -33,11 +34,15 @@ describe("frame diagnostics", () => {
     ctx = await setupApi();
   });
   beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2027-01-15T00:00:00Z"));
+    resetDiagnosticsLogLimitForTests();
     ip = "192.0.2." + String(ipCounter++);
     logs = vi.spyOn(ctx.app.log, "info");
   });
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
   afterAll(async () => {
     if (ctx) {
@@ -88,10 +93,10 @@ describe("frame diagnostics", () => {
         tag: "csp_violation",
         effectiveDirective: "frame-ancestors",
         violatedDirective: "frame-ancestors https://wallet.hashpack.app",
-        blockedUri: "https://app.usegram.app/",
-        documentUri: "https://app.usegram.app/",
-        referrer: "https://mobile.example/",
-        sourceFile: "https://mobile.example/app.js",
+        blockedUri: "https://app.usegram.app",
+        documentUri: "https://app.usegram.app",
+        referrer: "https://mobile.example",
+        sourceFile: "https://mobile.example",
         userAgent: "HashPack/1.0 Android",
         requestOrigin: "https://mobile.example",
         ipHash: expect.stringMatching(/^[a-f0-9]{16}$/),
@@ -109,7 +114,7 @@ describe("frame diagnostics", () => {
         referrer: "https://mobile.example",
         blockedURL: "https://mobile.example",
         effectiveDirective: "frame-ancestors",
-        sourceFile: "https://mobile.example/index.js",
+        sourceFile: "https://mobile.example",
       },
     };
     const res = await post(
@@ -123,9 +128,9 @@ describe("frame diagnostics", () => {
     expect(reports("csp_violation")[0]).toMatchObject({
       effectiveDirective: "frame-ancestors",
       blockedUri: "https://mobile.example",
-      documentUri: "https://app.usegram.app/",
+      documentUri: "https://app.usegram.app",
       referrer: "https://mobile.example",
-      sourceFile: "https://mobile.example/index.js",
+      sourceFile: "https://mobile.example",
       userAgent: "HashPack/1.0 Android",
     });
   });
@@ -138,10 +143,10 @@ describe("frame diagnostics", () => {
         "csp-report": {
           "effective-directive": long,
           "violated-directive": long,
-          "blocked-uri": long,
-          "document-uri": long,
-          referrer: long,
-          "source-file": long,
+          "blocked-uri": "https://example.com/" + long,
+          "document-uri": "https://example.com/" + long,
+          referrer: "https://example.com/" + long,
+          "source-file": "https://example.com/" + long,
         },
       },
       "application/csp-report",
@@ -157,7 +162,11 @@ describe("frame diagnostics", () => {
       "sourceFile",
       "userAgent",
     ]) {
-      expect(reports("csp_violation")[0]?.[field]).toBe("x".repeat(512));
+      expect(reports("csp_violation")[0]?.[field]).toBe(
+        ["effectiveDirective", "violatedDirective", "userAgent"].includes(field)
+          ? "x".repeat(512)
+          : "https://example.com",
+      );
     }
 
     const other = await post(
@@ -321,6 +330,218 @@ describe("frame diagnostics", () => {
       expect(unrelated.headers["access-control-allow-origin"]).toBeUndefined();
     },
   );
+
+  it.each(["legacy", "reporting"])(
+    "logs only origins and CSP keywords for %s reports",
+    async (format) => {
+      const invite =
+        "https://app.usegram.app/i/SECRET-INVITE-CODE?query=SECRET-QUERY#SECRET-FRAGMENT";
+      const legacyReport = format === "legacy";
+      const res = legacyReport
+        ? await post(
+            "/v1/csp-report",
+            {
+              "csp-report": {
+                "document-uri": invite,
+                "blocked-uri":
+                  "capacitor://user:password@localhost:8443/i/SECRET-INVITE-CODE?q=1#x",
+                referrer: "https://mobile.example/chats/SECRET-INVITE-CODE?q=1#x",
+                "source-file": "https://mobile.example:444/assets/SECRET-INVITE-CODE.js#x",
+              },
+            },
+            "application/csp-report",
+          )
+        : await post(
+            "/v1/csp-report",
+            [
+              {
+                type: "csp-violation",
+                url: invite,
+                body: {
+                  documentURL: invite,
+                  blockedURL: "capacitor://user:password@localhost:8443/i/SECRET-INVITE-CODE?q=1#x",
+                  referrer: "https://mobile.example/chats/SECRET-INVITE-CODE?q=1#x",
+                  sourceFile: "https://mobile.example:444/assets/SECRET-INVITE-CODE.js#x",
+                },
+              },
+              { type: "csp-violation", url: invite, body: {} },
+            ],
+            "application/reports+json",
+          );
+      expect(res.statusCode).toBe(204);
+      expect(reports("csp_violation")[0]).toMatchObject({
+        documentUri: "https://app.usegram.app",
+        blockedUri: "capacitor://localhost:8443",
+        referrer: "https://mobile.example",
+        sourceFile: "https://mobile.example:444",
+      });
+      if (!legacyReport) {
+        expect(reports("csp_violation")[1]?.documentUri).toBe("https://app.usegram.app");
+      }
+      const output = JSON.stringify(reports("csp_violation"));
+      expect(output).not.toContain("SECRET");
+      expect(output).not.toContain("password");
+      expect(output).not.toContain("/i/");
+    },
+  );
+
+  it.each([
+    ["inline", "inline"],
+    ["eval", "eval"],
+    ["self", "self"],
+    ["about:blank", "about:blank"],
+    ["capacitor://localhost/private", "capacitor://localhost"],
+    ["data:text/plain,SECRET-DATA", "data:"],
+    ["blob:https://app.usegram.app/SECRET-BLOB", "https://app.usegram.app"],
+    ["/i/SECRET-INVITE-CODE", ""],
+    ["unrecognized SECRET value", ""],
+  ])("normalizes diagnostic URL value %s", async (input, expected) => {
+    expect(
+      (
+        await post(
+          "/v1/csp-report",
+          {
+            "csp-report": {
+              "document-uri": input,
+              "blocked-uri": input,
+              referrer: input,
+              "source-file": input,
+            },
+          },
+          "application/csp-report",
+        )
+      ).statusCode,
+    ).toBe(204);
+    expect(reports("csp_violation")[0]).toMatchObject({
+      documentUri: expected,
+      blockedUri: expected,
+      referrer: expected,
+      sourceFile: expected,
+    });
+    expect(
+      (
+        await post(
+          "/v1/frame-diag",
+          { ...diag, ancestorOrigins: [input], referrerOrigin: input },
+          "text/plain",
+        )
+      ).statusCode,
+    ).toBe(204);
+    expect(reports("frame_diag")[0]).toMatchObject({
+      ancestorOrigins: [expected],
+      referrerOrigin: expected,
+    });
+  });
+
+  it("strips control characters from logged fields", async () => {
+    const dirty = "ab\u0000c\n\r\t\u001b\u007f\u0085d";
+    expect(dirty).toContain("\u0000");
+    await post(
+      "/v1/csp-report",
+      {
+        "csp-report": {
+          "effective-directive": dirty,
+          "violated-directive": dirty,
+          "blocked-uri": "in\u0000line",
+          "document-uri": "https://app.use\u0000gram.app/i/SECRET-INVITE-CODE",
+        },
+      },
+      "application/csp-report",
+    );
+    expect(reports("csp_violation")[0]).toMatchObject({
+      effectiveDirective: "abcd",
+      violatedDirective: "abcd",
+      blockedUri: "inline",
+      documentUri: "https://app.usegram.app",
+    });
+
+    await post("/v1/frame-diag", { ...diag, userAgent: dirty }, "text/plain");
+    expect(reports("frame_diag")[0]?.userAgent).toBe("abcd");
+  });
+
+  it("caps logged events across both endpoints with a refilling token bucket", async () => {
+    const batch = Array.from({ length: 20 }, () => ({ type: "csp-violation", body: {} }));
+    for (let i = 0; i < 5; i++) {
+      expect((await post("/v1/csp-report", batch, "application/reports+json")).statusCode).toBe(
+        204,
+      );
+    }
+    for (let i = 0; i < 19; i++) {
+      expect((await post("/v1/frame-diag", diag, "text/plain")).statusCode).toBe(204);
+    }
+    expect(reports("csp_violation")).toHaveLength(100);
+    expect(reports("frame_diag")).toHaveLength(19);
+
+    const otherIp = "198.51.100.55";
+    expect(
+      (await post("/v1/csp-report", batch.slice(0, 3), "application/reports+json", {}, otherIp))
+        .statusCode,
+    ).toBe(204);
+    expect(reports("csp_violation")).toHaveLength(101);
+
+    const droppedCsp = await post("/v1/csp-report", legacy, "application/csp-report", {}, otherIp);
+    const droppedDiag = await post("/v1/frame-diag", diag, "text/plain", {}, otherIp);
+    for (const res of [droppedCsp, droppedDiag]) {
+      expect(res.statusCode).toBe(204);
+      expect(res.body).toBe("");
+    }
+    expect(reports("csp_violation")).toHaveLength(101);
+    expect(reports("frame_diag")).toHaveLength(19);
+
+    // Per-IP limiting remains active even when the global bucket is empty.
+    expect((await post("/v1/frame-diag", diag, "text/plain")).statusCode).toBe(204);
+    expect((await post("/v1/frame-diag", diag, "text/plain")).statusCode).toBe(429);
+
+    vi.setSystemTime(Date.now() + 1000);
+    await post("/v1/frame-diag", diag, "text/plain", {}, "198.51.100.56");
+    await post("/v1/csp-report", legacy, "application/csp-report", {}, "198.51.100.56");
+    await post("/v1/frame-diag", diag, "text/plain", {}, "198.51.100.56");
+    expect(reports("frame_diag")).toHaveLength(20);
+    expect(reports("csp_violation")).toHaveLength(102);
+
+    vi.setSystemTime(Date.now() + 60_000);
+    for (let i = 0; i < 7; i++) {
+      await post(
+        "/v1/csp-report",
+        batch,
+        "application/reports+json",
+        {},
+        "198.51.100." + String(60 + i),
+      );
+    }
+    expect(reports("csp_violation")).toHaveLength(222);
+  });
+
+  it("returns 404 from both endpoints after the diagnostic sunset", async () => {
+    expect(DIAGNOSTICS_SUNSET).toBe("2027-01-31T00:00:00Z");
+    const sunset = Date.parse(DIAGNOSTICS_SUNSET);
+    vi.setSystemTime(sunset - 1);
+    expect((await post("/v1/csp-report", legacy, "application/csp-report")).statusCode).toBe(204);
+    expect((await post("/v1/frame-diag", diag, "text/plain")).statusCode).toBe(204);
+    logs.mockClear();
+
+    for (const time of [sunset, sunset + 24 * 60 * 60 * 1000]) {
+      vi.setSystemTime(time);
+      for (const url of ["/v1/csp-report", "/v1/frame-diag"]) {
+        const body = url === "/v1/csp-report" ? legacy : diag;
+        const type = url === "/v1/csp-report" ? "application/csp-report" : "text/plain";
+        expect((await post(url, body, type)).statusCode).toBe(404);
+        expect((await post(url + "?x=1", "{", type)).statusCode).toBe(404);
+        const preflight = await ctx.app.inject({
+          method: "OPTIONS",
+          url,
+          headers: {
+            origin: "https://app.usegram.app",
+            "access-control-request-method": "POST",
+          },
+        });
+        expect(preflight.statusCode).toBe(404);
+      }
+    }
+    expect(reports("csp_violation")).toHaveLength(0);
+    expect(reports("frame_diag")).toHaveLength(0);
+    expect((await ctx.app.inject({ method: "GET", url: "/healthz" })).statusCode).toBe(200);
+  });
 
   it("does not add diagnostic content types to other routes", async () => {
     const res = await post("/v1/auth/challenge", {}, "application/csp-report");

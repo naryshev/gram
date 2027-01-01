@@ -291,4 +291,13 @@ describe("standalone diagnostic page", () => {
     expect(t.query).not.toHaveBeenCalled();
     expect(t.fetchMock).not.toHaveBeenCalled();
   });
+  it("shows that diagnostics expired after the sunset", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2027-01-31T00:00:00Z"));
+    const t = load();
+    vi.advanceTimersByTime(1000);
+    expect(t.query).not.toHaveBeenCalled();
+    expect(t.fetchMock).not.toHaveBeenCalled();
+    expect(t.w.document.getElementById("status")?.textContent).toBe("Diagnostic expired");
+  });
 });
