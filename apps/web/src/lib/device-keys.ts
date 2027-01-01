@@ -167,12 +167,12 @@ const saveQueues = new WeakMap<KeyStore, Promise<void>>();
 export async function saveDevice(
   store: KeyStore,
   device: StoredDevice,
-  options?: { replace?: boolean },
+  options?: { replace?: boolean; repairWrappingKey?: boolean; beforeSave?: () => void },
 ): Promise<void> {
   const previous = saveQueues.get(store) ?? Promise.resolve();
   const run = previous
     .catch(() => undefined)
-    .then(() => saveDeviceInner(store, device, options?.replace === true));
+    .then(() => saveDeviceInner(store, device, options?.replace === true, options));
   saveQueues.set(store, run);
   try {
     await run;
@@ -181,7 +181,12 @@ export async function saveDevice(
   }
 }
 
-async function saveDeviceInner(store: DeviceKeyStore, device: StoredDevice, replace: boolean): Promise<void> {
+async function saveDeviceInner(
+  store: DeviceKeyStore,
+  device: StoredDevice,
+  replace: boolean,
+  options?: { repairWrappingKey?: boolean; beforeSave?: () => void },
+): Promise<void> {
   if (!replace) {
     let exists: boolean;
     try {
@@ -190,6 +195,18 @@ async function saveDeviceInner(store: DeviceKeyStore, device: StoredDevice, repl
       throw deviceLoadError(cause);
     }
     if (exists) throw deviceLoadError();
+  }
+  options?.beforeSave?.();
+  if (replace && options?.repairWrappingKey) {
+    const existing = await store.getKey(WRAP_KEY);
+    if (
+      !existing ||
+      existing.algorithm.name !== "AES-GCM" ||
+      !existing.usages.includes("encrypt") ||
+      !existing.usages.includes("decrypt")
+    ) {
+      await store.del(WRAP_KEY);
+    }
   }
   const key = await wrappingKey(store);
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -206,6 +223,7 @@ async function saveDeviceInner(store: DeviceKeyStore, device: StoredDevice, repl
   wrapped[0] = VERSION;
   wrapped.set(iv, 1);
   wrapped.set(cipher, 13);
+  options?.beforeSave?.();
   if (replace) {
     await store.put(DEVICE_KEY, wrapped);
   } else if (store.addBytes) {

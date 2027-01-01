@@ -1063,7 +1063,12 @@ export function SettingsPage() {
     try {
       const next = await connectWallet(runtime.connector);
       const previous = useSession.getState().session;
-      if (previous && previous.accountId !== next.accountId) reset();
+      const chatAccount = runtime.chat.currentAccountId?.() ?? null;
+      const previousDiffers = Boolean(previous && previous.accountId !== next.accountId);
+      if (previousDiffers || (chatAccount !== null && chatAccount !== next.accountId)) {
+        runtime.chat.detachAccount?.();
+      }
+      if (previousDiffers) reset();
       setSession(next);
       const resolved = await resolveWalletProfile(next.accountId, runtime.profileProviders);
       setProfile(next.accountId, resolved);

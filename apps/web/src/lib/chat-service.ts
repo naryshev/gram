@@ -178,6 +178,7 @@ import {
   applyDirectoryMessage,
   latestBinding,
   applyDirectorySnapshot,
+  verifyDeviceRevocation,
   type VerifiedBinding,
 } from "./directory.js";
 import {
@@ -194,7 +195,8 @@ import {
   saveDevice,
   type StoredDevice,
 } from "./device-keys.js";
-import { setDeviceLoadFailed } from "./device-load-status.js";
+import { isDeviceLoadFailed, setDeviceLoadFailed } from "./device-load-status.js";
+import { verifyWalletSignature } from "./wallet-verify.js";
 import { buildFrozenHbarTransfer, receiptPredatesThread } from "./hcs.js";
 import {
   PAYMENT_CONFIRM_BACKGROUND_MS,
@@ -409,7 +411,20 @@ export interface ChatServiceOptions {
   fetch?: typeof fetch;
 }
 
+export class RevokedDeviceError extends Error {
+  readonly code = "REVOKED_DEVICE";
+  constructor() {
+    super("This device was revoked by a signed directory message.");
+    this.name = "RevokedDeviceError";
+  }
+}
+
 export interface ChatService {
+  /** Explicit, user-confirmed recovery for a device record that cannot be loaded. */
+  resetDevice?(
+    session: WalletSession,
+    options: { confirmed: true; isCurrent?: () => boolean },
+  ): Promise<void>;
   ensureReady(session: WalletSession, options?: EnsureReadyOptions): Promise<void>;
   /** True when this browser's device still needs an interactive wallet signature to link. */
   deviceLinkPending?(): boolean;
@@ -576,6 +591,7 @@ export interface ChatService {
   disconnect(): void;
   /** Detach the active account without revoking its stored tokens (for account switching). */
   detachAccount?(): void;
+  currentAccountId?(): string | null;
   /** Sign out a single account, revoking its tokens and clearing only its local caches. */
   /** Signs out one account and removes its local data, including its keystore entries. */
   signOutAccount?(accountId: AccountId): Promise<void>;
@@ -3668,6 +3684,7 @@ export function createChatService(
   }
 
   type PendingDeviceRegistration = {
+    resetRequiresRevocation?: boolean;
     accountId: string;
     deviceId: string;
     text: string;
@@ -3734,6 +3751,9 @@ export function createChatService(
         keyType: pending.keyType,
       });
     }
+    if (!pending.resetRequiresRevocation || pending.replaceRevokeEnvelope) {
+      clearResetRevocation(pending.accountId, pending.deviceId);
+    }
     await revokeReplacedInstallationDevice(api).catch(() => {});
   }
 
@@ -3777,13 +3797,13 @@ export function createChatService(
           ver: 1,
           kind: EnvelopeKind.KEY_REVOKE,
           offchain: false,
-          body: encodeKeyRevokeBody({
+          body: new Uint8Array(encodeKeyRevokeBody({
             v: 1,
             by: "wallet",
             kt: keyType,
             text,
             sig: signed.signatureMapB64url,
-          }),
+          })),
         }),
       );
     } catch {
@@ -3921,6 +3941,8 @@ export function createChatService(
     }
   }
 
+  let resetRelink: { accountId: string; deviceId: string } | null = null;
+
   async function bindDeviceIfNeeded(
     next: HederaWalletSession,
     device: StoredDevice,
@@ -3941,7 +3963,26 @@ export function createChatService(
       return;
     }
     if (currentRow?.status === "revoked") {
-      throw new Error("revoked-device");
+      const topic =
+        directoryTopic ??
+        activeDirectoryTopic ??
+        parseBindingText(currentRow.binding.text)?.dirTopic ??
+        "";
+      const verified = await verifyDeviceRevocation({
+        mirror,
+        directoryTopic: topic,
+        account: next.accountId,
+        deviceId: device.material.deviceId,
+        signingPublicKey: device.material.publicPackage.leafNode.signaturePublicKey,
+        devices: own.devices,
+      });
+      if (isStale(epoch, next.accountId)) return;
+      if (!verified) {
+        throw new Error(
+          "Couldn't verify this device's revocation. The device keys on this device were kept.",
+        );
+      }
+      throw new RevokedDeviceError();
     }
     // An approved signature is waiting to be registered: finish it without prompting.
     const pending = pendingDeviceRegistration;
@@ -3984,7 +4025,21 @@ export function createChatService(
     // to replace its previous device, so do not dead-end here before prepare.
     // R2-C1: if this installation still has an active device, declare a replacement so
     // prepare can proceed at the cap, and have the wallet sign that device's KEY_REVOKE.
-    const replaceCandidate = await lookupReplaceCandidate(next.accountId);
+    const resetRequiresRevocation = requiresResetRevocation(next.accountId, device.material.deviceId);
+    let replaceCandidate: Awaited<ReturnType<typeof lookupReplaceCandidate>>;
+    if (resetRequiresRevocation && apiUrl && installationId()) {
+      const response = await fetchImpl(
+        apiUrl.replace(/\/$/, "") + "/v1/devices/replace-candidate?account=" + encodeURIComponent(next.accountId),
+      );
+      if (!response.ok) throw new Error("Couldn't check the previous device. Try linking again.");
+      const candidate = (await response.json()) as { deviceId?: string | null; deviceSigningKeyHex?: string };
+      replaceCandidate =
+        candidate.deviceId && candidate.deviceSigningKeyHex
+          ? { deviceId: candidate.deviceId, deviceSigningKeyHex: candidate.deviceSigningKeyHex }
+          : null;
+    } else {
+      replaceCandidate = await lookupReplaceCandidate(next.accountId);
+    }
     let prepared: Awaited<ReturnType<typeof api.client.devicesPrepare>>;
     try {
       prepared = await api.client.devicesPrepare({
@@ -4031,6 +4086,19 @@ export function createChatService(
         keyType,
       );
     }
+    if (
+      resetRequiresRevocation &&
+      replaceCandidate &&
+      replaceCandidate.deviceId !== device.material.deviceId &&
+      !replaceRevokeEnvelope
+    ) {
+      if (!isStale(epoch, next.accountId)) {
+        deviceBindRequired = true;
+        markAccountNeedsResign(next.accountId, true);
+      }
+      throw new Error("Sign the previous device's revocation in your wallet to finish linking this device.");
+    }
+    if (resetRequiresRevocation && isStale(epoch, next.accountId)) return;
     const approved: PendingDeviceRegistration = {
       accountId: next.accountId,
       deviceId: device.material.deviceId,
@@ -4038,6 +4106,7 @@ export function createChatService(
       sig: signed.signatureMapB64url,
       keyType,
       ...(replaceRevokeEnvelope ? { replaceRevokeEnvelope } : {}),
+      ...(resetRequiresRevocation ? { resetRequiresRevocation: true } : {}),
     };
     if (!isStale(epoch, next.accountId)) pendingDeviceRegistration = approved;
     try {
@@ -4149,7 +4218,7 @@ export function createChatService(
       await bindDeviceIfNeeded(next, device, interactive, explicit);
       return device;
     } catch (cause) {
-      if (!(cause instanceof Error) || cause.message !== "revoked-device") throw cause;
+      if (!(cause instanceof RevokedDeviceError) || cause.code !== "REVOKED_DEVICE") throw cause;
       if (isStale(epoch, next.accountId)) return device;
       const fresh = await createDevice(next.accountId);
       await saveDevice(deviceStore, fresh, { replace: true });
@@ -4649,6 +4718,153 @@ export function createChatService(
       };
   }
 
+  let deviceReset: object | null = null;
+
+  async function resetUnreadableDevice(
+    requested: WalletSession,
+    options: { confirmed: true; isCurrent?: () => boolean },
+  ): Promise<void> {
+    if (options?.confirmed !== true) throw new Error("Confirm the device reset first.");
+    if (!isHederaWalletSession(requested) || requested.network !== "mainnet") {
+      throw new Error("Connected wallet cannot sign Hedera transactions.");
+    }
+    const accountId = requested.accountId;
+    const epoch = lifecycle;
+    if (isStale(epoch, accountId) || !isDeviceLoadFailed(accountId)) {
+      throw new Error("This device doesn't need to be reset.");
+    }
+    if (deviceReset) throw new Error("A device reset is already in progress.");
+    const token = {};
+    deviceReset = token;
+    const store = keyStoreFor(accountId + ":device");
+    const check = () => {
+      if (isStale(epoch, accountId) || (options.isCurrent && !options.isCurrent())) {
+        throw new Error("The active account changed. This device was not reset.");
+      }
+      if (!isDeviceLoadFailed(accountId)) {
+        throw new Error("This device doesn't need to be reset.");
+      }
+    };
+    try {
+      const before = await store.get("device-secret");
+      const account = await mirror.getAccount(accountId);
+      check();
+      if (!account || (account.keyType !== "ED25519" && account.keyType !== "ECDSA_SECP256K1") || !account.keyHex) {
+        throw new Error("Couldn't verify this account's wallet. This device was not reset.");
+      }
+      const text = [
+        "Gram: reset this device",
+        "Network: mainnet",
+        "Account: " + accountId,
+        "This device will lose access to past encrypted messages and must be linked again.",
+        "Issued at: " + utcStamp(new Date()),
+        "Nonce: " + nonceHex(),
+      ].join("\n");
+      let signed: { signatureMapB64url: string };
+      try {
+        signed = await requested.signMessage(text);
+      } catch {
+        throw new Error("Wallet approval was not received. This device was not reset.");
+      }
+      check();
+      const verified = await verifyWalletSignature({
+        text,
+        signatureMapB64url: signed.signatureMapB64url,
+        key: { type: account.keyType, keyHex: account.keyHex },
+      }).catch(() => false);
+      check();
+      if (!verified) {
+        throw new Error("The wallet signature couldn't be verified. This device was not reset.");
+      }
+
+      // If the failure was transient, keep the original identity.
+      let recovered = false;
+      try {
+        recovered = (await loadDevice(store, accountId)) !== null;
+      } catch {
+        recovered = false;
+      }
+      check();
+      if (!recovered) {
+        // Don't destroy the local record if the relay can't tell us which old installation to revoke.
+        if (apiUrl && installationId()) {
+          const response = await fetchImpl(
+            apiUrl.replace(/\/$/, "") + "/v1/devices/replace-candidate?account=" + encodeURIComponent(accountId),
+          );
+          check();
+          if (!response.ok) {
+            throw new Error("Couldn't check the previous device. This device was not reset.");
+          }
+          await response.json();
+          check();
+        }
+        const fresh = await createDevice(accountId);
+        check();
+        const current = await store.get("device-secret");
+        check();
+        const unchanged =
+          before === undefined
+            ? current === undefined
+            : current !== undefined &&
+              before.length === current.length &&
+              before.every((byte, index) => byte === current[index]);
+        if (!unchanged) {
+          throw new Error("The stored device changed. Try again before resetting it.");
+        }
+        await saveDevice(store, fresh, {
+          replace: true,
+          repairWrappingKey: true,
+          beforeSave: check,
+        });
+        if (apiUrl) {
+          try {
+            localStorage.setItem("gram-device-reset:" + accountId, fresh.material.deviceId);
+          } catch {
+            // In-memory state below still enforces revocation for this session.
+          }
+        }
+        resetRelink = { accountId, deviceId: fresh.material.deviceId };
+        if (isStale(epoch, accountId)) return;
+        lifecycle += 1;
+        authInFlight = null;
+        bindInFlight = null;
+        pendingDeviceRegistration = null;
+        deviceLinkRejected = null;
+        deviceBindRequired = false;
+        engine = null;
+        storedDevice = null;
+        setDeviceLoadFailed(accountId, false);
+        if (options.isCurrent && !options.isCurrent()) return;
+      }
+    } finally {
+      if (deviceReset === token) deviceReset = null;
+    }
+    await service.ensureReady(requested, {
+      interactiveDeviceLink: true,
+      explicitDeviceLink: true,
+    });
+  }
+
+  function requiresResetRevocation(accountId: string, deviceId: string): boolean {
+    if (resetRelink?.accountId === accountId && resetRelink.deviceId === deviceId) return true;
+    try {
+      return localStorage.getItem("gram-device-reset:" + accountId) === deviceId;
+    } catch {
+      return false;
+    }
+  }
+
+  function clearResetRevocation(accountId: string, deviceId: string): void {
+    if (resetRelink?.accountId === accountId && resetRelink.deviceId === deviceId) resetRelink = null;
+    try {
+      if (localStorage.getItem("gram-device-reset:" + accountId) === deviceId) {
+        localStorage.removeItem("gram-device-reset:" + accountId);
+      }
+    } catch {
+      // Storage may be unavailable.
+    }
+  }
+
   async function ensureReadyInternal(
     next: WalletSession,
     readyOptions?: EnsureReadyOptions,
@@ -4657,9 +4873,20 @@ export function createChatService(
       if (!isHederaWalletSession(next)) {
         throw new Error("Connected wallet cannot sign Hedera transactions.");
       }
+      if (deviceReset) {
+        // A different account may still take over; the reset itself will then abort.
+        if (session?.accountId === next.accountId) {
+          throw new Error("A device reset is in progress.");
+        }
+      }
       const previousAccount = session?.accountId ?? null;
       const switchingAccount = previousAccount !== null && previousAccount !== next.accountId;
       if (switchingAccount) {
+        // Drop the previous account's cryptographic identity before loading the next one.
+        disposeChatStateControl();
+        engine = null;
+        storedDevice = null;
+        apiSession?.detach();
         // Invalidate any ensureReady()/authenticate() still running for the previous account.
         lifecycle += 1;
         authInFlight = null;
@@ -4707,9 +4934,7 @@ export function createChatService(
         topicSync?.stop();
         topicSync = null;
         resetTyping();
-        if (switchingAccount) {
-          apiSession?.detach();
-        } else {
+        if (!switchingAccount) {
           apiSession?.clear();
         }
         freshApiSession();
@@ -5417,6 +5642,10 @@ export function createChatService(
         markStartupEnd("ensure-ready", next.accountId);
         settleReady();
       }
+    },
+
+    resetDevice(next, options) {
+      return resetUnreadableDevice(next, options);
     },
 
     async openSelf() {
@@ -7655,6 +7884,10 @@ export function createChatService(
       emitThreadActivity();
       emitFriendRequests(EMPTY_FRIEND_REQUESTS);
       notifyRealtime();
+    },
+
+    currentAccountId() {
+      return session?.accountId ?? null;
     },
 
     detachAccount() {
