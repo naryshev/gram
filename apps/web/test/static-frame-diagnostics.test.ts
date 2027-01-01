@@ -274,12 +274,12 @@ describe("standalone diagnostic page", () => {
   });
 
   it("posts from a top-level diagnostic load", () => {
-    const t = load({ framed: false,
-      parentDiffers: false, url: "https://www.app.usegram.app/frame-diag.html" });
+    const t = load({ framed: false, url: "https://www.app.usegram.app/frame-diag.html" });
     vi.advanceTimersByTime(1000);
     expect(t.fetchMock).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(t.fetchMock.mock.calls[0]![1].body))).toMatchObject({
       framed: false,
+      parentDiffers: false,
     });
   });
 
