@@ -490,6 +490,62 @@ describe("payment follow-ups", () => {
     expect(localStorage.getItem("gram-uncertain-payments:0.0.100")).toBeNull();
   }, 20_000);
 
+  it("does not restore payment storage when resume finishes after sign-out", async () => {
+    const seconds = Math.floor(Date.now() / 1000) - 540;
+    const pendingId = `0.0.100@${seconds}.1`;
+    const { clearAccountLocalData } = await import("../src/lib/multi-account.js");
+    const { alice } = await recipient({
+      onLookup: () => clearAccountLocalData("0.0.100"),
+    });
+    await seedPending(pendingId);
+    await alice.resumePendingPayments?.();
+    expect(localStorage.getItem("gram-pending-payments:0.0.100")).toBeNull();
+    expect(localStorage.getItem("gram-bubbles:0.0.100")).toBeNull();
+    expect(localStorage.getItem("gram-uncertain-payments:0.0.100")).toBeNull();
+  }, 20_000);
+
+  it("clears an uncertain entry when background confirmation resolves it", async () => {
+    const seconds = Math.floor(Date.now() / 1000) - 540;
+    const pendingId = `0.0.100@${seconds}.1`;
+    const { rememberUncertainPayment, listUncertainPayments } = await import("../src/lib/payment-pending.js");
+    const { alice, executes } = await recipient({ confirmId: pendingId, walletError: true });
+    await seedPending(pendingId);
+    rememberUncertainPayment("0.0.100", {
+      peer: "0.0.200",
+      transactionId: pendingId,
+      tinybars: "100000000",
+      createdAt: Date.now(),
+    });
+    await alice.loadThread("0.0.200");
+    expect(listUncertainPayments("0.0.100", "0.0.200").filter((row) => !row.resolved)).toHaveLength(0);
+    await alice.sendHbar("0.0.200", 200_000_000n, { confirmResend: true }).catch(() => undefined);
+    expect(executes()).toBe(1);
+  }, 20_000);
+
+  it("prompts after an unresolved payment is evicted from the cap", async () => {
+    const { rememberUncertainPayment } = await import("../src/lib/payment-pending.js");
+    const oldId = `0.0.100@${Math.floor(Date.now() / 1000) - 540}.1`;
+    rememberUncertainPayment("0.0.100", {
+      peer: "0.0.200",
+      transactionId: oldId,
+      tinybars: "100000000",
+      createdAt: Date.now() - 10_000,
+    });
+    for (let index = 0; index < 50; index += 1) {
+      rememberUncertainPayment("0.0.100", {
+        peer: "0.0.300",
+        transactionId: `0.0.100@${1_700_100_000 + index}.1`,
+        tinybars: "100000000",
+        createdAt: Date.now() - index,
+      });
+    }
+    const { alice, executes } = await recipient();
+    await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toMatchObject({
+      paymentFailure: "payment_resend_confirm",
+    });
+    expect(executes()).toBe(0);
+  }, 20_000);
+
   it("keeps 12 old failed bubbles under the failed-recheck cap", async () => {
     const { bob, lookedUp } = await recipient();
     const failed = Array.from({ length: 12 }, (_, index) => ({

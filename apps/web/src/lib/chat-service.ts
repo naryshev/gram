@@ -234,7 +234,9 @@ import {
   listRecentPayments,
   rememberRecentPayment,
   clearUncertainPayment,
+  clearUnresolvedOverflow,
   listUncertainPayments,
+  peerHasUnresolvedOverflow,
   rememberUncertainPayment,
 } from "./payment-pending.js";
 import { verifyPaymentClaim } from "./payment-verify.js";
@@ -4974,6 +4976,12 @@ export function createChatService(
   async function resumePendingPaymentsInternal(): Promise<void> {
     const current = session;
     if (!current) return;
+    const epoch = paymentEpoch;
+    const resumeCleared = () =>
+      paymentEpoch !== epoch ||
+      session?.accountId !== current.accountId ||
+      (localStorage.getItem(`gram-pending-payments:${current.accountId}`) === null &&
+        localStorage.getItem(`gram-bubbles:${current.accountId}`) === null);
     if (!paymentResumeWatchStarted) {
       paymentResumeWatchStarted = true;
       watchPaymentResume(() => {
@@ -4992,6 +5000,7 @@ export function createChatService(
         },
         timeoutMs: 8_000,
       });
+      if (resumeCleared()) return;
       if (verified.status === "confirmed") {
         await finalizeConfirmedPayment(
           pending.conversation,
@@ -5028,6 +5037,7 @@ export function createChatService(
         } catch {
           receipt = undefined;
         }
+        if (resumeCleared()) return;
         if (receipt === null) {
           rememberUncertainPayment(
             current.accountId,
@@ -5071,7 +5081,16 @@ export function createChatService(
     const since = Date.now() - PAYMENT_UNCERTAIN_RETENTION_MS;
     const found = new Map<string, { transactionId: string; tinybars: string }>();
     for (const row of listUncertainPayments(accountId, peer, since)) {
+      if (row.resolved) continue;
       found.set(row.transactionId, row);
+    }
+    if (peerHasUnresolvedOverflow(accountId, peer) && found.size === 0 && !confirmResend) {
+      throw Object.assign(new Error(paymentUncertainConfirmMessage("1")), {
+        paymentFailure: PAYMENT_RESEND_CONFIRM,
+      });
+    }
+    if (peerHasUnresolvedOverflow(accountId, peer) && confirmResend) {
+      clearUnresolvedOverflow(accountId, peer);
     }
     for (const pending of listPendingPayments(accountId)) {
       if (pending.conversation !== peer || pending.replacedBy) continue;
@@ -6129,6 +6148,7 @@ export function createChatService(
               markPaymentConfirmed(current.accountId, bubble.transactionId, peer);
             }
             bubble.paymentStatus = "confirmed";
+            clearUncertainPayment(current.accountId, bubble.transactionId);
             delete bubble.paymentError;
             delete bubble.paymentAdvisory;
           }

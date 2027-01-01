@@ -307,6 +307,7 @@ export interface UncertainPayment {
   transactionId: string;
   tinybars: string;
   createdAt: number;
+  resolved?: boolean;
 }
 
 function readUncertainPayments(accountId: string): UncertainPayment[] {
@@ -331,8 +332,44 @@ function readUncertainPayments(accountId: string): UncertainPayment[] {
 
 const UNCERTAIN_PAYMENT_CAP = 50;
 
-function capUncertainPayments(rows: UncertainPayment[]): UncertainPayment[] {
-  return [...rows].sort((left, right) => right.createdAt - left.createdAt).slice(0, UNCERTAIN_PAYMENT_CAP);
+const UNCERTAIN_OVERFLOW_KEY = "gram-uncertain-overflow";
+
+function readOverflowPeers(accountId: string): string[] {
+  try {
+    const raw = localStorage.getItem(`${UNCERTAIN_OVERFLOW_KEY}:${accountId}`);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(parsed) ? parsed.filter((peer): peer is string => typeof peer === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function markOverflowPeer(accountId: string, peer: string): void {
+  const peers = new Set(readOverflowPeers(accountId));
+  peers.add(peer);
+  localStorage.setItem(`${UNCERTAIN_OVERFLOW_KEY}:${accountId}`, JSON.stringify([...peers]));
+}
+
+export function peerHasUnresolvedOverflow(accountId: string, peer: string): boolean {
+  return readOverflowPeers(parsePaymentAccount(accountId)).includes(peer);
+}
+
+export function clearUnresolvedOverflow(accountId: string, peer: string): void {
+  const owner = parsePaymentAccount(accountId);
+  const kept = readOverflowPeers(owner).filter((item) => item !== peer);
+  if (kept.length === 0) localStorage.removeItem(`${UNCERTAIN_OVERFLOW_KEY}:${owner}`);
+  else localStorage.setItem(`${UNCERTAIN_OVERFLOW_KEY}:${owner}`, JSON.stringify(kept));
+}
+
+function capUncertainPayments(accountId: string, rows: UncertainPayment[]): UncertainPayment[] {
+  const resolved = rows.filter((row) => row.resolved);
+  const unresolved = rows.filter((row) => !row.resolved);
+  const keptUnresolved = [...unresolved].sort((left, right) => right.createdAt - left.createdAt);
+  const kept = keptUnresolved.slice(0, UNCERTAIN_PAYMENT_CAP);
+  for (const dropped of keptUnresolved.slice(UNCERTAIN_PAYMENT_CAP)) markOverflowPeer(accountId, dropped.peer);
+  const room = Math.max(0, UNCERTAIN_PAYMENT_CAP - kept.length);
+  kept.push(...resolved.sort((left, right) => right.createdAt - left.createdAt).slice(0, room));
+  return kept;
 }
 
 export function rememberUncertainPayment(accountId: string, row: UncertainPayment, sinceMs = 0): void {
@@ -343,12 +380,12 @@ export function rememberUncertainPayment(accountId: string, row: UncertainPaymen
     (item) => item.transactionId !== row.transactionId && item.createdAt >= sinceMs,
   );
   rows.push(existing ? { ...row, createdAt: existing.createdAt } : row);
-  localStorage.setItem(`${UNCERTAIN_PAYMENT_KEY}:${owner}`, JSON.stringify(capUncertainPayments(rows)));
+  localStorage.setItem(`${UNCERTAIN_PAYMENT_KEY}:${owner}`, JSON.stringify(capUncertainPayments(owner, rows)));
 }
 
 export function listUncertainPayments(accountId: string, peer?: string, sinceMs = 0): UncertainPayment[] {
   const owner = parsePaymentAccount(accountId);
-  const kept = capUncertainPayments(readUncertainPayments(owner).filter((row) => row.createdAt >= sinceMs));
+  const kept = capUncertainPayments(owner, readUncertainPayments(owner).filter((row) => row.createdAt >= sinceMs));
   if (kept.length === 0) localStorage.removeItem(`${UNCERTAIN_PAYMENT_KEY}:${owner}`);
   else localStorage.setItem(`${UNCERTAIN_PAYMENT_KEY}:${owner}`, JSON.stringify(kept));
   return kept.filter((row) => !peer || row.peer === peer);
@@ -357,8 +394,8 @@ export function listUncertainPayments(accountId: string, peer?: string, sinceMs 
 export function clearUncertainPayment(accountId: string, transactionId: string): void {
   const owner = parsePaymentAccount(accountId);
   const wanted = parsePaymentTransactionId(transactionId).mirrorId;
-  const kept = readUncertainPayments(owner).filter(
-    (row) => parsePaymentTransactionId(row.transactionId).mirrorId !== wanted,
+  const kept = readUncertainPayments(owner).map((row) =>
+    parsePaymentTransactionId(row.transactionId).mirrorId === wanted ? { ...row, resolved: true } : row,
   );
   localStorage.setItem(`${UNCERTAIN_PAYMENT_KEY}:${owner}`, JSON.stringify(kept));
 }
