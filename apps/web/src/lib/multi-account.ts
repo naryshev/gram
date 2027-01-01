@@ -362,8 +362,8 @@ export function sessionForStoredAccount(
     async signMessage(ascii: string) {
       return (await requireLive()).signMessage(ascii);
     },
-    async executeTransaction(transactionBytes: Uint8Array) {
-      return (await requireLive()).executeTransaction(transactionBytes);
+    async executeTransaction(transactionBytes: Uint8Array, options?: { beforeRequest?: () => void }) {
+      return (await requireLive()).executeTransaction(transactionBytes, options);
     },
     async disconnect() {
       const currentLive = getLiveWalletSession(entry.accountId);

@@ -5189,7 +5189,14 @@ export function createChatService(
         to,
         network: "mainnet" as const,
       };
-      const walletPromise = current.executeTransaction(frozen.bytes).then(
+      const walletPromise = current.executeTransaction(frozen.bytes, {
+        beforeRequest: () => {
+          const savedNow = getPendingPayment(current.accountId, frozen.transactionId);
+          if (!savedNow || session?.accountId !== current.accountId) {
+            throw new Error("Payment NOT sent. No wallet request was made.");
+          }
+        },
+      }).then(
         (sent) => ({ kind: "wallet" as const, sent }),
         (cause: unknown) => ({ kind: "wallet-error" as const, cause }),
       );
@@ -5239,6 +5246,19 @@ export function createChatService(
             verified.receipt.consensusTimestamp,
           );
           return { transactionId: frozen.transactionId, tinybars, status: "confirmed", bubble };
+        }
+        const walletMessage = walletResult.cause instanceof Error ? walletResult.cause.message : "";
+        if (/Payment NOT sent/i.test(walletMessage)) {
+          updatePendingPayment(current.accountId, frozen.transactionId, {
+            status: "failed",
+            error: walletMessage,
+          });
+          upsertPaymentBubble(
+            current.accountId,
+            to,
+            paymentBubbleFromPending(pending, "failed", walletMessage),
+          );
+          throw Object.assign(new Error(walletMessage), { paymentFailure: "unsent" });
         }
         if (failure.kind === "insufficient" && receipt?.result && receipt.result !== "SUCCESS") {
           updatePendingPayment(current.accountId, frozen.transactionId, {
