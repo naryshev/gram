@@ -5160,7 +5160,18 @@ export function createChatService(
       throwIfAborted();
       await announcePaymentInternal(to, frozen.transactionId, tinybars, "pending");
       throwIfAborted();
-      updatePendingPayment(current.accountId, frozen.transactionId, { status: "confirming" });
+      const saved = getPendingPayment(current.accountId, frozen.transactionId);
+      if (!saved || session?.accountId !== current.accountId) {
+        throw new Error(
+          "The payment record was cleared before the wallet request. The posted payment message will resolve from the mirror.",
+        );
+      }
+      const confirming = updatePendingPayment(current.accountId, frozen.transactionId, { status: "confirming" });
+      if (!confirming) {
+        throw new Error(
+          "The payment record was cleared before the wallet request. The posted payment message will resolve from the mirror.",
+        );
+      }
       lock.releaseDeadline();
 
       const claim = {
