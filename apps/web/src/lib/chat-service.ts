@@ -5753,7 +5753,11 @@ export function createChatService(
     transactionId: string,
     from: string,
   ): void {
-    if (!peer || from !== accountId) return;
+    if (!peer) return;
+    if (from !== accountId) {
+      markPaymentConfirmed(accountId, transactionId, peer);
+      return;
+    }
     const alreadyConfirmed = hasConfirmedPayment(accountId, transactionId);
     const unresolved = listUncertainPayments(accountId, peer).some(
       (row) => !row.resolved && row.transactionId === transactionId,
@@ -6223,6 +6227,9 @@ export function createChatService(
         }
       } catch (cause) {
         if (cause instanceof Error && (cause as { paymentOutcome?: string }).paymentOutcome) throw cause;
+        if (cause instanceof Error && /no longer retryable/i.test(cause.message)) {
+          throw withPaymentOutcome(cause.message, "unsent");
+        }
         throw withPaymentOutcome("Payment NOT sent. The payment record could not be saved.", "unsent");
       }
       const pending = getPendingPayment(current.accountId, frozen.transactionId)!;
@@ -6410,7 +6417,7 @@ export function createChatService(
             if (later.status === "confirmed") {
               await finalizeConfirmedPayment(to, frozen.transactionId, tinybars, later.receipt.consensusTimestamp);
             }
-          });
+          }).catch(() => undefined);
           if (failure.kind === "rejected") {
             await announcePaymentInternal(to, frozen.transactionId, tinybars, "failed").catch(() => undefined);
           }
@@ -6469,7 +6476,7 @@ export function createChatService(
         if (later.status === "confirmed") {
           await finalizeConfirmedPayment(to, frozen.transactionId, tinybars, later.receipt.consensusTimestamp);
         }
-      });
+      }).catch(() => undefined);
       return { transactionId: frozen.transactionId, tinybars, status: "confirming", bubble };
     } finally {
       paymentSendInFlight = false;
