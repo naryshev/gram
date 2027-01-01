@@ -71,9 +71,7 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
     };
 
     expect(Array.isArray(parsed.headers)).toBe(true);
-    const webRule = parsed.headers.find((h) =>
-      h.has?.some((c) => c.value === "app.usegram.app"),
-    );
+    const webRule = parsed.headers.find((h) => h.has?.some((c) => c.value === "app.usegram.app"));
     expect(webRule).toBeDefined();
 
     const byKey = new Map(webRule!.headers.map((h) => [h.key, h.value]));
@@ -107,7 +105,6 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
       ),
     ).toBe(true);
   });
-
 
   it("keeps landing and other non-app hosts on DENY and frame-ancestors none", () => {
     const parsed = JSON.parse(readFileSync(join(repoAppsDir, "vercel.json"), "utf8")) as {
@@ -148,6 +145,39 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
         .find((part) => part.startsWith("frame-ancestors"));
       expect(ancestors, host).toBe("frame-ancestors https://wallet.hashpack.app");
     }
+  });
+
+  it("enables CSP reporting only on the app and www app hosts", () => {
+    const parsed = JSON.parse(readFileSync(join(repoAppsDir, "vercel.json"), "utf8")) as {
+      headers: Array<{
+        has?: Array<{ type: string; value: string }>;
+        headers: Array<{ key: string; value: string }>;
+      }>;
+    };
+    const endpoint = "https://gram-api-production.up.railway.app/v1/csp-report";
+    const appHosts = ["app.usegram.app", "www.app.usegram.app"];
+    let checked = 0;
+    for (const rule of parsed.headers) {
+      const byKey = new Map(rule.headers.map((h) => [h.key, h.value]));
+      const csp = byKey.get("Content-Security-Policy") ?? "";
+      const directives = csp.split(";").map((part) => part.trim());
+      const isApp = rule.has?.some((c) => c.type === "host" && appHosts.includes(c.value));
+      if (isApp && (rule as { source?: string }).source === "/frame-diag.html") {
+        continue;
+      }
+      if (isApp) {
+        checked++;
+        expect(directives).toContain("frame-ancestors https://wallet.hashpack.app");
+        expect(directives).toContain("report-uri " + endpoint);
+        expect(directives).toContain("report-to csp-endpoint");
+        expect(byKey.get("Reporting-Endpoints")).toBe('csp-endpoint="' + endpoint + '"');
+      } else {
+        expect(csp).not.toContain("report-uri");
+        expect(csp).not.toContain("report-to");
+        expect(byKey.has("Reporting-Endpoints")).toBe(false);
+      }
+    }
+    expect(checked).toBe(2);
   });
 
   it("tightens apps/web/index.html CSP and adds SEO/social/favicon metadata", () => {
