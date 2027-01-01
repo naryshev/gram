@@ -7390,3 +7390,17 @@ dialog.framed-confirm-dialog::backdrop {
   gap: 0.5rem;
   margin-top: 1rem;
 }
+
+.device-link-retry.device-unlock-retry {
+  flex-wrap: wrap;
+}
+.device-link-retry.device-reset-confirm {
+  flex-wrap: wrap;
+}
+.device-reset-confirm .device-link-retry-text {
+  flex-basis: 100%;
+  display: block;
+}
+.device-reset-confirm p {
+  margin: 0 0 8px;
+}

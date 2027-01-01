@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { getUnverifiedDeviceRevocation, setUnverifiedDeviceRevocation } from "./lib/device-load-status.js";
 import { Route, Routes } from "react-router";
 import type { AppRuntime } from "./adapters/runtime.js";
 import { assertMainnetSession } from "./adapters/chain-wallet.js";
@@ -18,6 +19,7 @@ import { PrivacyPage } from "./pages/PrivacyPage.js";
 import { SettingsPage } from "./pages/SettingsPage.js";
 import { TermsPage } from "./pages/TermsPage.js";
 import { readStoredTokens } from "./lib/api-session.js";
+import { UNVERIFIED_REVOCATION_MESSAGE } from "./lib/chat-service.js";
 import {
   readActiveAccountId,
   readStoredAccounts,
@@ -186,8 +188,19 @@ export function App({ runtime }: { runtime: AppRuntime }) {
         }
         await runtime.chat.ensureReady(session);
         await runtime.chat.openSelf();
-      } catch {
-        // A stale or non-mainnet session stays disconnected.
+      } catch (cause) {
+        // Keep device recovery visible in the app shell, including after restoring a session.
+        const accountId = useSession.getState().session?.accountId;
+        if (
+          !cancelled &&
+          accountId &&
+          cause instanceof Error &&
+          cause.message === UNVERIFIED_REVOCATION_MESSAGE
+        ) {
+          const deviceId = runtime.chat.currentDeviceId?.() ?? getUnverifiedDeviceRevocation(accountId);
+          if (deviceId) setUnverifiedDeviceRevocation(accountId, deviceId);
+        }
+        // Other errors: a stale or non-mainnet session stays disconnected.
       }
     });
     return () => {

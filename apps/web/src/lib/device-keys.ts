@@ -25,6 +25,7 @@ import {
 } from "ts-mls";
 import { deviceKeySetupError, isSmallOrderEd25519Key, withCurveFallbacks } from "./curve-fallback.js";
 import type { DeviceKeyStore } from "./keystore-idb.js";
+import { rememberLocalDevice, sameDeviceBytes } from "./device-sync.js";
 
 /** ts-mls suite with JS Ed25519/X25519 fallbacks on browsers lacking WebCrypto support. */
 async function loadDeviceSuite(): Promise<CiphersuiteImpl> {
@@ -163,25 +164,44 @@ async function hasStoredDevice(store: DeviceKeyStore): Promise<boolean> {
 
 const saveQueues = new WeakMap<KeyStore, Promise<void>>();
 
+interface SaveDeviceOptions {
+  replace?: boolean;
+  repairWrappingKey?: boolean;
+  beforeSave?: () => void;
+  /** Replace only if the stored record is still this snapshot. */
+  expected?: { value: unknown };
+  clearConversations?: { accountId: string; generation: Uint8Array };
+}
+
+export async function readDeviceRecord(store: DeviceKeyStore): Promise<unknown> {
+  return store.readRawBytes ? store.readRawBytes(DEVICE_KEY) : store.get(DEVICE_KEY);
+}
+
 /** Never replaces an existing record unless the caller explicitly replaces it. */
 export async function saveDevice(
   store: KeyStore,
   device: StoredDevice,
-  options?: { replace?: boolean },
+  options?: SaveDeviceOptions,
 ): Promise<void> {
   const previous = saveQueues.get(store) ?? Promise.resolve();
   const run = previous
     .catch(() => undefined)
-    .then(() => saveDeviceInner(store, device, options?.replace === true));
+    .then(() => saveDeviceInner(store, device, options?.replace === true, options));
   saveQueues.set(store, run);
   try {
     await run;
   } finally {
     if (saveQueues.get(store) === run) saveQueues.delete(store);
   }
+  rememberLocalDevice(device.material.account, device.material.deviceId);
 }
 
-async function saveDeviceInner(store: DeviceKeyStore, device: StoredDevice, replace: boolean): Promise<void> {
+async function saveDeviceInner(
+  store: DeviceKeyStore,
+  device: StoredDevice,
+  replace: boolean,
+  options?: SaveDeviceOptions,
+): Promise<void> {
   if (!replace) {
     let exists: boolean;
     try {
@@ -191,7 +211,34 @@ async function saveDeviceInner(store: DeviceKeyStore, device: StoredDevice, repl
     }
     if (exists) throw deviceLoadError();
   }
-  const key = await wrappingKey(store);
+  options?.beforeSave?.();
+  let replacementWrapping: CryptoKey | null = null;
+  if (replace && options?.repairWrappingKey) {
+    const existing = await store.getKey(WRAP_KEY);
+    if (
+      !existing ||
+      existing.algorithm.name !== "AES-GCM" ||
+      !existing.usages.includes("encrypt") ||
+      !existing.usages.includes("decrypt")
+    ) {
+      if (options.expected && store.compareAndSwapBytes) {
+        replacementWrapping = await crypto.subtle.generateKey(
+          { name: "AES-GCM", length: 256 },
+          false,
+          ["encrypt", "decrypt"],
+        );
+      } else {
+        if (
+          options.expected &&
+          !sameDeviceBytes(await readDeviceRecord(store), options.expected.value)
+        ) {
+          throw new Error("The stored device changed. Try again before resetting it.");
+        }
+        await store.del(WRAP_KEY);
+      }
+    }
+  }
+  const key = replacementWrapping ?? (await wrappingKey(store));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const plain = encodeDeviceSecret(device);
   const cipher = new Uint8Array(
@@ -206,7 +253,25 @@ async function saveDeviceInner(store: DeviceKeyStore, device: StoredDevice, repl
   wrapped[0] = VERSION;
   wrapped.set(iv, 1);
   wrapped.set(cipher, 13);
-  if (replace) {
+  options?.beforeSave?.();
+  if (replace && options?.expected) {
+    let swapped: boolean;
+    if (store.compareAndSwapBytes) {
+      swapped = await store.compareAndSwapBytes(
+        DEVICE_KEY,
+        options.expected.value,
+        wrapped,
+        replacementWrapping ? { key: WRAP_KEY, value: replacementWrapping } : undefined,
+        ...(options.clearConversations ? [options.clearConversations] : []),
+      );
+    } else {
+      const current = await readDeviceRecord(store);
+      options.beforeSave?.();
+      swapped = sameDeviceBytes(current, options.expected.value);
+      if (swapped) await store.put(DEVICE_KEY, wrapped);
+    }
+    if (!swapped) throw new Error("The stored device changed. Try again before resetting it.");
+  } else if (replace) {
     await store.put(DEVICE_KEY, wrapped);
   } else if (store.addBytes) {
     if (!(await store.addBytes(DEVICE_KEY, wrapped))) throw deviceLoadError();

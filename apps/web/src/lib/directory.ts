@@ -19,7 +19,7 @@ import {
   type LedgerMessage,
 } from "@gram/protocol";
 import type { HederaWalletSession } from "../adapters/hedera-session.js";
-import type { LiveDirectory } from "./live-directory.js";
+import { LiveDirectory } from "./live-directory.js";
 import type { MirrorClient } from "./mirror.js";
 import { verifyWalletSignature } from "./wallet-verify.js";
 import { isSmallOrderEd25519Key } from "./curve-fallback.js";
@@ -609,10 +609,87 @@ export async function applyDirectorySnapshot(input: {
   return verified;
 }
 
+/** Verify a device's revocation using the already received directory snapshot. */
+export async function verifyDeviceRevocation(input: {
+  mirror: MirrorClient;
+  directoryTopic: string;
+  account: AccountId;
+  deviceId: string;
+  signingPublicKey: Uint8Array;
+  devices: readonly DirectorySnapshotDevice[];
+}): Promise<boolean> {
+  try {
+    const row = input.devices.find((device) => device.deviceId === input.deviceId);
+    if (!row || row.status !== "revoked" || !row.revocation) return false;
+    const binding = parseBindingText(row.binding.text);
+    const expected = [...input.signingPublicKey]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+    if (
+      !binding ||
+      binding.account !== input.account ||
+      binding.deviceId !== input.deviceId ||
+      binding.deviceSigningKeyHex !== expected
+    ) return false;
+    const checkedRevoked = new Set<string>();
+    await applyDirectorySnapshot({
+      directory: new LiveDirectory(),
+      mirror: input.mirror,
+      directoryTopic: input.directoryTopic,
+      account: input.account,
+      devices: input.devices,
+      activeDevices: new Map(),
+      revoked: checkedRevoked,
+    });
+    return checkedRevoked.has(input.account + "/" + input.deviceId);
+  } catch {
+    return false;
+  }
+}
+
 export function latestBinding(bindings: VerifiedBinding[], account: AccountId): VerifiedBinding | null {
   let found: VerifiedBinding | null = null;
   for (const binding of bindings) {
     if (binding.account === account) found = binding;
   }
   return found;
+}
+
+/** Verify an earlier binding before asking the wallet to revoke it during a device reset. */
+export async function verifyResetPreviousDevice(input: {
+  mirror: MirrorClient;
+  directoryTopic: string;
+  account: AccountId;
+  device: DirectorySnapshotDevice;
+}): Promise<{ deviceId: string; deviceSigningKeyHex: string; dirTopic: string } | null> {
+  try {
+    const checked = await checkDirectoryBinding(
+      {
+        directory: new LiveDirectory(),
+        mirror: input.mirror,
+        directoryTopic: input.directoryTopic,
+        account: input.account,
+        deviceId: input.device.deviceId,
+        text: input.device.binding.text,
+        sig: input.device.binding.sig,
+        keyType: input.device.binding.keyType,
+        topicId: input.device.hcs.topicId,
+        sequence: input.device.hcs.sequence,
+        consensusTimestamp: input.device.hcs.consensusTimestamp,
+        status: input.device.status,
+        revocation: input.device.revocation,
+        activeDevices: new Map(),
+        revoked: new Set(),
+      },
+      { allowExpired: true },
+    );
+    if (!checked) return null;
+    return {
+      deviceId: checked.binding.deviceId,
+      deviceSigningKeyHex: checked.binding.deviceSigningKeyHex,
+      dirTopic: input.directoryTopic,
+    };
+  } catch {
+    return null;
+  }
 }
