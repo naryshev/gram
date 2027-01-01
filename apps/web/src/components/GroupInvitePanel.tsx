@@ -1,3 +1,4 @@
+import { confirmIfFramed, isEmbeddedWindow } from "./FramedConfirm.js";
 import {
   useEffect,
   useId,
@@ -525,7 +526,18 @@ function GroupInvitePanelInner({ group, accountId, compact = false }: GroupInvit
               className="ghost"
               type="button"
               disabled={busy}
-              onClick={() => void addMember(friend.accountId, false)}
+              onClick={() => {
+                if (!isEmbeddedWindow()) {
+                  void addMember(friend.accountId, false);
+                  return;
+                }
+                const isStale = beginOperation();
+                void confirmIfFramed(
+                  `Add ${friend.nickname || friend.accountId} to this group?`,
+                ).then((ok) => {
+                  if (ok && !isStale()) void addMember(friend.accountId, false);
+                });
+              }}
             >
               Add {friend.nickname || friend.accountId}
             </button>

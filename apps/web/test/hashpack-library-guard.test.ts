@@ -78,4 +78,37 @@ describe("HashPack library guard", () => {
     window.dispatchEvent(bad);
     expect(seen).toEqual([]);
   });
+
+  it("removes wrapped message listeners through removeEventListener", () => {
+    installHashPackLibraryGuard();
+    const listener = vi.fn();
+    const handler = { handleEvent: vi.fn() };
+    const dispatch = () =>
+      window.dispatchEvent(new MessageEvent("message", { data: { type: "other" } }));
+
+    window.addEventListener("message", listener);
+    window.addEventListener("message", listener);
+    window.addEventListener("message", handler, { capture: true });
+    dispatch();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(handler.handleEvent).toHaveBeenCalledTimes(1);
+
+    window.removeEventListener("message", handler, false);
+    dispatch();
+    expect(handler.handleEvent).toHaveBeenCalledTimes(2);
+
+    window.removeEventListener("message", listener);
+    window.removeEventListener("message", handler, true);
+    listener.mockClear();
+    handler.handleEvent.mockClear();
+    dispatch();
+    expect(listener).not.toHaveBeenCalled();
+    expect(handler.handleEvent).not.toHaveBeenCalled();
+
+    window.addEventListener("message", listener);
+    dispatch();
+    expect(listener).toHaveBeenCalledTimes(1);
+    window.removeEventListener("message", listener);
+  });
+
 });

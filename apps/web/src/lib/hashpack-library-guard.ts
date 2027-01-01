@@ -38,11 +38,31 @@ export function installHashPackLibraryGuard(win: Window & typeof globalThis = wi
   installed = true;
 
   const originalAdd = win.addEventListener.bind(win);
+  const originalRemove = win.removeEventListener.bind(win);
+  type Listener = EventListenerOrEventListenerObject;
+  // A listener may be registered separately for capture and bubble phases.
+  const messageListeners = new Map<Listener, Map<boolean, EventListener>>();
+  const isCapture = (options?: boolean | EventListenerOptions) =>
+    typeof options === "boolean" ? options : Boolean(options?.capture);
+  const forget = (listener: Listener, capture: boolean, wrapped: EventListener) => {
+    const phases = messageListeners.get(listener);
+    if (phases?.get(capture) !== wrapped) return;
+    phases.delete(capture);
+    if (phases.size === 0) messageListeners.delete(listener);
+  };
+
   win.addEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | AddEventListenerOptions) => {
     if (type !== "message" || !listener) {
       return originalAdd(type, listener, options);
     }
+    const capture = isCapture(options);
+    const detail = typeof options === "object" ? options : undefined;
+    if (detail?.signal?.aborted) return;
+    let phases = messageListeners.get(listener);
+    if (phases?.has(capture)) return originalAdd(type, phases.get(capture)!, options);
+
     const wrapped: EventListener = (event) => {
+      if (detail?.once) forget(listener, capture, wrapped);
       const message = event as MessageEvent;
       if (messageType(message.data) === IFRAME_INBOUND) {
         if (message.origin !== ALLOWED_PARENT || message.source !== win.parent) return;
@@ -50,8 +70,22 @@ export function installHashPackLibraryGuard(win: Window & typeof globalThis = wi
       if (typeof listener === "function") listener.call(win, message);
       else listener.handleEvent(message);
     };
-    return originalAdd(type, wrapped, options);
+    originalAdd(type, wrapped, options);
+    if (!phases) {
+      phases = new Map();
+      messageListeners.set(listener, phases);
+    }
+    phases.set(capture, wrapped);
+    detail?.signal?.addEventListener("abort", () => forget(listener, capture, wrapped), { once: true });
   }) as typeof win.addEventListener;
+
+  win.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions) => {
+    const capture = isCapture(options);
+    const wrapped = type === "message" && listener ? messageListeners.get(listener)?.get(capture) : undefined;
+    if (!wrapped) return originalRemove(type, listener, options);
+    originalRemove(type, wrapped, options);
+    forget(listener, capture, wrapped);
+  }) as typeof win.removeEventListener;
 
   const originalPost = win.postMessage.bind(win);
   const guardedPost = function (

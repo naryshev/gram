@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
 import type { AppRuntime } from "../src/adapters/runtime.js";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
@@ -175,6 +175,52 @@ describe("invite landing and device UI", () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.200" }));
     renderApp(`/i/${code}`, runtime);
     expect(await screen.findByText(INVITE_PENDING_COPY)).toBeInTheDocument();
+  });
+
+  describe("framed invite redemption", () => {
+    const originalTop = Object.getOwnPropertyDescriptor(window, "top");
+    afterEach(() => {
+      if (originalTop) Object.defineProperty(window, "top", originalTop);
+      else delete (window as { top?: unknown }).top;
+    });
+
+    function setup(framed: boolean) {
+      Object.defineProperty(window, "top", {
+        configurable: true,
+        get: () => (framed ? ({} as Window) : window),
+      });
+      const { runtime, code } = runtimeWithInvite();
+      const redeem = vi.spyOn(runtime.chat, "redeemInvite");
+      useSession.getState().setSession(createMemorySession({ accountId: "0.0.200" }));
+      renderApp(`/i/${code}`, runtime);
+      return { redeem };
+    }
+
+    it("waits for confirmation before redeeming when framed", async () => {
+      const { redeem } = setup(true);
+      expect(await screen.findByText("Redeem this invite and join?")).toBeInTheDocument();
+      expect(redeem).not.toHaveBeenCalled();
+      const button = screen.getByRole("button", { name: "Continue" });
+      await waitFor(() => expect(button).toBeEnabled());
+      fireEvent.click(button);
+      expect(await screen.findByText(INVITE_PENDING_COPY)).toBeInTheDocument();
+      expect(redeem).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not redeem a framed invite when cancelled", async () => {
+      const { redeem } = setup(true);
+      await screen.findByText("Redeem this invite and join?");
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      expect(await screen.findByText("Invite not redeemed.")).toBeInTheDocument();
+      expect(redeem).not.toHaveBeenCalled();
+    });
+
+    it("redeems automatically without a dialog when not framed", async () => {
+      const { redeem } = setup(false);
+      expect(await screen.findByText(INVITE_PENDING_COPY)).toBeInTheDocument();
+      expect(redeem).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText("Redeem this invite and join?")).toBeNull();
+    });
   });
 
   it("shows an honest miss when the invite code is not on this device", () => {
