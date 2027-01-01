@@ -208,9 +208,15 @@ export function ChatsPage() {
   const appendMessage = useSession((state) => state.appendMessage);
   const setThread = useSession((state) => state.setThread);
   const [balanceTinybars, setBalanceTinybars] = useState<bigint | null>(null);
-  const [resendPrompt, setResendPrompt] = useState<string | null>(null);
+  const [resendPrompt, setResendPrompt] = useState<{ id: number; text: string } | null>(null);
   const [retryError, setRetryError] = useState("");
   const resendResolveRef = useRef<((confirmed: boolean) => void) | null>(null);
+  const resendPromptIdRef = useRef(0);
+  const showResendPrompt = (text: string) => {
+    const id = resendPromptIdRef.current + 1;
+    resendPromptIdRef.current = id;
+    setResendPrompt({ id, text });
+  };
   const threadQuery = useShell((state) => state.threadQuery);
 
   const routeParse = routeAccount ? parseAccountId(routeAccount) : null;
@@ -502,7 +508,7 @@ export function ChatsPage() {
         for (let attempt = 0; attempt < 3; attempt += 1) {
           const confirmed = await new Promise<boolean>((resolve) => {
             resendResolveRef.current = resolve;
-            setResendPrompt(
+            showResendPrompt(
               prompt instanceof Error ? prompt.message : "You may have already sent HBAR to this person, send again?",
             );
           });
@@ -724,7 +730,7 @@ export function ChatsPage() {
                                   for (let attempt = 0; attempt < 3; attempt += 1) {
                                     const confirmed = await new Promise<boolean>((resolve) => {
                                       resendResolveRef.current = resolve;
-                                      setResendPrompt(
+                                      showResendPrompt(
                                         prompt instanceof Error
                                           ? prompt.message
                                           : "You may have already sent HBAR to this person, send again?",
@@ -854,15 +860,19 @@ export function ChatsPage() {
       )}
       {resendPrompt ? (
         <PaymentResendDialog
-          prompt={resendPrompt}
-          onClose={() => {
+          prompt={resendPrompt.text}
+          promptId={resendPrompt.id}
+          onClose={(promptId) => {
+            if (promptId !== resendPromptIdRef.current) return;
             resendResolveRef.current?.(false);
             resendResolveRef.current = null;
             setResendPrompt(null);
           }}
-          onConfirm={() => {
+          onConfirm={(promptId) => {
+            if (promptId !== resendPromptIdRef.current) return;
             resendResolveRef.current?.(true);
             resendResolveRef.current = null;
+            setResendPrompt(null);
           }}
         />
       ) : null}

@@ -131,9 +131,10 @@ describe("payment round 4", () => {
       confirmed: false,
       status: "failed",
     });
+    const confirmToken = (await import("../src/lib/payment-pending.js")).paymentConfirmGeneration("0.0.100", "0.0.200");
     await Promise.allSettled([
-      alice.retryPayment?.("0.0.200", "0.0.100@1700000000.1", { confirmResend: true, confirmToken: "0" }),
-      alice.retryPayment?.("0.0.200", "0.0.100@1700000000.1", { confirmResend: true, confirmToken: "0" }),
+      alice.retryPayment?.("0.0.200", "0.0.100@1700000000.1", { confirmResend: true, confirmToken }),
+      alice.retryPayment?.("0.0.200", "0.0.100@1700000000.1", { confirmResend: true, confirmToken }),
     ]);
     expect(executes()).toBe(1);
     expect(getPendingPayment("0.0.100", "0.0.100@1700000000.1")?.replacedBy).toBeTruthy();

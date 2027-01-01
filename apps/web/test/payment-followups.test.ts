@@ -772,6 +772,107 @@ describe("payment follow-ups", () => {
     expect(resumed.executes()).toBe(0);
   }, 40_000);
 
+  it("keeps payment generations separate and rejects a missing or cleared generation", async () => {
+    const {
+      paymentConfirmGeneration,
+      consumePaymentConfirmGeneration,
+    } = await import("../src/lib/payment-pending.js");
+    const { clearAccountLocalData } = await import("../src/lib/multi-account.js");
+    const first = paymentConfirmGeneration("0.0.100", "0.0.200");
+    const other = paymentConfirmGeneration("0.0.100", "0.0.300");
+    expect(first).not.toBe(other);
+    consumePaymentConfirmGeneration("0.0.100", "0.0.200");
+    expect(paymentConfirmGeneration("0.0.100", "0.0.300")).toBe(other);
+    localStorage.setItem("gram-payment-generation:0.0.100:0.0.200", "not-a-generation");
+    const replaced = paymentConfirmGeneration("0.0.100", "0.0.200");
+    expect(replaced).not.toBe("not-a-generation");
+    expect(replaced).not.toBe(first);
+
+    const seconds = Math.floor(Date.now() / 1000) - 540;
+    const pendingId = `0.0.100@${seconds}.1`;
+    const { alice, executes } = await recipient();
+    seedOrphan(pendingId);
+    const prompt = await alice.sendHbar("0.0.200", 100_000_000n).catch((cause: unknown) => cause);
+    const token = (prompt as { paymentConfirmToken?: string }).paymentConfirmToken;
+    clearAccountLocalData("0.0.100");
+    seedOrphan(pendingId);
+    await expect(
+      alice.sendHbar("0.0.200", 100_000_000n, { confirmResend: true, confirmToken: token }),
+    ).rejects.toMatchObject({ paymentFailure: "payment_resend_confirm" });
+    expect(executes()).toBe(0);
+  }, 20_000);
+
+  it("does not clear a legacy overflow flag when an unrelated payment confirms", async () => {
+    const { peerHasUnresolvedOverflow } = await import("../src/lib/payment-pending.js");
+    localStorage.setItem("gram-uncertain-overflow:0.0.100", JSON.stringify([{ peer: "0.0.200", tinybars: "200000000" }]));
+    const seconds = Math.floor(Date.now() / 1000) - 30;
+    const unrelated = `0.0.100@${seconds}.1`;
+    const { alice } = await recipient({ confirmId: unrelated });
+    await seedPending(unrelated);
+    await alice.resumePendingPayments?.();
+    expect(peerHasUnresolvedOverflow("0.0.100", "0.0.200")).toBe(true);
+  }, 20_000);
+
+  it("clears an accepted overflow flag when the mirror confirms the replacement", async () => {
+    const { rememberUncertainPayment, peerHasUnresolvedOverflow } = await import("../src/lib/payment-pending.js");
+    const oldId = `0.0.100@${Math.floor(Date.now() / 1000) - 540}.1`;
+    rememberUncertainPayment("0.0.100", {
+      peer: "0.0.200",
+      transactionId: oldId,
+      tinybars: "200000000",
+      createdAt: Date.now() - 10_000,
+    });
+    for (let index = 0; index < 50; index += 1) {
+      rememberUncertainPayment("0.0.100", {
+        peer: "0.0.300",
+        transactionId: `0.0.100@${1_700_400_000 + index}.1`,
+        tinybars: "100000000",
+        createdAt: Date.now() - index,
+      });
+    }
+    let confirmReplacement = false;
+    const pending = await recipient({
+      walletError: true,
+      confirmReplacementOnly: () => confirmReplacement,
+      originalId: oldId,
+    });
+    const prompt = await pending.alice.sendHbar("0.0.200", 100_000_000n).catch((cause: unknown) => cause);
+    await pending.alice
+      .sendHbar("0.0.200", 100_000_000n, {
+        confirmResend: true,
+        confirmToken: (prompt as { paymentConfirmToken?: string }).paymentConfirmToken,
+      })
+      .catch(() => undefined);
+    expect(peerHasUnresolvedOverflow("0.0.100", "0.0.200")).toBe(true);
+    confirmReplacement = true;
+    await pending.alice.loadThread("0.0.200");
+    expect(peerHasUnresolvedOverflow("0.0.100", "0.0.200")).toBe(false);
+  }, 30_000);
+
+  it("marks a pre-wallet storage failure as not sent", async () => {
+    const seconds = Math.floor(Date.now() / 1000) - 540;
+    const pendingId = `0.0.100@${seconds}.1`;
+    const { alice, executes } = await recipient();
+    seedOrphan(pendingId);
+    const prompt = await alice.sendHbar("0.0.200", 100_000_000n).catch((cause: unknown) => cause);
+    const original = Storage.prototype.setItem;
+    Storage.prototype.setItem = function setItem(key, value) {
+      if (String(key).startsWith("gram-payment-generation:")) throw new Error("quota");
+      return original.call(this, key, value);
+    };
+    try {
+      await expect(
+        alice.sendHbar("0.0.200", 100_000_000n, {
+          confirmResend: true,
+          confirmToken: (prompt as { paymentConfirmToken?: string }).paymentConfirmToken,
+        }),
+      ).rejects.toMatchObject({ paymentOutcome: "unsent" });
+    } finally {
+      Storage.prototype.setItem = original;
+    }
+    expect(executes()).toBe(0);
+  }, 20_000);
+
   it("clears an expired orphan uncertain entry when background confirmation succeeds", async () => {
     const seconds = Math.floor(Date.now() / 1000) - 540;
     const orphanId = `0.0.100@${seconds}.1`;

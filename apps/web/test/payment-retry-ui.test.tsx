@@ -119,6 +119,22 @@ describe("payment error copy", () => {
     expect(calls).toBe(2);
   });
 
+  it("shows Payment NOT sent when the payment record cannot be saved", async () => {
+    const user = userEvent.setup();
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+    renderApp(
+      "/chats/0.0.5678",
+      composerRuntime({
+        sendHbar: async () => {
+          throw withPaymentOutcome("Payment NOT sent. The payment record could not be saved.", "unsent");
+        },
+      }),
+    );
+    await openPayment(user);
+    expect(await screen.findByText(/Payment NOT sent/)).toBeInTheDocument();
+    expect(screen.queryByText(/may have been sent/i)).toBeNull();
+  });
+
   it("shows an uncertain Retry failure without saying Payment NOT sent", async () => {
     const user = userEvent.setup();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));

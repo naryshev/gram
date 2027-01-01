@@ -4969,6 +4969,13 @@ export function createChatService(
     noteOutgoingPaymentConfirmed(current.accountId, peer, transactionId, current.accountId);
     clearUncertainPayment(current.accountId, transactionId);
     clearUnresolvedOverflow(current.accountId, peer, transactionId);
+    if (
+      listPendingPayments(current.accountId).some(
+        (row) => row.transactionId === transactionId && row.acceptedResend,
+      )
+    ) {
+      clearUnresolvedOverflow(current.accountId, peer);
+    }
     updatePendingPayment(current.accountId, transactionId, { status: "confirmed", confirmed: true });
     try {
       await announcePaymentInternal(peer, transactionId, tinybars, "confirmed");
@@ -5261,7 +5268,12 @@ export function createChatService(
       }
     }
     if (options?.confirmResend) {
-      const expected = paymentConfirmGeneration(current.accountId, to);
+      let expected: string;
+      try {
+        expected = paymentConfirmGeneration(current.accountId, to);
+      } catch {
+        throw withPaymentOutcome("Payment NOT sent. The payment record could not be saved.", "unsent");
+      }
       if ((options.confirmToken ?? "") !== expected) {
         const uncertain = await guardUncertainPayments(current.accountId, to, false);
         if (uncertain) return uncertain;
@@ -5382,12 +5394,18 @@ export function createChatService(
         posted: false,
         confirmed: false,
         status: "pending" as const,
+        ...(options?.confirmResend ? { acceptedResend: true } : {}),
       };
-      if (options?.confirmResend) consumePaymentConfirmGeneration(current.accountId, to);
-      if (options?.replaceTransactionId) {
-        saveReplacementPayment(current.accountId, options.replaceTransactionId, pendingRow);
-      } else {
-        persistPendingPayment(current.accountId, pendingRow);
+      try {
+        if (options?.confirmResend) consumePaymentConfirmGeneration(current.accountId, to);
+        if (options?.replaceTransactionId) {
+          saveReplacementPayment(current.accountId, options.replaceTransactionId, pendingRow);
+        } else {
+          persistPendingPayment(current.accountId, pendingRow);
+        }
+      } catch (cause) {
+        if (cause instanceof Error && (cause as { paymentOutcome?: string }).paymentOutcome) throw cause;
+        throw withPaymentOutcome("Payment NOT sent. The payment record could not be saved.", "unsent");
       }
       const pending = getPendingPayment(current.accountId, frozen.transactionId)!;
       rememberRecentPayment(
@@ -6212,6 +6230,13 @@ export function createChatService(
             bubble.paymentStatus = "confirmed";
             clearUncertainPayment(current.accountId, bubble.transactionId);
             clearUnresolvedOverflow(current.accountId, peer, bubble.transactionId);
+            if (
+              listPendingPayments(current.accountId).some(
+                (row) => row.transactionId === bubble.transactionId && row.acceptedResend,
+              )
+            ) {
+              clearUnresolvedOverflow(current.accountId, peer);
+            }
             delete bubble.paymentError;
             delete bubble.paymentAdvisory;
           }
@@ -6306,6 +6331,13 @@ export function createChatService(
               bubble.paymentStatus = "confirmed";
               clearUncertainPayment(current.accountId, bubble.transactionId);
               clearUnresolvedOverflow(current.accountId, peer, bubble.transactionId);
+              if (
+                listPendingPayments(current.accountId).some(
+                  (row) => row.transactionId === bubble.transactionId && row.acceptedResend,
+                )
+              ) {
+                clearUnresolvedOverflow(current.accountId, peer);
+              }
               delete bubble.paymentError;
               delete bubble.paymentAdvisory;
             }

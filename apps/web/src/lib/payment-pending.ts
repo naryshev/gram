@@ -16,6 +16,7 @@ export interface PendingPayment {
   status: "pending" | "confirming" | "confirmed" | "failed" | "rejected" | "uncertain";
   error?: string;
   replacedBy?: string;
+  acceptedResend?: boolean;
 }
 
 function storageKey(accountId: string): string {
@@ -346,6 +347,7 @@ interface OverflowPeer {
   peer: string;
   tinybars?: string;
   transactionIds?: string[];
+  createdAt?: number;
 }
 
 function readOverflowPeers(accountId: string): OverflowPeer[] {
@@ -364,6 +366,7 @@ function readOverflowPeers(accountId: string): OverflowPeer[] {
         transactionIds: Array.isArray(row.transactionIds)
           ? row.transactionIds.filter((id): id is string => typeof id === "string")
           : undefined,
+        createdAt: typeof row.createdAt === "number" ? row.createdAt : undefined,
       }];
     });
   } catch {
@@ -375,23 +378,43 @@ function markOverflowPeer(accountId: string, peer: string, tinybars?: string, tr
   const existing = readOverflowPeers(accountId).find((item) => item.peer === peer);
   const peers = readOverflowPeers(accountId).filter((item) => item.peer !== peer);
   const transactionIds = [...new Set([...(existing?.transactionIds ?? []), ...(transactionId ? [transactionId] : [])])];
-  peers.push({ peer, tinybars: tinybars ?? existing?.tinybars, transactionIds });
+  peers.push({
+    peer,
+    tinybars: tinybars ?? existing?.tinybars,
+    transactionIds,
+    createdAt: existing?.createdAt ?? Date.now(),
+  });
   localStorage.setItem(`${UNCERTAIN_OVERFLOW_KEY}:${accountId}`, JSON.stringify(peers));
 }
 
+const OVERFLOW_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+function liveOverflowPeers(accountId: string): OverflowPeer[] {
+  const now = Date.now();
+  const kept = readOverflowPeers(accountId).flatMap((item) => {
+    const createdAt = item.createdAt ?? now;
+    if (now - createdAt >= OVERFLOW_RETENTION_MS) return [];
+    return [{ ...item, createdAt }];
+  });
+  if (kept.length === 0) localStorage.removeItem(`${UNCERTAIN_OVERFLOW_KEY}:${accountId}`);
+  else localStorage.setItem(`${UNCERTAIN_OVERFLOW_KEY}:${accountId}`, JSON.stringify(kept));
+  return kept;
+}
+
 export function peerHasUnresolvedOverflow(accountId: string, peer: string): boolean {
-  return readOverflowPeers(parsePaymentAccount(accountId)).some((item) => item.peer === peer);
+  return liveOverflowPeers(parsePaymentAccount(accountId)).some((item) => item.peer === peer);
 }
 
 export function overflowPaymentAmount(accountId: string, peer: string): string | undefined {
-  return readOverflowPeers(parsePaymentAccount(accountId)).find((item) => item.peer === peer)?.tinybars;
+  return liveOverflowPeers(parsePaymentAccount(accountId)).find((item) => item.peer === peer)?.tinybars;
 }
 
 export function clearUnresolvedOverflow(accountId: string, peer: string, transactionId?: string): void {
   const owner = parsePaymentAccount(accountId);
   const kept = readOverflowPeers(owner).flatMap((item) => {
     if (item.peer !== peer) return [item];
-    if (!transactionId || !item.transactionIds || item.transactionIds.length === 0) return [];
+    if (!transactionId) return [];
+    if (!item.transactionIds || item.transactionIds.length === 0) return [item];
     const transactionIds = item.transactionIds.filter((id) => id !== transactionId);
     return transactionIds.length === 0 ? [] : [{ ...item, transactionIds }];
   });
@@ -432,36 +455,33 @@ export function listUncertainPayments(accountId: string, peer?: string, sinceMs 
 }
 
 const PAYMENT_GENERATION_KEY = "gram-payment-generation";
+const GENERATION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-function readPaymentGenerations(accountId: string): Record<string, number> {
+function paymentGenerationKey(accountId: string, peer: string): string {
+  return `${PAYMENT_GENERATION_KEY}:${parsePaymentAccount(accountId)}:${parsePaymentAccount(peer)}`;
+}
+
+function readPaymentGeneration(accountId: string, peer: string): string | null {
   try {
-    const raw = localStorage.getItem(`${PAYMENT_GENERATION_KEY}:${accountId}`);
-    const parsed = raw ? (JSON.parse(raw) as unknown) : {};
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    const out: Record<string, number> = {};
-    for (const [peer, value] of Object.entries(parsed as Record<string, unknown>)) {
-      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) out[peer] = value;
-    }
-    return out;
+    const raw = localStorage.getItem(paymentGenerationKey(accountId, peer));
+    return raw && GENERATION_ID.test(raw) ? raw : null;
   } catch {
-    return {};
+    return null;
   }
 }
 
 export function paymentConfirmGeneration(accountId: string, peer: string): string {
-  const owner = parsePaymentAccount(accountId);
-  const conversation = parsePaymentAccount(peer);
-  return String(readPaymentGenerations(owner)[conversation] ?? 0);
+  const existing = readPaymentGeneration(accountId, peer);
+  if (existing) return existing;
+  const minted = crypto.randomUUID();
+  localStorage.setItem(paymentGenerationKey(accountId, peer), minted);
+  return minted;
 }
 
 export function consumePaymentConfirmGeneration(accountId: string, peer: string): string {
-  const owner = parsePaymentAccount(accountId);
-  const conversation = parsePaymentAccount(peer);
-  const generations = readPaymentGenerations(owner);
-  const next = (generations[conversation] ?? 0) + 1;
-  generations[conversation] = next;
-  localStorage.setItem(`${PAYMENT_GENERATION_KEY}:${owner}`, JSON.stringify(generations));
-  return String(next);
+  const next = crypto.randomUUID();
+  localStorage.setItem(paymentGenerationKey(accountId, peer), next);
+  return next;
 }
 
 export function clearUncertainPayment(accountId: string, transactionId: string): void {
