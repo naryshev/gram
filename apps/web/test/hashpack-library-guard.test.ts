@@ -111,4 +111,29 @@ describe("HashPack library guard", () => {
     window.removeEventListener("message", listener);
   });
 
+
+  it("removes the abort callback from a shared signal when the message listener is removed", () => {
+    installHashPackLibraryGuard();
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const add = vi.spyOn(signal, "addEventListener");
+    const remove = vi.spyOn(signal, "removeEventListener");
+    const listener = vi.fn();
+    const other = vi.fn();
+
+    window.addEventListener("message", other, { signal });
+    for (let i = 0; i < 3; i++) {
+      window.addEventListener("message", listener, { signal });
+      window.removeEventListener("message", listener);
+      const callback = add.mock.calls.filter(([type]) => type === "abort").at(-1)?.[1];
+      expect(callback).toBeDefined();
+      expect(remove).toHaveBeenLastCalledWith("abort", callback);
+    }
+    controller.abort();
+    other.mockClear();
+    window.dispatchEvent(new MessageEvent("message", { data: { type: "other" } }));
+    expect(other).not.toHaveBeenCalled();
+    expect(listener).not.toHaveBeenCalled();
+  });
+
 });

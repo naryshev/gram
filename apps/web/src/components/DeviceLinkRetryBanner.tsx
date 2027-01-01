@@ -1,3 +1,4 @@
+import { runAfterFramedConfirmation } from "./FramedConfirm.js";
 import { useEffect, useRef, useState } from "react";
 import { useSession } from "../state/session.js";
 import { isHederaWalletSession } from "../adapters/hedera-session.js";
@@ -181,7 +182,7 @@ export function DeviceLinkRetryBanner() {
             Connecting…
           </button>
         ) : noResponse ? (
-          <button type="button" onClick={reconnect}>
+          <button type="button" onClick={() => runAfterFramedConfirmation("Reconnect your wallet?", reconnect)}>
             Reconnect wallet
           </button>
         ) : busy ? (

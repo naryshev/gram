@@ -1,4 +1,4 @@
-import { confirmIfFramed, isEmbeddedWindow } from "../components/FramedConfirm.js";
+import { confirmIfFramed, isEmbeddedWindow, runAfterFramedConfirmation } from "../components/FramedConfirm.js";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { FriendRequestInlineForm } from "../components/FriendRequestInlineForm.js";
@@ -166,12 +166,15 @@ function WalletCard({
       setComposingRequest(true);
       return;
     }
-    bookmarkFriend(ownerAccountId, wallet.account);
-    onFriendsChanged();
+    runAfterFramedConfirmation(`Bookmark ${wallet.account} as a friend?`, () => {
+      bookmarkFriend(ownerAccountId, wallet.account);
+      onFriendsChanged();
+    });
   }
 
   async function handleSendRequest(introMessage: string) {
     if (actionInFlight.current) return;
+    if (isEmbeddedWindow() && !(await confirmIfFramed(`Send a friend request to ${wallet.account}?`))) return;
     actionInFlight.current = true;
     onBusy(true);
     setStatus("");

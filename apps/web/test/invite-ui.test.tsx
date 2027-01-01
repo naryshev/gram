@@ -1,5 +1,6 @@
+import { GROUP_INVITE_EXPIRED_COPY } from "../src/lib/group-invites.js";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
@@ -198,7 +199,7 @@ describe("invite landing and device UI", () => {
 
     it("waits for confirmation before redeeming when framed", async () => {
       const { redeem } = setup(true);
-      expect(await screen.findByText("Redeem this invite and join?")).toBeInTheDocument();
+      expect(await screen.findByText(/^Redeem invite .+ and join the community "Hangout" as 0\.0\.200\?$/)).toBeInTheDocument();
       expect(redeem).not.toHaveBeenCalled();
       const button = screen.getByRole("button", { name: "Continue" });
       await waitFor(() => expect(button).toBeEnabled());
@@ -209,9 +210,66 @@ describe("invite landing and device UI", () => {
 
     it("does not redeem a framed invite when cancelled", async () => {
       const { redeem } = setup(true);
-      await screen.findByText("Redeem this invite and join?");
+      await screen.findByText(/^Redeem invite .+ and join the community "Hangout" as 0\.0\.200\?$/);
       fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
       expect(await screen.findByText("Invite not redeemed.")).toBeInTheDocument();
+      expect(redeem).not.toHaveBeenCalled();
+    });
+
+    it("waits for the invite to load before asking to redeem it when framed", async () => {
+      Object.defineProperty(window, "top", { configurable: true, get: () => ({}) });
+      const { runtime, code } = runtimeWithInvite();
+      const invite = runtime.chat.lookupInvite(code)!;
+      let resolveLookup!: (value: typeof invite) => void;
+      runtime.chat.lookupInviteRemote = () =>
+        new Promise((resolve) => {
+          resolveLookup = resolve;
+        });
+      const redeem = vi.spyOn(runtime.chat, "redeemInvite");
+      useSession.getState().setSession(createMemorySession({ accountId: "0.0.200" }));
+      renderApp(`/i/${code}`, runtime);
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(redeem).not.toHaveBeenCalled();
+
+      await act(async () => {
+        resolveLookup(invite);
+      });
+      expect(
+        await screen.findByText(`Redeem invite ${code} and join the community "Hangout" as 0.0.200?`),
+      ).toBeInTheDocument();
+      expect(redeem).not.toHaveBeenCalled();
+    });
+
+    it("names the target group in the framed invite confirmation", async () => {
+      Object.defineProperty(window, "top", { configurable: true, get: () => ({}) });
+      const { runtime, code } = runtimeWithInvite();
+      const invite = { ...runtime.chat.lookupInvite(code)!, serverId: "", conversationId: "group-1" };
+      runtime.chat.lookupInviteRemote = async () => invite;
+      runtime.chat.listGroups = () => [
+        { id: "group-1", name: "Weekend hikers" } as ReturnType<typeof runtime.chat.listGroups>[number],
+      ];
+      const redeem = vi.spyOn(runtime.chat, "redeemInvite");
+      useSession.getState().setSession(createMemorySession({ accountId: "0.0.200" }));
+      renderApp(`/i/${code}`, runtime);
+      expect(
+        await screen.findByText(`Redeem invite ${code} and join the group "Weekend hikers" as 0.0.200?`),
+      ).toBeInTheDocument();
+      expect(redeem).not.toHaveBeenCalled();
+    });
+
+    it("does not ask to redeem an unknown or expired invite when framed", async () => {
+      Object.defineProperty(window, "top", { configurable: true, get: () => ({}) });
+      const { runtime, code } = runtimeWithInvite();
+      const invite = runtime.chat.lookupInvite(code)!;
+      runtime.chat.lookupInviteRemote = async () => ({ ...invite, expiresAt: new Date(0).toISOString() });
+      const redeem = vi.spyOn(runtime.chat, "redeemInvite");
+      useSession.getState().setSession(createMemorySession({ accountId: "0.0.200" }));
+      renderApp(`/i/${code}`, runtime);
+      expect(await screen.findByText(GROUP_INVITE_EXPIRED_COPY)).toBeInTheDocument();
+      expect(screen.queryByRole("dialog")).toBeNull();
       expect(redeem).not.toHaveBeenCalled();
     });
 
@@ -219,7 +277,7 @@ describe("invite landing and device UI", () => {
       const { redeem } = setup(false);
       expect(await screen.findByText(INVITE_PENDING_COPY)).toBeInTheDocument();
       expect(redeem).toHaveBeenCalledTimes(1);
-      expect(screen.queryByText("Redeem this invite and join?")).toBeNull();
+      expect(screen.queryByText(/^Redeem invite .+ and join the community "Hangout" as 0\.0\.200\?$/)).toBeNull();
     });
   });
 

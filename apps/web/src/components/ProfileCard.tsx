@@ -1,4 +1,4 @@
-import { confirmIfFramed, isEmbeddedWindow } from "./FramedConfirm.js";
+import { confirmIfFramed, isEmbeddedWindow, runAfterFramedConfirmation } from "./FramedConfirm.js";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
@@ -231,12 +231,15 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
       setComposingRequest(true);
       return;
     }
-    bookmarkFriend(session.accountId, parsed.accountId);
-    setFriendTick((t) => t + 1);
+    runAfterFramedConfirmation(`Bookmark ${parsed.accountId} as a friend?`, () => {
+      bookmarkFriend(session.accountId, parsed.accountId);
+      setFriendTick((t) => t + 1);
+    });
   }
 
   async function handleSendRequest(introMessage: string) {
     if (!parsed.ok || actionInFlight.current) return;
+    if (isEmbeddedWindow() && !(await confirmIfFramed(`Send a friend request to ${parsed.accountId}?`))) return;
     actionInFlight.current = true;
     setBusy(true);
     setStatus("");

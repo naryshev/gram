@@ -44,9 +44,12 @@ export function installHashPackLibraryGuard(win: Window & typeof globalThis = wi
   const messageListeners = new Map<Listener, Map<boolean, EventListener>>();
   const isCapture = (options?: boolean | EventListenerOptions) =>
     typeof options === "boolean" ? options : Boolean(options?.capture);
+  const abortCleanups = new Map<EventListener, () => void>();
   const forget = (listener: Listener, capture: boolean, wrapped: EventListener) => {
     const phases = messageListeners.get(listener);
     if (phases?.get(capture) !== wrapped) return;
+    abortCleanups.get(wrapped)?.();
+    abortCleanups.delete(wrapped);
     phases.delete(capture);
     if (phases.size === 0) messageListeners.delete(listener);
   };
@@ -76,7 +79,12 @@ export function installHashPackLibraryGuard(win: Window & typeof globalThis = wi
       messageListeners.set(listener, phases);
     }
     phases.set(capture, wrapped);
-    detail?.signal?.addEventListener("abort", () => forget(listener, capture, wrapped), { once: true });
+    const signal = detail?.signal;
+    if (signal) {
+      const onAbort = () => forget(listener, capture, wrapped);
+      signal.addEventListener("abort", onAbort, { once: true });
+      abortCleanups.set(wrapped, () => signal.removeEventListener("abort", onAbort));
+    }
   }) as typeof win.addEventListener;
 
   win.removeEventListener = ((type: string, listener: EventListenerOrEventListenerObject, options?: boolean | EventListenerOptions) => {

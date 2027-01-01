@@ -23,7 +23,7 @@ import {
   type KeyPackage,
   type PrivateKeyPackage,
 } from "ts-mls";
-import { deviceKeySetupError, withCurveFallbacks } from "./curve-fallback.js";
+import { deviceKeySetupError, isSmallOrderEd25519Key, withCurveFallbacks } from "./curve-fallback.js";
 
 /** ts-mls suite with JS Ed25519/X25519 fallbacks on browsers lacking WebCrypto support. */
 async function loadDeviceSuite(): Promise<CiphersuiteImpl> {
@@ -37,6 +37,9 @@ export function decodeKeyPackageBytes(bytes: Uint8Array): KeyPackage {
   if (consumed !== bytes.length) throw new Error("KeyPackage has trailing bytes");
   if (message.wireformat !== wireformats.mls_key_package) {
     throw new Error("bytes are not a KeyPackage");
+  }
+  if (isSmallOrderEd25519Key(message.keyPackage.leafNode.signaturePublicKey)) {
+    throw new Error("KeyPackage has a small-order Ed25519 signature public key");
   }
   return message.keyPackage;
 }

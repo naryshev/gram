@@ -284,6 +284,12 @@ function GroupInvitePanelInner({ group, accountId, compact = false }: GroupInvit
 
   async function createLink() {
     if (busyRef.current) return;
+    if (isEmbeddedWindow()) {
+      const isStale = beginOperation();
+      if (isStale()) return;
+      if (!(await confirmIfFramed(`Create an invite link for ${group.name}?`))) return;
+      if (isStale() || busyRef.current) return;
+    }
     const isStale = beginOperation();
     if (isStale()) return;
     setSuggestionsOpen(false);

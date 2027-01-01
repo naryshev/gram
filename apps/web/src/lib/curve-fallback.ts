@@ -34,12 +34,26 @@ function logFallback(algorithm: string, reason: unknown): void {
   }
 }
 
+function isUnsupported(cause: unknown): boolean {
+  return (
+    typeof cause === "object" &&
+    cause !== null &&
+    "name" in cause &&
+    (cause as { name?: unknown }).name === "NotSupportedError"
+  );
+}
+
 /** Probe native Ed25519 once (generate, export, sign, verify) and cache the result. */
 export function ed25519Support(): Promise<CurveSupport> {
-  ed25519Probe ??= (async () => {
+  if (ed25519Probe) return ed25519Probe;
+  const probe: Promise<CurveSupport> = (async (): Promise<CurveSupport> => {
     const subtle = globalThis.crypto?.subtle;
     if (!subtle) {
       logFallback("Ed25519", new Error("crypto.subtle missing"));
+      return "fallback";
+    }
+    if (typeof subtle.generateKey !== "function") {
+      logFallback("Ed25519", new Error("crypto.subtle.generateKey missing"));
       return "fallback";
     }
     try {
@@ -53,19 +67,29 @@ export function ed25519Support(): Promise<CurveSupport> {
       if (!ok || raw.length !== 32) throw new Error("Ed25519 self-test failed");
       return "native";
     } catch (cause) {
+      if (!isUnsupported(cause)) throw cause;
       logFallback("Ed25519", cause);
       return "fallback";
     }
-  })();
-  return ed25519Probe;
+  })().catch((cause: unknown): CurveSupport => {
+    if (ed25519Probe === probe) ed25519Probe = null;
+    throw cause;
+  });
+  ed25519Probe = probe;
+  return probe;
 }
 
 /** Probe native X25519 once (generate, export, deriveBits) and cache the result. */
 export function x25519Support(): Promise<CurveSupport> {
-  x25519Probe ??= (async () => {
+  if (x25519Probe) return x25519Probe;
+  const probe: Promise<CurveSupport> = (async (): Promise<CurveSupport> => {
     const subtle = globalThis.crypto?.subtle;
     if (!subtle) {
       logFallback("X25519", new Error("crypto.subtle missing"));
+      return "fallback";
+    }
+    if (typeof subtle.generateKey !== "function") {
+      logFallback("X25519", new Error("crypto.subtle.generateKey missing"));
       return "fallback";
     }
     try {
@@ -77,11 +101,16 @@ export function x25519Support(): Promise<CurveSupport> {
       if (bPub.byteLength !== 32) throw new Error("X25519 self-test failed");
       return "native";
     } catch (cause) {
+      if (!isUnsupported(cause)) throw cause;
       logFallback("X25519", cause);
       return "fallback";
     }
-  })();
-  return x25519Probe;
+  })().catch((cause: unknown): CurveSupport => {
+    if (x25519Probe === probe) x25519Probe = null;
+    throw cause;
+  });
+  x25519Probe = probe;
+  return probe;
 }
 
 /** Test hook: forget cached probe results. */
@@ -115,6 +144,28 @@ function ed25519Seed(signKey: Uint8Array): Uint8Array {
   throw new Error("unsupported Ed25519 private key length");
 }
 
+/** Detect Ed25519 torsion-subgroup keys, including non-canonical encodings. */
+export function isSmallOrderEd25519Key(publicKey: Uint8Array): boolean {
+  if (publicKey.length !== 32) return false;
+  try {
+    // Decode permissive encodings only to detect and reject weak keys.
+    return ed25519.Point.fromBytes(publicKey, true).isSmallOrder();
+  } catch {
+    return false;
+  }
+}
+
+function rejectSmallOrderKeys(signature: CiphersuiteImpl["signature"]): CiphersuiteImpl["signature"] {
+  return {
+    keygen: () => signature.keygen(),
+    sign: (signKey, message) => signature.sign(signKey, message),
+    async verify(publicKey, message, sig) {
+      if (isSmallOrderEd25519Key(publicKey)) return false;
+      return signature.verify(publicKey, message, sig);
+    },
+  };
+}
+
 export function nobleEd25519Signature(): CiphersuiteImpl["signature"] {
   return {
     async keygen() {
@@ -129,6 +180,7 @@ export function nobleEd25519Signature(): CiphersuiteImpl["signature"] {
       return ed25519.sign(message, ed25519Seed(signKey));
     },
     async verify(publicKey, message, signature) {
+      if (isSmallOrderEd25519Key(publicKey)) return false;
       try {
         // zip215: false follows RFC 8032, matching WebCrypto verification.
         return ed25519.verify(signature, message, publicKey, { zip215: false });
@@ -224,13 +276,12 @@ async function jsX25519Hpke(native: Hpke): Promise<Hpke> {
   };
 }
 
-/** Return the suite unchanged when native curves work; otherwise swap in JS implementations. */
+/** Use JS implementations when native curves are missing, and reject small-order Ed25519 keys on both paths. */
 export async function withCurveFallbacks(suite: CiphersuiteImpl): Promise<CiphersuiteImpl> {
   const [ed, x] = await Promise.all([ed25519Support(), x25519Support()]);
-  if (ed === "native" && x === "native") return suite;
   return {
     ...suite,
-    signature: ed === "native" ? suite.signature : nobleEd25519Signature(),
+    signature: rejectSmallOrderKeys(ed === "native" ? suite.signature : nobleEd25519Signature()),
     hpke: x === "native" ? suite.hpke : await jsX25519Hpke(suite.hpke),
   };
 }

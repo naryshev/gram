@@ -1,3 +1,4 @@
+import { confirmIfFramed, isEmbeddedWindow } from "./FramedConfirm.js";
 import { useEffect, useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { parseAccountId } from "../lib/account.js";
@@ -101,6 +102,7 @@ export function GroupShareSheet({
 
   async function createLink() {
     if (!group.serverId || busy) return;
+    if (isEmbeddedWindow() && !(await confirmIfFramed(`Create an invite link for ${group.name}?`))) return;
     setBusy(true);
     setStatus("");
     setError(false);

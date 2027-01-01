@@ -4,7 +4,7 @@ import { Link, useNavigate, useParams } from "react-router";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { EVM_ACCOUNT_MESSAGE, parseAccountId } from "../lib/account.js";
 import { GROUP_INVITE_EXPIRED_COPY, isInviteExpired } from "../lib/group-invites.js";
-import { INVITE_PENDING_COPY, parseInviteCode } from "../lib/servers.js";
+import { INVITE_PENDING_COPY, parseInviteCode, type InviteRecord } from "../lib/servers.js";
 import { useSession } from "../state/session.js";
 
 export function InvitePage() {
@@ -21,6 +21,10 @@ export function InvitePage() {
     parsedCode ? runtime.chat.lookupInvite(parsedCode) : null,
   );
   const [checked, setChecked] = useState(!runtime.apiUrl);
+  const [framedLookup, setFramedLookup] = useState<{
+    code: string;
+    invite: InviteRecord | null;
+  } | null>(null);
 
   useEffect(() => {
     if (!parsedCode) return;
@@ -29,6 +33,7 @@ export function InvitePage() {
       if (cancelled) return;
       setKnown(invite);
       setChecked(true);
+      if (isEmbeddedWindow()) setFramedLookup({ code: parsedCode, invite });
     });
     return () => {
       cancelled = true;
@@ -76,17 +81,56 @@ export function InvitePage() {
     };
     if (!isEmbeddedWindow()) {
       redeem();
-    } else {
-      void confirmIfFramed("Redeem this invite and join?").then((ok) => {
-        if (cancelled) return;
-        if (ok) redeem();
-        else setMessage("Invite not redeemed.");
-      });
+    } else if (framedLookup?.code === parsedCode && framedLookup.invite) {
+      const invite = framedLookup.invite;
+      if (!isInviteExpired(invite.expiresAt)) {
+        const state = useSession.getState();
+        const servers = [...runtime.chat.listServers(), ...state.communities];
+        const groups = [...runtime.chat.listGroups(), ...state.groups];
+        const server = invite.serverId
+          ? servers.find((item) => item.id === invite.serverId)
+          : undefined;
+        const groupName = invite.conversationId
+          ? groups.find((item) => item.id === invite.conversationId)?.name ||
+            server?.groups?.find((item) => item.id === invite.conversationId)?.name
+          : undefined;
+
+        let target: string;
+        if (invite.conversationId) {
+          if (groupName) {
+            target = "the group " + JSON.stringify(groupName);
+            if (server?.name) target += " in " + JSON.stringify(server.name);
+          } else if (server?.name) {
+            target =
+              "a group in " +
+              JSON.stringify(server.name) +
+              " (group " +
+              invite.conversationId +
+              ")";
+          } else {
+            target =
+              "group " + invite.conversationId + " (its name is not available on this device)";
+          }
+        } else if (server?.name) {
+          target = "the community " + JSON.stringify(server.name);
+        } else {
+          target =
+            "community " + invite.serverId + " (its name is not available on this device)";
+        }
+
+        const question =
+          "Redeem invite " + parsedCode + " and join " + target + " as " + session.accountId + "?";
+        void confirmIfFramed(question).then((ok) => {
+          if (cancelled) return;
+          if (ok) redeem();
+          else setMessage("Invite not redeemed.");
+        });
+      }
     }
     return () => {
       cancelled = true;
     };
-  }, [parsedCode, runtime.chat, session]);
+  }, [parsedCode, runtime.chat, session, framedLookup]);
 
   if (evm) {
     return (

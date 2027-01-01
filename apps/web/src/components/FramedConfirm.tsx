@@ -27,6 +27,17 @@ export function confirmIfFramed(message: string): Promise<boolean> {
   return showConfirm(message);
 }
 
+/** Run immediately outside a frame; otherwise ask first. */
+export function runAfterFramedConfirmation(message: string, action: () => void): void {
+  if (!isEmbeddedWindow()) {
+    action();
+    return;
+  }
+  void confirmIfFramed(message).then((ok) => {
+    if (ok) action();
+  });
+}
+
 export function FramedConfirmHost() {
   const [pending, setPending] = useState<Pending | null>(null);
   const [enabledFor, setEnabledFor] = useState<Pending | null>(null);

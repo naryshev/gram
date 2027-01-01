@@ -22,9 +22,7 @@ function packageRoot(name: string, paths: string[] = [webRoot]): string {
 }
 
 function nobleCurvesDir(): string {
-  const sdkRoot = packageRoot("@hiero-ledger/sdk");
-  const cryptographyRoot = packageRoot("@hiero-ledger/cryptography", [sdkRoot]);
-  return packageRoot("@noble/curves", [cryptographyRoot]);
+  return packageRoot("@noble/curves", [webRoot]);
 }
 
 export default defineConfig({
