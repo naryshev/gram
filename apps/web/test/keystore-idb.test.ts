@@ -342,4 +342,39 @@ describe("IndexedDB key store", () => {
     expect(mock.deleteCalls).toBe(1);
     expect(mock.stores.get("bytes")?.size).toBe(0);
   });
+  it("replaces a device record only when the stored bytes still match", async () => {
+    const mock = installMockIndexedDb();
+    const first = indexedDbKeyStore("0.0.100:device");
+    const second = indexedDbKeyStore("0.0.100:device");
+    await first.put("device-secret", new Uint8Array([1, 2, 3]));
+    const expected = await first.readRawBytes!("device-secret");
+
+    await expect(
+      first.compareAndSwapBytes!("device-secret", expected, new Uint8Array([4, 5, 6])),
+    ).resolves.toBe(true);
+    const wrapping = await crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
+    await expect(
+      second.compareAndSwapBytes!("device-secret", expected, new Uint8Array([7, 8, 9]), {
+        key: "mls-wrap-key",
+        value: wrapping,
+      }),
+    ).resolves.toBe(false);
+    expect(await first.get("device-secret")).toEqual(new Uint8Array([4, 5, 6]));
+    expect(await first.getKey("mls-wrap-key")).toBeUndefined();
+
+    mock.stores.get("bytes")!.set("0.0.100:device:device-secret", "corrupt");
+    expect(await first.readRawBytes!("device-secret")).toBe("corrupt");
+    await expect(
+      first.compareAndSwapBytes!("device-secret", undefined, new Uint8Array([1])),
+    ).resolves.toBe(false);
+    await expect(
+      first.compareAndSwapBytes!("device-secret", "corrupt", new Uint8Array([2]), {
+        key: "mls-wrap-key",
+        value: wrapping,
+      }),
+    ).resolves.toBe(true);
+    expect(await first.get("device-secret")).toEqual(new Uint8Array([2]));
+    expect(await first.getKey("mls-wrap-key")).toBe(wrapping);
+  });
+
 });

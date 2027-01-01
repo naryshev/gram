@@ -1,4 +1,5 @@
 import { memoryKeyStore, type KeyStore } from "@gram/crypto";
+import { sameDeviceBytes } from "./device-sync.js";
 
 const DB_NAME = "gram-keystore";
 const BYTE_STORE = "bytes";
@@ -110,6 +111,13 @@ async function clearObjectStores(): Promise<void> {
 export interface DeviceKeyStore extends KeyStore {
   hasBytes?(key: string): Promise<boolean>;
   addBytes?(key: string, value: Uint8Array): Promise<boolean>;
+  readRawBytes?(key: string): Promise<unknown>;
+  compareAndSwapBytes?(
+    key: string,
+    expected: unknown,
+    value: Uint8Array,
+    wrapping?: { key: string; value: CryptoKey },
+  ): Promise<boolean>;
 }
 
 /** IndexedDB KeyStore. CryptoKeys stay non-extractable structured clones. */
@@ -147,6 +155,29 @@ export function indexedDbKeyStore(namespace: string): DeviceKeyStore {
           }
         };
         tx.oncomplete = () => resolve(inserted);
+        tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
+        tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+      });
+    },
+    async readRawBytes(key) {
+      const db = await openDb();
+      return requestOf(db.transaction(BYTE_STORE).objectStore(BYTE_STORE).get(prefix + key));
+    },
+    async compareAndSwapBytes(key, expected, value, wrapping) {
+      const db = await openDb();
+      return new Promise<boolean>((resolve, reject) => {
+        const tx = db.transaction(wrapping ? [BYTE_STORE, KEY_STORE] : BYTE_STORE, "readwrite");
+        const store = tx.objectStore(BYTE_STORE);
+        let swapped = false;
+        const current = store.get(prefix + key);
+        current.onsuccess = () => {
+          if (sameDeviceBytes(current.result, expected)) {
+            store.put(new Uint8Array(value), prefix + key);
+            if (wrapping) tx.objectStore(KEY_STORE).put(wrapping.value, prefix + wrapping.key);
+            swapped = true;
+          }
+        };
+        tx.oncomplete = () => resolve(swapped);
         tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
         tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
       });

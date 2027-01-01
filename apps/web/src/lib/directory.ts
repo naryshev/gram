@@ -654,3 +654,42 @@ export function latestBinding(bindings: VerifiedBinding[], account: AccountId): 
   }
   return found;
 }
+
+/** Verify an earlier binding before asking the wallet to revoke it during a device reset. */
+export async function verifyResetPreviousDevice(input: {
+  mirror: MirrorClient;
+  directoryTopic: string;
+  account: AccountId;
+  device: DirectorySnapshotDevice;
+}): Promise<{ deviceId: string; deviceSigningKeyHex: string; dirTopic: string } | null> {
+  try {
+    const checked = await checkDirectoryBinding(
+      {
+        directory: new LiveDirectory(),
+        mirror: input.mirror,
+        directoryTopic: input.directoryTopic,
+        account: input.account,
+        deviceId: input.device.deviceId,
+        text: input.device.binding.text,
+        sig: input.device.binding.sig,
+        keyType: input.device.binding.keyType,
+        topicId: input.device.hcs.topicId,
+        sequence: input.device.hcs.sequence,
+        consensusTimestamp: input.device.hcs.consensusTimestamp,
+        status: input.device.status,
+        revocation: input.device.revocation,
+        activeDevices: new Map(),
+        revoked: new Set(),
+      },
+      { allowExpired: true },
+    );
+    if (!checked) return null;
+    return {
+      deviceId: checked.binding.deviceId,
+      deviceSigningKeyHex: checked.binding.deviceSigningKeyHex,
+      dirTopic: input.directoryTopic,
+    };
+  } catch {
+    return null;
+  }
+}

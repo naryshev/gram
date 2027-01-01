@@ -15,7 +15,7 @@ import {
   parseRevocationText,
 } from "@gram/protocol";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
-import { createChatService, type ChatService } from "../src/lib/chat-service.js";
+import { createChatService, UNVERIFIED_REVOCATION_MESSAGE, type ChatService } from "../src/lib/chat-service.js";
 import { DeviceLoadError, loadDevice } from "../src/lib/device-keys.js";
 import { isDeviceLoadFailed, setDeviceLoadFailed } from "../src/lib/device-load-status.js";
 import type { DirectorySnapshotDevice } from "../src/lib/directory.js";
@@ -75,6 +75,9 @@ async function fixture(options: { candidates?: boolean } = {}) {
     directoryError: false,
     override: null as null | ((rows: DirectorySnapshotDevice[]) => DirectorySnapshotDevice[]),
     replacements: [] as string[],
+    revocations: [] as string[],
+    directoryHook: null as null | ((account: string) => Promise<void>),
+    authRequests: [] as string[],
   };
   const directory = async (account: string): Promise<DirectorySnapshotDevice[]> => {
     const response = await fake.fetch("https://gram.test/v1/directory/" + account);
@@ -83,7 +86,16 @@ async function fixture(options: { candidates?: boolean } = {}) {
   const fetchImpl: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
     const url = new URL(request.url);
+    if (url.pathname === "/v1/auth/challenge") {
+      const body = (await request.clone().json()) as { account?: string };
+      state.authRequests.push(String(body.account));
+    }
+    if (url.pathname === "/v1/devices/revoke") {
+      const body = (await request.clone().json()) as { envelope: string };
+      state.revocations.push(body.envelope);
+    }
     if (url.pathname.startsWith("/v1/directory/")) {
+      if (state.directoryHook) await state.directoryHook(url.pathname.slice("/v1/directory/".length));
       if (state.directoryError) {
         return json({ error: { code: "INVALID_REQUEST", message: "revoked-device" } }, 400);
       }
@@ -203,7 +215,11 @@ describe("explicit reset of an unreadable device", () => {
     expect(await f.deviceStore().get("device-secret")).toEqual(corrupt);
 
     fireEvent.click(screen.getByRole("button", { name: "Reset this device" }));
-    expect(screen.getByText(/This device will lose access to past\s+encrypted messages/)).toBeTruthy();
+    expect(screen.getByText(/Past messages won't be readable on this device/)).toBeTruthy();
+    expect(screen.getByText(/You'll need to be re-added to your existing groups/)).toBeTruthy();
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: "Sign and reset" }) as HTMLButtonElement).disabled).toBe(false),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(f.signatures).toHaveLength(0);
     expect(await f.deviceStore().get("device-secret")).toEqual(corrupt);
@@ -215,6 +231,9 @@ describe("explicit reset of an unreadable device", () => {
       }
     });
     fireEvent.click(screen.getByRole("button", { name: "Reset this device" }));
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: "Sign and reset" }) as HTMLButtonElement).disabled).toBe(false),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Sign and reset" }));
     await waitFor(() => expect(screen.queryByTestId("device-unlock-retry")).toBeNull());
     await waitFor(() => expect(f.state.replacements).toHaveLength(1));
@@ -441,7 +460,7 @@ describe("replacement of a revoked device", () => {
         };
       });
     const chat = f.service();
-    await expect(chat.ensureReady(f.wallet())).rejects.toThrow(/Couldn't verify this device's revocation/);
+    await expect(chat.ensureReady(f.wallet())).rejects.toThrow(UNVERIFIED_REVOCATION_MESSAGE);
     expect(await f.deviceStore().get("device-secret")).toEqual(before);
   });
 
@@ -451,5 +470,174 @@ describe("replacement of a revoked device", () => {
     const chat = f.service();
     await expect(chat.ensureReady(f.wallet())).rejects.toThrow();
     expect(await f.deviceStore().get("device-secret")).toEqual(before);
+  });
+});
+
+
+describe("security follow-ups for device recovery", () => {
+  it("shows legacy revocation on recovery UI and resets only after wallet approval", async () => {
+    const f = await fixture({ candidates: false });
+    const first = f.service();
+    await first.ensureReady(f.wallet());
+    const original = (await loadDevice(f.deviceStore(), A))!;
+    const before = await f.deviceStore().get("device-secret");
+    first.disconnect();
+
+    // Legacy server row: revoked, with no stored revocation envelope.
+    f.state.override = (rows) =>
+      rows.map((row) =>
+        row.deviceId === original.material.deviceId ? { ...row, status: "revoked" as const } : row,
+      );
+    const chat = f.service();
+    runtime.chat = chat;
+    const wallet = f.wallet();
+    useSession.getState().setSession(wallet);
+    f.signatures.length = 0;
+    render(<DeviceUnlockRetryBanner />);
+
+    await act(async () => {
+      await expect(chat.ensureReady(wallet, { interactiveDeviceLink: false })).rejects.toThrow(
+        UNVERIFIED_REVOCATION_MESSAGE,
+      );
+    });
+    expect(screen.getByText(UNVERIFIED_REVOCATION_MESSAGE)).toBeTruthy();
+    expect(f.signatures).toHaveLength(0);
+    expect(await f.deviceStore().get("device-secret")).toEqual(before);
+
+    await act(async () => {
+      await chat.ensureReady(wallet, { explicitDeviceLink: true }).catch(() => undefined);
+    });
+    expect(await f.deviceStore().get("device-secret")).toEqual(before);
+
+    f.setSigningHook((_account, text) => (text.startsWith("Gram: reset this device") ? "reject" : undefined));
+    await expect(chat.resetDevice!(wallet, { confirmed: true })).rejects.toThrow(/not reset/);
+    expect(await f.deviceStore().get("device-secret")).toEqual(before);
+
+    f.setSigningHook(null);
+    fireEvent.click(screen.getByRole("button", { name: "Reset this device" }));
+    expect(screen.getByText(/You'll need to be re-added to your existing groups/)).toBeTruthy();
+    await waitFor(() =>
+      expect((screen.getByRole("button", { name: "Sign and reset" }) as HTMLButtonElement).disabled).toBe(false),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Sign and reset" }));
+    await waitFor(() => expect(screen.queryByTestId("device-unlock-retry")).toBeNull());
+    await waitFor(async () =>
+      expect((await loadDevice(f.deviceStore(), A))?.material.deviceId).not.toBe(original.material.deviceId),
+    );
+    const approval = f.signatures.filter((entry) => entry.text.startsWith("Gram: reset this device")).at(-1)!;
+    expect(approval.text).toContain("Device: " + original.material.deviceId);
+    await waitFor(() => expect(chat.currentDeviceId()).not.toBe(original.material.deviceId));
+  });
+
+  it("doesn't restore the previous account's device when its binding finishes after a switch", async () => {
+    const f = await fixture({ candidates: false });
+    const chat = f.service();
+    await chat.ensureReady(f.wallet(A));
+    chat.disconnect();
+    await f.deviceStore(B).put("device-secret", new Uint8Array([1, 2, 3]));
+
+    let release!: () => void;
+    let started!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const reached = new Promise<void>((resolve) => { started = resolve; });
+    let blocked = false;
+    f.state.directoryHook = async (account) => {
+      if (account === A && !blocked) {
+        blocked = true;
+        started();
+        await gate;
+      }
+    };
+    const oldStart = chat.ensureReady(f.wallet(A));
+    await reached;
+    await expect(chat.ensureReady(f.wallet(B))).rejects.toBeInstanceOf(DeviceLoadError);
+    release();
+    await oldStart.catch(() => undefined);
+    f.state.directoryHook = null;
+
+    expect(chat.currentAccountId?.()).toBe(B);
+    expect(chat.currentDeviceId()).toBeNull();
+    f.state.authRequests.length = 0;
+    await chat.refreshFriendRequests().catch(() => undefined);
+    expect(f.state.authRequests).toEqual([]);
+
+    f.state.revocations.length = 0;
+    await chat.signOutAccount?.(B);
+    expect(f.state.revocations).toEqual([]);
+  });
+
+  it("wallet-revokes a legacy device when the server returns no replacement candidate", async () => {
+    const f = await fixture({ candidates: false });
+    const { chat, original, corrupt } = await corruptStart(f);
+    // Simulate a device created before this browser stored its public device identifier.
+    localStorage.removeItem("gram-local-device:" + A);
+    f.signatures.length = 0;
+
+    f.setSigningHook((_account, text) => (parseRevocationText(text) ? "reject" : undefined));
+    await expect(chat.resetDevice!(f.wallet(), { confirmed: true })).rejects.toThrow(/not reset/);
+    expect(await f.deviceStore().get("device-secret")).toEqual(corrupt);
+    expect((await f.directory(A))[0]?.status).toBe("active");
+
+    f.setSigningHook(null);
+    await chat.resetDevice!(f.wallet(), { confirmed: true });
+    const fresh = (await loadDevice(f.deviceStore(), A))!;
+    const rows = await f.directory(A);
+    expect(rows.find((row) => row.deviceId === original.material.deviceId)?.status).toBe("revoked");
+    expect(rows.find((row) => row.deviceId === fresh.material.deviceId)?.status).toBe("active");
+    const envelope = f.state.revocations.at(-1)!;
+    const body = decodeKeyRevokeBody(decodeEnvelope(decodeBase64Url(envelope)!)!.body)!;
+    expect(body.by).toBe("wallet");
+    expect(parseRevocationText(body.text)?.deviceId).toBe(original.material.deviceId);
+  });
+
+  it("doesn't overwrite a record changed between the final check and the write", async () => {
+    const f = await fixture({ candidates: false });
+    const { chat } = await corruptStart(f, false);
+    const store = f.deviceStore();
+    const other = new Uint8Array([9, 8, 7, 6]);
+    const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+    let changed = false;
+    vi.spyOn(crypto.subtle, "encrypt").mockImplementation(async (...args) => {
+      const result = await encrypt(...args);
+      if (!changed) {
+        changed = true;
+        await store.put("device-secret", other);
+      }
+      return result;
+    });
+    await expect(chat.resetDevice!(f.wallet(), { confirmed: true })).rejects.toThrow(/stored device changed/);
+    expect(await store.get("device-secret")).toEqual(other);
+  });
+
+  it("notifies other tabs to reload the replacement device", async () => {
+    const { BroadcastChannel: NodeBroadcastChannel } = await import("node:worker_threads");
+    vi.stubGlobal("BroadcastChannel", NodeBroadcastChannel);
+    try {
+      const f = await fixture({ candidates: false });
+      const first = f.service(false);
+      await first.ensureReady(f.wallet());
+      const firstId = first.currentDeviceId();
+
+      // Both tabs load the same stored device.
+      const second = f.service(false);
+      await second.ensureReady(f.wallet());
+      expect(second.currentDeviceId()).toBe(firstId);
+
+      const third = f.service(false);
+      await third.ensureReady(f.wallet(B));
+      const otherAccountId = third.currentDeviceId();
+
+      await f.deviceStore().put("device-secret", new Uint8Array([1, 2, 3]));
+      await expect(first.ensureReady(f.wallet())).rejects.toBeInstanceOf(DeviceLoadError);
+      await first.resetDevice!(f.wallet(), { confirmed: true });
+      const fresh = (await loadDevice(f.deviceStore(), A))!.material.deviceId;
+      expect(fresh).not.toBe(firstId);
+      await waitFor(() => expect(second.currentDeviceId()).toBe(fresh));
+      expect(first.currentDeviceId()).toBe(fresh);
+      expect(third.currentDeviceId()).toBe(otherAccountId);
+    } finally {
+      for (const service of services.splice(0)) service.disconnect();
+      vi.unstubAllGlobals();
+    }
   });
 });
