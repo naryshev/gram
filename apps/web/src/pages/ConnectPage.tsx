@@ -1,3 +1,4 @@
+import { confirmIfFramed } from "../components/FramedConfirm.js";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { connectWallet } from "../adapters/chain-wallet.js";
@@ -94,7 +95,12 @@ export function ConnectPage() {
           Connect wallet
         </button>
         {session ? (
-          <button className="ghost" type="button" onClick={() => void disconnect()}>
+          <button className="ghost" type="button" onClick={() => {
+            void (async () => {
+              if (!(await confirmIfFramed("Disconnect this wallet?"))) return;
+              void disconnect();
+            })();
+          }}>
             Disconnect
           </button>
         ) : null}

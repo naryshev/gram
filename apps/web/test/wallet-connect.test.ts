@@ -15,6 +15,8 @@ const h = vi.hoisted(() => {
     restartTransportCalls: 0,
     connected: true,
     openModalCalls: 0,
+    connectExtensionCalls: 0,
+    nextExtension: null as null | (() => Promise<string | null>),
     closeModalCalls: 0,
     initFails: false,
     /** Per openModal call behaviour. */
@@ -98,6 +100,15 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
           },
         },
       };
+    }
+    extensions = [{ id: "hashpack", availableInIframe: true, available: true }];
+    async connectExtension() {
+      h.connectExtensionCalls += 1;
+      const behaviour = h.nextExtension;
+      const account = behaviour ? await behaviour() : h.account;
+      if (account === null) throw new Error("iframe rejected");
+      this.signers = [{ getAccountId: () => ({ toString: () => account }) }];
+      return { topic: "iframe-session" };
     }
     async openModal(_topic?: string, throwErrorOnReject = false) {
       h.openModalCalls += 1;
@@ -191,6 +202,8 @@ beforeEach(() => {
   h.restartTransportCalls = 0;
   h.connected = true;
   h.openModalCalls = 0;
+  h.connectExtensionCalls = 0;
+  h.nextExtension = null;
   h.closeModalCalls = 0;
   h.initFails = false;
   h.nextApproval = null;
@@ -908,5 +921,62 @@ describe("Add another wallet pairing", () => {
     const added = await connectAdditionalWallet();
     expect(added.accountId).toBe("0.0.9690555");
     expect(h.connectUriCalls).toBe(1);
+  });
+});
+
+describe("HashPack in-frame connect wrappers", () => {
+  const originalTop = Object.getOwnPropertyDescriptor(window, "top");
+
+  function frameAs(origin: string) {
+    Object.defineProperty(window, "top", { configurable: true, get: () => ({}) });
+    Object.defineProperty(window.location, "ancestorOrigins", {
+      configurable: true,
+      value: [origin],
+    });
+  }
+
+  afterEach(() => {
+    if (originalTop) Object.defineProperty(window, "top", originalTop);
+    vi.useRealTimers();
+  });
+
+  it("times out the in-frame connect through the shared approval timeout", async () => {
+    frameAs("https://wallet.hashpack.app");
+    vi.useFakeTimers();
+    h.nextExtension = () => new Promise<string | null>(() => undefined);
+    const connector = createWalletConnectConnector("project", { timeoutMs: 1_000 });
+    const pending = expect(connector.connect()).rejects.toThrow(WALLET_CONNECT_TIMEOUT_MESSAGE);
+    await vi.advanceTimersByTimeAsync(5_200);
+    await pending;
+    expect(h.connectExtensionCalls).toBe(1);
+    expect(h.openModalCalls).toBe(0);
+  });
+
+  it("shares one in-frame pairing between concurrent connect taps", async () => {
+    frameAs("https://wallet.hashpack.app");
+    const connector = createWalletConnectConnector("project");
+    const [a, b] = await Promise.all([connector.connect(), connector.connect()]);
+    expect(a.accountId).toBe("0.0.1234");
+    expect(b.accountId).toBe("0.0.1234");
+    expect(h.connectExtensionCalls).toBe(1);
+    expect(h.openModalCalls).toBe(0);
+  });
+
+  it("discards a late in-frame approval after logout", async () => {
+    const connector = createWalletConnectConnector("project", { timeoutMs: 120_000 });
+    const first = await connector.connect();
+    await first.disconnect();
+
+    frameAs("https://wallet.hashpack.app");
+    let approve: (value: string) => void = () => undefined;
+    h.nextExtension = () => new Promise<string | null>((resolve) => (approve = resolve));
+    const pending = connector.connect();
+    const rejected = expect(pending).rejects.toThrow(/cancelled by logging out/);
+    await vi.waitFor(() => expect(h.connectExtensionCalls).toBe(1));
+    await first.disconnect();
+    approve("0.0.7777");
+    await rejected;
+    const instance = h.instances.at(-1) as { signers: unknown[] };
+    expect(instance.signers).toEqual([]);
   });
 });

@@ -29,6 +29,16 @@
           "key": "Content-Security-Policy",
           "value": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
         }
+      ],
+      "missing": [
+        {
+          "type": "host",
+          "value": "app.usegram.app"
+        },
+        {
+          "type": "host",
+          "value": "www.app.usegram.app"
+        }
       ]
     },
     {
@@ -49,10 +59,6 @@
           "value": "nosniff"
         },
         {
-          "key": "X-Frame-Options",
-          "value": "DENY"
-        },
-        {
           "key": "Referrer-Policy",
           "value": "strict-origin-when-cross-origin"
         },
@@ -62,7 +68,7 @@
         },
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; connect-src 'self' https://gram-api-production.up.railway.app wss://gram-api-production.up.railway.app https://mainnet-public.mirrornode.hedera.com https://*.mirrornode.hedera.com https://api.hashpack.app https://ipfs.io https://*.walletconnect.com https://*.walletconnect.org wss://*.walletconnect.com wss://*.walletconnect.org https://*.reown.com wss://*.reown.com https://*.web3modal.org https://*.web3modal.com https://*.amazonaws.com https://*.r2.cloudflarestorage.com; frame-src https://*.walletconnect.com https://*.walletconnect.org https://*.reown.com; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
+          "value": "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; connect-src 'self' https://gram-api-production.up.railway.app wss://gram-api-production.up.railway.app https://mainnet-public.mirrornode.hedera.com https://*.mirrornode.hedera.com https://api.hashpack.app https://ipfs.io https://*.walletconnect.com https://*.walletconnect.org wss://*.walletconnect.com wss://*.walletconnect.org https://*.reown.com wss://*.reown.com https://*.web3modal.org https://*.web3modal.com https://*.amazonaws.com https://*.r2.cloudflarestorage.com; frame-src https://*.walletconnect.com https://*.walletconnect.org https://*.reown.com; frame-ancestors https://wallet.hashpack.app; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
         }
       ]
     },
@@ -84,10 +90,6 @@
           "value": "nosniff"
         },
         {
-          "key": "X-Frame-Options",
-          "value": "DENY"
-        },
-        {
           "key": "Referrer-Policy",
           "value": "strict-origin-when-cross-origin"
         },
@@ -97,7 +99,7 @@
         },
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; connect-src 'self' https://gram-api-production.up.railway.app wss://gram-api-production.up.railway.app https://mainnet-public.mirrornode.hedera.com https://*.mirrornode.hedera.com https://api.hashpack.app https://ipfs.io https://*.walletconnect.com https://*.walletconnect.org wss://*.walletconnect.com wss://*.walletconnect.org https://*.reown.com wss://*.reown.com https://*.web3modal.org https://*.web3modal.com https://*.amazonaws.com https://*.r2.cloudflarestorage.com; frame-src https://*.walletconnect.com https://*.walletconnect.org https://*.reown.com; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
+          "value": "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; connect-src 'self' https://gram-api-production.up.railway.app wss://gram-api-production.up.railway.app https://mainnet-public.mirrornode.hedera.com https://*.mirrornode.hedera.com https://api.hashpack.app https://ipfs.io https://*.walletconnect.com https://*.walletconnect.org wss://*.walletconnect.com wss://*.walletconnect.org https://*.reown.com wss://*.reown.com https://*.web3modal.org https://*.web3modal.com https://*.amazonaws.com https://*.r2.cloudflarestorage.com; frame-src https://*.walletconnect.com https://*.walletconnect.org https://*.reown.com; frame-ancestors https://wallet.hashpack.app; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
         }
       ]
     }

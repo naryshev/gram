@@ -32,6 +32,7 @@ import {
 } from "../lib/theme.js";
 import { useSession } from "../state/session.js";
 import "../styles/settings-ios.css";
+import { confirmIfFramed } from "../components/FramedConfirm.js";
 
 /** The existing Gram invite link (same link as New chat > Share invite link). */
 export const GRAM_INVITE_LINK = APP_ORIGIN + "/connect";
@@ -478,7 +479,10 @@ function AccountPage({ onLogOut, logoutPending, logoutError }: { onLogOut: () =>
                     type="button"
                     className="ios-inline-btn ios-inline-danger ios-wallet-signout"
                     disabled={busyId === account.accountId}
-                    onClick={() => void run(account.accountId, wallets.signOut)}
+                    onClick={() => void (async () => {
+                      if (!(await confirmIfFramed(`Sign out ${account.accountId}?`))) return;
+                      await run(account.accountId, wallets.signOut);
+                    })()}
                   >
                     Sign out
                   </button>
@@ -506,7 +510,12 @@ function AccountPage({ onLogOut, logoutPending, logoutError }: { onLogOut: () =>
             label={logoutPending ? "Logging out…" : "Log out"}
             danger
             disabled={logoutPending}
-            onClick={onLogOut}
+            onClick={() => {
+              void (async () => {
+                if (!(await confirmIfFramed("Log out of Gram?"))) return;
+                onLogOut();
+              })();
+            }}
           />
         </Group>
       ) : null}
@@ -1233,7 +1242,12 @@ export function SettingsPage() {
                 label={logoutPending ? "Logging out…" : "Log out"}
                 danger
                 disabled={logoutPending}
-                onClick={() => void logOut()}
+                onClick={() => {
+                void (async () => {
+                  if (!(await confirmIfFramed("Log out of Gram?"))) return;
+                  void logOut();
+                })();
+              }}
               />
             </Group>
           ) : null}

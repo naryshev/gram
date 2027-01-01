@@ -3,6 +3,8 @@ import { MISSING_PROJECT_ID_NOTICE, reownProjectId } from "../lib/config.js";
 import { normalizeWalletSignature } from "../lib/signature.js";
 import type { WalletConnector } from "./interfaces.js";
 import type { HederaWalletSession } from "./hedera-session.js";
+import { selectConnectionPath } from "../lib/hashpack-frame.js";
+import { guardConnectorIframeAutoConnect, installHashPackLibraryGuard } from "../lib/hashpack-library-guard.js";
 
 type PairingRecord = {
   topic: string;
@@ -39,6 +41,8 @@ type SignClientLike = {
 
 type ConnectorHandle = {
   openModal(pairingTopic?: string, throwErrorOnReject?: boolean): Promise<unknown>;
+  connectExtension?(extensionId: string, pairingTopic?: string): Promise<unknown>;
+  extensions?: Array<{ id: string; available?: boolean; availableInIframe?: boolean }>;
   connectURI?(pairingTopic?: string): Promise<{ uri?: string; approval: () => Promise<unknown> }>;
   onSessionConnected?(session: unknown): Promise<void>;
   disconnectAll(): Promise<void>;
@@ -133,6 +137,7 @@ async function loadConnector(projectId: string): Promise<ConnectorHandle> {
   if (!connectorPromise) {
     const pending = (async () => {
       await import("../polyfills.js");
+      installHashPackLibraryGuard();
       const [{ DAppConnector, HederaChainId, HederaJsonRpcMethod, HederaSessionEvent }, { LedgerId }] =
         await Promise.all([
           import("@hashgraph/hedera-wallet-connect"),
@@ -147,6 +152,7 @@ async function loadConnector(projectId: string): Promise<ConnectorHandle> {
         [HederaSessionEvent.ChainChanged, HederaSessionEvent.AccountsChanged],
         [HederaChainId.Mainnet],
       );
+      guardConnectorIframeAutoConnect(connector);
       await connector.init({ logger: "error" });
       // DAppConnector.init swallows its own errors; a missing client means init failed.
       activeConnector = connector as unknown as ConnectorHandle;
@@ -1113,6 +1119,23 @@ function existingSession(connector: ConnectorHandle): HederaWalletSession | null
   return sessionFromConnector(connector, parsed.accountId);
 }
 
+
+async function connectViaHashPackIframe(connector: ConnectorHandle): Promise<unknown> {
+  if (!connector.connectExtension) {
+    throw new Error("This wallet library cannot connect inside the HashPack browser.");
+  }
+  const deadline = Date.now() + 4000;
+  let extension = connector.extensions?.find((item) => item.availableInIframe && item.available !== false);
+  while (!extension && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    extension = connector.extensions?.find((item) => item.availableInIframe && item.available !== false);
+  }
+  if (!extension) {
+    throw new Error("HashPack did not respond inside its dApp browser. Close and reopen Gram from HashPack.");
+  }
+  return connector.connectExtension(extension.id);
+}
+
 async function connectFresh(
   projectId: string,
   timeoutMs: number,
@@ -1145,8 +1168,15 @@ async function connectFresh(
   }
   void nudgeRelayTransport(connector);
 
-  // throwErrorOnReject=true so closing the modal (cancel) rejects promptly.
-  const approval = Promise.resolve().then(() => connector.openModal(undefined, true));
+  // Inside HashPack's dApp browser the parent speaks the iframe transport.
+  // DAppConnector.connectExtension posts hedera-iframe-connect to window.parent.
+  // Use the same timeout, rejection handling, and post-logout cleanup as the modal path.
+  const inHashPackFrame =
+    typeof window !== "undefined" && selectConnectionPath(window) === "hashpack-iframe";
+  const approval = inHashPackFrame
+    ? Promise.resolve().then(() => connectViaHashPackIframe(connector))
+    : // throwErrorOnReject=true so closing the modal (cancel) rejects promptly.
+      Promise.resolve().then(() => connector.openModal(undefined, true));
   // Keep a late settlement from surfacing as an unhandled rejection.
   approval.catch(() => undefined);
 

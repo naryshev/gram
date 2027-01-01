@@ -64,6 +64,7 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
       headers: Array<{
         source: string;
         has?: Array<{ type: string; value: string }>;
+        missing?: Array<{ type: string; value: string }>;
         headers: Array<{ key: string; value: string }>;
       }>;
       rewrites: Array<{ source: string; destination: string }>;
@@ -78,12 +79,13 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
     const byKey = new Map(webRule!.headers.map((h) => [h.key, h.value]));
     expect(byKey.get("Strict-Transport-Security")).toContain("max-age=63072000");
     expect(byKey.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(byKey.get("X-Frame-Options")).toBe("DENY");
+    expect(byKey.has("X-Frame-Options")).toBe(false);
     expect(byKey.get("Referrer-Policy")).toBe("strict-origin-when-cross-origin");
     expect(byKey.get("Permissions-Policy")).toContain("camera=()");
 
     const csp = byKey.get("Content-Security-Policy") ?? "";
-    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).toContain("frame-ancestors https://wallet.hashpack.app");
+    expect(csp).not.toContain("frame-ancestors 'self'");
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("https://gram-api-production.up.railway.app");
     expect(csp).toContain("https://mainnet-public.mirrornode.hedera.com");
@@ -104,6 +106,48 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
         (r) => r.source === "/terms" && r.destination === "/landing/terms/index.html",
       ),
     ).toBe(true);
+  });
+
+
+  it("keeps landing and other non-app hosts on DENY and frame-ancestors none", () => {
+    const parsed = JSON.parse(readFileSync(join(repoAppsDir, "vercel.json"), "utf8")) as {
+      headers: Array<{
+        source: string;
+        has?: Array<{ type: string; value: string }>;
+        missing?: Array<{ type: string; value: string }>;
+        headers: Array<{ key: string; value: string }>;
+      }>;
+    };
+    const defaults = parsed.headers.filter((rule) => !rule.has);
+    expect(defaults).toHaveLength(1);
+    const rule = defaults[0]!;
+    const byKey = new Map(rule.headers.map((h) => [h.key, h.value]));
+    expect(byKey.get("X-Frame-Options")).toBe("DENY");
+    expect(byKey.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
+    expect(byKey.get("Content-Security-Policy")).not.toContain("wallet.hashpack.app");
+    const missingHosts = (rule.missing ?? []).filter((c) => c.type === "host").map((c) => c.value);
+    expect(missingHosts).toEqual(["app.usegram.app", "www.app.usegram.app"]);
+  });
+
+  it("sets the app and www app hosts to exactly the HashPack frame ancestor", () => {
+    const parsed = JSON.parse(readFileSync(join(repoAppsDir, "vercel.json"), "utf8")) as {
+      headers: Array<{
+        has?: Array<{ type: string; value: string }>;
+        headers: Array<{ key: string; value: string }>;
+      }>;
+    };
+    for (const host of ["app.usegram.app", "www.app.usegram.app"]) {
+      const rule = parsed.headers.find((h) => h.has?.some((c) => c.value === host));
+      expect(rule, host).toBeDefined();
+      const byKey = new Map(rule!.headers.map((h) => [h.key, h.value]));
+      expect(byKey.has("X-Frame-Options"), host).toBe(false);
+      const csp = byKey.get("Content-Security-Policy") ?? "";
+      const ancestors = csp
+        .split(";")
+        .map((part) => part.trim())
+        .find((part) => part.startsWith("frame-ancestors"));
+      expect(ancestors, host).toBe("frame-ancestors https://wallet.hashpack.app");
+    }
   });
 
   it("tightens apps/web/index.html CSP and adds SEO/social/favicon metadata", () => {
