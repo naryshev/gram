@@ -873,6 +873,59 @@ describe("payment follow-ups", () => {
     expect(executes()).toBe(0);
   }, 20_000);
 
+  it("records an incoming confirmed payment without advancing the recipient generation", async () => {
+    const { alice, bob } = await recipient({
+      confirmSent: true,
+      consensusTimestamp: `${Math.floor(Date.now() / 1000) + 120}.000000001`,
+    });
+    const { hasConfirmedPayment, paymentConfirmGeneration } = await import("../src/lib/payment-pending.js");
+    const before = paymentConfirmGeneration("0.0.200", "0.0.100");
+    const sent = await alice.sendHbar("0.0.200", 100_000_000n);
+    expect(sent.status).toBe("confirmed");
+    await bob.pollInbox();
+    const thread = await bob.loadThread("0.0.100");
+    expect(thread.some((bubble) => bubble.transactionId && bubble.paymentStatus === "confirmed")).toBe(true);
+    expect(hasConfirmedPayment("0.0.200", sent.transactionId)).toBe(true);
+    expect(paymentConfirmGeneration("0.0.200", "0.0.100")).toBe(before);
+  }, 20_000);
+
+  it("keeps a no-longer-retryable replacement failure as not sent", async () => {
+    const failedId = "0.0.100@1700000000.1";
+    const { persistPendingPayment, updatePendingPayment } = await import("../src/lib/payment-pending.js");
+    let armed = false;
+    const { alice, executes } = await recipient({
+      onAccount: () => {
+        if (!armed) return;
+        updatePendingPayment("0.0.100", failedId, { status: "confirmed", confirmed: true });
+      },
+    });
+    persistPendingPayment("0.0.100", {
+      transactionId: failedId,
+      conversation: "0.0.200",
+      tinybars: "100000000",
+      from: "0.0.100",
+      to: "0.0.200",
+      network: "mainnet",
+      createdAt: new Date().toISOString(),
+      bubbleId: "failed-retry",
+      posted: true,
+      confirmed: false,
+      status: "failed",
+    });
+    const { paymentConfirmGeneration } = await import("../src/lib/payment-pending.js");
+    armed = true;
+    await expect(
+      alice.retryPayment?.("0.0.200", failedId, {
+        confirmResend: true,
+        confirmToken: paymentConfirmGeneration("0.0.100", "0.0.200"),
+      }),
+    ).rejects.toMatchObject({
+      paymentOutcome: "unsent",
+      message: expect.stringMatching(/no longer retryable/),
+    });
+    expect(executes()).toBe(0);
+  }, 20_000);
+
   it("clears an expired orphan uncertain entry when background confirmation succeeds", async () => {
     const seconds = Math.floor(Date.now() / 1000) - 540;
     const orphanId = `0.0.100@${seconds}.1`;
@@ -1122,6 +1175,8 @@ async function recipient(options?: {
   confirmSentNow?: () => boolean;
   confirmReplacementOnly?: () => boolean;
   originalId?: string;
+  onAccount?: () => void;
+  consensusTimestamp?: string;
 }) {
   await import("../src/polyfills.js");
   const { PrivateKey } = await import("@hiero-ledger/sdk");
@@ -1135,6 +1190,7 @@ async function recipient(options?: {
   let executes = 0;
   const mirror: MirrorClient = {
     async getAccount(accountId) {
+      options?.onAccount?.();
       const keyHex = keys[accountId as keyof typeof keys];
       if (!keyHex) return null;
       return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex };
@@ -1159,7 +1215,7 @@ async function recipient(options?: {
       return {
         transactionId: wanted,
         entityId: null,
-        consensusTimestamp: "1700000201.000000001",
+        consensusTimestamp: options?.consensusTimestamp ?? "1700000201.000000001",
         result: "SUCCESS",
         transfers: [
           { account: "0.0.100", tinybars: -100_000_000n },
