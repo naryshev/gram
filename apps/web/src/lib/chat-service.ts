@@ -200,7 +200,7 @@ import {
   pollPaymentConfirmation,
   watchPaymentResume,
 } from "./payment-confirm.js";
-import { classifyPaymentFailure, PAYMENT_TIMEOUT_MESSAGE, paymentOutcomeOf, withPaymentOutcome } from "./payment-errors.js";
+import { classifyPaymentFailure, definitiveWalletRejectCode, PAYMENT_TIMEOUT_MESSAGE, paymentOutcomeOf, withPaymentOutcome } from "./payment-errors.js";
 import {
   hashscanTransactionUrl,
   parsePaymentAccount,
@@ -5374,6 +5374,21 @@ export function createChatService(
           }
           throw withPaymentOutcome(walletMessage, "unsent", { paymentFailure: "unsent" });
         }
+        if (definitiveWalletRejectCode(walletResult.cause) && !(receipt?.result === "SUCCESS")) {
+          updatePendingPayment(current.accountId, frozen.transactionId, {
+            status: "rejected",
+            error: "Payment NOT sent. The wallet rejected the request.",
+          });
+          upsertPaymentBubble(
+            current.accountId,
+            to,
+            paymentBubbleFromPending(pending, "rejected", "Payment NOT sent. The wallet rejected the request."),
+          );
+          await announcePaymentInternal(to, frozen.transactionId, tinybars, "failed").catch(() => undefined);
+          throw withPaymentOutcome("Payment NOT sent. The wallet rejected the request.", "unsent", {
+            paymentFailure: "rejected",
+          });
+        }
         if (failure.kind === "insufficient" && receipt?.result && receipt.result !== "SUCCESS") {
           updatePendingPayment(current.accountId, frozen.transactionId, {
             status: "failed",
@@ -6429,7 +6444,20 @@ export function createChatService(
     async retryPayment(peer, transactionId, options) {
       const current = requireSession();
       const pending = getPendingPayment(current.accountId, transactionId);
-      if (!pending) throw withPaymentOutcome("That payment is no longer pending.", "unsent");
+      if (!pending) {
+        const earlier = cachedBubblesFor(current.accountId, peer).find(
+          (bubble) => bubble.transactionId && paymentTransactionIdsEqual(bubble.transactionId, transactionId),
+        );
+        if (earlier?.paymentError === PAYMENT_ORPHAN_UNCERTAIN_MESSAGE || earlier?.paymentRetryable === false) {
+          throw Object.assign(
+            new Error("That earlier payment's status is uncertain. Check HashScan before sending again."),
+            {
+              paymentUiMessage: "That earlier payment's status is uncertain. Check HashScan before sending again.",
+            },
+          );
+        }
+        throw withPaymentOutcome("That payment is no longer pending.", "unsent");
+      }
       let receipt: Awaited<ReturnType<MirrorClient["getTransaction"]>>;
       try {
         receipt = await mirror.getTransaction(pending.transactionId);

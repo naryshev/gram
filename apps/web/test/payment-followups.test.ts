@@ -301,6 +301,50 @@ describe("payment follow-ups", () => {
     expect(executes()).toBe(0);
   }, 20_000);
 
+  it("treats a definitive wallet reject code as not sent and leaves a broad rejection confirming", async () => {
+    const rejected = await recipient({ rejectCode: 5000 });
+    await expect(rejected.alice.sendHbar("0.0.200", 100_000_000n)).rejects.toMatchObject({
+      paymentOutcome: "unsent",
+    });
+    expect(rejected.executes()).toBe(1);
+
+    const broad = await recipient({ rejectWallet: true });
+    const sent = await broad.alice.sendHbar("0.0.200", 100_000_000n, { confirmResend: true });
+    expect(sent.status).toBe("confirming");
+    expect(broad.executes()).toBe(1);
+  }, 20_000);
+
+  it("tells a direct orphan Retry to check HashScan without saying NOT sent", async () => {
+    const { alice } = await recipient();
+    const orphanId = "0.0.100@1700000000.1";
+    seedOrphan(orphanId);
+    localStorage.setItem(
+      "gram-bubbles:0.0.100",
+      JSON.stringify({
+        "0.0.200": [
+          {
+            id: "orphan-540",
+            from: "0.0.100",
+            amount: "1",
+            tinybars: "100000000",
+            transactionId: orphanId,
+            paymentFrom: "0.0.100",
+            paymentTo: "0.0.200",
+            paymentStatus: "failed",
+            paymentRetryable: false,
+            paymentError: "Payment may not have gone through. Check before resending.",
+          },
+        ],
+      }),
+    );
+    const failure = await alice.retryPayment?.("0.0.200", orphanId).catch((cause: unknown) => cause);
+    const { formatPaymentUiError } = await import("../src/lib/payment-errors.js");
+    expect(formatPaymentUiError(failure, "retry failed")).toBe(
+      "That earlier payment's status is uncertain. Check HashScan before sending again.",
+    );
+    expect(formatPaymentUiError(failure, "retry failed")).not.toMatch(/NOT sent/);
+  }, 20_000);
+
   it("keeps 12 old failed bubbles under the failed-recheck cap", async () => {
     const { bob, lookedUp } = await recipient();
     const failed = Array.from({ length: 12 }, (_, index) => ({
@@ -356,7 +400,7 @@ describe("payment follow-ups", () => {
   }, 20_000);
 
   it("does not label Sender cancelled unless the payment sender posted the update", async () => {
-    const { alice, bob } = await recipient({ rejectWallet: true });
+    const { alice, bob } = await recipient({ rejectCode: 5000 });
     await alice.sendHbar("0.0.200", 100_000_000n).catch(() => undefined);
     await bob.pollInbox();
     const thread = await bob.loadThread("0.0.100");
@@ -434,6 +478,7 @@ async function recipient(options?: {
   hangWallet?: boolean;
   walletError?: boolean;
   mirrorError?: boolean;
+  rejectCode?: number;
 }) {
   await import("../src/polyfills.js");
   const { PrivateKey } = await import("@hiero-ledger/sdk");
@@ -486,6 +531,7 @@ async function recipient(options?: {
       },
       async executeTransaction() {
         executes += 1;
+        if (options?.rejectCode) throw Object.assign(new Error("User rejected"), { code: options.rejectCode });
         if (options?.rejectWallet) throw new Error("User rejected");
         if (options?.hangWallet) return new Promise(() => undefined);
         if (options?.walletError) throw new Error("Wallet not responding, reopen HashPack");

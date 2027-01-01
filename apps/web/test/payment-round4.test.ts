@@ -72,7 +72,7 @@ async function readyPair(options?: {
       },
       async executeTransaction() {
         executes += 1;
-        if (options?.rejectWallet) throw new Error("User rejected");
+        if (options?.rejectWallet) throw Object.assign(new Error("User rejected"), { code: 5000 });
         if (options?.walletError) throw new Error("Wallet not responding, reopen HashPack");
         if (options?.hangWallet) return new Promise(() => undefined);
         return { transactionId: `${accountId}@1.1` };

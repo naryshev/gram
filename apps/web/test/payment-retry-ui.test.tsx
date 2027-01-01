@@ -71,6 +71,23 @@ describe("payment error copy", () => {
     );
   });
 
+  it("defaults an untyped composer error to the checking message", async () => {
+    const user = userEvent.setup();
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+    renderApp(
+      "/chats/0.0.5678",
+      composerRuntime({
+        sendHbar: async () => {
+          throw new Error("request failed with status 503");
+        },
+      }),
+    );
+    await openPayment(user);
+    expect(await screen.findByText("Payment may have been sent. Checking…")).toBeInTheDocument();
+    expect(screen.queryByText(/Payment NOT sent/)).toBeNull();
+    expect(screen.queryByText(/status 503/)).toBeNull();
+  });
+
   it("shows an uncertain Retry failure without saying Payment NOT sent", async () => {
     const user = userEvent.setup();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
