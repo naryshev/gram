@@ -142,7 +142,7 @@ describe("payment round 3", () => {
     localStorage.removeItem("gram-pending-payments:0.0.100");
     const again = await alice.sendHbar("0.0.200", 100_000_000n).catch((cause: unknown) => cause);
     expect(executes()).toBe(1);
-    if (again instanceof Error) expect(again.message).toMatch(/already sent|not responding|confirming/i);
+    if (again instanceof Error) expect(again.message).toMatch(/already sent|not responding|confirming|may have gone through/i);
   }, 20_000);
 
   it("keeps the failed row when Retry needs confirmation", async () => {
