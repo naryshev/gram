@@ -101,7 +101,13 @@ describe("payment follow-ups", () => {
     expect(orphan?.paymentStatus).toBe("failed");
     expect(orphan?.paymentError).toBe("Payment may not have gone through. Check before resending.");
     expect(orphan?.paymentError).not.toMatch(/NOT sent/);
-    await alice.sendHbar("0.0.200", 100_000_000n, { confirmResend: true }).catch(() => undefined);
+    const prompt = await alice.sendHbar("0.0.200", 100_000_000n).catch((cause: unknown) => cause);
+    await alice
+      .sendHbar("0.0.200", 100_000_000n, {
+        confirmResend: true,
+        confirmToken: (prompt as { paymentConfirmToken?: string }).paymentConfirmToken,
+      })
+      .catch(() => undefined);
     expect(executes()).toBe(1);
   }, 20_000);
 
@@ -393,14 +399,26 @@ describe("payment follow-ups", () => {
     const same = await recipient({ walletError: true });
     await seedPending(pendingId);
     await same.alice.resumePendingPayments?.();
-    await same.alice.sendHbar("0.0.200", 100_000_000n, { confirmResend: true }).catch(() => undefined);
+    const samePrompt = await same.alice.sendHbar("0.0.200", 100_000_000n).catch((cause: unknown) => cause);
+    await same.alice
+      .sendHbar("0.0.200", 100_000_000n, {
+        confirmResend: true,
+        confirmToken: (samePrompt as { paymentConfirmToken?: string }).paymentConfirmToken,
+      })
+      .catch(() => undefined);
     expect(same.executes()).toBe(1);
 
     localStorage.clear();
     const different = await recipient({ walletError: true });
     await seedPending(pendingId);
     await different.alice.resumePendingPayments?.();
-    await different.alice.sendHbar("0.0.200", 200_000_000n, { confirmResend: true }).catch(() => undefined);
+    const differentPrompt = await different.alice.sendHbar("0.0.200", 200_000_000n).catch((cause: unknown) => cause);
+    await different.alice
+      .sendHbar("0.0.200", 200_000_000n, {
+        confirmResend: true,
+        confirmToken: (differentPrompt as { paymentConfirmToken?: string }).paymentConfirmToken,
+      })
+      .catch(() => undefined);
     expect(different.executes()).toBe(1);
 
     localStorage.clear();
@@ -410,9 +428,32 @@ describe("payment follow-ups", () => {
     await expect(retried.alice.retryPayment?.("0.0.200", pendingId)).rejects.toMatchObject({
       paymentFailure: "payment_resend_confirm",
     });
-    await retried.alice.retryPayment?.("0.0.200", pendingId, { confirmResend: true }).catch(() => undefined);
+    const retryPrompt = await retried.alice.retryPayment?.("0.0.200", pendingId).catch((cause: unknown) => cause);
+    await retried.alice
+      .retryPayment?.("0.0.200", pendingId, {
+        confirmResend: true,
+        confirmToken: (retryPrompt as { paymentConfirmToken?: string }).paymentConfirmToken,
+      })
+      .catch(() => undefined);
     expect(retried.executes()).toBe(1);
   }, 60_000);
+
+  it.each([100_000_000n, 200_000_000n])("re-prompts a second tab that accepts a stale payment token for %s", async (amount) => {
+    const seconds = Math.floor(Date.now() / 1000) - 540;
+    const pendingId = `0.0.100@${seconds}.1`;
+    const { alice, openSecond, executes } = await recipient({ walletError: true });
+    const second = await openSecond();
+    await seedPending(pendingId);
+    await alice.resumePendingPayments?.();
+    const prompt = await alice.sendHbar("0.0.200", amount).catch((cause: unknown) => cause);
+    const token = (prompt as { paymentConfirmToken?: string }).paymentConfirmToken;
+    await alice.sendHbar("0.0.200", amount, { confirmResend: true, confirmToken: token }).catch(() => undefined);
+    expect(executes()).toBe(1);
+    await expect(second.sendHbar("0.0.200", amount, { confirmResend: true, confirmToken: token })).rejects.toMatchObject({
+      paymentFailure: "payment_resend_confirm",
+    });
+    expect(executes()).toBe(1);
+  }, 30_000);
 
   it("still guards a payment dismissed before it was tracked", async () => {
     const seconds = Math.floor(Date.now() / 1000) - 540;
@@ -782,5 +823,11 @@ async function recipient(options?: {
   await bob.ensureReady(session("0.0.200", bobKey), { explicitDeviceLink: true });
   await alice.openPeer("0.0.200");
   await bob.openPeer("0.0.100");
-  return { alice, bob, lookedUp, executes: () => executes };
+  const openSecond = async () => {
+    const second = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+    await second.ensureReady(session("0.0.100", aliceKey), { explicitDeviceLink: true });
+    await second.openPeer("0.0.200");
+    return second;
+  };
+  return { alice, openSecond, bob, lookedUp, executes: () => executes };
 }

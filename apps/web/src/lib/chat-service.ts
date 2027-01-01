@@ -441,14 +441,14 @@ export interface ChatService {
   sendHbar(
     peer: AccountId,
     tinybars: bigint,
-    options?: { confirmResend?: boolean },
+    options?: { confirmResend?: boolean; confirmToken?: string },
   ): Promise<{ transactionId: string; tinybars: bigint; status?: PaymentUiStatus; bubble?: ChatBubble }>;
   announcePayment(peer: AccountId, transactionId: string, tinybars: bigint): Promise<void>;
   resumePendingPayments?(): Promise<void>;
   retryPayment?(
     peer: AccountId,
     transactionId: string,
-    options?: { confirmResend?: boolean },
+    options?: { confirmResend?: boolean; confirmToken?: string },
   ): Promise<ChatBubble>;
   dismissPayment?(peer: AccountId, transactionId: string): ChatBubble | null;
   pollInbox(options?: EnsureReadyOptions): Promise<AccountId[]>;
@@ -5194,18 +5194,65 @@ export function createChatService(
       }
       unresolvedAmount = row.tinybars;
     }
+    const confirmToken = unresolvedConfirmToken([...found.keys()]);
     if (unresolvedAmount && !confirmResend) {
       throw Object.assign(new Error(paymentUncertainConfirmMessage(formatTinybars(parseTinybarsAmount(unresolvedAmount)))), {
         paymentFailure: PAYMENT_RESEND_CONFIRM,
+        paymentConfirmToken: confirmToken,
       });
     }
     return null;
   }
 
+  function unresolvedConfirmToken(ids: string[]): string {
+    return ids
+      .map((id) => parsePaymentTransactionId(id).mirrorId)
+      .sort()
+      .join(",");
+  }
+
+  function currentUnresolvedToken(accountId: string, peer: string): string {
+    const since = Date.now() - PAYMENT_UNCERTAIN_RETENTION_MS;
+    const ids = new Set<string>();
+    for (const row of listUncertainPayments(accountId, peer, since)) {
+      if (!row.resolved) ids.add(row.transactionId);
+    }
+    for (const pending of listPendingPayments(accountId)) {
+      if (pending.conversation !== peer || pending.replacedBy) continue;
+      if (pending.status === "confirmed" || pending.status === "rejected") continue;
+      if (pending.status === "failed" && pending.error !== PAYMENT_ORPHAN_UNCERTAIN_MESSAGE) continue;
+      if (
+        (pending.status === "pending" || pending.status === "confirming") &&
+        !paymentMayHaveExpired(pending.transactionId) &&
+        pending.error !== PAYMENT_ORPHAN_UNCERTAIN_MESSAGE
+      ) {
+        continue;
+      }
+      ids.add(pending.transactionId);
+    }
+    for (const bubble of cachedBubblesFor(accountId, peer)) {
+      if (!bubble.transactionId) continue;
+      if ((bubble.paymentFrom ?? bubble.from) !== accountId) continue;
+      if (bubble.paymentStatus === "confirmed" || bubble.paymentStatus === "rejected") continue;
+      const uncertainBubble =
+        bubble.paymentError === PAYMENT_ORPHAN_UNCERTAIN_MESSAGE ||
+        bubble.paymentStatus === "sending" ||
+        bubble.paymentStatus === "pending" ||
+        bubble.paymentStatus === "confirming" ||
+        bubble.paymentStatus === "unverified" ||
+        bubble.paymentStatus === "uncertain" ||
+        !bubble.paymentStatus;
+      if (!uncertainBubble) continue;
+      if (paymentValidStartMs(bubble.transactionId) < since) continue;
+      ids.add(bubble.transactionId);
+    }
+    return unresolvedConfirmToken([...ids]);
+  }
+
   async function sendHbarInternal(
     peer: string,
     tinybarsInput: bigint,
-    options?: { confirmResend?: boolean; replaceTransactionId?: string },
+    options?: { confirmResend?: boolean; confirmToken?: string; replaceTransactionId?: string },
   ): Promise<{ transactionId: string; tinybars: bigint; status?: PaymentUiStatus; bubble?: ChatBubble }> {
     const current = requireSession();
     const to = parsePaymentAccount(peer);
@@ -5230,6 +5277,17 @@ export function createChatService(
           original.status !== "uncertain")
       ) {
         throw withPaymentOutcome("That payment is no longer retryable.", "unsent");
+      }
+    }
+    if (options?.confirmResend) {
+      const expected = currentUnresolvedToken(current.accountId, to);
+      if ((options.confirmToken ?? "") !== expected) {
+        const uncertain = await guardUncertainPayments(current.accountId, to, false);
+        if (uncertain) return uncertain;
+        throw Object.assign(new Error(paymentUncertainConfirmMessage("1")), {
+          paymentFailure: PAYMENT_RESEND_CONFIRM,
+          paymentConfirmToken: expected,
+        });
       }
     }
     const uncertain = await guardUncertainPayments(
@@ -6575,7 +6633,10 @@ export function createChatService(
       if (receipt === null && !terminalFailure && paymentMayHaveExpired(pending.transactionId) && !options?.confirmResend) {
         throw Object.assign(
           new Error(paymentUncertainConfirmMessage(formatTinybars(parseTinybarsAmount(pending.tinybars)))),
-          { paymentFailure: PAYMENT_RESEND_CONFIRM },
+          {
+            paymentFailure: PAYMENT_RESEND_CONFIRM,
+            paymentConfirmToken: currentUnresolvedToken(current.accountId, parsePaymentAccount(peer)),
+          },
         );
       }
       if (
@@ -6588,6 +6649,7 @@ export function createChatService(
       ) {
         const sent = await sendHbarInternal(peer, parseTinybarsAmount(pending.tinybars), {
           confirmResend: options?.confirmResend,
+          confirmToken: options?.confirmToken,
           replaceTransactionId: transactionId,
         });
         return (

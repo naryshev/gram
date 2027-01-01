@@ -503,7 +503,11 @@ export function ChatsPage() {
           setResendPrompt(cause instanceof Error ? cause.message : "You may have already sent HBAR to this person, send again?");
         });
         if (!confirmed) throw withPaymentOutcome("Payment was not sent again.", "unsent");
-        sent = await runtime.chat.sendHbar(target, parsed.tinybars, { confirmResend: true });
+        sent = await runtime.chat.sendHbar(target, parsed.tinybars, {
+          confirmResend: true,
+          confirmToken:
+            cause instanceof Error ? (cause as { paymentConfirmToken?: string }).paymentConfirmToken : undefined,
+        });
       }
       const loaded = await runtime.chat.loadThread(target);
       if (loaded.length > 0) setThread(target, loaded);
@@ -710,6 +714,10 @@ export function ChatsPage() {
                                   try {
                                     await runtime.chat.retryPayment?.(peerId, message.transactionId!, {
                                       confirmResend: true,
+                                      confirmToken:
+                                        cause instanceof Error
+                                          ? (cause as { paymentConfirmToken?: string }).paymentConfirmToken
+                                          : undefined,
                                     });
                                   } catch (retryCause) {
                                     setRetryError(formatPaymentUiError(retryCause, "Payment retry failed."));
