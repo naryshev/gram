@@ -102,6 +102,12 @@ describe("HBAR receipt checks and HCS reassembly", () => {
     expect(decoded).toEqual({ t: "text", body: "pay:10000" });
     const payment = decodeAppMessage(encodePaymentMessage("0.0.1@1.2", 5n));
     expect(payment).toMatchObject({ t: "hbar", transactionId: "0.0.1@1.2", tinybars: "5" });
+    const testnet = decodeAppMessage(
+      new TextEncoder().encode(
+        JSON.stringify({ v: 1, t: "hbar", id: "p1", transactionId: "0.0.1@1.2", tinybars: "5", network: "testnet" }),
+      ),
+    );
+    expect(testnet).toBeNull();
     const text = decodeAppMessage(encodeTextMessage("hello"));
     expect(text).toMatchObject({ t: "text", body: "hello" });
   });

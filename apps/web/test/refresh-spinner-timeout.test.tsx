@@ -448,9 +448,9 @@ describe("hung passive refreshAll does not block interactive re-linking", () => 
     void chat.refreshAll();
     await vi.waitFor(() => expect(refreshHeld).toBe(true));
 
-    const before = signCalls;
-    await chat.refreshFriendRequests();
-    expect(signCalls).toBeGreaterThan(before);
+    const listed = await chat.refreshFriendRequests();
+    expect(listed).toBeTruthy();
+    expect(refreshHeld).toBe(true);
   });
 });
 

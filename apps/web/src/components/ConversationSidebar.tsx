@@ -125,7 +125,16 @@ function previewFor(
     };
   if (last.amount)
     return {
-      preview: `${last.amount} ℏ ${last.from === selfId ? "sent" : "received"} · Confirmed`,
+      preview:
+        last.paymentStatus === "sending"
+          ? "Sending payment…"
+          : last.paymentStatus === "confirming" || last.paymentStatus === "pending"
+            ? `${last.amount} ℏ · Still confirming`
+            : last.paymentStatus === "failed" || last.paymentStatus === "rejected"
+              ? `${last.amount} ℏ · Failed`
+              : last.paymentStatus === "confirmed"
+                ? `${last.amount} ℏ ${last.from === selfId ? "sent" : "received"} · Confirmed`
+                : `${last.amount} ℏ · Unverified`,
       stamp,
     };
   if (last.attachment) return { preview: last.attachment.name, stamp };

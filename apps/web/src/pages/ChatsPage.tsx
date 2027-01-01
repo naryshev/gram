@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { PAYMENT_RESEND_CONFIRM } from "../lib/payment-ids.js";
 import { useThreadScroll } from "../hooks/useThreadScroll.js";
 import { ThreadLog } from "../components/ThreadLog.js";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
@@ -15,7 +16,8 @@ import { useRuntime } from "../components/RuntimeProvider.js";
 import { useSplashRelease } from "../state/splash-release.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
 import { useMobileThreadBack } from "../components/MobileThreadContext.js";
-import { paymentReceiptCopy } from "../components/ThreadInspector.js";
+import { PaymentBubble } from "../components/PaymentBubble.js";
+import { PaymentResendDialog } from "../components/PaymentResendDialog.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
 import { mergeChatBubbles } from "../lib/bubbles.js";
@@ -205,6 +207,8 @@ export function ChatsPage() {
   const appendMessage = useSession((state) => state.appendMessage);
   const setThread = useSession((state) => state.setThread);
   const [balanceTinybars, setBalanceTinybars] = useState<bigint | null>(null);
+  const [resendPrompt, setResendPrompt] = useState<string | null>(null);
+  const resendResolveRef = useRef<((confirmed: boolean) => void) | null>(null);
   const threadQuery = useShell((state) => state.threadQuery);
 
   const routeParse = routeAccount ? parseAccountId(routeAccount) : null;
@@ -226,6 +230,7 @@ export function ChatsPage() {
     if (!session) return;
     setOutboxAccount(session.accountId);
     flushAllOutbox(runtime.chat, session.accountId);
+    void runtime.chat.resumePendingPayments?.();
     const offDelivered = onOutboxDelivered((peer, bubble) => {
       if (useSession.getState().session?.accountId !== session.accountId) return;
       const local = useSession.getState().threads[peer] ?? [];
@@ -472,8 +477,40 @@ export function ChatsPage() {
     if (balanceTinybars !== null && parsed.tinybars > balanceTinybars) {
       throw new Error("That amount is more than the wallet balance.");
     }
-    const sent = await runtime.chat.sendHbar(target, parsed.tinybars);
-    appendMessage(target, { from: current.accountId, amount: formatTinybars(sent.tinybars) });
+    const optimisticId = crypto.randomUUID();
+    appendMessage(target, {
+      id: optimisticId,
+      from: current.accountId,
+      amount: formatTinybars(parsed.tinybars),
+      tinybars: parsed.tinybars.toString(),
+      paymentFrom: current.accountId,
+      paymentTo: target,
+      paymentNetwork: "mainnet",
+      paymentStatus: "sending",
+      sending: true,
+    });
+    try {
+      let sent;
+      try {
+        sent = await runtime.chat.sendHbar(target, parsed.tinybars);
+      } catch (cause) {
+        const failure = cause instanceof Error ? (cause as { paymentFailure?: string }).paymentFailure : undefined;
+        if (failure !== PAYMENT_RESEND_CONFIRM) throw cause;
+        const confirmed = await new Promise<boolean>((resolve) => {
+          resendResolveRef.current = resolve;
+          setResendPrompt(cause instanceof Error ? cause.message : "You may have already sent HBAR to this person, send again?");
+        });
+        if (!confirmed) throw new Error("Payment was not sent again.");
+        sent = await runtime.chat.sendHbar(target, parsed.tinybars, { confirmResend: true });
+      }
+      const loaded = await runtime.chat.loadThread(target);
+      if (loaded.length > 0) setThread(target, loaded);
+      else if (sent.bubble) appendMessage(target, sent.bubble);
+    } catch (cause) {
+      const loaded = await runtime.chat.loadThread(target).catch(() => []);
+      if (loaded.length > 0) setThread(target, loaded);
+      throw cause;
+    }
     const account = await runtime.mirror.getAccount(current.accountId);
     setBalanceTinybars(account?.tinybars ?? 0n);
   }
@@ -626,9 +663,49 @@ export function ChatsPage() {
                   {message.attachment ? (
                     <AttachmentBubble message={message} mine={mine} />
                   ) : message.amount ? (
-                    <div className={`pay-receipt${mine ? " me" : ""}`}>
-                      {paymentReceiptCopy(message.amount, mine)}
-                    </div>
+                    <PaymentBubble
+                      message={message}
+                      mine={mine}
+                      onRetry={
+                        message.transactionId
+                          ? () => {
+                              void (async () => {
+                                try {
+                                  await runtime.chat.retryPayment?.(peerId, message.transactionId!);
+                                } catch (cause) {
+                                  const failure =
+                                    cause instanceof Error
+                                      ? (cause as { paymentFailure?: string }).paymentFailure
+                                      : undefined;
+                                  if (failure !== PAYMENT_RESEND_CONFIRM) return;
+                                  const confirmed = await new Promise<boolean>((resolve) => {
+                                    resendResolveRef.current = resolve;
+                                    setResendPrompt(
+                                      cause instanceof Error
+                                        ? cause.message
+                                        : "You may have already sent HBAR to this person, send again?",
+                                    );
+                                  });
+                                  if (!confirmed) return;
+                                  await runtime.chat.retryPayment?.(peerId, message.transactionId!, {
+                                    confirmResend: true,
+                                  });
+                                }
+                                const rows = await runtime.chat.loadThread(peerId);
+                                setThread(peerId, rows);
+                              })();
+                            }
+                          : undefined
+                      }
+                      onDismiss={
+                        message.transactionId
+                          ? () => {
+                              runtime.chat.dismissPayment?.(peerId, message.transactionId!);
+                              void runtime.chat.loadThread(peerId).then((rows) => setThread(peerId, rows));
+                            }
+                          : undefined
+                      }
+                    />
                   ) : (
                     <div className={`bubble${mine ? " me" : ""}`}>{message.text}</div>
                   )}
@@ -707,6 +784,20 @@ export function ChatsPage() {
           </p>
         </div>
       )}
+      {resendPrompt ? (
+        <PaymentResendDialog
+          prompt={resendPrompt}
+          onClose={() => {
+            resendResolveRef.current?.(false);
+            resendResolveRef.current = null;
+            setResendPrompt(null);
+          }}
+          onConfirm={() => {
+            resendResolveRef.current?.(true);
+            resendResolveRef.current = null;
+          }}
+        />
+      ) : null}
     </div>
   );
 }

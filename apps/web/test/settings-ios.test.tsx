@@ -20,6 +20,19 @@ import { renderHook } from "@testing-library/react";
 import { composerRuntime } from "./composer-runtime.js";
 import { renderApp } from "./render-app.js";
 
+const additionalWallet = vi.hoisted(() => ({
+  connect: vi.fn(),
+}));
+
+vi.mock("../src/adapters/wallet-connect.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/adapters/wallet-connect.js")>();
+  return {
+    ...actual,
+    connectAdditionalWallet: () => additionalWallet.connect(),
+    openHashPackForAdditionalPairing: () => false,
+  };
+});
+
 function makeJwt(expSeconds: number): string {
   const enc = (value: unknown) =>
     btoa(JSON.stringify(value)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -167,6 +180,7 @@ describe("iOS Settings", () => {
     runtime.chat.detachAccount = vi.fn();
     runtime.chat.signOutAccount = vi.fn(async (id: string) => clearAccountLocalData(id));
     const addAccountConnect = vi.fn(async () => createMemorySession({ accountId: "0.0.9999" }));
+    additionalWallet.connect = addAccountConnect;
     runtime.connector.connect = addAccountConnect;
 
     const { result } = renderHook(() => useSignedInWallets(), {

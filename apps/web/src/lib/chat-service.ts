@@ -193,7 +193,43 @@ import {
   saveDevice,
   type StoredDevice,
 } from "./device-keys.js";
-import { paymentMatchesTransfer, receiptPredatesThread, transferHbar } from "./hcs.js";
+import { buildFrozenHbarTransfer, receiptPredatesThread } from "./hcs.js";
+import {
+  PAYMENT_CONFIRM_BACKGROUND_MS,
+  PAYMENT_CONFIRM_TIMEOUT_MS,
+  pollPaymentConfirmation,
+  watchPaymentResume,
+} from "./payment-confirm.js";
+import { classifyPaymentFailure, PAYMENT_TIMEOUT_MESSAGE } from "./payment-errors.js";
+import {
+  hashscanTransactionUrl,
+  parsePaymentAccount,
+  parsePaymentTransactionId,
+  parseTinybarsAmount,
+  PAYMENT_RECENT_TRANSFER_LOOKBACK_MS,
+  PAYMENT_RESEND_CONFIRM,
+  paymentMayHaveExpired,
+  PAYMENT_RECENT_CHECK_FAILED_MESSAGE,
+  paymentResendConfirmMessage,
+  paymentTransactionIdsEqual,
+  sameThreadKeepsConfirmed,
+  type PaymentUiStatus,
+} from "./payment-ids.js";
+import {
+  getPendingPayment,
+  confirmedPaymentConversation,
+  hasConfirmedPayment,
+  listOpenPendingPayments,
+  markPaymentConfirmed,
+  markPaymentPosted,
+  persistPendingPayment,
+  saveReplacementPayment,
+  updatePendingPayment,
+  listRecentPayments,
+  rememberRecentPayment,
+} from "./payment-pending.js";
+import { verifyPaymentClaim } from "./payment-verify.js";
+import { withPaymentSendLock } from "./payment-lock.js";
 import { indexedDbKeyStore } from "./keystore-idb.js";
 import { createMirrorClient, paymentRedemptionKey, type MirrorClient } from "./mirror.js";
 import {
@@ -268,6 +304,16 @@ export interface ChatBubble {
   from: AccountId;
   text?: string;
   amount?: string;
+  tinybars?: string;
+  transactionId?: string;
+  paymentFrom?: AccountId;
+  paymentTo?: AccountId;
+  paymentNetwork?: "mainnet";
+  paymentStatus?: PaymentUiStatus;
+  paymentRetryable?: boolean;
+  paymentError?: string;
+  paymentAdvisory?: string;
+  hashscanUrl?: string;
   consensusTimestamp?: string;
   attachment?: AttachDesc;
   id?: string;
@@ -381,8 +427,19 @@ export interface ChatService {
   isThreadReady?(peer: AccountId): boolean;
   /** Resolves when the chat service finished startup (or failed); never rejects. */
   whenReady?(): Promise<void>;
-  sendHbar(peer: AccountId, tinybars: bigint): Promise<{ transactionId: string; tinybars: bigint }>;
+  sendHbar(
+    peer: AccountId,
+    tinybars: bigint,
+    options?: { confirmResend?: boolean },
+  ): Promise<{ transactionId: string; tinybars: bigint; status?: PaymentUiStatus; bubble?: ChatBubble }>;
   announcePayment(peer: AccountId, transactionId: string, tinybars: bigint): Promise<void>;
+  resumePendingPayments?(): Promise<void>;
+  retryPayment?(
+    peer: AccountId,
+    transactionId: string,
+    options?: { confirmResend?: boolean },
+  ): Promise<ChatBubble>;
+  dismissPayment?(peer: AccountId, transactionId: string): ChatBubble | null;
   pollInbox(options?: EnsureReadyOptions): Promise<AccountId[]>;
   listDevices(): Promise<DeviceRow[]>;
   currentDeviceId(): string | null;
@@ -1507,6 +1564,25 @@ export function createChatService(
   }
 
   /** Append decrypted bubbles to this account's cached history (deduplicated, preserving edits/deletes). */
+  function upsertPaymentBubble(accountId: string, key: string, bubble: ChatBubble): ChatBubble {
+    if (key === accountId) return bubble;
+    const stored = readCachedBubbles(accountId);
+    const list = [...(stored[key] ?? [])];
+    const idx = list.findIndex(
+      (existing) =>
+        (bubble.id && existing.id === bubble.id) ||
+        (bubble.transactionId &&
+          existing.transactionId &&
+          paymentTransactionIdsEqual(existing.transactionId, bubble.transactionId)),
+    );
+    if (idx >= 0) list[idx] = { ...list[idx], ...bubble, id: list[idx]?.id ?? bubble.id };
+    else list.push(bubble);
+    stored[key] = list.slice(-MAX_CACHED_BUBBLES);
+    writeAccountJson(BUBBLE_KEY, accountId, stored);
+    notifyRealtime();
+    return idx >= 0 ? list[idx]! : bubble;
+  }
+
   function rememberBubbles(accountId: string, key: string, bubbles: ChatBubble[]): void {
     if (bubbles.length === 0 || key === accountId) return;
     const stored = readCachedBubbles(accountId);
@@ -4740,7 +4816,515 @@ export function createChatService(
       emitThreadPeers(next.accountId);
       topicSync?.update(watchedTopics());
       notifyRealtime();
+      void resumePendingPaymentsInternal().catch(() => undefined);
     }
+
+  let paymentSendInFlight = false;
+  let paymentResumeWatchStarted = false;
+
+  function paymentBubbleFromPending(
+    pending: {
+      transactionId: string;
+      tinybars: string;
+      from: string;
+      to: string;
+      bubbleId: string;
+      status: string;
+      error?: string;
+    },
+    status: PaymentUiStatus,
+    error?: string,
+  ): ChatBubble {
+    return {
+      id: pending.bubbleId,
+      from: pending.from,
+      amount: formatTinybars(parseTinybarsAmount(pending.tinybars)),
+      tinybars: pending.tinybars,
+      transactionId: pending.transactionId,
+      paymentFrom: pending.from,
+      paymentTo: pending.to,
+      paymentNetwork: "mainnet",
+      paymentStatus: status,
+      hashscanUrl: hashscanTransactionUrl(pending.transactionId),
+      sending: status === "sending",
+      paymentRetryable: status === "failed",
+      ...(error ? { paymentError: error } : {}),
+    };
+  }
+
+  async function announcePaymentInternal(
+    peer: string,
+    transactionId: string,
+    tinybars: bigint,
+    status: "pending" | "confirmed" | "failed",
+  ): Promise<void> {
+    const current = requireSession();
+    const pending = getPendingPayment(current.accountId, transactionId);
+    if (pending?.posted && status === "pending") return;
+    const thread = threads.get(peer);
+    if (!thread?.mls) {
+      if (status === "pending") throw new Error("Encrypted chat is not ready. The payment was not sent.");
+      return;
+    }
+    await syncDirectory();
+    assertLocalDeviceActive();
+    const mls = requireEngine();
+    const previous = thread.mls;
+    const encrypted = await mls.encryptBytes(
+      thread.mls,
+      encodePaymentMessage(transactionId, tinybars, pending?.bubbleId, {
+        from: current.accountId,
+        to: peer,
+        network: "mainnet",
+        status,
+      }),
+    );
+    thread.mls = encrypted.state;
+    try {
+      await submitEnvelope(thread.topicId, encrypted.envelope, true);
+      await persistThread(peer, thread);
+      if (status === "pending") markPaymentPosted(current.accountId, transactionId);
+    } catch (cause) {
+      thread.mls = previous;
+      throw cause;
+    }
+  }
+
+  async function finalizeConfirmedPayment(
+    peer: string,
+    transactionId: string,
+    tinybars: bigint,
+    receiptConsensus: string | null,
+  ): Promise<ChatBubble> {
+    const current = requireSession();
+    if (receiptConsensus) {
+      const redemptionKey = paymentRedemptionKey(transactionId, receiptConsensus);
+      if (!redeemedPayments(current.accountId).has(redemptionKey)) {
+        rememberPayment(current.accountId, redemptionKey);
+      }
+    }
+    markPaymentConfirmed(current.accountId, transactionId, peer);
+    updatePendingPayment(current.accountId, transactionId, { status: "confirmed", confirmed: true });
+    try {
+      await announcePaymentInternal(peer, transactionId, tinybars, "confirmed");
+    } catch {
+      // Chat announce can retry on resume; the HBAR transfer itself is already final.
+    }
+    const pending = getPendingPayment(current.accountId, transactionId);
+    const bubble = paymentBubbleFromPending(
+      pending ?? {
+        transactionId,
+        tinybars: tinybars.toString(),
+        from: current.accountId,
+        to: peer,
+        bubbleId: transactionId,
+        status: "confirmed",
+      },
+      "confirmed",
+    );
+    return upsertPaymentBubble(current.accountId, peer, bubble);
+  }
+
+  async function resumePendingPaymentsInternal(): Promise<void> {
+    const current = session;
+    if (!current) return;
+    if (!paymentResumeWatchStarted) {
+      paymentResumeWatchStarted = true;
+      watchPaymentResume(() => {
+        void resumePendingPaymentsInternal().catch(() => undefined);
+      });
+    }
+    for (const pending of listOpenPendingPayments(current.accountId)) {
+      const verified = await pollPaymentConfirmation({
+        mirror,
+        claim: {
+          transactionId: pending.transactionId,
+          tinybars: pending.tinybars,
+          from: pending.from,
+          to: pending.to,
+          network: pending.network,
+        },
+        timeoutMs: 8_000,
+      });
+      if (verified.status === "confirmed") {
+        await finalizeConfirmedPayment(
+          pending.conversation,
+          pending.transactionId,
+          parseTinybarsAmount(pending.tinybars),
+          verified.receipt.consensusTimestamp,
+        );
+        continue;
+      }
+      if (verified.status === "failed") {
+        updatePendingPayment(current.accountId, pending.transactionId, {
+          status: "failed",
+          error: verified.reason,
+        });
+        upsertPaymentBubble(
+          current.accountId,
+          pending.conversation,
+          { ...paymentBubbleFromPending(pending, "failed", verified.reason), paymentRetryable: true },
+        );
+        continue;
+      }
+      if (verified.status === "unverified" && !paymentMayHaveExpired(pending.transactionId)) {
+        upsertPaymentBubble(
+          current.accountId,
+          pending.conversation,
+          paymentBubbleFromPending(pending, "unverified", verified.reason),
+        );
+        continue;
+      }
+      if (paymentMayHaveExpired(pending.transactionId)) {
+        let receipt: Awaited<ReturnType<MirrorClient["getTransaction"]>> | undefined;
+        try {
+          receipt = await mirror.getTransaction(pending.transactionId);
+        } catch {
+          receipt = undefined;
+        }
+        if (receipt === null) {
+          const reason = "This payment expired before the mirror node recorded it.";
+          updatePendingPayment(current.accountId, pending.transactionId, { status: "failed", error: reason });
+          upsertPaymentBubble(
+            current.accountId,
+            pending.conversation,
+            { ...paymentBubbleFromPending(pending, "failed", reason), paymentRetryable: true },
+          );
+          continue;
+        }
+      }
+      updatePendingPayment(current.accountId, pending.transactionId, { status: "confirming" });
+      upsertPaymentBubble(
+        current.accountId,
+        pending.conversation,
+        paymentBubbleFromPending(pending, "confirming", PAYMENT_TIMEOUT_MESSAGE),
+      );
+    }
+  }
+
+  async function sendHbarInternal(
+    peer: string,
+    tinybarsInput: bigint,
+    options?: { confirmResend?: boolean; replaceTransactionId?: string },
+  ): Promise<{ transactionId: string; tinybars: bigint; status?: PaymentUiStatus; bubble?: ChatBubble }> {
+    const current = requireSession();
+    const to = parsePaymentAccount(peer);
+    const tinybars = parseTinybarsAmount(tinybarsInput);
+    if (to === current.accountId) {
+      throw new Error("Saved Notes cannot send an HBAR payment to the same wallet.");
+    }
+    return withPaymentSendLock(current.accountId, to, async (lock) => {
+    const throwIfAborted = () => {
+      if (lock.signal.aborted) throw new Error("Payment send timed out.");
+    };
+    throwIfAborted();
+    if (options?.replaceTransactionId) {
+      const original = getPendingPayment(current.accountId, options.replaceTransactionId);
+      if (
+        !original ||
+        original.replacedBy ||
+        (original.status !== "failed" && original.status !== "rejected")
+      ) {
+        throw new Error("That payment is no longer retryable.");
+      }
+    }
+    const open = listOpenPendingPayments(current.accountId).find(
+      (row) => row.conversation === to && row.transactionId !== options?.replaceTransactionId,
+    );
+    const cachedOpen = cachedBubblesFor(current.accountId, to).find(
+      (bubble) =>
+        bubble.transactionId &&
+        bubble.paymentFrom === current.accountId &&
+        bubble.transactionId !== options?.replaceTransactionId &&
+        (bubble.paymentStatus === "sending" ||
+          bubble.paymentStatus === "pending" ||
+          bubble.paymentStatus === "confirming"),
+    );
+    if (open || cachedOpen?.transactionId) {
+      const earlier = open?.tinybars ?? cachedOpen?.tinybars;
+      if (earlier && parseTinybarsAmount(earlier) !== tinybars) {
+        throw new Error(
+          `The new amount was not sent. An earlier payment of ${formatTinybars(parseTinybarsAmount(earlier))} HBAR is still confirming.`,
+        );
+      }
+      await resumePendingPaymentsInternal();
+      const transactionId = open?.transactionId ?? cachedOpen!.transactionId!;
+      const existing = getPendingPayment(current.accountId, transactionId);
+      return {
+        transactionId,
+        tinybars: parseTinybarsAmount(existing?.tinybars ?? open?.tinybars ?? cachedOpen?.tinybars ?? tinybars.toString()),
+        status: existing?.status === "confirmed" ? "confirmed" : "confirming",
+        bubble: paymentBubbleFromPending(
+          existing ??
+            open ?? {
+              transactionId,
+              tinybars: cachedOpen?.tinybars ?? tinybars.toString(),
+              from: current.accountId,
+              to,
+              bubbleId: cachedOpen?.id ?? transactionId,
+              status: "confirming",
+            },
+          existing?.status === "confirmed" ? "confirmed" : "confirming",
+          PAYMENT_TIMEOUT_MESSAGE,
+        ),
+      };
+    }
+    if (paymentSendInFlight) throw new Error("A payment is already in progress.");
+    paymentSendInFlight = true;
+    try {
+      const account = await mirror.getAccount(current.accountId);
+      throwIfAborted();
+      if (!account) throw new Error("Could not read the connected account balance.");
+      if (tinybars > account.tinybars) {
+        throw new Error("That amount is more than the wallet balance.");
+      }
+      if (!options?.confirmResend) {
+        let recentError = false;
+        let recentAmount = tinybars;
+        try {
+          if (!mirror.listRecentCryptoTransfers) throw new Error("Mirror transfer history is unavailable.");
+          const recent = await mirror.listRecentCryptoTransfers(
+            current.accountId,
+            to,
+            Date.now() - PAYMENT_RECENT_TRANSFER_LOOKBACK_MS,
+          );
+          const match = recent[0];
+          const localRecent = listRecentPayments(
+            current.accountId,
+            to,
+            Date.now() - PAYMENT_RECENT_TRANSFER_LOOKBACK_MS,
+          ).filter((row) => row.transactionId !== options?.replaceTransactionId);
+          if (match || localRecent[0]) {
+            const credited = match?.transfers.find((transfer) => transfer.account === to);
+            if (credited && credited.tinybars > 0n) recentAmount = credited.tinybars;
+            else if (localRecent[0]) recentAmount = parseTinybarsAmount(localRecent[0].tinybars);
+            throw Object.assign(new Error(paymentResendConfirmMessage(formatTinybars(recentAmount))), {
+              paymentFailure: PAYMENT_RESEND_CONFIRM,
+            });
+          }
+        } catch (cause) {
+          if (cause instanceof Error && (cause as { paymentFailure?: string }).paymentFailure === PAYMENT_RESEND_CONFIRM) {
+            throw cause;
+          }
+          recentError = true;
+        }
+        if (recentError) {
+          throw Object.assign(new Error(PAYMENT_RECENT_CHECK_FAILED_MESSAGE), {
+            paymentFailure: PAYMENT_RESEND_CONFIRM,
+          });
+        }
+      }
+      throwIfAborted();
+      await openPeerInternal(to, false);
+      throwIfAborted();
+      if (!threads.get(to)?.mls) {
+        throw new Error("Encrypted chat is not ready. The payment was not sent.");
+      }
+      const frozen = await buildFrozenHbarTransfer(current.accountId, to, tinybars);
+      throwIfAborted();
+      const bubbleId = crypto.randomUUID();
+      const pendingRow = {
+        transactionId: frozen.transactionId,
+        conversation: to,
+        tinybars: tinybars.toString(),
+        from: current.accountId,
+        to,
+        network: "mainnet" as const,
+        createdAt: new Date().toISOString(),
+        bubbleId,
+        posted: false,
+        confirmed: false,
+        status: "pending" as const,
+      };
+      if (options?.replaceTransactionId) {
+        saveReplacementPayment(current.accountId, options.replaceTransactionId, pendingRow);
+      } else {
+        persistPendingPayment(current.accountId, pendingRow);
+      }
+      const pending = getPendingPayment(current.accountId, frozen.transactionId)!;
+      rememberRecentPayment(
+        current.accountId,
+        {
+          peer: to,
+          transactionId: frozen.transactionId,
+          tinybars: tinybars.toString(),
+          createdAt: Date.now(),
+        },
+        Date.now() - PAYMENT_RECENT_TRANSFER_LOOKBACK_MS,
+      );
+      upsertPaymentBubble(
+        current.accountId,
+        to,
+        paymentBubbleFromPending(pending, "sending"),
+      );
+      throwIfAborted();
+      await announcePaymentInternal(to, frozen.transactionId, tinybars, "pending");
+      throwIfAborted();
+      updatePendingPayment(current.accountId, frozen.transactionId, { status: "confirming" });
+      lock.releaseDeadline();
+
+      const claim = {
+        transactionId: frozen.transactionId,
+        tinybars,
+        from: current.accountId,
+        to,
+        network: "mainnet" as const,
+      };
+      const walletPromise = current.executeTransaction(frozen.bytes).then(
+        (sent) => ({ kind: "wallet" as const, sent }),
+        (cause: unknown) => ({ kind: "wallet-error" as const, cause }),
+      );
+      const confirmPromise = pollPaymentConfirmation({
+        mirror,
+        claim,
+        timeoutMs: PAYMENT_CONFIRM_TIMEOUT_MS,
+      }).then((verified) => ({ kind: "confirm" as const, verified }));
+
+      const winner = await Promise.race([
+        walletPromise,
+        confirmPromise,
+        new Promise<{ kind: "timeout" }>((resolve) =>
+          setTimeout(() => resolve({ kind: "timeout" }), PAYMENT_CONFIRM_TIMEOUT_MS),
+        ),
+      ]);
+
+      if (winner.kind === "confirm" && winner.verified.status === "confirmed") {
+        const bubble = await finalizeConfirmedPayment(
+          to,
+          frozen.transactionId,
+          tinybars,
+          winner.verified.receipt.consensusTimestamp,
+        );
+        return { transactionId: frozen.transactionId, tinybars, status: "confirmed", bubble };
+      }
+
+      const walletResult = winner.kind === "wallet" || winner.kind === "wallet-error" ? winner : await Promise.race([
+        walletPromise,
+        new Promise<{ kind: "timeout" }>((resolve) => setTimeout(() => resolve({ kind: "timeout" }), 50)),
+      ]);
+
+      if (walletResult.kind === "wallet-error") {
+        const failure = classifyPaymentFailure(walletResult.cause);
+        let receipt: Awaited<ReturnType<MirrorClient["getTransaction"]>> = null;
+        try {
+          receipt = await mirror.getTransaction(frozen.transactionId);
+        } catch {
+          receipt = null;
+        }
+        const verified = verifyPaymentClaim(claim, receipt);
+        if (verified.status === "confirmed") {
+          const bubble = await finalizeConfirmedPayment(
+            to,
+            frozen.transactionId,
+            tinybars,
+            verified.receipt.consensusTimestamp,
+          );
+          return { transactionId: frozen.transactionId, tinybars, status: "confirmed", bubble };
+        }
+        if (failure.kind === "insufficient" && receipt?.result && receipt.result !== "SUCCESS") {
+          updatePendingPayment(current.accountId, frozen.transactionId, {
+            status: "failed",
+            error: failure.message,
+          });
+          const bubble = upsertPaymentBubble(
+            current.accountId,
+            to,
+            { ...paymentBubbleFromPending(pending, "failed", failure.message), paymentRetryable: true },
+          );
+          throw Object.assign(new Error(failure.message), { paymentBubble: bubble, paymentFailure: failure.kind });
+        }
+        // A lost wallet response, failed ping, or rejection after dispatch is unknown.
+        // Keep the frozen tx id and keep confirming. Do not mark failed from one miss.
+        if (
+          failure.kind === "wallet_not_responding" ||
+          failure.kind === "timeout" ||
+          failure.kind === "rejected" ||
+          failure.kind === "network" ||
+          failure.kind === "unknown"
+        ) {
+          updatePendingPayment(current.accountId, frozen.transactionId, {
+            status: "confirming",
+            error: PAYMENT_TIMEOUT_MESSAGE,
+          });
+          upsertPaymentBubble(
+            current.accountId,
+            to,
+            paymentBubbleFromPending(pending, "confirming", PAYMENT_TIMEOUT_MESSAGE),
+          );
+          void pollPaymentConfirmation({
+            mirror,
+            claim,
+            timeoutMs: PAYMENT_CONFIRM_BACKGROUND_MS,
+          }).then(async (later) => {
+            if (later.status === "confirmed") {
+              await finalizeConfirmedPayment(to, frozen.transactionId, tinybars, later.receipt.consensusTimestamp);
+            }
+          });
+          if (failure.kind === "rejected") {
+            await announcePaymentInternal(to, frozen.transactionId, tinybars, "failed").catch(() => undefined);
+          }
+          if (failure.kind === "wallet_not_responding") {
+            throw Object.assign(new Error(failure.message), { paymentFailure: failure.kind });
+          }
+        }
+      }
+
+      const verified = await pollPaymentConfirmation({
+        mirror,
+        claim,
+        timeoutMs: winner.kind === "timeout" || walletResult.kind === "wallet-error" ? 2_000 : PAYMENT_CONFIRM_TIMEOUT_MS,
+      });
+      if (verified.status === "confirmed") {
+        const bubble = await finalizeConfirmedPayment(
+          to,
+          frozen.transactionId,
+          tinybars,
+          verified.receipt.consensusTimestamp,
+        );
+        return { transactionId: frozen.transactionId, tinybars, status: "confirmed", bubble };
+      }
+      if (verified.status === "failed") {
+        updatePendingPayment(current.accountId, frozen.transactionId, {
+          status: "failed",
+          error: verified.reason,
+        });
+        upsertPaymentBubble(
+          current.accountId,
+          to,
+          { ...paymentBubbleFromPending(pending, "failed", verified.reason), paymentRetryable: true },
+        );
+        throw new Error(verified.reason);
+      }
+      if (verified.status === "unverified") {
+        upsertPaymentBubble(
+          current.accountId,
+          to,
+          paymentBubbleFromPending(pending, "unverified", verified.reason),
+        );
+        throw new Error(verified.reason);
+      }
+
+      updatePendingPayment(current.accountId, frozen.transactionId, { status: "confirming" });
+      const bubble = upsertPaymentBubble(
+        current.accountId,
+        to,
+        paymentBubbleFromPending(pending, "confirming", PAYMENT_TIMEOUT_MESSAGE),
+      );
+      void pollPaymentConfirmation({
+        mirror,
+        claim,
+        timeoutMs: PAYMENT_CONFIRM_BACKGROUND_MS,
+      }).then(async (later) => {
+        if (later.status === "confirmed") {
+          await finalizeConfirmedPayment(to, frozen.transactionId, tinybars, later.receipt.consensusTimestamp);
+        }
+      });
+      return { transactionId: frozen.transactionId, tinybars, status: "confirming", bubble };
+    } finally {
+      paymentSendInFlight = false;
+    }
+    });
+  }
 
   const service: ChatService = {
     deviceLinkPending() {
@@ -5081,37 +5665,93 @@ export function createChatService(
             continue;
           }
           if (app.t === "hbar" && "transactionId" in app) {
-            const receipt = await mirror.getTransaction(app.transactionId);
-            const tinybars = BigInt(app.tinybars);
-            const peerAccount = decoded.sender;
-            const own = current.accountId;
-            const from = peerAccount;
             const dmPeer = peer.startsWith("group:") ? null : peer;
             if (!dmPeer) continue;
-            const to = from === own ? dmPeer : own;
-            const redemptionKey =
-              receipt?.consensusTimestamp != null
-                ? paymentRedemptionKey(
-                    receipt.transactionId || app.transactionId,
-                    receipt.consensusTimestamp,
-                  )
-                : null;
-            if (
-              receipt &&
-              redemptionKey &&
-              !redeemedPayments(own).has(redemptionKey) &&
-              !receiptPredatesThread(receipt.consensusTimestamp, thread.startedAt) &&
-              paymentMatchesTransfer(receipt, from, to, tinybars)
-            ) {
-              rememberPayment(own, redemptionKey);
-              const payId = acceptPayloadMessageId(working, app.id, from, message.consensusTimestamp);
-              const payBubble: ChatBubble = {
-                sequence: message.lastSeq,
-                ...(payId ? { id: payId } : {}),
-                from,
-                amount: formatTinybars(tinybars),
-                consensusTimestamp: message.consensusTimestamp,
-              };
+            const own = current.accountId;
+            let tinybars: bigint;
+            let txId: string;
+            try {
+              tinybars = parseTinybarsAmount(app.tinybars);
+              txId = parsePaymentTransactionId(app.transactionId).sdkId;
+            } catch {
+              continue;
+            }
+            const claimedFrom = app.from ? parseAccountId(app.from) : null;
+            const claimedTo = app.to ? parseAccountId(app.to) : null;
+            const receipt = await mirror.getTransaction(txId).catch(() => null);
+            if (receipt?.consensusTimestamp && receiptPredatesThread(receipt.consensusTimestamp, thread.startedAt)) {
+              continue;
+            }
+            const expectedTo = decoded.sender === own ? dmPeer : own;
+            const claimTampered =
+              (claimedFrom?.ok && claimedFrom.accountId !== decoded.sender) ||
+              (claimedTo?.ok && claimedTo.accountId !== expectedTo) ||
+              (app.network !== undefined && app.network !== "mainnet");
+            const verified = claimTampered
+              ? ({ status: "unverified", reason: "Payment claim fields do not match this conversation." } as const)
+              : verifyPaymentClaim(
+                  {
+                    transactionId: txId,
+                    tinybars,
+                    from: decoded.sender,
+                    to: expectedTo,
+                    network: "mainnet",
+                    status: app.status,
+                  },
+                  receipt,
+                );
+            const existing = working.find(
+              (bubble) => bubble.transactionId && paymentTransactionIdsEqual(bubble.transactionId, txId),
+            );
+            if (existing && verified.status !== "confirmed") {
+              if (app.status === "failed") {
+                existing.paymentAdvisory = "Sender cancelled";
+                working = working.map((bubble) => (bubble === existing ? { ...existing } : bubble));
+                controlsMutated = true;
+              }
+              continue;
+            }
+            const payId =
+              existing?.id ??
+              acceptPayloadMessageId(working, app.id, decoded.sender, message.consensusTimestamp);
+            let paymentStatus: PaymentUiStatus = "pending";
+            if (verified.status === "confirmed") paymentStatus = "confirmed";
+            else if (verified.status === "unverified") paymentStatus = "unverified";
+            else if (verified.status === "failed") paymentStatus = "failed";
+            if (verified.status === "confirmed") {
+              const redemptionKey =
+                receipt?.consensusTimestamp != null
+                  ? paymentRedemptionKey(receipt.transactionId || txId, receipt.consensusTimestamp)
+                  : parsePaymentTransactionId(txId).mirrorId;
+              const priorThread = confirmedPaymentConversation(own, txId);
+              const otherThread = Boolean(priorThread && dmPeer && priorThread !== dmPeer);
+              if (otherThread || (redeemedPayments(own).has(redemptionKey) && !sameThreadKeepsConfirmed(priorThread, dmPeer ?? ""))) {
+                paymentStatus = "unverified";
+              } else {
+                rememberPayment(own, redemptionKey);
+                markPaymentConfirmed(own, txId, dmPeer ?? "");
+              }
+            }
+            const payBubble: ChatBubble = {
+              sequence: message.lastSeq,
+              ...(payId ? { id: payId } : {}),
+              from: decoded.sender,
+              amount: formatTinybars(tinybars),
+              tinybars: tinybars.toString(),
+              transactionId: txId,
+              paymentFrom: decoded.sender,
+              paymentTo: decoded.sender === own ? dmPeer : own,
+              paymentNetwork: "mainnet",
+              paymentStatus,
+              hashscanUrl: hashscanTransactionUrl(txId),
+              consensusTimestamp: message.consensusTimestamp,
+              ...(verified.status === "unverified" || verified.status === "failed"
+                ? { paymentError: verified.reason }
+                : {}),
+            };
+            if (existing) {
+              working = working.map((bubble) => (bubble === existing ? { ...existing, ...payBubble } : bubble));
+            } else {
               newBubbles.push(payBubble);
               working = [...working, payBubble];
             }
@@ -5174,6 +5814,103 @@ export function createChatService(
           }
         } catch {
           // Skip envelopes this device cannot decrypt yet.
+        }
+      }
+      const lookupOrder = working
+        .map((bubble, index) => ({ bubble, index }))
+        .filter(
+          ({ bubble }) =>
+            bubble.transactionId &&
+            bubble.amount &&
+            !bubble.deleted &&
+            bubble.paymentStatus !== "confirmed" &&
+            bubble.paymentStatus !== "failed" &&
+            bubble.paymentStatus !== "rejected",
+        )
+        .sort((left, right) => (right.bubble.sequence ?? right.index) - (left.bubble.sequence ?? left.index))
+        .slice(0, 8)
+        .map(({ bubble }) => bubble);
+      for (const bubble of lookupOrder) {
+        if (!bubble.transactionId || bubble.paymentStatus === "confirmed" || bubble.deleted) continue;
+        if (!bubble.amount) continue;
+        try {
+          parsePaymentTransactionId(bubble.transactionId);
+        } catch {
+          bubble.paymentStatus = "unverified";
+          bubble.paymentError = "Cached payment transaction ID is invalid.";
+          controlsMutated = true;
+          continue;
+        }
+        let receipt: Awaited<ReturnType<MirrorClient["getTransaction"]>> = null;
+        let lookupFailed = false;
+        try {
+          receipt = await mirror.getTransaction(bubble.transactionId);
+        } catch {
+          lookupFailed = true;
+        }
+        const verified = verifyPaymentClaim(
+          {
+            transactionId: bubble.transactionId,
+            tinybars: bubble.tinybars ?? "1",
+            from: bubble.paymentFrom ?? bubble.from,
+            to: bubble.paymentTo ?? (bubble.from === current.accountId ? peer : current.accountId),
+            network: bubble.paymentNetwork ?? "mainnet",
+          },
+          receipt,
+        );
+        if (verified.status === "confirmed") {
+          const priorThread = confirmedPaymentConversation(current.accountId, bubble.transactionId);
+          if (priorThread && priorThread !== peer) {
+            bubble.paymentStatus = "unverified";
+            bubble.paymentError = "This transaction ID was already confirmed in another thread.";
+          } else {
+            if (!hasConfirmedPayment(current.accountId, bubble.transactionId)) {
+              markPaymentConfirmed(current.accountId, bubble.transactionId, peer);
+            }
+            bubble.paymentStatus = "confirmed";
+            delete bubble.paymentError;
+            delete bubble.paymentAdvisory;
+          }
+          controlsMutated = true;
+        } else if (verified.status === "unverified" || verified.status === "failed") {
+          bubble.paymentStatus = verified.status;
+          bubble.paymentError = verified.reason;
+          controlsMutated = true;
+        } else if (
+          bubble.paymentFrom !== current.accountId &&
+          bubble.transactionId &&
+          paymentMayHaveExpired(bubble.transactionId)
+        ) {
+          if (!lookupFailed && receipt === null) {
+            bubble.paymentStatus = "failed";
+            bubble.paymentError = "This payment expired before the mirror node recorded it.";
+            controlsMutated = true;
+          }
+        }
+      }
+      for (const bubble of working) {
+        if (bubble.paymentStatus !== "failed" || !bubble.transactionId || !bubble.amount || bubble.deleted) continue;
+        try {
+          const receipt = await mirror.getTransaction(bubble.transactionId);
+          if (!receipt) continue;
+          const verified = verifyPaymentClaim(
+            {
+              transactionId: bubble.transactionId,
+              tinybars: bubble.tinybars ?? "1",
+              from: bubble.paymentFrom ?? bubble.from,
+              to: bubble.paymentTo ?? (bubble.from === current.accountId ? peer : current.accountId),
+              network: bubble.paymentNetwork ?? "mainnet",
+            },
+            receipt,
+          );
+          if (verified.status === "confirmed") {
+            bubble.paymentStatus = "confirmed";
+            delete bubble.paymentError;
+            delete bubble.paymentAdvisory;
+            controlsMutated = true;
+          }
+        } catch {
+          // A mirror error leaves the expired bubble failed.
         }
       }
       await persistThread(peer, thread);
@@ -5461,58 +6198,73 @@ export function createChatService(
       return updated;
     },
 
-    async sendHbar(peer, tinybars) {
-      const current = requireSession();
-      if (peer === current.accountId) {
-        throw new Error("Saved Notes cannot send an HBAR payment to the same wallet.");
-      }
-      const account = await mirror.getAccount(current.accountId);
-      if (!account) throw new Error("Could not read the connected account balance.");
-      if (tinybars > account.tinybars)
-        throw new Error("That amount is more than the wallet balance.");
-      const sent = await transferHbar(current, peer, tinybars);
-      let receipt = await mirror.getTransaction(sent.transactionId);
-      for (let attempt = 0; attempt < 8 && !receipt; attempt++) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-        receipt = await mirror.getTransaction(sent.transactionId);
-      }
-      if (!receipt || !paymentMatchesTransfer(receipt, current.accountId, peer, tinybars)) {
-        throw new Error(
-          "The HBAR transfer was submitted, but the mirror node has not confirmed it yet.",
-        );
-      }
-      if (receipt.consensusTimestamp) {
-        rememberPayment(
-          current.accountId,
-          paymentRedemptionKey(
-            receipt.transactionId || sent.transactionId,
-            receipt.consensusTimestamp,
-          ),
-        );
-      }
-      await this.announcePayment(peer, sent.transactionId, tinybars);
-      return { transactionId: sent.transactionId, tinybars };
+    async sendHbar(peer, tinybars, options) {
+      return sendHbarInternal(peer, tinybars, options);
     },
 
     async announcePayment(peer, transactionId, tinybars) {
-      const thread = threads.get(peer);
-      if (!thread?.mls) return;
-      await syncDirectory();
-      assertLocalDeviceActive();
-      const mls = requireEngine();
-      const previous = thread.mls;
-      const encrypted = await mls.encryptBytes(
-        thread.mls,
-        encodePaymentMessage(transactionId, tinybars),
-      );
-      thread.mls = encrypted.state;
+      await announcePaymentInternal(peer, transactionId, tinybars, "confirmed");
+    },
+
+    async resumePendingPayments() {
+      await resumePendingPaymentsInternal();
+    },
+
+    async retryPayment(peer, transactionId, options) {
+      const current = requireSession();
+      const pending = getPendingPayment(current.accountId, transactionId);
+      if (!pending) throw new Error("That payment is no longer pending.");
+      let receipt: Awaited<ReturnType<MirrorClient["getTransaction"]>>;
       try {
-        await submitEnvelope(thread.topicId, encrypted.envelope, true);
-        await persistThread(peer, thread);
-      } catch (cause) {
-        thread.mls = previous;
-        throw cause;
+        receipt = await mirror.getTransaction(pending.transactionId);
+      } catch {
+        throw new Error("The mirror node could not be checked. Retry is blocked until the payment can be rechecked.");
       }
+      const terminalFailure = Boolean(receipt?.result && receipt.result !== "SUCCESS");
+      const expiredMissing = receipt === null && paymentMayHaveExpired(pending.transactionId);
+      if ((pending.status === "rejected" || pending.status === "failed") && (terminalFailure || expiredMissing)) {
+        const sent = await sendHbarInternal(peer, parseTinybarsAmount(pending.tinybars), {
+          confirmResend: options?.confirmResend,
+          replaceTransactionId: transactionId,
+        });
+        return (
+          sent.bubble ?? {
+            from: current.accountId,
+            amount: formatTinybars(sent.tinybars),
+            transactionId: sent.transactionId,
+            paymentStatus: sent.status,
+          }
+        );
+      }
+      await resumePendingPaymentsInternal();
+      const updated = cachedBubblesFor(current.accountId, peer).find(
+        (bubble) => bubble.transactionId && paymentTransactionIdsEqual(bubble.transactionId, transactionId),
+      );
+      if (updated) return updated;
+      const still = getPendingPayment(current.accountId, transactionId);
+      if (!still) throw new Error("That payment is no longer pending.");
+      return paymentBubbleFromPending(
+        still,
+        still.status === "confirmed" ? "confirmed" : "confirming",
+        PAYMENT_TIMEOUT_MESSAGE,
+      );
+    },
+
+    dismissPayment(peer, transactionId) {
+      const current = requireSession();
+      const list = cachedBubblesFor(current.accountId, peer);
+      const target = list.find(
+        (bubble) => bubble.transactionId && paymentTransactionIdsEqual(bubble.transactionId, transactionId),
+      );
+      if (!target) return null;
+      const dismissed = { ...target, deleted: true, deletedAt: new Date().toISOString(), deletedScope: "me" as const };
+      writeCachedBubblesForThread(
+        current.accountId,
+        peer,
+        list.map((bubble) => (bubble === target ? dismissed : bubble)),
+      );
+      notifyRealtime();
+      return dismissed;
     },
 
     async pollInbox(pollOptions) {

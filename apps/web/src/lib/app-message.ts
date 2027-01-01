@@ -16,6 +16,11 @@ export interface PaymentAppMessage {
   id: string;
   transactionId: string;
   tinybars: string;
+  from?: string;
+  to?: string;
+  network?: "mainnet";
+  /** Advisory only. Recipients never trust this field. */
+  status?: "pending" | "confirmed" | "failed";
 }
 
 export interface AttachAppMessage {
@@ -148,6 +153,12 @@ export function encodePaymentMessage(
   transactionId: string,
   tinybars: bigint,
   id: string = crypto.randomUUID(),
+  extra?: {
+    from?: string;
+    to?: string;
+    network?: "mainnet";
+    status?: "pending" | "confirmed" | "failed";
+  },
 ): Uint8Array {
   const message: PaymentAppMessage = {
     v: 1,
@@ -155,6 +166,10 @@ export function encodePaymentMessage(
     id,
     transactionId,
     tinybars: tinybars.toString(),
+    ...(extra?.from ? { from: extra.from } : {}),
+    ...(extra?.to ? { to: extra.to } : {}),
+    ...(extra?.network ? { network: extra.network } : {}),
+    ...(extra?.status ? { status: extra.status } : {}),
   };
   return pad128(JSON.stringify(message));
 }
@@ -247,12 +262,19 @@ export function decodeAppMessage(
       typeof value.tinybars === "string" &&
       /^[1-9][0-9]*$/.test(value.tinybars)
     ) {
+      if (value.network !== undefined && value.network !== "mainnet") return null;
       return {
         v: 1,
         t: "hbar",
         id: typeof value.id === "string" ? value.id : "",
         transactionId: value.transactionId,
         tinybars: value.tinybars,
+        ...(typeof value.from === "string" ? { from: value.from } : {}),
+        ...(typeof value.to === "string" ? { to: value.to } : {}),
+        ...(value.network === "mainnet" ? { network: "mainnet" as const } : {}),
+        ...(value.status === "pending" || value.status === "confirmed" || value.status === "failed"
+          ? { status: value.status }
+          : {}),
       };
     }
   } catch {

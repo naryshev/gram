@@ -652,6 +652,51 @@ textarea {
   align-self: flex-end;
 }
 
+.pay-bubble {
+  display: grid;
+  gap: 4px;
+  min-width: 180px;
+  max-width: 280px;
+  border: 2px dashed #2b1238;
+  border-radius: 18px;
+  padding: 12px 14px;
+  text-align: left;
+}
+
+.pay-bubble-amount {
+  font:
+    800 24px Gabarito,
+    sans-serif;
+  line-height: 1.05;
+}
+
+.pay-bubble-status,
+.pay-bubble-parties,
+.pay-bubble-error {
+  font:
+    600 13px Figtree,
+    sans-serif;
+}
+
+.pay-bubble-link {
+  color: inherit;
+}
+
+.pay-bubble.is-failed,
+.pay-bubble.is-rejected,
+.pay-bubble.is-unverified {
+  border-color: var(--err);
+}
+
+.wallet-not-responding {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 2px solid var(--coral);
+  border-radius: 18px;
+  background: var(--panel);
+}
+
 .wallet-row {
   display: flex;
   flex-wrap: wrap;
@@ -2292,6 +2337,14 @@ textarea {
 
 .inspector-backdrop {
   animation: gram-fade-in var(--dur-fast) ease-out both;
+}
+
+dialog.pay-resend-dialog:modal {
+  overscroll-behavior: contain;
+}
+dialog.pay-resend-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 /* Native <dialog> Profile Card with MWG top-layer animations */

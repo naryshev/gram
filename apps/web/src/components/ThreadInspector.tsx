@@ -65,7 +65,15 @@ function decodeChatSegment(raw: string): string | null {
   }
 }
 
-export function paymentReceiptCopy(amount: string, mine: boolean): string {
+export function paymentReceiptCopy(
+  amount: string,
+  mine: boolean,
+  status: string = "confirmed",
+): string {
+  if (status === "sending") return "Sending payment…";
+  if (status === "pending" || status === "confirming") return `${amount} ℏ · Still confirming`;
+  if (status === "unverified") return `${amount} ℏ · Unverified`;
+  if (status === "failed" || status === "rejected") return `${amount} ℏ · Failed`;
   return `${amount} ℏ ${mine ? "sent" : "received"} · Confirmed`;
 }
 

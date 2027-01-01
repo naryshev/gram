@@ -2,6 +2,8 @@ import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent 
 import { useRuntime } from "./RuntimeProvider.js";
 import { useTypingIndicators } from "./TypingIndicator.js";
 import { HbarPaymentStepper } from "./HbarPaymentStepper.js";
+import { WalletNotRespondingPanel } from "./WalletNotRespondingPanel.js";
+import { isWalletNotResponding } from "../adapters/wallet-connect.js";
 import { assertAttachmentPlaintextSize } from "../lib/attachments.js";
 import { MISSING_BLOB_STORE_NOTICE } from "../lib/config.js";
 import { useShell } from "../state/shell.js";
@@ -51,6 +53,8 @@ export function MessageComposer({
   const [status, setStatus] = useState("");
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [walletDead, setWalletDead] = useState(false);
+  const lastPayRaw = useRef("");
   const [progress, setProgress] = useState<number | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -173,6 +177,25 @@ export function MessageComposer({
 
   return (
     <div className="composer" ref={wrapRef}>
+      {walletDead ? (
+        <WalletNotRespondingPanel
+          onRetry={async () => {
+            setWalletDead(false);
+            setBusy(true);
+            try {
+              await runtime.chat.resumePendingPayments?.();
+              setMode("text");
+              setStatus("Still confirming this payment. Gram will keep checking the same transaction.");
+            } catch (cause) {
+              setError(true);
+              setStatus(cause instanceof Error ? cause.message : "HBAR transfer was not completed.");
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+      ) : null}
+
       {mode === "pay" && allowPayment && onSendPayment ? (
         <HbarPaymentStepper
           busy={busy || Boolean(disabled)}
@@ -180,13 +203,18 @@ export function MessageComposer({
           onCancel={() => setMode("text")}
           onSend={async (raw) => {
             const startedFor = conversationRef.current;
+            lastPayRaw.current = raw;
             setBusy(true);
+            setWalletDead(false);
             try {
               await onSendPayment(raw);
               if (!stillOnConversation(startedFor)) return;
               setMode("text");
             } catch (cause) {
               if (!stillOnConversation(startedFor)) return;
+              if (isWalletNotResponding(cause) || /Wallet not responding/i.test(cause instanceof Error ? cause.message : "")) {
+                setWalletDead(true);
+              }
               setError(true);
               setStatus(
                 cause instanceof Error ? cause.message : "HBAR transfer was not completed.",

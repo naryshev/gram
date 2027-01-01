@@ -433,6 +433,75 @@ export const WALLET_SIGN_REJECTED_MESSAGE =
 export const WALLET_SESSION_NOT_READY_MESSAGE =
   "Your HashPack session is not ready yet. Tap Try again, or reconnect your wallet.";
 
+/** Short ping so a stale WalletConnect session is not asked to sign a payment. */
+export const WALLET_PING_TIMEOUT_MS = 4_000;
+export const WALLET_TX_TIMEOUT_MS = 120_000;
+export const WALLET_NOT_RESPONDING_MESSAGE = "Wallet not responding, reopen HashPack";
+
+export class WalletNotRespondingError extends Error {
+  readonly code = "wallet_not_responding";
+  constructor(message = WALLET_NOT_RESPONDING_MESSAGE) {
+    super(message);
+    this.name = "WalletNotRespondingError";
+  }
+}
+
+export function isWalletNotResponding(cause: unknown): boolean {
+  if (cause instanceof WalletNotRespondingError) return true;
+  const message = cause instanceof Error ? cause.message : String(cause ?? "");
+  return (
+    message === WALLET_NOT_RESPONDING_MESSAGE ||
+    /ping request expired|no acknowledgement|wallet not responding/i.test(message)
+  );
+}
+
+/**
+ * Ping the WalletConnect session with a short timeout. A missing ack, expiry,
+ * or relay error means the wallet is not reachable and a transaction must not
+ * be sent into that session.
+ */
+export async function pingWalletSession(
+  connector: ConnectorHandle,
+  accountId?: string,
+  timeoutMs = WALLET_PING_TIMEOUT_MS,
+): Promise<boolean> {
+  const client = connector.walletConnectClient;
+  // A missing ping method means liveness is unknown, not alive. A session reply
+  // is not an approval and must not be treated as one.
+  if (!client?.ping) return false;
+  const sessions = peerSessions(connector, accountId);
+  if (sessions.length === 0) return false;
+  for (const session of sessions) {
+    const outcome = await new Promise<"ack" | "dead">((resolve) => {
+      const timer = setTimeout(() => resolve("dead"), timeoutMs);
+      Promise.resolve()
+        .then(() => client.ping?.({ topic: session.topic }))
+        .then(
+          () => {
+            clearTimeout(timer);
+            resolve("ack");
+          },
+          () => {
+            clearTimeout(timer);
+            resolve("dead");
+          },
+        );
+    });
+    if (outcome === "ack") return true;
+  }
+  return false;
+}
+
+export async function assertWalletSessionAlive(
+  connector: ConnectorHandle,
+  accountId?: string,
+  timeoutMs = WALLET_PING_TIMEOUT_MS,
+): Promise<void> {
+  await nudgeRelayTransport(connector);
+  const alive = await pingWalletSession(connector, accountId, timeoutMs);
+  if (!alive) throw new WalletNotRespondingError();
+}
+
 /** Map wallet rejection / timeout / expiry into a clear, actionable message. */
 export function describeSignFailure(cause: unknown): Error {
   const message = cause instanceof Error ? cause.message : String(cause ?? "");
@@ -733,18 +802,49 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
       return { signatureMapB64url };
     },
     async executeTransaction(transactionBytes: Uint8Array) {
-      await pruneDeadSessions(connector, accountId);
-      if (!findMatchingSigner(connector, accountId)) {
-        throw new Error(WALLET_SESSION_NOT_READY_MESSAGE);
+      const stopWatching = watchRelayResumeWhileSigning(connector);
+      try {
+        await nudgeRelayTransport(connector);
+        await pruneDeadSessions(connector, accountId);
+        await waitForSigner(connector, accountId);
+        if (!findMatchingSigner(connector, accountId)) {
+          throw new WalletNotRespondingError();
+        }
+        // A stale session can still look present after iOS suspends HashPack. Ping
+        // before firing hedera_signAndExecuteTransaction so a dead wallet is not
+        // handed a payment request that will never settle.
+        await assertWalletSessionAlive(connector, accountId);
+        let binary = "";
+        for (const byte of transactionBytes) binary += String.fromCharCode(byte);
+        const request = Promise.resolve().then(() =>
+          connector.signAndExecuteTransaction({
+            signerAccountId,
+            transactionList: btoa(binary),
+          }),
+        );
+        request.catch(() => undefined);
+        let result: { transactionId?: string };
+        try {
+          // The request is already on the wire. A later ping failure is a timeout,
+          // not proof the wallet rejected or never received the transfer.
+          await awaitApproval(connector, request, WALLET_TX_TIMEOUT_MS, WALLET_CONNECT_RETURN_GRACE_MS);
+          result = await request;
+        } catch (cause) {
+          throw describeSignFailure(cause);
+        }
+        if (result.transactionId) return { transactionId: result.transactionId };
+        try {
+          const { Transaction } = await import("@hiero-ledger/sdk");
+          const parsed = Transaction.fromBytes(transactionBytes);
+          const frozenId = parsed.transactionId?.toString();
+          if (frozenId) return { transactionId: frozenId };
+        } catch {
+          // Fall through: the caller still has the client-frozen id.
+        }
+        throw new Error("Wallet did not return a transaction ID");
+      } finally {
+        stopWatching();
       }
-      let binary = "";
-      for (const byte of transactionBytes) binary += String.fromCharCode(byte);
-      const result = await connector.signAndExecuteTransaction({
-        signerAccountId,
-        transactionList: btoa(binary),
-      });
-      if (!result.transactionId) throw new Error("Wallet did not return a transaction ID");
-      return { transactionId: result.transactionId };
     },
     async disconnect() {
       await disconnectWalletConnect(connector);

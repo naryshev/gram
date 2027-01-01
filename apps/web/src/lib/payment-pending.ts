@@ -1,0 +1,293 @@
+import { parsePaymentAccount, parsePaymentTransactionId, parseTinybarsAmount } from "./payment-ids.js";
+
+export const PENDING_PAYMENT_KEY = "gram-pending-payments";
+
+export interface PendingPayment {
+  transactionId: string;
+  conversation: string;
+  tinybars: string;
+  from: string;
+  to: string;
+  network: "mainnet";
+  createdAt: string;
+  bubbleId: string;
+  posted: boolean;
+  confirmed: boolean;
+  status: "pending" | "confirming" | "confirmed" | "failed" | "rejected";
+  error?: string;
+  replacedBy?: string;
+}
+
+function storageKey(accountId: string): string {
+  return `${PENDING_PAYMENT_KEY}:${accountId}`;
+}
+
+function writeAll(accountId: string, rows: PendingPayment[]): void {
+  localStorage.setItem(storageKey(accountId), JSON.stringify(rows));
+}
+
+function isPendingPayment(value: unknown, owner: string): value is PendingPayment {
+  if (!value || typeof value !== "object") return false;
+  const row = value as Partial<PendingPayment>;
+  try {
+    parsePaymentTransactionId(String(row.transactionId ?? ""));
+    parsePaymentAccount(String(row.conversation ?? ""));
+    parsePaymentAccount(String(row.from ?? ""));
+    parsePaymentAccount(String(row.to ?? ""));
+    parseTinybarsAmount(row.tinybars);
+  } catch {
+    return false;
+  }
+  return (
+    row.from === owner &&
+    row.conversation === row.to &&
+    row.network === "mainnet" &&
+    typeof row.createdAt === "string" &&
+    typeof row.bubbleId === "string" &&
+    typeof row.posted === "boolean" &&
+    typeof row.confirmed === "boolean"
+  );
+}
+
+export function listPendingPayments(accountId: string): PendingPayment[] {
+  const owner = parsePaymentAccount(accountId);
+  try {
+    const raw = localStorage.getItem(storageKey(owner));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((row) => isPendingPayment(row, owner));
+  } catch {
+    return [];
+  }
+}
+
+export function listOpenPendingPayments(accountId: string): PendingPayment[] {
+  return listPendingPayments(accountId).filter(
+    (row) => !row.replacedBy && (row.status === "pending" || row.status === "confirming"),
+  );
+}
+
+export function getPendingPayment(accountId: string, transactionId: string): PendingPayment | null {
+  const wanted = parsePaymentTransactionId(transactionId).mirrorId;
+  return (
+    listPendingPayments(accountId).find(
+      (row) => parsePaymentTransactionId(row.transactionId).mirrorId === wanted,
+    ) ?? null
+  );
+}
+
+export function persistPendingPayment(accountId: string, payment: PendingPayment): PendingPayment {
+  const owner = parsePaymentAccount(accountId);
+  const from = parsePaymentAccount(payment.from);
+  const to = parsePaymentAccount(payment.to);
+  const conversation = parsePaymentAccount(payment.conversation);
+  if (from !== owner || conversation !== to) {
+    throw new Error("Pending payment does not belong to this account and conversation.");
+  }
+  const normalized: PendingPayment = {
+    ...payment,
+    transactionId: parsePaymentTransactionId(payment.transactionId).sdkId,
+    conversation: parsePaymentAccount(payment.conversation),
+    from: parsePaymentAccount(payment.from),
+    to: parsePaymentAccount(payment.to),
+    tinybars: parseTinybarsAmount(payment.tinybars).toString(),
+    network: "mainnet",
+  };
+  const rows = listPendingPayments(owner).filter(
+    (row) => parsePaymentTransactionId(row.transactionId).mirrorId !== parsePaymentTransactionId(normalized.transactionId).mirrorId,
+  );
+  rows.push(normalized);
+  writeAll(owner, rows);
+  return normalized;
+}
+
+/** Save the replacement and mark the old failed row replaced in one storage write. */
+export function saveReplacementPayment(
+  accountId: string,
+  oldTransactionId: string,
+  payment: PendingPayment,
+): PendingPayment {
+  const owner = parsePaymentAccount(accountId);
+  const oldMirror = parsePaymentTransactionId(oldTransactionId).mirrorId;
+  const rows = listPendingPayments(owner);
+  const old = rows.find((row) => parsePaymentTransactionId(row.transactionId).mirrorId === oldMirror);
+  if (!old || old.replacedBy || (old.status !== "failed" && old.status !== "rejected")) {
+    throw new Error("That payment is no longer retryable.");
+  }
+  const from = parsePaymentAccount(payment.from);
+  const to = parsePaymentAccount(payment.to);
+  const conversation = parsePaymentAccount(payment.conversation);
+  if (from !== owner || conversation !== to) {
+    throw new Error("Pending payment does not belong to this account and conversation.");
+  }
+  const normalized: PendingPayment = {
+    ...payment,
+    transactionId: parsePaymentTransactionId(payment.transactionId).sdkId,
+    conversation,
+    from,
+    to,
+    tinybars: parseTinybarsAmount(payment.tinybars).toString(),
+    network: "mainnet",
+  };
+  const next = rows
+    .filter(
+      (row) =>
+        parsePaymentTransactionId(row.transactionId).mirrorId !==
+        parsePaymentTransactionId(normalized.transactionId).mirrorId,
+    )
+    .map((row) =>
+      parsePaymentTransactionId(row.transactionId).mirrorId === oldMirror
+        ? { ...row, replacedBy: normalized.transactionId }
+        : row,
+    );
+  next.push(normalized);
+  writeAll(owner, next);
+  return normalized;
+}
+
+export function updatePendingPayment(
+  accountId: string,
+  transactionId: string,
+  patch: Partial<PendingPayment>,
+): PendingPayment | null {
+  const current = getPendingPayment(accountId, transactionId);
+  if (!current) return null;
+  return persistPendingPayment(accountId, { ...current, ...patch, transactionId: current.transactionId });
+}
+
+export function clearPendingPayment(accountId: string, transactionId: string): void {
+  const owner = parsePaymentAccount(accountId);
+  const wanted = parsePaymentTransactionId(transactionId).mirrorId;
+  writeAll(
+    owner,
+    listPendingPayments(owner).filter(
+      (row) => parsePaymentTransactionId(row.transactionId).mirrorId !== wanted,
+    ),
+  );
+}
+
+export function markPaymentPosted(accountId: string, transactionId: string): boolean {
+  const current = getPendingPayment(accountId, transactionId);
+  if (!current) return false;
+  if (current.posted) return false;
+  persistPendingPayment(accountId, { ...current, posted: true });
+  return true;
+}
+
+const CONFIRMED_PAYMENT_KEY = "gram-confirmed-payments";
+
+function confirmedKey(accountId: string): string {
+  return `${CONFIRMED_PAYMENT_KEY}:${accountId}`;
+}
+
+interface ConfirmedPaymentRecord {
+  id: string;
+  conversation: string;
+}
+
+function readConfirmed(accountId: string): ConfirmedPaymentRecord[] {
+  try {
+    const raw = localStorage.getItem(confirmedKey(accountId));
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((item) => {
+      if (typeof item === "string") return [{ id: item, conversation: "" }];
+      if (item && typeof item === "object" && typeof (item as ConfirmedPaymentRecord).id === "string") {
+        return [{
+          id: (item as ConfirmedPaymentRecord).id,
+          conversation: typeof (item as ConfirmedPaymentRecord).conversation === "string"
+            ? (item as ConfirmedPaymentRecord).conversation
+            : "",
+        }];
+      }
+      return [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function confirmedPaymentConversation(accountId: string, transactionId: string): string | null {
+  const owner = parsePaymentAccount(accountId);
+  const mirrorId = parsePaymentTransactionId(transactionId).mirrorId;
+  return readConfirmed(owner).find((row) => row.id === mirrorId)?.conversation ?? null;
+}
+
+export function hasConfirmedPayment(accountId: string, transactionId: string): boolean {
+  const owner = parsePaymentAccount(accountId);
+  const mirrorId = parsePaymentTransactionId(transactionId).mirrorId;
+  if (readConfirmed(owner).some((row) => row.id === mirrorId)) return true;
+  return getPendingPayment(owner, transactionId)?.confirmed === true;
+}
+
+/** Returns false when this tx id was already marked confirmed. */
+export function markPaymentConfirmed(
+  accountId: string,
+  transactionId: string,
+  conversation = "",
+): boolean {
+  const owner = parsePaymentAccount(accountId);
+  const mirrorId = parsePaymentTransactionId(transactionId).mirrorId;
+  const confirmed = readConfirmed(owner);
+  const existing = confirmed.find((row) => row.id === mirrorId);
+  if (existing) {
+    if (!existing.conversation && conversation) {
+      existing.conversation = conversation;
+      localStorage.setItem(confirmedKey(owner), JSON.stringify(confirmed));
+    }
+    return false;
+  }
+  confirmed.push({ id: mirrorId, conversation });
+  localStorage.setItem(confirmedKey(owner), JSON.stringify(confirmed));
+  const current = getPendingPayment(owner, transactionId);
+  if (current && !current.confirmed) {
+    persistPendingPayment(owner, { ...current, confirmed: true, status: "confirmed" });
+  }
+  return true;
+}
+
+const RECENT_PAYMENT_KEY = "gram-recent-payments";
+
+export interface RecentPaymentMarker {
+  peer: string;
+  transactionId: string;
+  tinybars: string;
+  createdAt: number;
+}
+
+function readRecentPayments(accountId: string): RecentPaymentMarker[] {
+  try {
+    const raw = localStorage.getItem(`${RECENT_PAYMENT_KEY}:${accountId}`);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((row): row is RecentPaymentMarker => {
+      if (!row || typeof row !== "object") return false;
+      const item = row as Partial<RecentPaymentMarker>;
+      return (
+        typeof item.peer === "string" &&
+        typeof item.transactionId === "string" &&
+        typeof item.tinybars === "string" &&
+        typeof item.createdAt === "number"
+      );
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function rememberRecentPayment(accountId: string, marker: RecentPaymentMarker, sinceMs = 0): void {
+  const owner = parsePaymentAccount(accountId);
+  const rows = readRecentPayments(owner).filter(
+    (row) => row.transactionId !== marker.transactionId && row.createdAt >= sinceMs,
+  );
+  rows.push(marker);
+  localStorage.setItem(`${RECENT_PAYMENT_KEY}:${owner}`, JSON.stringify(rows));
+}
+
+export function listRecentPayments(accountId: string, peer?: string, sinceMs = 0): RecentPaymentMarker[] {
+  const owner = parsePaymentAccount(accountId);
+  const kept = readRecentPayments(owner).filter((row) => row.createdAt >= sinceMs);
+  localStorage.setItem(`${RECENT_PAYMENT_KEY}:${owner}`, JSON.stringify(kept));
+  return kept.filter((row) => !peer || row.peer === peer);
+}

@@ -98,6 +98,7 @@ export function createGramApiSession(options: {
   const clientOptions: ApiClientOptions = {
     baseUrl: options.baseUrl,
     fetch: options.fetch,
+    timeoutMs: 15_000,
     getAccessToken: () => tokens?.access,
     getRefreshToken: () => tokens?.refresh,
   };

@@ -82,3 +82,16 @@ Restore-capable entry points, so a caller with persisted device keys does not ca
 The browser-safe ledger package is `@gram/ledger` (`packages/ledger`). It holds `FakeLedger`, the mainnet `MirrorReader`, HCS chunk framing, `ChunkReassembler`, and `watch()` / gap backfill. It depends only on `@gram/protocol` and does not import `@hashgraph/sdk` or `@hiero-ledger/sdk`.
 
 The Node-only `@gram/chain` package (`packages/chain`) remains the home for `HederaSubmitter`, `verifyWalletSignature`, and WalletConnect. That split is intentional so `apps/web` can read the mirror and run `FakeLedger` tests without pulling the Hedera SDK into the browser bundle. Spec §11.2 still names the Chain-owned surface `packages/chain`; `@gram/ledger` is the isomorphic subset of that surface.
+
+## WIRE CHANGE — HBAR payment app message (additive)
+
+`t: "hbar"` application messages keep the existing required fields `v`, `t`, `id`, `transactionId`, and `tinybars` (integer tinybars as a decimal string). New optional fields, ignored by older clients:
+
+- `from`: native `0.0.x` payer
+- `to`: native `0.0.x` receiver
+- `network`: `"mainnet"`. Any other value, including `"testnet"`, is rejected and is not decoded as a payment.
+- `status`: `"pending" | "confirmed" | "failed"` — advisory only. Recipients never trust this field and independently verify the transaction on the Hedera mainnet mirror node.
+
+Old clients that only read `transactionId` and `tinybars` continue to decode the message. Unknown extra fields are ignored. A missing optional field is treated as the previous two-party DM inference (MLS sender is the payer).
+
+`@gram/ledger` adds `parseHederaTransactionId`, `normalizeMirrorTransactionId`, `parseMirrorTransactionBody`, and `RestMirrorReader.getTransaction`. These are additive helpers for `/api/v1/transactions/{txId}` lookups.

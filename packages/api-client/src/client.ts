@@ -204,6 +204,8 @@ export interface ApiClientOptions {
   getAccessToken?: () => string | undefined | Promise<string | undefined>;
   getRefreshToken?: () => string | undefined | Promise<string | undefined>;
   fetch?: typeof fetch;
+  /** Abort the request, including the response body, after this many milliseconds. */
+  timeoutMs?: number;
 }
 
 export interface ApiClient {
@@ -375,19 +377,42 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       const token = await options.getRefreshToken?.();
       if (token) headers.authorization = `Bearer ${token}`;
     }
-    const response = await fetchImpl(joinUrl(options.baseUrl, path), {
-      method,
-      headers,
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
-    });
+    const timeoutMs = options.timeoutMs ?? 15_000;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response: Response;
+    try {
+      response = await fetchImpl(joinUrl(options.baseUrl, path), {
+        method,
+        headers,
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        signal: controller.signal,
+      });
+    } catch (cause) {
+      clearTimeout(timer);
+      throw cause;
+    }
     if (response.status === 304 && init.notModifiedValue !== undefined) {
+      clearTimeout(timer);
       return init.notModifiedValue;
     }
-    if (!response.ok) throw await readError(response);
+    if (!response.ok) {
+      try {
+        throw await readError(response);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     if (init.expectEmpty || response.status === 204 || response.status === 302) {
+      clearTimeout(timer);
       return undefined as T;
     }
-    const json: unknown = await response.json();
+    let json: unknown;
+    try {
+      json = await response.json();
+    } finally {
+      clearTimeout(timer);
+    }
     if (!init.schema) return json as T;
     return init.schema.parse(json);
   }
