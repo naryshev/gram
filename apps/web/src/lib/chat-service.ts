@@ -1279,6 +1279,7 @@ export function createChatService(
   let engine: MlsEngine | null = null;
   let storedDevice: StoredDevice | null = null;
   let session: HederaWalletSession | null = null;
+  let paymentEpoch = 0;
   const threads = new Map<string, ThreadState>();
   const groups = new Map<string, GroupRecord>();
   const topicConversationIds = new Map<string, string>();
@@ -4929,6 +4930,15 @@ export function createChatService(
     receiptConsensus: string | null,
   ): Promise<ChatBubble> {
     const current = requireSession();
+    const epoch = paymentEpoch;
+    const accountCleared = () =>
+      paymentEpoch !== epoch ||
+      session?.accountId !== current.accountId ||
+      localStorage.getItem(`gram-pending-payments:${current.accountId}`) === null &&
+        localStorage.getItem(`gram-bubbles:${current.accountId}`) === null;
+    if (accountCleared()) {
+      throw withPaymentOutcome("Payment NOT sent. The account was signed out.", "unsent");
+    }
     if (receiptConsensus) {
       const redemptionKey = paymentRedemptionKey(transactionId, receiptConsensus);
       if (!redeemedPayments(current.accountId).has(redemptionKey)) {
@@ -4942,6 +4952,9 @@ export function createChatService(
       await announcePaymentInternal(peer, transactionId, tinybars, "confirmed");
     } catch {
       // Chat announce can retry on resume; the HBAR transfer itself is already final.
+    }
+    if (accountCleared()) {
+      throw withPaymentOutcome("Payment NOT sent. The account was signed out.", "unsent");
     }
     const pending = getPendingPayment(current.accountId, transactionId);
     const bubble = paymentBubbleFromPending(
@@ -5078,7 +5091,7 @@ export function createChatService(
       });
     }
     for (const bubble of cachedBubblesFor(accountId, peer)) {
-      if (!bubble.transactionId || bubble.deleted) continue;
+      if (!bubble.transactionId) continue;
       if ((bubble.paymentFrom ?? bubble.from) !== accountId) continue;
       if (bubble.paymentStatus === "confirmed" || bubble.paymentStatus === "rejected") continue;
       const uncertainBubble =
@@ -5098,6 +5111,8 @@ export function createChatService(
       ) {
         continue;
       }
+      const started = paymentValidStartMs(bubble.transactionId);
+      if (started < since) continue;
       found.set(bubble.transactionId, {
         transactionId: bubble.transactionId,
         tinybars: bubble.tinybars ?? "1",
@@ -5108,21 +5123,29 @@ export function createChatService(
           peer,
           transactionId: bubble.transactionId,
           tinybars: bubble.tinybars ?? "1",
-          createdAt: Date.now(),
+          createdAt: started,
         },
         since,
       );
     }
     if (found.size === 0) return null;
+    const epoch = paymentEpoch;
+    const accountCleared = () =>
+      paymentEpoch !== epoch ||
+      session?.accountId !== accountId ||
+      (localStorage.getItem(`gram-pending-payments:${accountId}`) === null &&
+        localStorage.getItem(`gram-bubbles:${accountId}`) === null);
     let unresolvedAmount: string | null = null;
     for (const row of found.values()) {
       let receipt: Awaited<ReturnType<MirrorClient["getTransaction"]>> | undefined;
       try {
         receipt = await mirror.getTransaction(row.transactionId);
       } catch {
+        if (accountCleared()) throw withPaymentOutcome("Payment NOT sent. The account was signed out.", "unsent");
         unresolvedAmount = row.tinybars;
         continue;
       }
+      if (accountCleared()) throw withPaymentOutcome("Payment NOT sent. The account was signed out.", "unsent");
       const verified = verifyPaymentClaim(
         {
           transactionId: row.transactionId,
@@ -7877,6 +7900,7 @@ export function createChatService(
       // Revoke this device on the server while its token and signing key are still present.
       await revokeDeviceOnSignOut(accountId).catch(() => {});
       apiSession?.clearAccount(accountId);
+      paymentEpoch += 1;
       clearAccountLocalData(accountId);
       // Device secret + MLS state for this account only (namespaces "<account>:...").
       await clearAccountKeystore(accountId);

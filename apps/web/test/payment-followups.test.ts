@@ -378,6 +378,82 @@ describe("payment follow-ups", () => {
     expect(thread.find((bubble) => bubble.transactionId === pendingId)?.paymentStatus).toBe("confirmed");
   }, 20_000);
 
+  it("still guards a payment dismissed before it was tracked", async () => {
+    const seconds = Math.floor(Date.now() / 1000) - 540;
+    const orphanId = `0.0.100@${seconds}.1`;
+    const { alice, executes } = await recipient();
+    seedOrphan(orphanId);
+    alice.dismissPayment?.("0.0.200", orphanId);
+    await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toMatchObject({
+      paymentFailure: "payment_resend_confirm",
+    });
+    expect(executes()).toBe(0);
+  }, 20_000);
+
+  it("still guards an unverified payment bubble", async () => {
+    const seconds = Math.floor(Date.now() / 1000) - 540;
+    const orphanId = `0.0.100@${seconds}.1`;
+    const { alice, executes } = await recipient();
+    localStorage.setItem(
+      "gram-bubbles:0.0.100",
+      JSON.stringify({
+        "0.0.200": [
+          {
+            id: "unverified-pay",
+            from: "0.0.100",
+            amount: "1",
+            tinybars: "100000000",
+            transactionId: orphanId,
+            paymentFrom: "0.0.100",
+            paymentTo: "0.0.200",
+            paymentStatus: "unverified",
+          },
+        ],
+      }),
+    );
+    await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toMatchObject({
+      paymentFailure: "payment_resend_confirm",
+    });
+    expect(executes()).toBe(0);
+  }, 20_000);
+
+  it("caps uncertain payments and does not revive an expired bubble", async () => {
+    const { rememberUncertainPayment, listUncertainPayments } = await import("../src/lib/payment-pending.js");
+    const { PAYMENT_UNCERTAIN_RETENTION_MS } = await import("../src/lib/payment-ids.js");
+    for (let index = 0; index < 51; index += 1) {
+      rememberUncertainPayment("0.0.100", {
+        peer: "0.0.200",
+        transactionId: `0.0.100@${1_700_000_000 + index}.1`,
+        tinybars: "100000000",
+        createdAt: Date.now() - index,
+      });
+    }
+    expect(listUncertainPayments("0.0.100")).toHaveLength(50);
+    localStorage.removeItem("gram-uncertain-payments:0.0.100");
+    const oldId = `0.0.100@${Math.floor((Date.now() - PAYMENT_UNCERTAIN_RETENTION_MS - 60_000) / 1000)}.1`;
+    const { alice, executes } = await recipient({ walletError: true });
+    seedOrphan(oldId);
+    await alice.sendHbar("0.0.200", 100_000_000n, { confirmResend: true }).catch(() => undefined);
+    expect(executes()).toBe(1);
+    expect(localStorage.getItem("gram-uncertain-payments:0.0.100")).toBeNull();
+  }, 20_000);
+
+  it("does not restore payment storage if the account is cleared during lookup", async () => {
+    const seconds = Math.floor(Date.now() / 1000) - 540;
+    const pendingId = `0.0.100@${seconds}.1`;
+    const { clearAccountLocalData } = await import("../src/lib/multi-account.js");
+    const { alice } = await recipient({
+      confirmId: pendingId,
+      onLookup: () => clearAccountLocalData("0.0.100"),
+    });
+    await seedPending(pendingId);
+    await alice.sendHbar("0.0.200", 100_000_000n).catch(() => undefined);
+    expect(localStorage.getItem("gram-pending-payments:0.0.100")).toBeNull();
+    expect(localStorage.getItem("gram-bubbles:0.0.100")).toBeNull();
+    expect(localStorage.getItem("gram-confirmed-payments:0.0.100")).toBeNull();
+    expect(localStorage.getItem("gram-uncertain-payments:0.0.100")).toBeNull();
+  }, 20_000);
+
   it("keeps 12 old failed bubbles under the failed-recheck cap", async () => {
     const { bob, lookedUp } = await recipient();
     const failed = Array.from({ length: 12 }, (_, index) => ({
@@ -546,6 +622,7 @@ async function recipient(options?: {
   walletError?: boolean;
   mirrorError?: boolean;
   rejectCode?: number;
+  onLookup?: () => void;
 }) {
   await import("../src/polyfills.js");
   const { PrivateKey } = await import("@hiero-ledger/sdk");
@@ -568,6 +645,7 @@ async function recipient(options?: {
     },
     async getTransaction(transactionId) {
       lookedUp.add(transactionId);
+      options?.onLookup?.();
       if (options?.mirrorError) throw new Error("mirror unavailable");
       const confirmId = options?.confirmIdNow?.() ?? options?.confirmId;
       if (!confirmId) return null;

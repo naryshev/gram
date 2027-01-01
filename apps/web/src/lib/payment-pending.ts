@@ -328,20 +328,28 @@ function readUncertainPayments(accountId: string): UncertainPayment[] {
   }
 }
 
+const UNCERTAIN_PAYMENT_CAP = 50;
+
+function capUncertainPayments(rows: UncertainPayment[]): UncertainPayment[] {
+  return [...rows].sort((left, right) => right.createdAt - left.createdAt).slice(0, UNCERTAIN_PAYMENT_CAP);
+}
+
 export function rememberUncertainPayment(accountId: string, row: UncertainPayment, sinceMs = 0): void {
   const owner = parsePaymentAccount(accountId);
   const existing = readUncertainPayments(owner).find((item) => item.transactionId === row.transactionId);
+  if (!existing && row.createdAt < sinceMs) return;
   const rows = readUncertainPayments(owner).filter(
     (item) => item.transactionId !== row.transactionId && item.createdAt >= sinceMs,
   );
   rows.push(existing ? { ...row, createdAt: existing.createdAt } : row);
-  localStorage.setItem(`${UNCERTAIN_PAYMENT_KEY}:${owner}`, JSON.stringify(rows));
+  localStorage.setItem(`${UNCERTAIN_PAYMENT_KEY}:${owner}`, JSON.stringify(capUncertainPayments(rows)));
 }
 
 export function listUncertainPayments(accountId: string, peer?: string, sinceMs = 0): UncertainPayment[] {
   const owner = parsePaymentAccount(accountId);
-  const kept = readUncertainPayments(owner).filter((row) => row.createdAt >= sinceMs);
-  localStorage.setItem(`${UNCERTAIN_PAYMENT_KEY}:${owner}`, JSON.stringify(kept));
+  const kept = capUncertainPayments(readUncertainPayments(owner).filter((row) => row.createdAt >= sinceMs));
+  if (kept.length === 0) localStorage.removeItem(`${UNCERTAIN_PAYMENT_KEY}:${owner}`);
+  else localStorage.setItem(`${UNCERTAIN_PAYMENT_KEY}:${owner}`, JSON.stringify(kept));
   return kept.filter((row) => !peer || row.peer === peer);
 }
 
