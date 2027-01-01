@@ -5046,39 +5046,22 @@ export function createChatService(
     const open = listOpenPendingPayments(current.accountId).find(
       (row) => row.conversation === to && row.transactionId !== options?.replaceTransactionId,
     );
-    const cachedOpen = cachedBubblesFor(current.accountId, to).find(
-      (bubble) =>
-        bubble.transactionId &&
-        bubble.paymentFrom === current.accountId &&
-        bubble.transactionId !== options?.replaceTransactionId &&
-        (bubble.paymentStatus === "sending" ||
-          bubble.paymentStatus === "pending" ||
-          bubble.paymentStatus === "confirming"),
-    );
-    if (open || cachedOpen?.transactionId) {
-      const earlier = open?.tinybars ?? cachedOpen?.tinybars;
+    if (open) {
+      const earlier = open.tinybars;
       if (earlier && parseTinybarsAmount(earlier) !== tinybars) {
         throw new Error(
           `The new amount was not sent. An earlier payment of ${formatTinybars(parseTinybarsAmount(earlier))} HBAR is still confirming.`,
         );
       }
       await resumePendingPaymentsInternal();
-      const transactionId = open?.transactionId ?? cachedOpen!.transactionId!;
+      const transactionId = open.transactionId;
       const existing = getPendingPayment(current.accountId, transactionId);
       return {
         transactionId,
-        tinybars: parseTinybarsAmount(existing?.tinybars ?? open?.tinybars ?? cachedOpen?.tinybars ?? tinybars.toString()),
+        tinybars: parseTinybarsAmount(existing?.tinybars ?? open.tinybars),
         status: existing?.status === "confirmed" ? "confirmed" : "confirming",
         bubble: paymentBubbleFromPending(
-          existing ??
-            open ?? {
-              transactionId,
-              tinybars: cachedOpen?.tinybars ?? tinybars.toString(),
-              from: current.accountId,
-              to,
-              bubbleId: cachedOpen?.id ?? transactionId,
-              status: "confirming",
-            },
+          existing ?? open,
           existing?.status === "confirmed" ? "confirmed" : "confirming",
           PAYMENT_TIMEOUT_MESSAGE,
         ),
@@ -5177,14 +5160,24 @@ export function createChatService(
       throwIfAborted();
       const saved = getPendingPayment(current.accountId, frozen.transactionId);
       if (!saved || session?.accountId !== current.accountId) {
+        upsertPaymentBubble(
+          current.accountId,
+          to,
+          paymentBubbleFromPending(pending, "failed", "Payment NOT sent. No wallet request was made."),
+        );
         throw new Error(
-          "The payment record was cleared before the wallet request. The posted payment message will resolve from the mirror.",
+          "Payment NOT sent. The payment record was cleared before the wallet request. The posted payment message will resolve from the mirror.",
         );
       }
       const confirming = updatePendingPayment(current.accountId, frozen.transactionId, { status: "confirming" });
       if (!confirming) {
+        upsertPaymentBubble(
+          current.accountId,
+          to,
+          paymentBubbleFromPending(pending, "failed", "Payment NOT sent. No wallet request was made."),
+        );
         throw new Error(
-          "The payment record was cleared before the wallet request. The posted payment message will resolve from the mirror.",
+          "Payment NOT sent. The payment record was cleared before the wallet request. The posted payment message will resolve from the mirror.",
         );
       }
       lock.releaseDeadline();
@@ -5912,14 +5905,22 @@ export function createChatService(
           bubble.paymentStatus = verified.status;
           bubble.paymentError = verified.reason;
           controlsMutated = true;
-        } else if (
-          bubble.paymentFrom !== current.accountId &&
-          bubble.transactionId &&
-          paymentMayHaveExpired(bubble.transactionId)
-        ) {
-          if (!lookupFailed && receipt === null) {
+        } else if (bubble.transactionId && paymentMayHaveExpired(bubble.transactionId)) {
+          const senderOrphan =
+            (bubble.paymentFrom ?? bubble.from) === current.accountId &&
+            !getPendingPayment(current.accountId, bubble.transactionId) &&
+            (bubble.paymentStatus === "sending" ||
+              bubble.paymentStatus === "pending" ||
+              bubble.paymentStatus === "confirming" ||
+              !bubble.paymentStatus);
+          const incoming = bubble.paymentFrom !== current.accountId;
+          if ((senderOrphan || incoming) && !lookupFailed && receipt === null) {
             bubble.paymentStatus = "failed";
-            bubble.paymentError = "This payment expired before the mirror node recorded it.";
+            bubble.sending = false;
+            bubble.paymentRetryable = senderOrphan;
+            bubble.paymentError = senderOrphan
+              ? "Payment NOT sent. This payment expired before the mirror node recorded it."
+              : "This payment expired before the mirror node recorded it.";
             controlsMutated = true;
           }
         }

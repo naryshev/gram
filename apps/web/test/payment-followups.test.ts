@@ -75,6 +75,33 @@ describe("payment follow-ups", () => {
     expect(executes).toBe(0);
   }, 20_000);
 
+  it("marks an orphaned sending bubble failed after expiry and then sends once", async () => {
+    const { alice, executes } = await recipient({ walletError: true });
+    const orphanId = "0.0.100@1700000000.1";
+    localStorage.setItem(
+      "gram-bubbles:0.0.100",
+      JSON.stringify({
+        "0.0.200": [
+          {
+            id: "orphan",
+            from: "0.0.100",
+            amount: "1",
+            tinybars: "100000000",
+            transactionId: orphanId,
+            paymentFrom: "0.0.100",
+            paymentTo: "0.0.200",
+            paymentStatus: "sending",
+            sending: true,
+          },
+        ],
+      }),
+    );
+    const loaded = await alice.loadThread("0.0.200");
+    expect(loaded.find((bubble) => bubble.id === "orphan")?.paymentStatus).toBe("failed");
+    await alice.sendHbar("0.0.200", 100_000_000n, { confirmResend: true }).catch(() => undefined);
+    expect(executes()).toBe(1);
+  }, 20_000);
+
   it("keeps 12 old failed bubbles under the failed-recheck cap", async () => {
     const { bob, lookedUp } = await recipient();
     const failed = Array.from({ length: 12 }, (_, index) => ({
@@ -181,7 +208,12 @@ describe("payment follow-ups", () => {
   }, 20_000);
 });
 
-async function recipient(options?: { confirmId?: string; rejectWallet?: boolean; hangWallet?: boolean }) {
+async function recipient(options?: {
+  confirmId?: string;
+  rejectWallet?: boolean;
+  hangWallet?: boolean;
+  walletError?: boolean;
+}) {
   await import("../src/polyfills.js");
   const { PrivateKey } = await import("@hiero-ledger/sdk");
   const aliceKey = PrivateKey.generateED25519();
@@ -191,6 +223,7 @@ async function recipient(options?: { confirmId?: string; rejectWallet?: boolean;
     "0.0.200": bobKey.publicKey.toStringRaw(),
   };
   const lookedUp = new Set<string>();
+  let executes = 0;
   const mirror: MirrorClient = {
     async getAccount(accountId) {
       const keyHex = keys[accountId as keyof typeof keys];
@@ -229,8 +262,10 @@ async function recipient(options?: { confirmId?: string; rejectWallet?: boolean;
         return { signatureMapB64url: encodeBase64Url(key.sign(prefix)) };
       },
       async executeTransaction() {
+        executes += 1;
         if (options?.rejectWallet) throw new Error("User rejected");
         if (options?.hangWallet) return new Promise(() => undefined);
+        if (options?.walletError) throw new Error("Wallet not responding, reopen HashPack");
         return { transactionId: `${accountId}@1.1` };
       },
     });
@@ -241,5 +276,5 @@ async function recipient(options?: { confirmId?: string; rejectWallet?: boolean;
   await bob.ensureReady(session("0.0.200", bobKey), { explicitDeviceLink: true });
   await alice.openPeer("0.0.200");
   await bob.openPeer("0.0.100");
-  return { alice, bob, lookedUp };
+  return { alice, bob, lookedUp, executes: () => executes };
 }
