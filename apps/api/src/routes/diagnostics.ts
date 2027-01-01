@@ -72,13 +72,59 @@ function record(value: unknown): value is RecordValue {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+const LOG_STRIP = /[\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069]/gu;
+
+const CSP_DIRECTIVES = new Set([
+  "base-uri",
+  "block-all-mixed-content",
+  "child-src",
+  "connect-src",
+  "default-src",
+  "font-src",
+  "form-action",
+  "frame-ancestors",
+  "frame-src",
+  "img-src",
+  "manifest-src",
+  "media-src",
+  "navigate-to",
+  "object-src",
+  "plugin-types",
+  "prefetch-src",
+  "report-to",
+  "report-uri",
+  "require-trusted-types-for",
+  "sandbox",
+  "script-src",
+  "script-src-attr",
+  "script-src-elem",
+  "style-src",
+  "style-src-attr",
+  "style-src-elem",
+  "trusted-types",
+  "upgrade-insecure-requests",
+  "worker-src",
+]);
+
+function stripLogChars(value: string): string {
+  return value.replace(LOG_STRIP, "");
+}
+
 function text(value: unknown): string {
-  return typeof value === "string" ? value.replace(/\p{Cc}/gu, "").slice(0, FIELD_LIMIT) : "";
+  return typeof value === "string" ? stripLogChars(value).slice(0, FIELD_LIMIT) : "";
+}
+
+/** Keep a known CSP directive name, including a legacy value that starts with one. */
+function directiveName(value: unknown): string {
+  if (typeof value !== "string") return "";
+  const clean = stripLogChars(value).trim().toLowerCase();
+  const name = clean.split(/\s+/, 1)[0] ?? "";
+  return CSP_DIRECTIVES.has(name) ? name : "";
 }
 
 function originOnly(value: unknown): string {
   if (typeof value !== "string" || !value) return "";
-  const clean = value.replace(/\p{Cc}/gu, "").trim();
+  const clean = stripLogChars(value).trim();
   if (!clean) return "";
   if (CSP_KEYWORDS.has(clean)) return clean;
   try {
@@ -160,8 +206,8 @@ export const diagnosticRoutes: FastifyPluginAsync = async (app) => {
       app.log.info(
         {
           tag: "csp_violation",
-          effectiveDirective: text(report["effective-directive"] ?? report.effectiveDirective),
-          violatedDirective: text(report["violated-directive"] ?? report.violatedDirective),
+          effectiveDirective: directiveName(report["effective-directive"] ?? report.effectiveDirective),
+          violatedDirective: directiveName(report["violated-directive"] ?? report.violatedDirective),
           blockedUri: originOnly(report["blocked-uri"] ?? report.blockedURL),
           documentUri: originOnly(report["document-uri"] ?? report.documentURL ?? report.url),
           referrer: originOnly(report.referrer),

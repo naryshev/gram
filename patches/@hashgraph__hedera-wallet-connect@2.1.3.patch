@@ -1,64 +1,72 @@
 diff --git a/dist/lib/shared/extensionController.js b/dist/lib/shared/extensionController.js
-index 835ed03ff9f48e74f60c20a154089c1ddaa40897..eb7723954c95ca578da5948316d1f936bb0657fc 100644
+index 835ed03..f5503a0 100644
 --- a/dist/lib/shared/extensionController.js
 +++ b/dist/lib/shared/extensionController.js
-@@ -8,6 +8,29 @@ export var EVENTS;
+@@ -8,6 +8,37 @@ export var EVENTS;
      EVENTS["iframeQueryResponse"] = "hedera-iframe-response";
      EVENTS["iframeConnect"] = "hedera-iframe-connect";
  })(EVENTS || (EVENTS = {}));
-+const HASHPACK_IFRAME_ORIGIN = 'https://wallet.hashpack.app';
-+const parentIsAllowedHashPack = () => {
++let answeredIframeParent = null;
++const isFramedWindow = () => {
 +    if (typeof window === 'undefined')
 +        return false;
 +    try {
-+        if (window.top === window.self)
-+            return false;
++        return window.top !== window.self;
 +    }
 +    catch {
-+        // Cross-origin top access can throw; continue with origin detection.
++        // Cross-origin access to top can throw; treat that as framed.
++        return true;
 +    }
-+    const ancestors = window.location.ancestorOrigins;
-+    let origin = ancestors && ancestors.length > 0 ? ancestors[0] : null;
-+    if (!origin && document.referrer) {
-+        try {
-+            origin = new URL(document.referrer).origin;
-+        }
-+        catch {
-+            origin = null;
-+        }
-+    }
-+    return origin === HASHPACK_IFRAME_ORIGIN;
++};
++const rememberIframeParent = (event) => {
++    if (!event || event.source !== window.parent)
++        return false;
++    answeredIframeParent = { origin: event.origin, source: event.source };
++    return true;
++};
++const iframeParentStillCurrent = () => answeredIframeParent && answeredIframeParent.source === window.parent;
++const iframePairingTarget = () => {
++    if (!iframeParentStillCurrent())
++        return null;
++    const origin = answeredIframeParent.origin;
++    // Opaque parents report origin "null". Custom schemes such as capacitor://
++    // or app:// are not usable postMessage target origins everywhere. Use "*"
++    // only for the parent that answered, which was checked with
++    // event.source === window.parent and is still window.parent.
++    if (!origin || origin === 'null' || !/^https?:\/\//i.test(origin))
++        return '*';
++    return origin;
 +};
  export const findExtensions = (onFound) => {
      if (typeof window === 'undefined')
          return;
-@@ -17,6 +40,10 @@ export const findExtensions = (onFound) => {
+@@ -17,6 +48,9 @@ export const findExtensions = (onFound) => {
              onFound(event.data.metadata, false);
          }
          if (((_b = event === null || event === void 0 ? void 0 : event.data) === null || _b === void 0 ? void 0 : _b.type) == EVENTS.iframeQueryResponse && event.data.metadata) {
-+            if (event.origin !== HASHPACK_IFRAME_ORIGIN || event.source !== window.parent)
++            if (event.source !== window.parent)
 +                return;
-+            if (!parentIsAllowedHashPack())
-+                return;
++            rememberIframeParent(event);
              onFound(event.data.metadata, true);
          }
      });
-@@ -26,13 +53,15 @@ export const findExtensions = (onFound) => {
+@@ -26,13 +60,17 @@ export const findExtensions = (onFound) => {
  };
  export const extensionQuery = () => {
      window.postMessage({ type: EVENTS.extensionQuery }, '*');
 -    if (window.parent) {
--        window.parent.postMessage({ type: EVENTS.iframeQuery }, '*');
-+    if (window.parent && parentIsAllowedHashPack()) {
-+        window.parent.postMessage({ type: EVENTS.iframeQuery }, HASHPACK_IFRAME_ORIGIN);
++    if (window.parent && isFramedWindow()) {
++        // Discovery has no pairing string. The parent origin is not known yet.
+         window.parent.postMessage({ type: EVENTS.iframeQuery }, '*');
      }
  };
  export const extensionConnect = (id, isIframe, pairingString) => {
      if (isIframe) {
 -        window.parent.postMessage({ type: EVENTS.iframeConnect, pairingString }, '*');
-+        if (!parentIsAllowedHashPack())
++        const target = iframePairingTarget();
++        if (!target)
 +            return;
-+        window.parent.postMessage({ type: EVENTS.iframeConnect, pairingString }, HASHPACK_IFRAME_ORIGIN);
++        window.parent.postMessage({ type: EVENTS.iframeConnect, pairingString }, target);
          return;
      }
      window.postMessage({ type: EVENTS.extensionConnect + id, pairingString }, '*');

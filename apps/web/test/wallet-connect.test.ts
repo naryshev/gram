@@ -923,16 +923,32 @@ describe("Add another wallet pairing", () => {
 describe("HashPack in-frame connect wrappers", () => {
   const originalTop = Object.getOwnPropertyDescriptor(window, "top");
 
-  function frameAs(origin: string) {
-    Object.defineProperty(window, "top", { configurable: true, get: () => ({}) });
+  const originalParent = Object.getOwnPropertyDescriptor(window, "parent");
+  let frameParent: { postMessage: ReturnType<typeof vi.fn> } = { postMessage: vi.fn() };
+
+  function frameAs(origin: string, answer = true) {
+    frameParent = { postMessage: vi.fn() };
+    Object.defineProperty(window, "top", { configurable: true, get: () => frameParent });
+    Object.defineProperty(window, "parent", { configurable: true, value: frameParent });
     Object.defineProperty(window.location, "ancestorOrigins", {
       configurable: true,
       value: [origin],
     });
+    if (answer) {
+      queueMicrotask(() => {
+        const event = new MessageEvent("message", {
+          data: { type: "hedera-iframe-response", metadata: { id: "wallet" } },
+          origin,
+        });
+        Object.defineProperty(event, "source", { value: frameParent });
+        window.dispatchEvent(event);
+      });
+    }
   }
 
   afterEach(() => {
     if (originalTop) Object.defineProperty(window, "top", originalTop);
+    if (originalParent) Object.defineProperty(window, "parent", originalParent);
     vi.useRealTimers();
   });
 
@@ -974,5 +990,52 @@ describe("HashPack in-frame connect wrappers", () => {
     await rejected;
     const instance = h.instances.at(-1) as { signers: unknown[] };
     expect(instance.signers).toEqual([]);
+  });
+
+  it("uses the in-frame path for an arbitrary https parent that answers", async () => {
+    frameAs("https://dapp.example");
+    const connector = createWalletConnectConnector("project");
+    const session = await connector.connect();
+    expect(session.accountId).toBe("0.0.1234");
+    expect(h.connectExtensionCalls).toBe(1);
+    expect(h.openModalCalls).toBe(0);
+  });
+
+  it("uses the in-frame path for an opaque parent that answers", async () => {
+    frameAs("null");
+    const connector = createWalletConnectConnector("project");
+    await connector.connect();
+    expect(h.connectExtensionCalls).toBe(1);
+    expect(h.openModalCalls).toBe(0);
+  });
+
+  it("ignores an iframe response that is not from window.parent", async () => {
+    frameAs("https://dapp.example", false);
+    queueMicrotask(() => {
+      const event = new MessageEvent("message", {
+        data: { type: "hedera-iframe-response", metadata: { id: "wallet" } },
+        origin: "https://dapp.example",
+      });
+      Object.defineProperty(event, "source", { value: {} });
+      window.dispatchEvent(event);
+    });
+    vi.useFakeTimers();
+    const connector = createWalletConnectConnector("project");
+    const pending = connector.connect();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await pending;
+    expect(h.connectExtensionCalls).toBe(0);
+    expect(h.openModalCalls).toBe(1);
+  });
+
+  it("does not auto-connect in frame when nothing answers", async () => {
+    frameAs("https://dapp.example", false);
+    vi.useFakeTimers();
+    const connector = createWalletConnectConnector("project");
+    const pending = connector.connect();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await pending;
+    expect(h.connectExtensionCalls).toBe(0);
+    expect(h.openModalCalls).toBe(1);
   });
 });

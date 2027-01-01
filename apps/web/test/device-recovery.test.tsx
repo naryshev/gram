@@ -827,6 +827,43 @@ describe("R2 device reset follow-ups", () => {
     expect(await saved.get("mls-state")).toBeUndefined();
   });
 
+  it("clears this account's cached plaintext bubbles and saved notes after a committed reset", async () => {
+    const f = await fixture({ candidates: false });
+    const { chat } = await corruptStart(f);
+    localStorage.setItem("gram-bubbles:" + A, JSON.stringify({ "0.0.9": [{ text: "cached plaintext" }] }));
+    localStorage.setItem("gram-self-bubbles:" + A, JSON.stringify([{ text: "saved note" }]));
+    localStorage.setItem("gram-bubbles:" + B, JSON.stringify({ "0.0.9": [{ text: "other account" }] }));
+    localStorage.setItem("gram-self-bubbles:" + B, JSON.stringify([{ text: "other note" }]));
+
+    f.setSigningHook((_account, text) => text.startsWith("Gram: reset this device") ? "reject" : undefined);
+    await expect(chat.resetDevice!(f.wallet(), { confirmed: true })).rejects.toThrow(/not reset/);
+    expect(localStorage.getItem("gram-bubbles:" + A)).toContain("cached plaintext");
+    expect(localStorage.getItem("gram-self-bubbles:" + A)).toContain("saved note");
+
+    f.setSigningHook(null);
+    await chat.resetDevice!(f.wallet(), { confirmed: true });
+    expect(localStorage.getItem("gram-bubbles:" + A)).toBeNull();
+    expect(localStorage.getItem("gram-self-bubbles:" + A)).toBeNull();
+    expect(localStorage.getItem("gram-bubbles:" + B)).toContain("other account");
+    expect(localStorage.getItem("gram-self-bubbles:" + B)).toContain("other note");
+  });
+
+  it("releases the reset lock when the previous-device selection is empty", async () => {
+    const f = await fixture({ candidates: false });
+    const { chat } = await corruptStart(f);
+    await expect(chat.resetDevice!(f.wallet(), { confirmed: true, previousDeviceId: "" })).rejects.toThrow(/Choose the previous device/);
+    await chat.resetDevice!(f.wallet(), { confirmed: true });
+    expect(await loadDevice(f.deviceStore(), A)).not.toBeNull();
+  });
+
+  it("rejects an unknown previous-device selection before the wallet is asked to sign", async () => {
+    const f = await fixture({ candidates: true });
+    const { chat } = await corruptStart(f);
+    f.signatures.length = 0;
+    await expect(chat.resetDevice!(f.wallet(), { confirmed: true, previousDeviceId: "ffffffffffffffff" })).rejects.toThrow(/not reset/);
+    expect(f.signatures.filter((entry) => entry.text.startsWith("Gram: reset this device"))).toEqual([]);
+  });
+
   it("preserves conversation state when a transiently unreadable device is recovered", async () => {
     const f = await fixture({ candidates: false });
     const chat = f.service();

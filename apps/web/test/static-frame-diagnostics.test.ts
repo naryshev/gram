@@ -88,9 +88,7 @@ describe("standalone diagnostic page routing", () => {
       "/FRAME-DIAG.HTML",
     ]) {
       const other = effective(host, path).headers;
-      expect(other.get("content-security-policy"), path).toContain(
-        "frame-ancestors https://wallet.hashpack.app;",
-      );
+      expect(other.get("content-security-policy"), path).not.toContain("frame-ancestors");
       expect(other.get("content-security-policy"), path).not.toContain("frame-ancestors *");
       expect(other.get("content-security-policy"), path).toContain("report-uri ");
     }
@@ -124,15 +122,16 @@ describe("standalone diagnostic page routing", () => {
     },
   );
 
-  it("limits the relaxed framing policy to the two app-host diagnostic rules", () => {
+  it("limits the relaxed framing policy to the app hosts and their diagnostic rules", () => {
     const relaxed = config.headers.filter((rule) =>
       rule.headers.some(
         (h) => h.key === "Content-Security-Policy" && !h.value.includes("frame-ancestors"),
       ),
     );
-    expect(relaxed.map((rule) => [rule.source, rule.has])).toEqual(
-      appHosts.map((host) => ["/frame-diag.html", [{ type: "host", value: host }]]),
-    );
+    expect(relaxed.map((rule) => [rule.source, rule.has])).toEqual([
+      ...appHosts.map((host) => ["/(.*)", [{ type: "host", value: host }]]),
+      ...appHosts.map((host) => ["/frame-diag.html", [{ type: "host", value: host }]]),
+    ]);
   });
 });
 

@@ -3,7 +3,7 @@ import { MISSING_PROJECT_ID_NOTICE, reownProjectId } from "../lib/config.js";
 import { normalizeWalletSignature } from "../lib/signature.js";
 import type { WalletConnector } from "./interfaces.js";
 import type { HederaWalletSession } from "./hedera-session.js";
-import { selectConnectionPath } from "../lib/hashpack-frame.js";
+import { isFramedWindow, waitForIframeParentAnswer } from "../lib/hashpack-library-guard.js";
 import { guardConnectorIframeAutoConnect, installHashPackLibraryGuard } from "../lib/hashpack-library-guard.js";
 
 type PairingRecord = {
@@ -1233,8 +1233,12 @@ async function connectFresh(
   // Inside HashPack's dApp browser the parent speaks the iframe transport.
   // DAppConnector.connectExtension posts hedera-iframe-connect to window.parent.
   // Use the same timeout, rejection handling, and post-logout cleanup as the modal path.
+  // Use the in-frame path only when this window is framed and window.parent
+  // answers hedera-iframe-query. The parent origin is not part of this check.
   const inHashPackFrame =
-    typeof window !== "undefined" && selectConnectionPath(window) === "hashpack-iframe";
+    typeof window !== "undefined" &&
+    isFramedWindow(window) &&
+    (await waitForIframeParentAnswer(1500, window));
   const approval = inHashPackFrame
     ? Promise.resolve().then(() => connectViaHashPackIframe(connector))
     : // throwErrorOnReject=true so closing the modal (cancel) rejects promptly.

@@ -82,8 +82,8 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
     expect(byKey.get("Permissions-Policy")).toContain("camera=()");
 
     const csp = byKey.get("Content-Security-Policy") ?? "";
-    expect(csp).toContain("frame-ancestors https://wallet.hashpack.app");
-    expect(csp).not.toContain("frame-ancestors 'self'");
+    expect(csp).not.toContain("frame-ancestors");
+    expect(csp).toContain("report-uri ");
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("https://gram-api-production.up.railway.app");
     expect(csp).toContain("https://mainnet-public.mirrornode.hedera.com");
@@ -126,7 +126,7 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
     expect(missingHosts).toEqual(["app.usegram.app", "www.app.usegram.app"]);
   });
 
-  it("sets the app and www app hosts to exactly the HashPack frame ancestor", () => {
+  it("sets the app and www app hosts with no frame-ancestors directive", () => {
     const parsed = JSON.parse(readFileSync(join(repoAppsDir, "vercel.json"), "utf8")) as {
       headers: Array<{
         has?: Array<{ type: string; value: string }>;
@@ -143,7 +143,7 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
         .split(";")
         .map((part) => part.trim())
         .find((part) => part.startsWith("frame-ancestors"));
-      expect(ancestors, host).toBe("frame-ancestors https://wallet.hashpack.app");
+      expect(ancestors, host).toBeUndefined();
     }
   });
 
@@ -167,7 +167,7 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
       }
       if (isApp) {
         checked++;
-        expect(directives).toContain("frame-ancestors https://wallet.hashpack.app");
+        expect(directives.some((part) => part.startsWith("frame-ancestors"))).toBe(false);
         expect(directives).toContain("report-uri " + endpoint);
         expect(directives).toContain("report-to csp-endpoint");
         expect(byKey.get("Reporting-Endpoints")).toBe('csp-endpoint="' + endpoint + '"');
