@@ -29,6 +29,7 @@ export function confirmIfFramed(message: string): Promise<boolean> {
 
 export function FramedConfirmHost() {
   const [pending, setPending] = useState<Pending | null>(null);
+  const [enabledFor, setEnabledFor] = useState<Pending | null>(null);
   const dialogRef = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
@@ -45,7 +46,10 @@ export function FramedConfirmHost() {
   }, []);
 
   useEffect(() => {
-    if (pending) dialogRef.current?.showModal();
+    if (!pending) return;
+    dialogRef.current?.showModal();
+    const timer = setTimeout(() => setEnabledFor(pending), 600);
+    return () => clearTimeout(timer);
   }, [pending]);
 
   if (!pending) return null;
@@ -71,7 +75,14 @@ export function FramedConfirmHost() {
         <button type="button" autoFocus onClick={() => finish(false)}>
           Cancel
         </button>
-        <button type="button" className="is-danger" onClick={() => finish(true)}>
+        <button
+          type="button"
+          className="is-danger"
+          disabled={enabledFor !== pending}
+          onClick={() => {
+            if (enabledFor === pending) finish(true);
+          }}
+        >
           Continue
         </button>
       </div>

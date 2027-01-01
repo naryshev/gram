@@ -1,3 +1,4 @@
+import { confirmIfFramed, isEmbeddedWindow } from "../components/FramedConfirm.js";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { FriendRequestInlineForm } from "../components/FriendRequestInlineForm.js";
@@ -138,6 +139,11 @@ function WalletCard({
   }
 
   async function handleRemoveFriend() {
+    if (
+      isEmbeddedWindow() &&
+      !(await confirmIfFramed(`Remove ${wallet.account} from your friends?`))
+    )
+      return;
     onBusy(true);
     setStatus("");
     try {
@@ -642,6 +648,11 @@ export function NetworkPage() {
             friend={friend}
             onRemove={() => {
               void (async () => {
+                if (
+                  isEmbeddedWindow() &&
+                  !(await confirmIfFramed(`Remove ${friend.accountId} from your friends?`))
+                )
+                  return;
                 setBusy(true);
                 try {
                   if (runtime.chat.apiConfigured()) {

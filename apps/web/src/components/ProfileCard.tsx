@@ -1,3 +1,4 @@
+import { confirmIfFramed, isEmbeddedWindow } from "./FramedConfirm.js";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
@@ -202,6 +203,11 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
 
   async function handleRemoveFriend() {
     if (!session || !parsed.ok) return;
+    if (
+      isEmbeddedWindow() &&
+      !(await confirmIfFramed(`Remove ${parsed.accountId} from your friends?`))
+    )
+      return;
     setBusy(true);
     setStatus("");
     try {
