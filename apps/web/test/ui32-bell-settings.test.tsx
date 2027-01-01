@@ -160,7 +160,7 @@ describe("UI-32 settings QR row and merged wallets", () => {
     expect(within(group).getByText("alice.ħ")).toBeInTheDocument();
     expect(within(group).getByText("bob.ħ")).toBeInTheDocument();
     expect(within(group).getByText("Active")).toBeInTheDocument();
-    expect(within(group).getByRole("img", { name: "Active account" })).toBeInTheDocument();
+    expect(within(group).getByText("Active").closest(".ios-wallet-row")).toHaveClass("is-active-wallet");
     expect(within(group).getByRole("button", { name: "Add account" })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Copy wallet ID" })).not.toBeInTheDocument();
   });

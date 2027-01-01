@@ -33,13 +33,15 @@ describe("compact buttons and Chats header", () => {
     );
   });
 
-  it("places refresh beside the title and groups the account pill with New chat", async () => {
+  it("places notifications and refresh beside the title and groups the account pill with New chat", async () => {
     renderApp("/chats", composerRuntime());
     await screen.findByRole("group", { name: "Chat filters" });
     const header = document.querySelector(".chat-list-header") as HTMLElement;
     const title = within(header).getByRole("heading", { name: "Chats" });
     const refresh = within(header).getByRole("button", { name: "Refresh chats" });
-    expect(title.nextElementSibling).toBe(refresh);
+    const bell = await within(header).findByRole("button", { name: /^Notifications/ });
+    expect(title.nextElementSibling).toContainElement(bell);
+    expect(title.nextElementSibling?.nextElementSibling).toBe(refresh);
 
     const account = await within(header).findByTestId("header-auth-status");
     const plus = within(header).getByRole("button", { name: "New chat" });

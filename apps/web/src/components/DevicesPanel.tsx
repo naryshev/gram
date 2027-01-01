@@ -133,7 +133,7 @@ export function DevicesPanel() {
                 aria-controls={open ? actionsId : undefined}
                 onClick={() => setExpanded(open ? null : device.deviceId)}
               >
-                <GramIcon name={detail.icon} size={22} className="linked-device-icon" />
+                <GramIcon name={detail.icon} size={18} className="linked-device-icon" />
                 <span className="linked-device-meta">
                   <strong className="linked-device-name">{name}</strong>
                   <span className="linked-device-subtitle">{detail.subtitle}</span>
