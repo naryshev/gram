@@ -209,7 +209,9 @@ import {
   PAYMENT_RECENT_TRANSFER_LOOKBACK_MS,
   PAYMENT_RESEND_CONFIRM,
   paymentMayHaveExpired,
+  paymentOrphanMayHaveFailed,
   paymentValidStartMs,
+  PAYMENT_ORPHAN_UNCERTAIN_MESSAGE,
   PAYMENT_RECENT_CHECK_FAILED_MESSAGE,
   paymentResendConfirmMessage,
   paymentTransactionIdsEqual,
@@ -5925,7 +5927,7 @@ export function createChatService(
           bubble.paymentStatus = verified.status;
           bubble.paymentError = verified.reason;
           controlsMutated = true;
-        } else if (bubble.transactionId && paymentMayHaveExpired(bubble.transactionId)) {
+        } else if (bubble.transactionId) {
           const senderOrphan =
             (bubble.paymentFrom ?? bubble.from) === current.accountId &&
             !getPendingPayment(current.accountId, bubble.transactionId) &&
@@ -5934,12 +5936,14 @@ export function createChatService(
               bubble.paymentStatus === "confirming" ||
               !bubble.paymentStatus);
           const incoming = bubble.paymentFrom !== current.accountId;
-          if ((senderOrphan || incoming) && !lookupFailed && receipt === null) {
+          const orphanReady = senderOrphan && paymentOrphanMayHaveFailed(bubble.transactionId);
+          const incomingReady = incoming && paymentMayHaveExpired(bubble.transactionId);
+          if ((orphanReady || incomingReady) && !lookupFailed && receipt === null) {
             bubble.paymentStatus = "failed";
             bubble.sending = false;
-            bubble.paymentRetryable = senderOrphan;
+            bubble.paymentRetryable = false;
             bubble.paymentError = senderOrphan
-              ? "Payment NOT sent. This payment expired before the mirror node recorded it."
+              ? PAYMENT_ORPHAN_UNCERTAIN_MESSAGE
               : "This payment expired before the mirror node recorded it.";
             controlsMutated = true;
           }
@@ -5953,7 +5957,8 @@ export function createChatService(
             bubble.transactionId &&
             bubble.amount &&
             !bubble.deleted &&
-            /expired before the mirror/i.test(bubble.paymentError ?? "") &&
+            (/expired before the mirror/i.test(bubble.paymentError ?? "") ||
+              bubble.paymentError === PAYMENT_ORPHAN_UNCERTAIN_MESSAGE) &&
             paymentBubbleTime(bubble) >= failedCutoff,
         )
         .sort((left, right) => paymentBubbleTime(right) - paymentBubbleTime(left));

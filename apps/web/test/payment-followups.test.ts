@@ -97,9 +97,56 @@ describe("payment follow-ups", () => {
       }),
     );
     const loaded = await alice.loadThread("0.0.200");
-    expect(loaded.find((bubble) => bubble.id === "orphan")?.paymentStatus).toBe("failed");
+    const orphan = loaded.find((bubble) => bubble.id === "orphan");
+    expect(orphan?.paymentStatus).toBe("failed");
+    expect(orphan?.paymentError).toBe("Payment may not have gone through. Check before resending.");
+    expect(orphan?.paymentError).not.toMatch(/NOT sent/);
     await alice.sendHbar("0.0.200", 100_000_000n, { confirmResend: true }).catch(() => undefined);
     expect(executes()).toBe(1);
+  }, 20_000);
+
+  it("does not call a late orphan unsent, prompts a new send, and confirms when the mirror catches up", async () => {
+    const seconds = Math.floor(Date.now() / 1000) - 270;
+    const orphanId = `0.0.100@${seconds}.1`;
+    let landed = false;
+    const { alice, executes } = await recipient({
+      confirmIdNow: () => (landed ? orphanId : undefined),
+    });
+    localStorage.setItem(
+      "gram-bubbles:0.0.100",
+      JSON.stringify({
+        "0.0.200": [
+          {
+            id: "late-orphan",
+            from: "0.0.100",
+            amount: "1",
+            tinybars: "100000000",
+            transactionId: orphanId,
+            paymentFrom: "0.0.100",
+            paymentTo: "0.0.200",
+            paymentStatus: "confirming",
+          },
+        ],
+      }),
+    );
+    const { rememberRecentPayment } = await import("../src/lib/payment-pending.js");
+    rememberRecentPayment("0.0.100", {
+      peer: "0.0.200",
+      transactionId: orphanId,
+      tinybars: "100000000",
+      createdAt: Date.now() - 270_000,
+    });
+    const waiting = await alice.loadThread("0.0.200");
+    const bubble = waiting.find((row) => row.id === "late-orphan");
+    expect(bubble?.paymentStatus).not.toBe("failed");
+    expect(bubble?.paymentError ?? "").not.toMatch(/NOT sent/);
+    await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toMatchObject({
+      paymentFailure: "payment_resend_confirm",
+    });
+    expect(executes()).toBe(0);
+    landed = true;
+    const confirmed = await alice.loadThread("0.0.200");
+    expect(confirmed.find((row) => row.id === "late-orphan")?.paymentStatus).toBe("confirmed");
   }, 20_000);
 
   it("keeps 12 old failed bubbles under the failed-recheck cap", async () => {
@@ -210,6 +257,7 @@ describe("payment follow-ups", () => {
 
 async function recipient(options?: {
   confirmId?: string;
+  confirmIdNow?: () => string | undefined;
   rejectWallet?: boolean;
   hangWallet?: boolean;
   walletError?: boolean;
@@ -235,8 +283,9 @@ async function recipient(options?: {
     },
     async getTransaction(transactionId) {
       lookedUp.add(transactionId);
-      if (!options?.confirmId) return null;
-      const wanted = options.confirmId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
+      const confirmId = options?.confirmIdNow?.() ?? options?.confirmId;
+      if (!confirmId) return null;
+      const wanted = confirmId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
       const got = transactionId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
       if (got !== wanted) return null;
       return {
