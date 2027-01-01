@@ -112,7 +112,7 @@ describe("DeviceLinkRetryBanner", () => {
     expect(calls).not.toContain("deeplink");
   });
 
-  it("offers Reconnect wallet after 25s with no wallet response", async () => {
+  it("does not preempt an in-flight login signature with the reconnect banner", async () => {
     vi.useFakeTimers();
     render(<DeviceLinkRetryBanner />);
     fireEvent.click(screen.getByRole("button", { name: "Try again" }));
@@ -120,7 +120,8 @@ describe("DeviceLinkRetryBanner", () => {
     act(() => {
       vi.advanceTimersByTime(25_000);
     });
-    expect(screen.getByRole("button", { name: "Reconnect wallet" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Reconnect wallet" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Open HashPack" })).toBeTruthy();
     expect(ensureReady).toHaveBeenCalledTimes(1);
   });
   it("starts one fresh pairing when Reconnect wallet is tapped", async () => {

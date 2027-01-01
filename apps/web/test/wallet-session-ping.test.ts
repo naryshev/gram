@@ -1,10 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  WALLET_NOT_RESPONDING_MESSAGE,
-  WalletNotRespondingError,
-  assertWalletSessionAlive,
-  pingWalletSession,
-} from "../src/adapters/wallet-connect.js";
+import { assertWalletSessionAlive, pingWalletSession } from "../src/adapters/wallet-connect.js";
 
 function connector(options: {
   ping?: (params: { topic: string }) => Promise<void>;
@@ -36,12 +31,12 @@ describe("WalletConnect dead-session detection", () => {
     expect(ping).toHaveBeenCalledWith({ topic: "live-topic" });
   });
 
-  it("treats a ping that never acks as a dead session", async () => {
+  it("treats a ping that never acks as unknown, not dead", async () => {
     const ping = vi.fn(() => new Promise<void>(() => undefined));
     await expect(pingWalletSession(connector({ ping }), "0.0.1234", 30)).resolves.toBe(false);
   });
 
-  it("treats Ping request expired as a dead session", async () => {
+  it("treats Ping request expired as unknown, not dead", async () => {
     const ping = vi.fn(async () => {
       throw new Error("Ping request expired without receiving any acknowledgement");
     });
@@ -52,15 +47,11 @@ describe("WalletConnect dead-session detection", () => {
     await expect(pingWalletSession(connector({}), "0.0.1234", 50)).resolves.toBe(false);
   });
 
-  it("refuses to proceed when the session ping fails", async () => {
+  it("does not refuse a send when the session ping is unanswered or unsupported", async () => {
     const ping = vi.fn(async () => {
       throw new Error("Ping request expired without receiving any acknowledgement");
     });
-    await expect(assertWalletSessionAlive(connector({ ping }), "0.0.1234", 50)).rejects.toBeInstanceOf(
-      WalletNotRespondingError,
-    );
-    await expect(assertWalletSessionAlive(connector({ ping }), "0.0.1234", 50)).rejects.toThrow(
-      WALLET_NOT_RESPONDING_MESSAGE,
-    );
+    await expect(assertWalletSessionAlive(connector({ ping }), "0.0.1234", 50)).resolves.toBeUndefined();
+    await expect(assertWalletSessionAlive(connector({}), "0.0.1234", 50)).resolves.toBeUndefined();
   });
 });

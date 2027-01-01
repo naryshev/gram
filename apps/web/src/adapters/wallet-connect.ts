@@ -296,7 +296,10 @@ function awaitApproval(
     const cleanup = () => {
       if (timer) clearTimeout(timer);
       if (hasDocument) document.removeEventListener("visibilitychange", onVisibility);
-      if (typeof window !== "undefined") window.removeEventListener("pageshow", onPageShow);
+      if (typeof window !== "undefined") {
+        window.removeEventListener("pageshow", onPageShow);
+        window.removeEventListener("focus", onPageShow);
+      }
     };
     const finish = (error?: Error) => {
       if (settled) return;
@@ -341,7 +344,10 @@ function awaitApproval(
     }
 
     if (hasDocument) document.addEventListener("visibilitychange", onVisibility);
-    if (typeof window !== "undefined") window.addEventListener("pageshow", onPageShow);
+    if (typeof window !== "undefined") {
+      window.addEventListener("pageshow", onPageShow);
+      window.addEventListener("focus", onPageShow);
+    }
     schedule(timeoutMs);
 
     approval.then(
@@ -423,11 +429,44 @@ function watchRelayResumeWhileSigning(connector: ConnectorHandle): () => void {
     onReturn();
   };
   if (hasDocument) document.addEventListener("visibilitychange", onVisibility);
-  if (hasWindow) window.addEventListener("pageshow", onReturn);
+  if (hasWindow) {
+    window.addEventListener("pageshow", onReturn);
+    window.addEventListener("focus", onReturn);
+  }
   return () => {
     if (hasDocument) document.removeEventListener("visibilitychange", onVisibility);
-    if (hasWindow) window.removeEventListener("pageshow", onReturn);
+    if (hasWindow) {
+      window.removeEventListener("pageshow", onReturn);
+      window.removeEventListener("focus", onReturn);
+    }
   };
+}
+
+async function recoverLateWalletResult(
+  connector: ConnectorHandle,
+  request: Promise<unknown>,
+  graceMs: number,
+): Promise<{ ok: true; value: unknown } | { ok: false }> {
+  await nudgeRelayTransport(connector);
+  return await new Promise((resolve) => {
+    let settled = false;
+    const finish = (value: { ok: true; value: unknown } | { ok: false }) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish({ ok: false }), graceMs);
+    request.then(
+      (value) => {
+        clearTimeout(timer);
+        finish({ ok: true, value });
+      },
+      () => {
+        clearTimeout(timer);
+        finish({ ok: false });
+      },
+    );
+  });
 }
 
 /** Signing gets the same generous window as pairing; the iOS return grace still applies. */
@@ -461,25 +500,35 @@ export function isWalletNotResponding(cause: unknown): boolean {
   );
 }
 
+export type WalletPingOutcome = "ack" | "unknown" | "dead";
+
 /**
- * Ping the WalletConnect session with a short timeout. A missing ack, expiry,
- * or relay error means the wallet is not reachable and a transaction must not
- * be sent into that session.
+ * Best-effort WalletConnect ping. HashPack on iOS often ignores ping or answers
+ * after several seconds, so a timeout or missing ping method is unknown, not dead.
+ * Only an explicit "session gone" reply is treated as dead, and even then the
+ * caller may still send the request: ping is never proof of approval.
  */
 export async function pingWalletSession(
   connector: ConnectorHandle,
   accountId?: string,
   timeoutMs = WALLET_PING_TIMEOUT_MS,
 ): Promise<boolean> {
+  return (await probeWalletSession(connector, accountId, timeoutMs)) === "ack";
+}
+
+export async function probeWalletSession(
+  connector: ConnectorHandle,
+  accountId?: string,
+  timeoutMs = WALLET_PING_TIMEOUT_MS,
+): Promise<WalletPingOutcome> {
   const client = connector.walletConnectClient;
-  // A missing ping method means liveness is unknown, not alive. A session reply
-  // is not an approval and must not be treated as one.
-  if (!client?.ping) return false;
+  if (!client?.ping) return "unknown";
   const sessions = peerSessions(connector, accountId);
-  if (sessions.length === 0) return false;
+  if (sessions.length === 0) return "unknown";
+  let sawUnknown = false;
   for (const session of sessions) {
-    const outcome = await new Promise<"ack" | "dead">((resolve) => {
-      const timer = setTimeout(() => resolve("dead"), timeoutMs);
+    const outcome = await new Promise<WalletPingOutcome>((resolve) => {
+      const timer = setTimeout(() => resolve("unknown"), timeoutMs);
       Promise.resolve()
         .then(() => client.ping?.({ topic: session.topic }))
         .then(
@@ -487,15 +536,18 @@ export async function pingWalletSession(
             clearTimeout(timer);
             resolve("ack");
           },
-          () => {
+          (cause: unknown) => {
             clearTimeout(timer);
-            resolve("dead");
+            const message = cause instanceof Error ? cause.message : String(cause ?? "");
+            if (/no matching key|session.*not found|unknown topic/i.test(message)) resolve("dead");
+            else resolve("unknown");
           },
         );
     });
-    if (outcome === "ack") return true;
+    if (outcome === "ack") return "ack";
+    if (outcome === "unknown") sawUnknown = true;
   }
-  return false;
+  return sawUnknown ? "unknown" : "dead";
 }
 
 export async function assertWalletSessionAlive(
@@ -504,8 +556,9 @@ export async function assertWalletSessionAlive(
   timeoutMs = WALLET_PING_TIMEOUT_MS,
 ): Promise<void> {
   await nudgeRelayTransport(connector);
-  const alive = await pingWalletSession(connector, accountId, timeoutMs);
-  if (!alive) throw new WalletNotRespondingError();
+  // Ping is advisory. Unsupported or unanswered ping must not block a send:
+  // HashPack can still approve the request after a deep link.
+  await probeWalletSession(connector, accountId, timeoutMs);
 }
 
 /** Map wallet rejection / timeout / expiry into a clear, actionable message. */
@@ -545,9 +598,9 @@ async function waitForSigner(
 }
 
 /**
- * Drop expired sessions, sessions whose pairing was deleted, and duplicate stale
- * signers for the same account so every request uses a live session belonging to
- * that exact account. Never touches live sessions of other accounts.
+ * Drop expired sessions and duplicate stale signers for the same account so
+ * every request uses a live session belonging to that exact account. Never
+ * pings, and never treats a missing pairing record as a dead session.
  */
 export async function pruneDeadSessions(
   connector: ConnectorHandle,
@@ -555,12 +608,10 @@ export async function pruneDeadSessions(
 ): Promise<string[]> {
   const removedTopics: string[] = [];
   const client = connector.walletConnectClient;
+  void accountId;
   const allSessions = (client?.session?.getAll?.() ?? []) as PeerSession[];
   if (allSessions.length === 0) return removedTopics;
 
-  const pairings = client?.core?.pairing?.getPairings?.() ?? [];
-  const pairingTopics = new Set(pairings.map((p) => p?.topic).filter((t): t is string => Boolean(t)));
-  const hasPairingList = pairings.length > 0;
   const now = Date.now();
 
   const deadTopics = new Set<string>();
@@ -568,8 +619,10 @@ export async function pruneDeadSessions(
   for (const item of allSessions) {
     if (!item?.topic) continue;
     const expired = Boolean(item.expiry && item.expiry * 1000 <= now);
-    const pairingGone = Boolean(hasPairingList && item.pairingTopic && !pairingTopics.has(item.pairingTopic));
-    if (expired || pairingGone) {
+    // WalletConnect can drop the pairing record after the session is settled.
+    // A missing pairing is not proof the session is dead, especially on HashPack
+    // mobile right after the user approved. Only expiry removes a session here.
+    if (expired) {
       deadTopics.add(item.topic);
       continue;
     }
@@ -591,21 +644,8 @@ export async function pruneDeadSessions(
     for (const stale of sorted.slice(0, -1)) deadTopics.add(stale.topic);
   }
 
-  // Optional relay ping for the requested account's session: if the relay/wallet explicitly
-  // reports session/topic gone, drop it so the user gets a clean reconnect prompt.
-  if (accountId && client?.ping) {
-    const candidates = (liveByAccount.get(accountId) ?? []).filter((s) => !deadTopics.has(s.topic));
-    for (const candidate of candidates) {
-      try {
-        await withTimeout(client.ping({ topic: candidate.topic }), 2_500);
-      } catch (cause) {
-        const msg = cause instanceof Error ? cause.message : String(cause);
-        if (/no matching key|session.*not found|deleted|expired|unknown topic/i.test(msg)) {
-          deadTopics.add(candidate.topic);
-        }
-      }
-    }
-  }
+  // Login, restore, and signing must never wait on ping or drop a session because
+  // HashPack did not answer wc_sessionPing. Ping stays optional and send-only.
 
   for (const topic of deadTopics) {
     removedTopics.push(topic);
@@ -676,7 +716,14 @@ export function hasLiveWalletSession(
 ): boolean {
   if (!connector || (connector.signers?.length ?? 0) === 0) return false;
   if (accountId && !connector.signers.some((s) => matchesAccount(s.getAccountId().toString(), accountId))) return false;
-  return peerSessions(connector, accountId).length > 0;
+  if (peerSessions(connector, accountId).length > 0) return true;
+  // iOS can restore signers before IndexedDB sessions are readable. A matching
+  // signer is enough to keep login going; ping is not consulted here.
+  try {
+    return (connector.walletConnectClient?.session?.getAll?.() ?? []).length === 0;
+  } catch {
+    return true;
+  }
 }
 
 function safeWalletLink(link: unknown): link is string {
@@ -794,11 +841,22 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
             cancel = () => reject(new Error(WALLET_RECONNECT_MESSAGE));
           });
           pendingSignatureCancels.add(cancel!);
-          await Promise.race([
-            awaitApproval(connector, request, WALLET_SIGN_TIMEOUT_MS, WALLET_CONNECT_RETURN_GRACE_MS),
-            cancelled,
-          ]);
-          result = await Promise.race([request, cancelled]);
+          try {
+            await Promise.race([
+              awaitApproval(connector, request, WALLET_SIGN_TIMEOUT_MS, WALLET_CONNECT_RETURN_GRACE_MS),
+              cancelled,
+            ]);
+          } catch (cause) {
+            // iOS can deliver the approved signature just after the page regains
+            // focus, or after the local timeout. Keep the in-flight response.
+            const recovered = await recoverLateWalletResult(connector, request, WALLET_CONNECT_RETURN_GRACE_MS);
+            if (recovered.ok) {
+              result = recovered.value;
+            } else {
+              throw cause;
+            }
+          }
+          if (result === undefined) result = await Promise.race([request, cancelled]);
         } finally {
           if (cancel) pendingSignatureCancels.delete(cancel);
         }
@@ -821,10 +879,9 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
         if (!findMatchingSigner(connector, accountId)) {
           throw new WalletNotRespondingError();
         }
-        // A stale session can still look present after iOS suspends HashPack. Ping
-        // before firing hedera_signAndExecuteTransaction so a dead wallet is not
-        // handed a payment request that will never settle.
-        await assertWalletSessionAlive(connector, accountId);
+        // Do not ping before send. HashPack often ignores wc_sessionPing, and a
+        // 4s wait here blocked payments even after the user could approve. The
+        // frozen tx id, send lock, and mirror confirmation still prevent double pay.
         // Recheck synchronously after the awaits above and before the WC request.
         options?.beforeRequest?.();
         let binary = "";
