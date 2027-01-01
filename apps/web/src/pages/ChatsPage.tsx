@@ -509,6 +509,15 @@ export function ChatsPage() {
     } catch (cause) {
       const loaded = await runtime.chat.loadThread(target).catch(() => []);
       if (loaded.length > 0) setThread(target, loaded);
+      if (cause instanceof Error && /still confirming/i.test(cause.message)) {
+        const currentThread = useSession.getState().threads[target] ?? loaded;
+        setThread(
+          target,
+          currentThread.map((bubble) =>
+            bubble.id === optimisticId ? { ...bubble, paymentStatus: "confirming", sending: false } : bubble,
+          ),
+        );
+      }
       throw cause;
     }
     const account = await runtime.mirror.getAccount(current.accountId);

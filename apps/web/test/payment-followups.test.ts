@@ -74,4 +74,172 @@ describe("payment follow-ups", () => {
     await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toThrow(/payment record was cleared/);
     expect(executes).toBe(0);
   }, 20_000);
+
+  it("keeps 12 old failed bubbles under the failed-recheck cap", async () => {
+    const { bob, lookedUp } = await recipient();
+    const failed = Array.from({ length: 12 }, (_, index) => ({
+      id: `failed-${index}`,
+      from: "0.0.100",
+      amount: "1",
+      tinybars: "100000000",
+      transactionId: `0.0.100@${Math.floor(Date.now() / 1000) - index}.1`,
+      paymentFrom: "0.0.100",
+      paymentTo: "0.0.200",
+      paymentStatus: "failed" as const,
+      paymentError: "This payment expired before the mirror node recorded it.",
+    }));
+    localStorage.setItem("gram-bubbles:0.0.200", JSON.stringify({ "0.0.100": failed }));
+    await bob.loadThread("0.0.100");
+    expect(lookedUp.size).toBeLessThanOrEqual(4);
+  }, 20_000);
+
+  it("eventually checks an older payment behind eight newer pending ones", async () => {
+    const older = `0.0.100@${Math.floor(Date.now() / 1000) - 30}.1`;
+    const { bob } = await recipient({ confirmId: older });
+    const newer = Array.from({ length: 8 }, (_, index) => ({
+      id: `pending-${index}`,
+      from: "0.0.100",
+      amount: "1",
+      tinybars: "100000000",
+      transactionId: `0.0.100@${Math.floor(Date.now() / 1000) - index}.2`,
+      paymentFrom: "0.0.100",
+      paymentTo: "0.0.200",
+      paymentStatus: "pending" as const,
+    }));
+    localStorage.setItem(
+      "gram-bubbles:0.0.200",
+      JSON.stringify({
+        "0.0.100": [
+          ...newer,
+          {
+            id: "older",
+            from: "0.0.100",
+            amount: "1",
+            tinybars: "100000000",
+            transactionId: older,
+            paymentFrom: "0.0.100",
+            paymentTo: "0.0.200",
+            paymentStatus: "pending",
+          },
+        ],
+      }),
+    );
+    await bob.loadThread("0.0.100");
+    const second = await bob.loadThread("0.0.100");
+    expect(second.find((bubble) => bubble.id === "older")?.paymentStatus).toBe("confirmed");
+  }, 20_000);
+
+  it("does not label Sender cancelled unless the payment sender posted the update", async () => {
+    const { alice, bob } = await recipient({ rejectWallet: true });
+    await alice.sendHbar("0.0.200", 100_000_000n).catch(() => undefined);
+    await bob.pollInbox();
+    const thread = await bob.loadThread("0.0.100");
+    const payment = thread.find((bubble) => bubble.amount);
+    expect(payment?.paymentAdvisory).toBe("Sender cancelled");
+    expect(payment?.paymentStatus).not.toBe("confirmed");
+  }, 20_000);
+
+  it("does not confirm a failed bubble whose transaction was confirmed in another thread", async () => {
+    const crossId = `0.0.100@${Math.floor(Date.now() / 1000)}.9`;
+    const { bob } = await recipient({ confirmId: crossId });
+    const { markPaymentConfirmed } = await import("../src/lib/payment-pending.js");
+    markPaymentConfirmed("0.0.200", crossId, "0.0.300");
+    localStorage.setItem(
+      "gram-bubbles:0.0.200",
+      JSON.stringify({
+        "0.0.100": [
+          {
+            id: "failed-cross",
+            from: "0.0.100",
+            amount: "1",
+            tinybars: "100000000",
+            transactionId: crossId,
+            paymentFrom: "0.0.100",
+            paymentTo: "0.0.200",
+            paymentStatus: "failed",
+            paymentError: "This payment expired before the mirror node recorded it.",
+          },
+        ],
+      }),
+    );
+    const thread = await bob.loadThread("0.0.100");
+    expect(thread.find((bubble) => bubble.id === "failed-cross")?.paymentStatus).toBe("unverified");
+  }, 20_000);
+
+  it("stops waiting for the payment lock and reports still confirming", async () => {
+    const { setPaymentLockWaitMs, PAYMENT_LOCK_WAIT_MS } = await import("../src/lib/payment-lock.js");
+    setPaymentLockWaitMs(40);
+    try {
+      const { alice } = await recipient({ hangWallet: true });
+      const first = alice.sendHbar("0.0.200", 100_000_000n);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toThrow(/still confirming/);
+      void first;
+    } finally {
+      setPaymentLockWaitMs(PAYMENT_LOCK_WAIT_MS);
+    }
+  }, 20_000);
 });
+
+async function recipient(options?: { confirmId?: string; rejectWallet?: boolean; hangWallet?: boolean }) {
+  await import("../src/polyfills.js");
+  const { PrivateKey } = await import("@hiero-ledger/sdk");
+  const aliceKey = PrivateKey.generateED25519();
+  const bobKey = PrivateKey.generateED25519();
+  const keys = {
+    "0.0.100": aliceKey.publicKey.toStringRaw(),
+    "0.0.200": bobKey.publicKey.toStringRaw(),
+  };
+  const lookedUp = new Set<string>();
+  const mirror: MirrorClient = {
+    async getAccount(accountId) {
+      const keyHex = keys[accountId as keyof typeof keys];
+      if (!keyHex) return null;
+      return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex };
+    },
+    async getMessages() {
+      return [];
+    },
+    async getTransaction(transactionId) {
+      lookedUp.add(transactionId);
+      if (!options?.confirmId) return null;
+      const wanted = options.confirmId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
+      const got = transactionId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
+      if (got !== wanted) return null;
+      return {
+        transactionId: wanted,
+        entityId: null,
+        consensusTimestamp: "1700000201.000000001",
+        result: "SUCCESS",
+        transfers: [
+          { account: "0.0.100", tinybars: -100_000_000n },
+          { account: "0.0.200", tinybars: 100_000_000n },
+        ],
+      };
+    },
+    async listRecentCryptoTransfers() {
+      return [];
+    },
+  };
+  const session = (accountId: "0.0.100" | "0.0.200", key: typeof aliceKey) =>
+    createMemorySession({
+      accountId,
+      async signMessage(message: string) {
+        const prefix = new TextEncoder().encode(`\x19Hedera Signed Message:\n${message.length}${message}`);
+        return { signatureMapB64url: encodeBase64Url(key.sign(prefix)) };
+      },
+      async executeTransaction() {
+        if (options?.rejectWallet) throw new Error("User rejected");
+        if (options?.hangWallet) return new Promise(() => undefined);
+        return { transactionId: `${accountId}@1.1` };
+      },
+    });
+  const fake = createFakeV1();
+  const alice = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+  const bob = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+  await alice.ensureReady(session("0.0.100", aliceKey), { explicitDeviceLink: true });
+  await bob.ensureReady(session("0.0.200", bobKey), { explicitDeviceLink: true });
+  await alice.openPeer("0.0.200");
+  await bob.openPeer("0.0.100");
+  return { alice, bob, lookedUp };
+}

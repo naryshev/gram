@@ -24,11 +24,13 @@ function installTestLocks(): void {
   const locks = {
     request<T>(
       name: string,
-      optionsOrCallback: { mode?: string } | (() => Promise<T> | T),
+      optionsOrCallback: { mode?: string; signal?: AbortSignal } | (() => Promise<T> | T),
       maybeCallback?: () => Promise<T> | T,
     ): Promise<T> {
       const callback = typeof optionsOrCallback === "function" ? optionsOrCallback : maybeCallback;
+      const signal = typeof optionsOrCallback === "object" ? optionsOrCallback.signal : undefined;
       if (!callback) return Promise.reject(new Error("Lock callback is required."));
+      if (signal?.aborted) return Promise.reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
       const previous = tails.get(name) ?? Promise.resolve();
       let release: () => void = () => undefined;
       const current = new Promise<void>((resolve) => {
@@ -38,7 +40,19 @@ function installTestLocks(): void {
         name,
         previous.then(() => current),
       );
-      return previous.then(() => callback()).finally(() => release());
+      return new Promise<T>((resolve, reject) => {
+        const onAbort = () => reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+        signal?.addEventListener("abort", onAbort, { once: true });
+        previous.then(() => {
+          signal?.removeEventListener("abort", onAbort);
+          if (signal?.aborted) {
+            release();
+            reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
+            return;
+          }
+          Promise.resolve(callback()).then(resolve, reject).finally(() => release());
+        }, reject);
+      });
     },
   };
   Object.defineProperty(navigator, "locks", { configurable: true, value: locks });

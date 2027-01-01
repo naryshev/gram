@@ -209,6 +209,7 @@ import {
   PAYMENT_RECENT_TRANSFER_LOOKBACK_MS,
   PAYMENT_RESEND_CONFIRM,
   paymentMayHaveExpired,
+  paymentValidStartMs,
   PAYMENT_RECENT_CHECK_FAILED_MESSAGE,
   paymentResendConfirmMessage,
   paymentTransactionIdsEqual,
@@ -4821,6 +4822,20 @@ export function createChatService(
 
   let paymentSendInFlight = false;
   let paymentResumeWatchStarted = false;
+  const paymentLookupCursor = new Map<string, number>();
+
+  function paymentBubbleTime(bubble: ChatBubble): number {
+    if (bubble.transactionId) {
+      try {
+        return paymentValidStartMs(bubble.transactionId);
+      } catch {
+        // Fall through to the message time.
+      }
+    }
+    const stamp = bubble.consensusTimestamp ?? bubble.sentAt;
+    const parsed = stamp ? Date.parse(stamp) : Number.NaN;
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
 
   function paymentBubbleFromPending(
     pending: {
@@ -5715,7 +5730,11 @@ export function createChatService(
               (bubble) => bubble.transactionId && paymentTransactionIdsEqual(bubble.transactionId, txId),
             );
             if (existing && verified.status !== "confirmed") {
-              if (app.status === "failed") {
+              if (
+                app.status === "failed" &&
+                decoded.sender === (existing.paymentFrom ?? existing.from) &&
+                !claimTampered
+              ) {
                 existing.paymentAdvisory = "Sender cancelled";
                 working = working.map((bubble) => (bubble === existing ? { ...existing } : bubble));
                 controlsMutated = true;
@@ -5838,10 +5857,16 @@ export function createChatService(
             bubble.paymentStatus !== "failed" &&
             bubble.paymentStatus !== "rejected",
         )
-        .sort((left, right) => (right.bubble.sequence ?? right.index) - (left.bubble.sequence ?? left.index))
-        .slice(0, 8)
-        .map(({ bubble }) => bubble);
-      for (const bubble of lookupOrder) {
+        .sort((left, right) => paymentBubbleTime(right.bubble) - paymentBubbleTime(left.bubble));
+      const lookupStart = paymentLookupCursor.get(`${current.accountId}:${peer}`) ?? 0;
+      const rotated = lookupOrder.length <= 8
+        ? lookupOrder
+        : Array.from({ length: 8 }, (_, offset) => lookupOrder[(lookupStart + offset) % lookupOrder.length]!);
+      if (lookupOrder.length > 8) {
+        paymentLookupCursor.set(`${current.accountId}:${peer}`, (lookupStart + 8) % lookupOrder.length);
+      }
+      const selected = rotated.map(({ bubble }) => bubble);
+      for (const bubble of selected) {
         if (!bubble.transactionId || bubble.paymentStatus === "confirmed" || bubble.deleted) continue;
         if (!bubble.amount) continue;
         try {
@@ -5899,8 +5924,29 @@ export function createChatService(
           }
         }
       }
-      for (const bubble of working) {
-        if (bubble.paymentStatus !== "failed" || !bubble.transactionId || !bubble.amount || bubble.deleted) continue;
+      const failedCutoff = Date.now() - 24 * 60 * 60 * 1000;
+      const failedCandidates = working
+        .filter(
+          (bubble) =>
+            bubble.paymentStatus === "failed" &&
+            bubble.transactionId &&
+            bubble.amount &&
+            !bubble.deleted &&
+            /expired before the mirror/i.test(bubble.paymentError ?? "") &&
+            paymentBubbleTime(bubble) >= failedCutoff,
+        )
+        .sort((left, right) => paymentBubbleTime(right) - paymentBubbleTime(left));
+      const failedKey = `${current.accountId}:${peer}:failed`;
+      const failedStart = paymentLookupCursor.get(failedKey) ?? 0;
+      const failedBatch =
+        failedCandidates.length <= 4
+          ? failedCandidates
+          : Array.from({ length: 4 }, (_, offset) => failedCandidates[(failedStart + offset) % failedCandidates.length]!);
+      if (failedCandidates.length > 4) {
+        paymentLookupCursor.set(failedKey, (failedStart + 4) % failedCandidates.length);
+      }
+      for (const bubble of failedBatch) {
+        if (!bubble.transactionId) continue;
         try {
           const receipt = await mirror.getTransaction(bubble.transactionId);
           if (!receipt) continue;
@@ -5915,9 +5961,18 @@ export function createChatService(
             receipt,
           );
           if (verified.status === "confirmed") {
-            bubble.paymentStatus = "confirmed";
-            delete bubble.paymentError;
-            delete bubble.paymentAdvisory;
+            const priorThread = confirmedPaymentConversation(current.accountId, bubble.transactionId);
+            if (priorThread && priorThread !== peer) {
+              bubble.paymentStatus = "unverified";
+              bubble.paymentError = "This transaction ID was already confirmed in another thread.";
+            } else {
+              if (!hasConfirmedPayment(current.accountId, bubble.transactionId)) {
+                markPaymentConfirmed(current.accountId, bubble.transactionId, peer);
+              }
+              bubble.paymentStatus = "confirmed";
+              delete bubble.paymentError;
+              delete bubble.paymentAdvisory;
+            }
             controlsMutated = true;
           }
         } catch {
