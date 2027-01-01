@@ -6,6 +6,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { App } from "./App.js";
 import { createLiveRuntime } from "./adapters/runtime.js";
 import "./styles/app.css";
+import { sendFrameDiagnostics } from "./lib/frame-diagnostics.js";
+
+sendFrameDiagnostics();
 
 const root = document.getElementById("root");
 if (!root) {

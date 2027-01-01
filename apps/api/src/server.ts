@@ -1,5 +1,5 @@
 import Fastify, { type FastifyServerOptions } from "fastify";
-import cors from "@fastify/cors";
+import cors, { type FastifyCorsOptions } from "@fastify/cors";
 import swagger from "@fastify/swagger";
 import websocket from "@fastify/websocket";
 import {
@@ -17,6 +17,7 @@ import { HttpError, retryAfterSeconds, sendError, zodToHttpError } from "./error
 import { authRoutes } from "./routes/auth.js";
 import { blobRoutes } from "./routes/blobs.js";
 import { deviceRoutes } from "./routes/devices.js";
+import { diagnosticRoutes } from "./routes/diagnostics.js";
 import { exploreRoutes } from "./routes/explore.js";
 import { friendRequestRoutes } from "./routes/friend-requests.js";
 import { pendingDmRoutes } from "./routes/pending-dms.js";
@@ -191,8 +192,11 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   app.setSerializerCompiler(serializerCompiler);
 
   const allowedOrigins = new Set(config.corsOrigins);
-  await app.register(cors, {
-    origin: (origin, callback) => {
+  const defaultCors = {
+    origin: (
+      origin: string | null | undefined,
+      callback: (error: Error | null, allow: boolean) => void,
+    ) => {
       if (!origin || allowedOrigins.has(origin)) {
         callback(null, true);
         return;
@@ -202,6 +206,22 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
     methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     credentials: true,
     exposedHeaders: ["ETag", "Retry-After"],
+  };
+  await app.register(cors, {
+    delegator: async (request: { url: string }) => {
+      const path = request.url.split("?")[0];
+      if (path === "/v1/csp-report" || path === "/v1/frame-diag") {
+        // Public, write-only diagnostics. Reporting API delivery uses CORS and
+        // may come from the unknown or opaque origin that attempted to embed Gram.
+        return {
+          origin: "*",
+          methods: ["POST", "OPTIONS"],
+          allowedHeaders: ["Content-Type"],
+          credentials: false,
+        };
+      }
+      return defaultCors as unknown as FastifyCorsOptions;
+    },
   });
 
   app.addHook("onSend", async (request, reply, payload) => {
@@ -290,6 +310,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
 
   const resolved = runtime ?? (await createRuntime(config, db));
 
+  await app.register(diagnosticRoutes);
   await app.register(authRoutes, { db, jwtSecret: config.jwtSecret });
   await app.register(deviceRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(keyPackageRoutes, { db, jwtSecret: config.jwtSecret });
