@@ -4929,6 +4929,21 @@ export function createChatService(
     }
   }
 
+  function noteOutgoingPaymentConfirmed(
+    accountId: string,
+    peer: string,
+    transactionId: string,
+    from: string,
+  ): void {
+    if (!peer || from !== accountId) return;
+    const alreadyConfirmed = hasConfirmedPayment(accountId, transactionId);
+    const unresolved = listUncertainPayments(accountId, peer).some(
+      (row) => !row.resolved && row.transactionId === transactionId,
+    );
+    markPaymentConfirmed(accountId, transactionId, peer);
+    if (!alreadyConfirmed || unresolved) consumePaymentConfirmGeneration(accountId, peer);
+  }
+
   async function finalizeConfirmedPayment(
     peer: string,
     transactionId: string,
@@ -4951,8 +4966,7 @@ export function createChatService(
         rememberPayment(current.accountId, redemptionKey);
       }
     }
-    markPaymentConfirmed(current.accountId, transactionId, peer);
-    consumePaymentConfirmGeneration(current.accountId, peer);
+    noteOutgoingPaymentConfirmed(current.accountId, peer, transactionId, current.accountId);
     clearUncertainPayment(current.accountId, transactionId);
     clearUnresolvedOverflow(current.accountId, peer, transactionId);
     updatePendingPayment(current.accountId, transactionId, { status: "confirmed", confirmed: true });
@@ -6034,7 +6048,7 @@ export function createChatService(
                 paymentStatus = "unverified";
               } else {
                 rememberPayment(own, redemptionKey);
-                markPaymentConfirmed(own, txId, dmPeer ?? "");
+                noteOutgoingPaymentConfirmed(own, dmPeer ?? "", txId, decoded.sender);
               }
             }
             const payBubble: ChatBubble = {
@@ -6123,6 +6137,12 @@ export function createChatService(
       }
       for (const bubble of working) {
         if (bubble.transactionId && bubble.paymentStatus === "confirmed") {
+          noteOutgoingPaymentConfirmed(
+            current.accountId,
+            peer,
+            bubble.transactionId,
+            bubble.paymentFrom ?? bubble.from,
+          );
           clearUncertainPayment(current.accountId, bubble.transactionId);
         }
       }
@@ -6183,11 +6203,15 @@ export function createChatService(
             bubble.paymentStatus = "unverified";
             bubble.paymentError = "This transaction ID was already confirmed in another thread.";
           } else {
-            if (!hasConfirmedPayment(current.accountId, bubble.transactionId)) {
-              markPaymentConfirmed(current.accountId, bubble.transactionId, peer);
-            }
+            noteOutgoingPaymentConfirmed(
+              current.accountId,
+              peer,
+              bubble.transactionId,
+              bubble.paymentFrom ?? bubble.from,
+            );
             bubble.paymentStatus = "confirmed";
             clearUncertainPayment(current.accountId, bubble.transactionId);
+            clearUnresolvedOverflow(current.accountId, peer, bubble.transactionId);
             delete bubble.paymentError;
             delete bubble.paymentAdvisory;
           }
@@ -6273,9 +6297,12 @@ export function createChatService(
               bubble.paymentStatus = "unverified";
               bubble.paymentError = "This transaction ID was already confirmed in another thread.";
             } else {
-              if (!hasConfirmedPayment(current.accountId, bubble.transactionId)) {
-                markPaymentConfirmed(current.accountId, bubble.transactionId, peer);
-              }
+              noteOutgoingPaymentConfirmed(
+                current.accountId,
+                peer,
+                bubble.transactionId,
+                bubble.paymentFrom ?? bubble.from,
+              );
               bubble.paymentStatus = "confirmed";
               clearUncertainPayment(current.accountId, bubble.transactionId);
               clearUnresolvedOverflow(current.accountId, peer, bubble.transactionId);

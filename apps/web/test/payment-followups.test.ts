@@ -695,6 +695,83 @@ describe("payment follow-ups", () => {
     void first;
   }, 40_000);
 
+  it("invalidates an old acceptance when thread loading confirms the original payment", async () => {
+    const seconds = Math.floor(Date.now() / 1000) - 540;
+    const orphanId = `0.0.100@${seconds}.1`;
+    let landed = false;
+    const loaded = await recipient({ confirmIdNow: () => (landed ? orphanId : undefined) });
+    const loadedSecond = await loaded.openSecond();
+    seedOrphan(orphanId);
+    const loadPrompt = await loaded.alice.sendHbar("0.0.200", 100_000_000n).catch((cause: unknown) => cause);
+    landed = true;
+    await loaded.alice.loadThread("0.0.200");
+    await expect(
+      loadedSecond.sendHbar("0.0.200", 100_000_000n, {
+        confirmResend: true,
+        confirmToken: (loadPrompt as { paymentConfirmToken?: string }).paymentConfirmToken,
+      }),
+    ).rejects.toMatchObject({ paymentFailure: "payment_resend_confirm" });
+    expect(loaded.executes()).toBe(0);
+
+    localStorage.clear();
+    const failedId = `0.0.100@${seconds}.2`;
+    let failedLanded = false;
+    const failed = await recipient({ confirmIdNow: () => (failedLanded ? failedId : undefined) });
+    const failedSecond = await failed.openSecond();
+    localStorage.setItem(
+      "gram-bubbles:0.0.100",
+      JSON.stringify({
+        "0.0.200": [
+          {
+            id: "failed-orphan",
+            from: "0.0.100",
+            amount: "1",
+            tinybars: "100000000",
+            transactionId: failedId,
+            paymentFrom: "0.0.100",
+            paymentTo: "0.0.200",
+            paymentStatus: "failed",
+            paymentError: "Payment may not have gone through. Check before resending.",
+          },
+        ],
+      }),
+    );
+    const { rememberUncertainPayment } = await import("../src/lib/payment-pending.js");
+    rememberUncertainPayment("0.0.100", {
+      peer: "0.0.200",
+      transactionId: failedId,
+      tinybars: "100000000",
+      createdAt: Date.now(),
+    });
+    const failedPrompt = await failed.alice.sendHbar("0.0.200", 100_000_000n).catch((cause: unknown) => cause);
+    failedLanded = true;
+    await failed.alice.loadThread("0.0.200");
+    await expect(
+      failedSecond.sendHbar("0.0.200", 100_000_000n, {
+        confirmResend: true,
+        confirmToken: (failedPrompt as { paymentConfirmToken?: string }).paymentConfirmToken,
+      }),
+    ).rejects.toMatchObject({ paymentFailure: "payment_resend_confirm" });
+    expect(failed.executes()).toBe(0);
+
+    localStorage.clear();
+    let resumeLanded = false;
+    const resumed = await recipient({ confirmIdNow: () => (resumeLanded ? orphanId : undefined) });
+    const resumedSecond = await resumed.openSecond();
+    await seedPending(orphanId);
+    await resumed.alice.resumePendingPayments?.();
+    const resumePrompt = await resumed.alice.sendHbar("0.0.200", 100_000_000n).catch((cause: unknown) => cause);
+    resumeLanded = true;
+    await resumed.alice.resumePendingPayments?.();
+    await expect(
+      resumedSecond.sendHbar("0.0.200", 100_000_000n, {
+        confirmResend: true,
+        confirmToken: (resumePrompt as { paymentConfirmToken?: string }).paymentConfirmToken,
+      }),
+    ).rejects.toMatchObject({ paymentFailure: "payment_resend_confirm" });
+    expect(resumed.executes()).toBe(0);
+  }, 40_000);
+
   it("clears an expired orphan uncertain entry when background confirmation succeeds", async () => {
     const seconds = Math.floor(Date.now() / 1000) - 540;
     const orphanId = `0.0.100@${seconds}.1`;
