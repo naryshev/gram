@@ -269,8 +269,11 @@ import {
   accountsFromWelcomeBody,
   createMlsEngine,
   decodeKeyPackageBytes,
+  devicesInState,
   frameWelcomeForTopic,
+  leafIndicesForDevices,
   peerAccountFromState,
+  sameGroupId,
   type MlsEngine,
 } from "./mls-chat.js";
 import type { ConversationAvatarResponse, ConversationSummary } from "@gram/api-client";
@@ -482,6 +485,7 @@ export interface ChatService {
   hasActiveDm?(peer: AccountId): boolean;
   hasKnownDm?(peer: AccountId): boolean;
   ensureDmMls?(peer: AccountId): Promise<boolean>;
+  hasUndecryptableMessages?(threadKey: string): boolean;
   /** True when a text message to `peer` can be encrypted and submitted right now. */
   isThreadReady?(peer: AccountId): boolean;
   /** Resolves when the chat service finished startup (or failed); never rejects. */
@@ -682,6 +686,7 @@ const GROUP_KEY = "gram-groups";
 const LOCAL_SELF_KEY = "gram-self-notes";
 const SELF_BUBBLE_KEY = "gram-self-bubbles";
 const BUBBLE_KEY = "gram-bubbles";
+const UNDECRYPTABLE_KEY = "gram-undecryptable-threads";
 const MAX_CACHED_BUBBLES = 500;
 const DIR_TOPIC_KEY = "gram-dir-topic";
 
@@ -2811,6 +2816,111 @@ export function createChatService(
     deviceLabels.clear();
   }
 
+  function hasUndecryptableFor(accountId: string, threadKey: string): boolean {
+    const map = readAccountJson<Record<string, boolean>>(UNDECRYPTABLE_KEY, accountId, {});
+    return Boolean(map[threadKey]);
+  }
+
+  function markThreadUndecryptable(accountId: string, threadKey: string): void {
+    const map = readAccountJson<Record<string, boolean>>(UNDECRYPTABLE_KEY, accountId, {});
+    if (map[threadKey]) return;
+    map[threadKey] = true;
+    writeAccountJson(UNDECRYPTABLE_KEY, accountId, map);
+  }
+
+  /**
+   * Ensure every active verified device belonging to accounts ALREADY in `thread.mls`
+   * is included in the MLS group before encrypting a new envelope.
+   * Never adds new accounts — only newly-linked verified devices of existing members.
+   */
+  async function syncThreadDevices(threadKey: string, explicit: boolean): Promise<void> {
+    const current = session;
+    const mls = engine;
+    if (!current || !mls || !apiSession) return;
+    const initialThread = threads.get(threadKey);
+    if (!initialThread?.mls || !isRemoteTopicId(initialThread.topicId)) return;
+    const epoch = lifecycle;
+    const accountId = current.accountId;
+    const stale = () => isStale(epoch, accountId);
+
+    const memberAccounts = accountsFromState(initialThread.mls);
+    if (memberAccounts.length === 0) return;
+    const present = devicesInState(initialThread.mls);
+
+    const missingBindings: VerifiedBinding[] = [];
+    for (const account of memberAccounts) {
+      const active = activeBindingsForAccount(bindings, revoked, account);
+      for (const binding of active) {
+        const key = `${binding.account}/${binding.deviceId}`;
+        if (revoked.has(key)) continue;
+        if (present.has(key)) continue;
+        missingBindings.push(binding);
+      }
+    }
+    if (missingBindings.length === 0) return;
+
+    const toAdd: DeviceMaterial[] = [];
+    const inboxes: string[] = [];
+    for (const binding of missingBindings) {
+      if (stale()) return;
+      try {
+        const keyPackage = await findPeerKeyPackage(binding, explicit);
+        if (!keyPackage) continue;
+        const decoded = decodeKeyPackageBytes(keyPackage);
+        const hex = [...decoded.leafNode.signaturePublicKey]
+          .map((byte) => byte.toString(16).padStart(2, "0"))
+          .join("");
+        if (hex !== binding.deviceSigningKeyHex) continue;
+        toAdd.push(
+          mls.importPeer({
+            account: binding.account,
+            deviceId: binding.deviceId,
+            keyPackage,
+          }),
+        );
+        inboxes.push(binding.inboxTopic);
+      } catch {
+        // One unreachable device must not block other devices or sending.
+      }
+    }
+    if (stale() || toAdd.length === 0) return;
+
+    const latestThread = threads.get(threadKey);
+    if (!latestThread?.mls || !isRemoteTopicId(latestThread.topicId)) return;
+    const latestPresent = devicesInState(latestThread.mls);
+    const filteredAdd: DeviceMaterial[] = [];
+    const filteredInboxes: string[] = [];
+    for (let i = 0; i < toAdd.length; i += 1) {
+      const dev = toAdd[i]!;
+      if (latestPresent.has(`${dev.account}/${dev.deviceId}`)) continue;
+      filteredAdd.push(dev);
+      filteredInboxes.push(inboxes[i]!);
+    }
+    if (filteredAdd.length === 0) return;
+
+    const previous = latestThread.mls;
+    const revokedIndices = leafIndicesForDevices(latestThread.mls, revoked);
+    try {
+      const added = await mls.addMembers(latestThread.mls, filteredAdd, revokedIndices);
+      if (stale()) return;
+      await submitEnvelope(latestThread.topicId, added.commitEnvelope, explicit);
+      if (stale()) return;
+      latestThread.mls = added.state;
+      await persistThread(threadKey, latestThread);
+      const welcome = frameWelcomeForTopic(latestThread.topicId, added.welcomeBytes, added.tree);
+      for (const inbox of new Set(filteredInboxes)) {
+        if (stale()) return;
+        try {
+          await submitEnvelope(inbox, welcome, explicit);
+        } catch {
+          // Best-effort per inbox so one failed delivery does not abort others.
+        }
+      }
+    } catch {
+      latestThread.mls = previous;
+    }
+  }
+
   function rememberBinding(binding: VerifiedBinding | null): void {
     if (binding && !revoked.has(`${binding.account}/${binding.deviceId}`)) bindings.push(binding);
   }
@@ -4540,6 +4650,11 @@ export function createChatService(
           if (!topicId) continue;
           const members = accountsFromState(state);
           const others = members.filter((account) => account !== current.accountId);
+          const findExisting = (records: GroupRecord[]) =>
+            records.find((item) => item.topicId === topicId);
+          const existing =
+            findExisting([...groups.values()]) ??
+            findExisting(readAccountJson<GroupRecord[]>(GROUP_KEY, current.accountId, []));
           const thread = { topicId, mls: state, cursor: 0, startedAt: message.consensusTimestamp };
           const starts = readAccountJson<Record<string, string>>(
             THREAD_START_KEY,
@@ -4549,9 +4664,21 @@ export function createChatService(
           starts[topicId] = thread.startedAt;
           writeAccountJson(THREAD_START_KEY, current.accountId, starts);
           if (stale()) return opened;
-          if (members.length <= 2) {
-            const peer = others[0] ?? peerAccountFromState(state, current.accountId);
+          if (!existing && members.length <= 2) {
+            const peer =
+              members.length === 1 && members[0] === current.accountId
+                ? current.accountId
+                : (others[0] ?? peerAccountFromState(state, current.accountId));
             if (!peer) continue;
+            const prev = threads.get(peer);
+            if (
+              prev?.mls &&
+              prev.topicId === topicId &&
+              sameGroupId(prev.mls, state) &&
+              prev.mls.groupContext.epoch >= state.groupContext.epoch
+            ) {
+              continue;
+            }
             threads.set(peer, thread);
             await persistThread(peer, thread);
             if (stale()) return opened;
@@ -4569,11 +4696,6 @@ export function createChatService(
           // The server sync (GET /v1/conversations) may already have added this group
           // under the server conversation id before its Welcome was processed. Reuse
           // that record (by topicId) instead of creating a duplicate UUID group.
-          const findExisting = (records: GroupRecord[]) =>
-            records.find((item) => item.topicId === topicId);
-          const existing =
-            findExisting([...groups.values()]) ??
-            findExisting(readAccountJson<GroupRecord[]>(GROUP_KEY, current.accountId, []));
           const group: GroupRecord = existing
             ? {
                 ...existing,
@@ -4600,6 +4722,15 @@ export function createChatService(
           hydrateLocalGroups(current.accountId);
           groups.set(group.id, group);
           persistGroups(current.accountId);
+          const prevGroupThread = threads.get(`group:${group.id}`);
+          if (
+            prevGroupThread?.mls &&
+            prevGroupThread.topicId === topicId &&
+            sameGroupId(prevGroupThread.mls, state) &&
+            prevGroupThread.mls.groupContext.epoch >= state.groupContext.epoch
+          ) {
+            continue;
+          }
           threads.set(`group:${group.id}`, thread);
           await persistThread(`group:${group.id}`, thread);
           if (stale()) return opened;
@@ -4768,6 +4899,8 @@ export function createChatService(
       await syncDirectory();
       if (isStale(epoch, accountId)) return;
       assertLocalDeviceActive();
+      await syncThreadDevices(peer, false);
+      if (isStale(epoch, accountId)) return;
       const mls = requireEngine();
 
       const sentIds: string[] = [];
@@ -4928,41 +5061,82 @@ export function createChatService(
         await restoreMlsIfMissing(parsed.accountId);
         existing = threads.get(parsed.accountId);
       }
+      if (existing && !existing.mls && apiSession) {
+        try {
+          await pollInboxInternal(explicit);
+        } catch {
+          // Best-effort: if inbox poll fails, proceed to establish a fresh DM session.
+        }
+        existing = threads.get(parsed.accountId);
+      }
       if (existing?.mls) return { topicId: existing.topicId, status: "Thread ready." };
       if (!apiSession) return { topicId: null, status: MISSING_API_NOTICE };
       watchedAccounts.add(parsed.accountId);
       await syncDirectory();
-      const binding = latestBinding(
-        bindings.filter((item) => !revoked.has(`${item.account}/${item.deviceId}`)),
-        parsed.accountId,
-      );
-      if (!binding) {
+      const peerActive = activeBindingsForAccount(bindings, revoked, parsed.accountId);
+      if (peerActive.length === 0) {
         return {
           topicId: null,
           status: `${parsed.accountId} has not published a verified Gram device binding yet. Ask them to connect on app.usegram.app.`,
         };
       }
-      const keyPackage = await findPeerKeyPackage(binding, explicit);
-      if (!keyPackage) {
+      const mls = requireEngine();
+      const peerDevices: DeviceMaterial[] = [];
+      const inboxes: string[] = [];
+      for (const binding of peerActive) {
+        const keyPackage = await findPeerKeyPackage(binding, explicit);
+        if (!keyPackage) continue;
+        peerDevices.push(
+          mls.importPeer({
+            account: binding.account,
+            deviceId: binding.deviceId,
+            keyPackage,
+          }),
+        );
+        inboxes.push(binding.inboxTopic);
+      }
+      if (peerDevices.length === 0) {
         return {
           topicId: null,
           status: `${parsed.accountId} has a verified binding, but no KeyPackage is available yet.`,
         };
       }
-      const mls = requireEngine();
-      const peerDevice = mls.importPeer({
-        account: binding.account,
-        deviceId: binding.deviceId,
-        keyPackage,
-      });
-      const dm = await (explicit ? explicitApiClient(apiSession) : apiSession.client).dmsCreate({ peer: parsed.accountId });
-      const opened = await mls.openDirect(peerDevice);
-      await submitEnvelope(dm.topicId, opened.commitEnvelope, explicit);
-      await submitEnvelope(
-        binding.inboxTopic,
-        frameWelcomeForTopic(dm.topicId, opened.welcomeBytes, opened.tree),
-        explicit,
+      // Also include our own other active verified devices so multi-device DMs decrypt everywhere.
+      const seenHpke = new Set<string>([
+        encodeBase64Url(mls.device.publicPackage.leafNode.hpkePublicKey),
+        ...peerDevices.map((d) => encodeBase64Url(d.publicPackage.leafNode.hpkePublicKey)),
+      ]);
+      const ownOthers = activeBindingsForAccount(bindings, revoked, current.accountId).filter(
+        (b) => b.deviceId !== mls.device.deviceId,
       );
+      for (const binding of ownOthers) {
+        try {
+          const keyPackage = await findPeerKeyPackage(binding, explicit);
+          if (!keyPackage) continue;
+          const imported = mls.importPeer({
+            account: binding.account,
+            deviceId: binding.deviceId,
+            keyPackage,
+          });
+          const hpke = encodeBase64Url(imported.publicPackage.leafNode.hpkePublicKey);
+          if (seenHpke.has(hpke)) continue;
+          seenHpke.add(hpke);
+          peerDevices.push(imported);
+          inboxes.push(binding.inboxTopic);
+        } catch {
+          // Do not block opening the DM if a secondary own device has no KeyPackage.
+        }
+      }
+      const dm = await (explicit ? explicitApiClient(apiSession) : apiSession.client).dmsCreate({ peer: parsed.accountId });
+      const opened =
+        peerDevices.length === 1
+          ? await mls.openDirect(peerDevices[0]!)
+          : await mls.createGroup(peerDevices);
+      await submitEnvelope(dm.topicId, opened.commitEnvelope, explicit);
+      const welcome = frameWelcomeForTopic(dm.topicId, opened.welcomeBytes, opened.tree);
+      for (const inbox of new Set(inboxes)) {
+        await submitEnvelope(inbox, welcome, explicit);
+      }
       const thread = {
         topicId: dm.topicId,
         mls: opened.state,
@@ -5725,6 +5899,7 @@ export function createChatService(
     }
     await syncDirectory();
     assertLocalDeviceActive();
+    await syncThreadDevices(peer, true);
     const mls = requireEngine();
     const previous = thread.mls;
     const encrypted = await mls.encryptBytes(
@@ -6636,6 +6811,12 @@ export function createChatService(
       return Boolean(threads.get(peer)?.mls);
     },
 
+    hasUndecryptableMessages(threadKey) {
+      const current = session;
+      if (!current) return false;
+      return hasUndecryptableFor(current.accountId, threadKey);
+    },
+
     isThreadReady(peer) {
       if (!session || !engine) return false;
       if (peer === session.accountId) {
@@ -6772,16 +6953,28 @@ export function createChatService(
       if (peer === current.accountId) {
         markStartupStart("history-fetch");
         const notes = dropClearedBubbles(current.accountId, current.accountId, readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []));
+        if (notes.length === 0 && (threadActivity.get(peer)?.messageCount ?? 0) > 0) {
+          markThreadUndecryptable(current.accountId, peer);
+        }
         markStartupEnd("history-fetch", peer);
         return notes;
       }
       await syncDirectory();
       markStartupStart("history-fetch");
-      let messages: LedgerMessage[];
+      const messages: LedgerMessage[] = [];
       try {
-        messages = await readTopic(thread.topicId, thread.cursor, interactive);
-        for (const m of messages) {
-          topicHeadSeq.set(thread.topicId, Math.max(topicHeadSeq.get(thread.topicId) ?? 0, m.lastSeq));
+        let pageCursor = thread.cursor;
+        for (let page = 0; page < 10; page += 1) {
+          const batch = await readTopic(thread.topicId, pageCursor, interactive);
+          if (batch.length === 0) break;
+          messages.push(...batch);
+          let maxSeq = pageCursor;
+          for (const m of batch) {
+            maxSeq = Math.max(maxSeq, m.lastSeq);
+            topicHeadSeq.set(thread.topicId, Math.max(topicHeadSeq.get(thread.topicId) ?? 0, m.lastSeq));
+          }
+          if (batch.length < 100 || maxSeq <= pageCursor) break;
+          pageCursor = maxSeq;
         }
       } finally {
         markStartupEnd("history-fetch", peer);
@@ -6812,8 +7005,14 @@ export function createChatService(
       };
 
       for (const message of messages) {
+        if (!thread.mls) {
+          const env = decodeEnvelope(message.payload);
+          if (env?.kind === EnvelopeKind.MLS_APP) {
+            markThreadUndecryptable(current.accountId, peer);
+          }
+          continue;
+        }
         thread.cursor = Math.max(thread.cursor, message.lastSeq);
-        if (!thread.mls) continue;
         try {
           const decoded = await mls.decryptApp(thread.mls, thread.topicId, message);
           thread.mls = decoded.state;
@@ -7014,7 +7213,12 @@ export function createChatService(
             working = [...working, textBubble];
           }
         } catch {
-          // Skip envelopes this device cannot decrypt yet.
+          // Record undecryptable application messages (e.g. from before this device was linked)
+          // so the UI shows a clear placeholder instead of a blank thread.
+          const env = decodeEnvelope(message.payload);
+          if (env?.kind === EnvelopeKind.MLS_APP) {
+            markThreadUndecryptable(current.accountId, peer);
+          }
         }
       }
       for (const bubble of working) {
@@ -7257,6 +7461,7 @@ export function createChatService(
       if (!thread?.mls) throw new Error("Open the thread after both wallets are ready.");
       await syncDirectory();
       assertLocalDeviceActive();
+      await syncThreadDevices(peer, true);
       const mls = requireEngine();
       const previous = thread.mls;
       const msgId = id ?? crypto.randomUUID();
@@ -7339,6 +7544,7 @@ export function createChatService(
       if (thread?.mls) {
         await syncDirectory();
         assertLocalDeviceActive();
+        await syncThreadDevices(threadKey, true);
         const mls = requireEngine();
         const previous = thread.mls;
         const encrypted = await mls.encryptBytes(
@@ -7415,6 +7621,7 @@ export function createChatService(
       if (thread?.mls) {
         await syncDirectory();
         assertLocalDeviceActive();
+        await syncThreadDevices(threadKey, true);
         const mls = requireEngine();
         const previous = thread.mls;
         const encrypted = await mls.encryptBytes(
@@ -8131,6 +8338,8 @@ export function createChatService(
       await syncDirectory();
       if (stale()) throw new Error("Your Gram session changed while saving the group photo.");
       assertLocalDeviceActive();
+      await syncThreadDevices(`group:${group.id}`, true);
+      if (stale()) throw new Error("Your Gram session changed while saving the group photo.");
       const mls = requireEngine();
       for (const part of encodeGroupPhotoParts(photo)) {
         const previous = thread.mls;
@@ -8220,6 +8429,7 @@ export function createChatService(
       if (!thread?.mls) throw new Error("Open the group after both wallets are ready.");
       await syncDirectory();
       assertLocalDeviceActive();
+      await syncThreadDevices(`group:${groupId}`, true);
       const mls = requireEngine();
       const previous = thread.mls;
       const msgId = id ?? crypto.randomUUID();
@@ -8271,6 +8481,7 @@ export function createChatService(
         name: file.name,
       });
       await syncDirectory();
+      await syncThreadDevices(threadKey, true);
       const mls = requireEngine();
       const previous = thread.mls;
       const sealed = await mls.encryptBytes(thread.mls, encodeAttachMessage(desc));

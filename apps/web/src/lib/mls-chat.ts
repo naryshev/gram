@@ -63,7 +63,7 @@ export interface MlsEngine {
   }): DeviceMaterial;
   openDirect(peer: DeviceMaterial): Promise<OpenDirectResult>;
   createGroup(peers: DeviceMaterial[]): Promise<OpenDirectResult>;
-  addMembers(state: ClientState, peers: DeviceMaterial[]): Promise<OpenDirectResult>;
+  addMembers(state: ClientState, peers: DeviceMaterial[], removeIndices?: number[]): Promise<OpenDirectResult>;
   removeAccounts(
     state: ClientState,
     accounts: string[],
@@ -213,15 +213,18 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
         tree: await exportedRatchetTree(ctx, state),
       };
     },
-    async addMembers(state, peers) {
+    async addMembers(state, peers, removeIndices = []) {
       if (peers.length === 0) throw new Error("Choose at least one member to add.");
       const asOf = directory.head();
-      const proposals = await addProposals(
-        ctx,
-        state,
-        peers.map((peer) => peer.publicPackage),
-        asOf,
-      );
+      const proposals = [
+        ...(removeIndices.length > 0 ? removeProposals(removeIndices) : []),
+        ...(await addProposals(
+          ctx,
+          state,
+          peers.map((peer) => peer.publicPackage),
+          asOf,
+        )),
+      ];
       const committed = await createCommit({
         context: mlsContext(ctx, state, asOf),
         state,
@@ -355,6 +358,48 @@ export function accountsFromState(state: ClientState): string[] {
     if (parsed) accounts.add(parsed.account);
   }
   return [...accounts];
+}
+
+/** Returns every `<account>/<deviceId>` leaf currently in `state.ratchetTree`. */
+export function devicesInState(state: ClientState): Set<string> {
+  const found = new Set<string>();
+  for (let i = 0; i < state.ratchetTree.length; i += 2) {
+    const node = state.ratchetTree[i];
+    if (!node || node.nodeType !== nodeTypes.leaf) continue;
+    const identity = node.leaf.credential;
+    if (identity.credentialType !== 1 || !("identity" in identity)) continue;
+    const parsed = parseGramIdentity(new TextDecoder().decode(identity.identity));
+    if (parsed) found.add(`${parsed.account}/${parsed.deviceId}`);
+  }
+  return found;
+}
+
+/** Returns leaf indices in `state.ratchetTree` whose `<account>/<deviceId>` is in `targets` (excluding our own leaf). */
+export function leafIndicesForDevices(state: ClientState, targets: Set<string>): number[] {
+  const indices: number[] = [];
+  for (let i = 0; i < state.ratchetTree.length; i += 2) {
+    const leafIndex = i / 2;
+    if (leafIndex === state.privatePath.leafIndex) continue;
+    const node = state.ratchetTree[i];
+    if (!node || node.nodeType !== nodeTypes.leaf) continue;
+    const identity = node.leaf.credential;
+    if (identity.credentialType !== 1 || !("identity" in identity)) continue;
+    const parsed = parseGramIdentity(new TextDecoder().decode(identity.identity));
+    if (parsed && targets.has(`${parsed.account}/${parsed.deviceId}`)) {
+      indices.push(leafIndex);
+    }
+  }
+  return indices;
+}
+
+export function sameGroupId(a: ClientState, b: ClientState): boolean {
+  const ga = a.groupContext.groupId;
+  const gb = b.groupContext.groupId;
+  if (ga.length !== gb.length) return false;
+  for (let i = 0; i < ga.length; i += 1) {
+    if (ga[i] !== gb[i]) return false;
+  }
+  return true;
 }
 
 export function peerAccountFromState(state: ClientState, ownAccount: string): string | null {
