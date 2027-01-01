@@ -80,6 +80,12 @@ export const PAYMENT_RECENT_TRANSFER_LOOKBACK_MS = PAYMENT_ORPHAN_FAIL_MS;
 
 export const PAYMENT_ORPHAN_UNCERTAIN_MESSAGE =
   "Payment may not have gone through. Check before resending.";
+/** Keep looking up an uncertain payment until the mirror answers, or for this long. */
+export const PAYMENT_UNCERTAIN_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+export function paymentUncertainConfirmMessage(amountHbar: string): string {
+  return `An earlier payment of ${amountHbar} HBAR may have gone through, send again?`;
+}
 
 export const PAYMENT_RESEND_CONFIRM = "payment_resend_confirm";
 

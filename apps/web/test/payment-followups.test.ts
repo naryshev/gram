@@ -266,6 +266,41 @@ describe("payment follow-ups", () => {
     expect(localStorage.getItem("gram-bubbles:0.0.100")).toBeNull();
   }, 20_000);
 
+  it("prompts a 540s send while the mirror still has no record of the orphan", async () => {
+    const seconds = Math.floor(Date.now() / 1000) - 540;
+    const orphanId = `0.0.100@${seconds}.1`;
+    const { alice, executes } = await recipient();
+    seedOrphan(orphanId);
+    await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toMatchObject({
+      paymentFailure: "payment_resend_confirm",
+    });
+    await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toThrow(/may have gone through/);
+    expect(executes()).toBe(0);
+  }, 20_000);
+
+  it("confirms an orphan found successful on lookup and does not send again", async () => {
+    const seconds = Math.floor(Date.now() / 1000) - 540;
+    const orphanId = `0.0.100@${seconds}.1`;
+    const { alice, executes } = await recipient({ confirmId: orphanId });
+    seedOrphan(orphanId);
+    const sent = await alice.sendHbar("0.0.200", 100_000_000n);
+    expect(executes()).toBe(0);
+    expect(sent.status).toBe("confirmed");
+    const thread = await alice.loadThread("0.0.200");
+    expect(thread.find((bubble) => bubble.transactionId === orphanId)?.paymentStatus).toBe("confirmed");
+  }, 20_000);
+
+  it("prompts when the orphan mirror lookup errors", async () => {
+    const seconds = Math.floor(Date.now() / 1000) - 540;
+    const orphanId = `0.0.100@${seconds}.1`;
+    const { alice, executes } = await recipient({ mirrorError: true });
+    seedOrphan(orphanId);
+    await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toMatchObject({
+      paymentFailure: "payment_resend_confirm",
+    });
+    expect(executes()).toBe(0);
+  }, 20_000);
+
   it("keeps 12 old failed bubbles under the failed-recheck cap", async () => {
     const { bob, lookedUp } = await recipient();
     const failed = Array.from({ length: 12 }, (_, index) => ({
@@ -372,12 +407,33 @@ describe("payment follow-ups", () => {
   }, 20_000);
 });
 
+function seedOrphan(transactionId: string) {
+  localStorage.setItem(
+    "gram-bubbles:0.0.100",
+    JSON.stringify({
+      "0.0.200": [
+        {
+          id: "orphan-540",
+          from: "0.0.100",
+          amount: "1",
+          tinybars: "100000000",
+          transactionId,
+          paymentFrom: "0.0.100",
+          paymentTo: "0.0.200",
+          paymentStatus: "confirming",
+        },
+      ],
+    }),
+  );
+}
+
 async function recipient(options?: {
   confirmId?: string;
   confirmIdNow?: () => string | undefined;
   rejectWallet?: boolean;
   hangWallet?: boolean;
   walletError?: boolean;
+  mirrorError?: boolean;
 }) {
   await import("../src/polyfills.js");
   const { PrivateKey } = await import("@hiero-ledger/sdk");
@@ -400,6 +456,7 @@ async function recipient(options?: {
     },
     async getTransaction(transactionId) {
       lookedUp.add(transactionId);
+      if (options?.mirrorError) throw new Error("mirror unavailable");
       const confirmId = options?.confirmIdNow?.() ?? options?.confirmId;
       if (!confirmId) return null;
       const wanted = confirmId.replace("@", "-").replace(/\.(\d+)$/, "-$1");

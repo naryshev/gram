@@ -212,6 +212,8 @@ import {
   paymentOrphanMayHaveFailed,
   paymentValidStartMs,
   PAYMENT_ORPHAN_UNCERTAIN_MESSAGE,
+  PAYMENT_UNCERTAIN_RETENTION_MS,
+  paymentUncertainConfirmMessage,
   PAYMENT_RECENT_CHECK_FAILED_MESSAGE,
   paymentResendConfirmMessage,
   paymentTransactionIdsEqual,
@@ -230,6 +232,9 @@ import {
   updatePendingPayment,
   listRecentPayments,
   rememberRecentPayment,
+  clearUncertainPayment,
+  listUncertainPayments,
+  rememberUncertainPayment,
 } from "./payment-pending.js";
 import { verifyPaymentClaim } from "./payment-verify.js";
 import { withPaymentSendLock } from "./payment-lock.js";
@@ -4930,6 +4935,7 @@ export function createChatService(
       }
     }
     markPaymentConfirmed(current.accountId, transactionId, peer);
+    clearUncertainPayment(current.accountId, transactionId);
     updatePendingPayment(current.accountId, transactionId, { status: "confirmed", confirmed: true });
     try {
       await announcePaymentInternal(peer, transactionId, tinybars, "confirmed");
@@ -5028,6 +5034,91 @@ export function createChatService(
     }
   }
 
+  async function guardUncertainPayments(
+    accountId: string,
+    peer: string,
+    confirmResend: boolean,
+  ): Promise<{ transactionId: string; tinybars: bigint; status?: PaymentUiStatus; bubble?: ChatBubble } | null> {
+    const since = Date.now() - PAYMENT_UNCERTAIN_RETENTION_MS;
+    const found = new Map<string, { transactionId: string; tinybars: string }>();
+    for (const row of listUncertainPayments(accountId, peer, since)) {
+      found.set(row.transactionId, row);
+    }
+    for (const bubble of cachedBubblesFor(accountId, peer)) {
+      if (!bubble.transactionId || bubble.deleted) continue;
+      if ((bubble.paymentFrom ?? bubble.from) !== accountId) continue;
+      if (bubble.paymentStatus === "confirmed" || bubble.paymentStatus === "rejected") continue;
+      const orphan = !getPendingPayment(accountId, bubble.transactionId);
+      const uncertainBubble =
+        bubble.paymentError === PAYMENT_ORPHAN_UNCERTAIN_MESSAGE ||
+        bubble.paymentStatus === "sending" ||
+        bubble.paymentStatus === "pending" ||
+        bubble.paymentStatus === "confirming" ||
+        !bubble.paymentStatus;
+      if (!orphan || !uncertainBubble) continue;
+      found.set(bubble.transactionId, {
+        transactionId: bubble.transactionId,
+        tinybars: bubble.tinybars ?? "1",
+      });
+      rememberUncertainPayment(
+        accountId,
+        {
+          peer,
+          transactionId: bubble.transactionId,
+          tinybars: bubble.tinybars ?? "1",
+          createdAt: Date.now(),
+        },
+        since,
+      );
+    }
+    if (found.size === 0) return null;
+    let unresolvedAmount: string | null = null;
+    for (const row of found.values()) {
+      let receipt: Awaited<ReturnType<MirrorClient["getTransaction"]>> | undefined;
+      try {
+        receipt = await mirror.getTransaction(row.transactionId);
+      } catch {
+        unresolvedAmount = row.tinybars;
+        continue;
+      }
+      const verified = verifyPaymentClaim(
+        {
+          transactionId: row.transactionId,
+          tinybars: row.tinybars,
+          from: accountId,
+          to: peer,
+          network: "mainnet",
+        },
+        receipt ?? null,
+      );
+      if (verified.status === "confirmed") {
+        const bubble = await finalizeConfirmedPayment(
+          peer,
+          row.transactionId,
+          parseTinybarsAmount(row.tinybars),
+          verified.receipt.consensusTimestamp,
+        );
+        return {
+          transactionId: row.transactionId,
+          tinybars: parseTinybarsAmount(row.tinybars),
+          status: "confirmed",
+          bubble,
+        };
+      }
+      if (verified.status === "failed") {
+        clearUncertainPayment(accountId, row.transactionId);
+        continue;
+      }
+      unresolvedAmount = row.tinybars;
+    }
+    if (unresolvedAmount && !confirmResend) {
+      throw Object.assign(new Error(paymentUncertainConfirmMessage(formatTinybars(parseTinybarsAmount(unresolvedAmount)))), {
+        paymentFailure: PAYMENT_RESEND_CONFIRM,
+      });
+    }
+    return null;
+  }
+
   async function sendHbarInternal(
     peer: string,
     tinybarsInput: bigint,
@@ -5088,6 +5179,9 @@ export function createChatService(
       if (tinybars > account.tinybars) {
         throw withPaymentOutcome("That amount is more than the wallet balance.", "unsent");
       }
+      const uncertain = await guardUncertainPayments(current.accountId, to, Boolean(options?.confirmResend));
+      if (uncertain) return uncertain;
+      throwIfAborted();
       if (!options?.confirmResend) {
         let recentError = false;
         let recentAmount = tinybars;
@@ -5963,6 +6057,18 @@ export function createChatService(
             bubble.paymentError = senderOrphan
               ? PAYMENT_ORPHAN_UNCERTAIN_MESSAGE
               : "This payment expired before the mirror node recorded it.";
+            if (senderOrphan && bubble.transactionId) {
+              rememberUncertainPayment(
+                current.accountId,
+                {
+                  peer,
+                  transactionId: bubble.transactionId,
+                  tinybars: bubble.tinybars ?? "1",
+                  createdAt: Date.now(),
+                },
+                Date.now() - PAYMENT_UNCERTAIN_RETENTION_MS,
+              );
+            }
             controlsMutated = true;
           }
         }

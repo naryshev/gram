@@ -291,3 +291,58 @@ export function listRecentPayments(accountId: string, peer?: string, sinceMs = 0
   localStorage.setItem(`${RECENT_PAYMENT_KEY}:${owner}`, JSON.stringify(kept));
   return kept.filter((row) => !peer || row.peer === peer);
 }
+
+const UNCERTAIN_PAYMENT_KEY = "gram-uncertain-payments";
+
+export interface UncertainPayment {
+  peer: string;
+  transactionId: string;
+  tinybars: string;
+  createdAt: number;
+}
+
+function readUncertainPayments(accountId: string): UncertainPayment[] {
+  try {
+    const raw = localStorage.getItem(`${UNCERTAIN_PAYMENT_KEY}:${accountId}`);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((row): row is UncertainPayment => {
+      if (!row || typeof row !== "object") return false;
+      const item = row as Partial<UncertainPayment>;
+      return (
+        typeof item.peer === "string" &&
+        typeof item.transactionId === "string" &&
+        typeof item.tinybars === "string" &&
+        typeof item.createdAt === "number"
+      );
+    });
+  } catch {
+    return [];
+  }
+}
+
+export function rememberUncertainPayment(accountId: string, row: UncertainPayment, sinceMs = 0): void {
+  const owner = parsePaymentAccount(accountId);
+  const existing = readUncertainPayments(owner).find((item) => item.transactionId === row.transactionId);
+  const rows = readUncertainPayments(owner).filter(
+    (item) => item.transactionId !== row.transactionId && item.createdAt >= sinceMs,
+  );
+  rows.push(existing ? { ...row, createdAt: existing.createdAt } : row);
+  localStorage.setItem(`${UNCERTAIN_PAYMENT_KEY}:${owner}`, JSON.stringify(rows));
+}
+
+export function listUncertainPayments(accountId: string, peer?: string, sinceMs = 0): UncertainPayment[] {
+  const owner = parsePaymentAccount(accountId);
+  const kept = readUncertainPayments(owner).filter((row) => row.createdAt >= sinceMs);
+  localStorage.setItem(`${UNCERTAIN_PAYMENT_KEY}:${owner}`, JSON.stringify(kept));
+  return kept.filter((row) => !peer || row.peer === peer);
+}
+
+export function clearUncertainPayment(accountId: string, transactionId: string): void {
+  const owner = parsePaymentAccount(accountId);
+  const wanted = parsePaymentTransactionId(transactionId).mirrorId;
+  const kept = readUncertainPayments(owner).filter(
+    (row) => parsePaymentTransactionId(row.transactionId).mirrorId !== wanted,
+  );
+  localStorage.setItem(`${UNCERTAIN_PAYMENT_KEY}:${owner}`, JSON.stringify(kept));
+}
