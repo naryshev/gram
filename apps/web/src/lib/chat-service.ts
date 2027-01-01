@@ -4954,7 +4954,7 @@ export function createChatService(
     markPaymentConfirmed(current.accountId, transactionId, peer);
     consumePaymentConfirmGeneration(current.accountId, peer);
     clearUncertainPayment(current.accountId, transactionId);
-    clearUnresolvedOverflow(current.accountId, peer);
+    clearUnresolvedOverflow(current.accountId, peer, transactionId);
     updatePendingPayment(current.accountId, transactionId, { status: "confirmed", confirmed: true });
     try {
       await announcePaymentInternal(peer, transactionId, tinybars, "confirmed");
@@ -5214,52 +5214,6 @@ export function createChatService(
       });
     }
     return null;
-  }
-
-  function unresolvedConfirmToken(ids: string[]): string {
-    return ids
-      .map((id) => parsePaymentTransactionId(id).mirrorId)
-      .sort()
-      .join(",");
-  }
-
-  function currentUnresolvedToken(accountId: string, peer: string): string {
-    const since = Date.now() - PAYMENT_UNCERTAIN_RETENTION_MS;
-    const ids = new Set<string>();
-    for (const row of listUncertainPayments(accountId, peer, since)) {
-      if (!row.resolved) ids.add(row.transactionId);
-    }
-    for (const pending of listPendingPayments(accountId)) {
-      if (pending.conversation !== peer || pending.replacedBy) continue;
-      if (pending.status === "confirmed" || pending.status === "rejected") continue;
-      if (pending.status === "failed" && pending.error !== PAYMENT_ORPHAN_UNCERTAIN_MESSAGE) continue;
-      if (
-        (pending.status === "pending" || pending.status === "confirming") &&
-        !paymentMayHaveExpired(pending.transactionId) &&
-        pending.error !== PAYMENT_ORPHAN_UNCERTAIN_MESSAGE
-      ) {
-        continue;
-      }
-      ids.add(pending.transactionId);
-    }
-    for (const bubble of cachedBubblesFor(accountId, peer)) {
-      if (!bubble.transactionId) continue;
-      if ((bubble.paymentFrom ?? bubble.from) !== accountId) continue;
-      if (bubble.paymentStatus === "confirmed" || bubble.paymentStatus === "rejected") continue;
-      const uncertainBubble =
-        bubble.paymentError === PAYMENT_ORPHAN_UNCERTAIN_MESSAGE ||
-        bubble.paymentStatus === "sending" ||
-        bubble.paymentStatus === "pending" ||
-        bubble.paymentStatus === "confirming" ||
-        bubble.paymentStatus === "unverified" ||
-        bubble.paymentStatus === "uncertain" ||
-        !bubble.paymentStatus;
-      if (!uncertainBubble) continue;
-      if (paymentValidStartMs(bubble.transactionId) < since) continue;
-      ids.add(bubble.transactionId);
-    }
-    if (ids.size === 0 && peerHasUnresolvedOverflow(accountId, peer)) return "overflow";
-    return unresolvedConfirmToken([...ids]);
   }
 
   async function sendHbarInternal(
@@ -6324,7 +6278,7 @@ export function createChatService(
               }
               bubble.paymentStatus = "confirmed";
               clearUncertainPayment(current.accountId, bubble.transactionId);
-              clearUnresolvedOverflow(current.accountId, peer);
+              clearUnresolvedOverflow(current.accountId, peer, bubble.transactionId);
               delete bubble.paymentError;
               delete bubble.paymentAdvisory;
             }

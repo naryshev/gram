@@ -41,6 +41,10 @@ export function formatPaymentUiError(cause: unknown, fallback: string): string {
       ? (cause as { paymentUiMessage: string }).paymentUiMessage
       : undefined;
   if (display) return display;
+  const failure = cause && typeof cause === "object" ? (cause as { paymentFailure?: unknown }).paymentFailure : undefined;
+  if (failure === "payment_resend_confirm") {
+    return `${PAYMENT_NOT_SENT_MESSAGE}. Payment was not sent again.`;
+  }
   if (outcome === "uncertain" || !outcome) return PAYMENT_MAY_HAVE_BEEN_SENT_MESSAGE;
   const message = cause instanceof Error ? cause.message : fallback;
   return message.startsWith(PAYMENT_NOT_SENT_MESSAGE) ? message : `${PAYMENT_NOT_SENT_MESSAGE}. ${message}`;

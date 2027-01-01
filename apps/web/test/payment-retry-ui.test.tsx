@@ -88,6 +88,37 @@ describe("payment error copy", () => {
     expect(screen.queryByText(/status 503/)).toBeNull();
   });
 
+  it("shows the payment prompt again when a stale acceptance is rejected", async () => {
+    const user = userEvent.setup();
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+    let calls = 0;
+    renderApp(
+      "/chats/0.0.5678",
+      composerRuntime({
+        sendHbar: async (_peer, _amount, options) => {
+          calls += 1;
+          if (!options?.confirmResend || calls === 2) {
+            throw Object.assign(new Error("An earlier payment may have gone through, send again?"), {
+              paymentFailure: "payment_resend_confirm",
+              paymentConfirmToken: String(calls),
+            });
+          }
+          return { transactionId: "0.0.1234@1.1", tinybars: 100_000_000n, status: "confirmed" };
+        },
+      }),
+    );
+    await openPayment(user);
+    expect(await screen.findByRole("heading", { name: "Send again?" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /send again/i }));
+    expect(await screen.findByRole("heading", { name: "Send again?" })).toBeInTheDocument();
+    expect(screen.queryByText(/may have been sent/i)).toBeNull();
+    const dialog = screen.getByRole("heading", { name: "Send again?" }).closest("dialog");
+    dialog!.close();
+    expect(await screen.findByText(/Payment NOT sent/)).toBeInTheDocument();
+    expect(screen.queryByText(/may have been sent/i)).toBeNull();
+    expect(calls).toBe(2);
+  });
+
   it("shows an uncertain Retry failure without saying Payment NOT sent", async () => {
     const user = userEvent.setup();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));

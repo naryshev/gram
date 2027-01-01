@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { memoryKeyStore, type KeyStore } from "@gram/crypto";
 import { encodeBase64Url } from "@gram/protocol";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
@@ -668,6 +668,31 @@ describe("payment follow-ups", () => {
       }),
     ).rejects.toMatchObject({ paymentFailure: "payment_resend_confirm" });
     expect(retried.executes()).toBe(0);
+
+    localStorage.clear();
+    const { setPaymentLockWaitMs } = await import("../src/lib/payment-lock.js");
+    setPaymentLockWaitMs(40);
+    const hanging = await recipient({ hangWallet: true });
+    const hangingSecond = await hanging.openSecond();
+    const hangingThird = await hanging.openSecond();
+    await seedPending(pendingId);
+    await hanging.alice.resumePendingPayments?.();
+    const hangingPrompt = await hanging.alice.sendHbar("0.0.200", 100_000_000n).catch((cause: unknown) => cause);
+    const hangingToken = (hangingPrompt as { paymentConfirmToken?: string }).paymentConfirmToken;
+    const first = hanging.alice.sendHbar("0.0.200", 100_000_000n, {
+      confirmResend: true,
+      confirmToken: hangingToken,
+    });
+    await vi.waitFor(() => expect(hanging.executes()).toBe(1));
+    await expect(
+      hangingSecond.sendHbar("0.0.200", 100_000_000n, { confirmResend: true, confirmToken: hangingToken }),
+    ).rejects.toBeTruthy();
+    await expect(
+      hangingThird.sendHbar("0.0.200", 200_000_000n, { confirmResend: true, confirmToken: hangingToken }),
+    ).rejects.toBeTruthy();
+    expect(hanging.executes()).toBe(1);
+    setPaymentLockWaitMs(45_000);
+    void first;
   }, 40_000);
 
   it("clears an expired orphan uncertain entry when background confirmation succeeds", async () => {

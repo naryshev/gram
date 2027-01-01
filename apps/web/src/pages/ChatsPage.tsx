@@ -498,20 +498,37 @@ export function ChatsPage() {
       } catch (cause) {
         const failure = cause instanceof Error ? (cause as { paymentFailure?: string }).paymentFailure : undefined;
         if (failure !== PAYMENT_RESEND_CONFIRM) throw cause;
-        const confirmed = await new Promise<boolean>((resolve) => {
-          resendResolveRef.current = resolve;
-          setResendPrompt(cause instanceof Error ? cause.message : "You may have already sent HBAR to this person, send again?");
-        });
-        if (!confirmed) throw withPaymentOutcome("Payment was not sent again.", "unsent");
-        sent = await runtime.chat.sendHbar(target, parsed.tinybars, {
-          confirmResend: true,
-          confirmToken:
-            cause instanceof Error ? (cause as { paymentConfirmToken?: string }).paymentConfirmToken : undefined,
-        });
+        let prompt = cause;
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const confirmed = await new Promise<boolean>((resolve) => {
+            resendResolveRef.current = resolve;
+            setResendPrompt(
+              prompt instanceof Error ? prompt.message : "You may have already sent HBAR to this person, send again?",
+            );
+          });
+          if (!confirmed) throw withPaymentOutcome("Payment was not sent again.", "unsent");
+          try {
+            sent = await runtime.chat.sendHbar(target, parsed.tinybars, {
+              confirmResend: true,
+              confirmToken:
+                prompt instanceof Error ? (prompt as { paymentConfirmToken?: string }).paymentConfirmToken : undefined,
+            });
+            break;
+          } catch (retryCause) {
+            const retryFailure =
+              retryCause instanceof Error ? (retryCause as { paymentFailure?: string }).paymentFailure : undefined;
+            if (retryFailure !== PAYMENT_RESEND_CONFIRM || attempt === 2) {
+              throw retryFailure === PAYMENT_RESEND_CONFIRM
+                ? withPaymentOutcome("Payment was not sent again.", "unsent")
+                : retryCause;
+            }
+            prompt = retryCause;
+          }
+        }
       }
       const loaded = await runtime.chat.loadThread(target);
       if (loaded.length > 0) setThread(target, loaded);
-      else if (sent.bubble) appendMessage(target, sent.bubble);
+      else if (sent?.bubble) appendMessage(target, sent.bubble);
     } catch (cause) {
       const loaded = await runtime.chat.loadThread(target).catch(() => []);
       if (loaded.length > 0) setThread(target, loaded);
@@ -702,27 +719,45 @@ export function ChatsPage() {
                                     setRetryError(formatPaymentUiError(cause, "Payment retry failed."));
                                     return;
                                   }
-                                  const confirmed = await new Promise<boolean>((resolve) => {
-                                    resendResolveRef.current = resolve;
-                                    setResendPrompt(
-                                      cause instanceof Error
-                                        ? cause.message
-                                        : "You may have already sent HBAR to this person, send again?",
-                                    );
-                                  });
-                                  if (!confirmed) return;
-                                  try {
-                                    await runtime.chat.retryPayment?.(peerId, message.transactionId!, {
-                                      confirmResend: true,
-                                      confirmToken:
-                                        cause instanceof Error
-                                          ? (cause as { paymentConfirmToken?: string }).paymentConfirmToken
-                                          : undefined,
+                                  let prompt = cause;
+                                  let retried = false;
+                                  for (let attempt = 0; attempt < 3; attempt += 1) {
+                                    const confirmed = await new Promise<boolean>((resolve) => {
+                                      resendResolveRef.current = resolve;
+                                      setResendPrompt(
+                                        prompt instanceof Error
+                                          ? prompt.message
+                                          : "You may have already sent HBAR to this person, send again?",
+                                      );
                                     });
-                                  } catch (retryCause) {
-                                    setRetryError(formatPaymentUiError(retryCause, "Payment retry failed."));
-                                    return;
+                                    if (!confirmed) return;
+                                    try {
+                                      await runtime.chat.retryPayment?.(peerId, message.transactionId!, {
+                                        confirmResend: true,
+                                        confirmToken:
+                                          prompt instanceof Error
+                                            ? (prompt as { paymentConfirmToken?: string }).paymentConfirmToken
+                                            : undefined,
+                                      });
+                                      retried = true;
+                                      break;
+                                    } catch (retryCause) {
+                                      const retryFailure =
+                                        retryCause instanceof Error
+                                          ? (retryCause as { paymentFailure?: string }).paymentFailure
+                                          : undefined;
+                                      if (retryFailure !== PAYMENT_RESEND_CONFIRM || attempt === 2) {
+                                        setRetryError(
+                                          retryFailure === PAYMENT_RESEND_CONFIRM
+                                            ? "Payment NOT sent. Payment was not sent again."
+                                            : formatPaymentUiError(retryCause, "Payment retry failed."),
+                                        );
+                                        return;
+                                      }
+                                      prompt = retryCause;
+                                    }
                                   }
+                                  if (!retried) return;
                                 }
                                 const rows = await runtime.chat.loadThread(peerId);
                                 setThread(peerId, rows);

@@ -132,8 +132,8 @@ describe("payment round 4", () => {
       status: "failed",
     });
     await Promise.allSettled([
-      alice.retryPayment?.("0.0.200", "0.0.100@1700000000.1", { confirmResend: true }),
-      alice.retryPayment?.("0.0.200", "0.0.100@1700000000.1", { confirmResend: true }),
+      alice.retryPayment?.("0.0.200", "0.0.100@1700000000.1", { confirmResend: true, confirmToken: "0" }),
+      alice.retryPayment?.("0.0.200", "0.0.100@1700000000.1", { confirmResend: true, confirmToken: "0" }),
     ]);
     expect(executes()).toBe(1);
     expect(getPendingPayment("0.0.100", "0.0.100@1700000000.1")?.replacedBy).toBeTruthy();
