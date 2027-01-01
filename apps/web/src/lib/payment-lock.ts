@@ -1,36 +1,54 @@
 export const PAYMENT_LOCK_UNAVAILABLE_MESSAGE =
-  "This browser can't send payments safely, update it";
+  "This browser can't send payments safely, update it. Payments need Chrome or Android WebView 69+, Firefox 96+, or Safari or iOS 15.4+, over HTTPS.";
 
 export const PAYMENT_LOCK_DEADLINE_MS = 180_000;
+
+let deadlineMs = PAYMENT_LOCK_DEADLINE_MS;
+
+export function setPaymentLockDeadlineMs(ms: number): void {
+  deadlineMs = ms;
+}
+
+export interface PaymentSendLock {
+  signal: AbortSignal;
+  /** Stop the pre-wallet deadline. The wallet request itself is not deadlined. */
+  releaseDeadline: () => void;
+}
 
 function lockName(accountId: string, peer: string): string {
   return `gram-pay:${accountId}:${peer}`;
 }
 
+function assertPaymentLocksAvailable(): void {
+  const locks = globalThis.navigator?.locks;
+  const insecure = typeof window !== "undefined" && window.isSecureContext === false;
+  if (!locks?.request || insecure) {
+    throw new Error(PAYMENT_LOCK_UNAVAILABLE_MESSAGE);
+  }
+}
+
 /**
- * Exclusive send lock for one account and peer. Without the Web Locks API the
- * send is refused. The lock callback is bounded by an overall deadline.
+ * Exclusive send lock for one account and peer. The deadline aborts pre-wallet
+ * work. The lock stays held until that work actually stops.
  */
 export async function withPaymentSendLock<T>(
   accountId: string,
   peer: string,
-  work: () => Promise<T>,
+  work: (lock: PaymentSendLock) => Promise<T>,
 ): Promise<T> {
-  const locks = globalThis.navigator?.locks;
-  if (!locks?.request) {
-    throw new Error(PAYMENT_LOCK_UNAVAILABLE_MESSAGE);
-  }
+  assertPaymentLocksAvailable();
+  const locks = globalThis.navigator!.locks!;
   return locks.request(lockName(accountId, peer), { mode: "exclusive" }, async () => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        work(),
-        new Promise<T>((_, reject) => {
-          timer = setTimeout(() => reject(new Error("Payment send timed out.")), PAYMENT_LOCK_DEADLINE_MS);
-        }),
-      ]);
-    } finally {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => controller.abort(), deadlineMs);
+    const releaseDeadline = () => {
       if (timer) clearTimeout(timer);
+      timer = undefined;
+    };
+    try {
+      return await work({ signal: controller.signal, releaseDeadline });
+    } finally {
+      releaseDeadline();
     }
   });
 }

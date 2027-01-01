@@ -79,6 +79,9 @@ export function paymentResendConfirmMessage(amountHbar: string): string {
   return `You may have already sent HBAR to this person. A recent transfer of ${amountHbar} HBAR was found, and the amount may differ. Send again?`;
 }
 
+export const PAYMENT_RECENT_CHECK_FAILED_MESSAGE =
+  "Couldn't check for recent transfers. You may have already sent HBAR to this person. Send again?";
+
 export function sameThreadKeepsConfirmed(priorThread: string | null, thread: string): boolean {
   return !priorThread || priorThread === thread;
 }

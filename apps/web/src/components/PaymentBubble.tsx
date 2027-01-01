@@ -59,7 +59,12 @@ export function PaymentBubble({
           View on HashScan
         </a>
       ) : null}
-      {message.paymentError ? (
+      {message.paymentAdvisory && status !== "confirmed" ? (
+        <p className="pay-bubble-advisory" role="status">
+          {message.paymentAdvisory}
+        </p>
+      ) : null}
+      {message.paymentError && status !== "confirmed" ? (
         <p className="pay-bubble-error" role="status">
           {message.paymentError}
         </p>

@@ -15,6 +15,7 @@ export interface PendingPayment {
   confirmed: boolean;
   status: "pending" | "confirming" | "confirmed" | "failed" | "rejected";
   error?: string;
+  replacedBy?: string;
 }
 
 function storageKey(accountId: string): string {
@@ -63,7 +64,7 @@ export function listPendingPayments(accountId: string): PendingPayment[] {
 
 export function listOpenPendingPayments(accountId: string): PendingPayment[] {
   return listPendingPayments(accountId).filter(
-    (row) => row.status === "pending" || row.status === "confirming",
+    (row) => !row.replacedBy && (row.status === "pending" || row.status === "confirming"),
   );
 }
 
@@ -98,6 +99,50 @@ export function persistPendingPayment(accountId: string, payment: PendingPayment
   );
   rows.push(normalized);
   writeAll(owner, rows);
+  return normalized;
+}
+
+/** Save the replacement and mark the old failed row replaced in one storage write. */
+export function saveReplacementPayment(
+  accountId: string,
+  oldTransactionId: string,
+  payment: PendingPayment,
+): PendingPayment {
+  const owner = parsePaymentAccount(accountId);
+  const oldMirror = parsePaymentTransactionId(oldTransactionId).mirrorId;
+  const rows = listPendingPayments(owner);
+  const old = rows.find((row) => parsePaymentTransactionId(row.transactionId).mirrorId === oldMirror);
+  if (!old || old.replacedBy || (old.status !== "failed" && old.status !== "rejected")) {
+    throw new Error("That payment is no longer retryable.");
+  }
+  const from = parsePaymentAccount(payment.from);
+  const to = parsePaymentAccount(payment.to);
+  const conversation = parsePaymentAccount(payment.conversation);
+  if (from !== owner || conversation !== to) {
+    throw new Error("Pending payment does not belong to this account and conversation.");
+  }
+  const normalized: PendingPayment = {
+    ...payment,
+    transactionId: parsePaymentTransactionId(payment.transactionId).sdkId,
+    conversation,
+    from,
+    to,
+    tinybars: parseTinybarsAmount(payment.tinybars).toString(),
+    network: "mainnet",
+  };
+  const next = rows
+    .filter(
+      (row) =>
+        parsePaymentTransactionId(row.transactionId).mirrorId !==
+        parsePaymentTransactionId(normalized.transactionId).mirrorId,
+    )
+    .map((row) =>
+      parsePaymentTransactionId(row.transactionId).mirrorId === oldMirror
+        ? { ...row, replacedBy: normalized.transactionId }
+        : row,
+    );
+  next.push(normalized);
+  writeAll(owner, next);
   return normalized;
 }
 
@@ -211,17 +256,9 @@ export interface RecentPaymentMarker {
   createdAt: number;
 }
 
-export function rememberRecentPayment(accountId: string, marker: RecentPaymentMarker): void {
-  const owner = parsePaymentAccount(accountId);
-  const rows = listRecentPayments(owner).filter((row) => row.transactionId !== marker.transactionId);
-  rows.push(marker);
-  localStorage.setItem(`${RECENT_PAYMENT_KEY}:${owner}`, JSON.stringify(rows));
-}
-
-export function listRecentPayments(accountId: string, peer?: string, sinceMs = 0): RecentPaymentMarker[] {
-  const owner = parsePaymentAccount(accountId);
+function readRecentPayments(accountId: string): RecentPaymentMarker[] {
   try {
-    const raw = localStorage.getItem(`${RECENT_PAYMENT_KEY}:${owner}`);
+    const raw = localStorage.getItem(`${RECENT_PAYMENT_KEY}:${accountId}`);
     const parsed = raw ? (JSON.parse(raw) as unknown) : [];
     if (!Array.isArray(parsed)) return [];
     return parsed.filter((row): row is RecentPaymentMarker => {
@@ -231,12 +268,26 @@ export function listRecentPayments(accountId: string, peer?: string, sinceMs = 0
         typeof item.peer === "string" &&
         typeof item.transactionId === "string" &&
         typeof item.tinybars === "string" &&
-        typeof item.createdAt === "number" &&
-        item.createdAt >= sinceMs &&
-        (!peer || item.peer === peer)
+        typeof item.createdAt === "number"
       );
     });
   } catch {
     return [];
   }
+}
+
+export function rememberRecentPayment(accountId: string, marker: RecentPaymentMarker, sinceMs = 0): void {
+  const owner = parsePaymentAccount(accountId);
+  const rows = readRecentPayments(owner).filter(
+    (row) => row.transactionId !== marker.transactionId && row.createdAt >= sinceMs,
+  );
+  rows.push(marker);
+  localStorage.setItem(`${RECENT_PAYMENT_KEY}:${owner}`, JSON.stringify(rows));
+}
+
+export function listRecentPayments(accountId: string, peer?: string, sinceMs = 0): RecentPaymentMarker[] {
+  const owner = parsePaymentAccount(accountId);
+  const kept = readRecentPayments(owner).filter((row) => row.createdAt >= sinceMs);
+  localStorage.setItem(`${RECENT_PAYMENT_KEY}:${owner}`, JSON.stringify(kept));
+  return kept.filter((row) => !peer || row.peer === peer);
 }

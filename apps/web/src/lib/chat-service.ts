@@ -209,13 +209,13 @@ import {
   PAYMENT_RECENT_TRANSFER_LOOKBACK_MS,
   PAYMENT_RESEND_CONFIRM,
   paymentMayHaveExpired,
+  PAYMENT_RECENT_CHECK_FAILED_MESSAGE,
   paymentResendConfirmMessage,
   paymentTransactionIdsEqual,
   sameThreadKeepsConfirmed,
   type PaymentUiStatus,
 } from "./payment-ids.js";
 import {
-  clearPendingPayment,
   getPendingPayment,
   confirmedPaymentConversation,
   hasConfirmedPayment,
@@ -223,6 +223,7 @@ import {
   markPaymentConfirmed,
   markPaymentPosted,
   persistPendingPayment,
+  saveReplacementPayment,
   updatePendingPayment,
   listRecentPayments,
   rememberRecentPayment,
@@ -311,6 +312,7 @@ export interface ChatBubble {
   paymentStatus?: PaymentUiStatus;
   paymentRetryable?: boolean;
   paymentError?: string;
+  paymentAdvisory?: string;
   hashscanUrl?: string;
   consensusTimestamp?: string;
   attachment?: AttachDesc;
@@ -5011,7 +5013,21 @@ export function createChatService(
     if (to === current.accountId) {
       throw new Error("Saved Notes cannot send an HBAR payment to the same wallet.");
     }
-    return withPaymentSendLock(current.accountId, to, async () => {
+    return withPaymentSendLock(current.accountId, to, async (lock) => {
+    const throwIfAborted = () => {
+      if (lock.signal.aborted) throw new Error("Payment send timed out.");
+    };
+    throwIfAborted();
+    if (options?.replaceTransactionId) {
+      const original = getPendingPayment(current.accountId, options.replaceTransactionId);
+      if (
+        !original ||
+        original.replacedBy ||
+        (original.status !== "failed" && original.status !== "rejected")
+      ) {
+        throw new Error("That payment is no longer retryable.");
+      }
+    }
     const open = listOpenPendingPayments(current.accountId).find(
       (row) => row.conversation === to && row.transactionId !== options?.replaceTransactionId,
     );
@@ -5057,6 +5073,7 @@ export function createChatService(
     paymentSendInFlight = true;
     try {
       const account = await mirror.getAccount(current.accountId);
+      throwIfAborted();
       if (!account) throw new Error("Could not read the connected account balance.");
       if (tinybars > account.tinybars) {
         throw new Error("That amount is more than the wallet balance.");
@@ -5092,49 +5109,59 @@ export function createChatService(
           recentError = true;
         }
         if (recentError) {
-          throw Object.assign(
-            new Error(
-              `${paymentResendConfirmMessage(formatTinybars(tinybars))} The mirror node could not be checked.`,
-            ),
-            { paymentFailure: PAYMENT_RESEND_CONFIRM },
-          );
+          throw Object.assign(new Error(PAYMENT_RECENT_CHECK_FAILED_MESSAGE), {
+            paymentFailure: PAYMENT_RESEND_CONFIRM,
+          });
         }
       }
+      throwIfAborted();
+      await openPeerInternal(to, false);
+      throwIfAborted();
+      if (!threads.get(to)?.mls) {
+        throw new Error("Encrypted chat is not ready. The payment was not sent.");
+      }
       const frozen = await buildFrozenHbarTransfer(current.accountId, to, tinybars);
+      throwIfAborted();
       const bubbleId = crypto.randomUUID();
-      persistPendingPayment(current.accountId, {
+      const pendingRow = {
         transactionId: frozen.transactionId,
         conversation: to,
         tinybars: tinybars.toString(),
         from: current.accountId,
         to,
-        network: "mainnet",
+        network: "mainnet" as const,
         createdAt: new Date().toISOString(),
         bubbleId,
         posted: false,
         confirmed: false,
-        status: "pending",
-      });
-      const pending = getPendingPayment(current.accountId, frozen.transactionId)!;
-      rememberRecentPayment(current.accountId, {
-        peer: to,
-        transactionId: frozen.transactionId,
-        tinybars: tinybars.toString(),
-        createdAt: Date.now(),
-      });
-      if (options?.replaceTransactionId && options.replaceTransactionId !== frozen.transactionId) {
-        clearPendingPayment(current.accountId, options.replaceTransactionId);
+        status: "pending" as const,
+      };
+      if (options?.replaceTransactionId) {
+        saveReplacementPayment(current.accountId, options.replaceTransactionId, pendingRow);
+      } else {
+        persistPendingPayment(current.accountId, pendingRow);
       }
+      const pending = getPendingPayment(current.accountId, frozen.transactionId)!;
+      rememberRecentPayment(
+        current.accountId,
+        {
+          peer: to,
+          transactionId: frozen.transactionId,
+          tinybars: tinybars.toString(),
+          createdAt: Date.now(),
+        },
+        Date.now() - PAYMENT_RECENT_TRANSFER_LOOKBACK_MS,
+      );
       upsertPaymentBubble(
         current.accountId,
         to,
         paymentBubbleFromPending(pending, "sending"),
       );
-      await openPeerInternal(to, false);
-      if (!threads.get(to)?.mls) {
-        throw new Error("Encrypted chat is not ready. The payment was not sent.");
-      }
+      throwIfAborted();
       await announcePaymentInternal(to, frozen.transactionId, tinybars, "pending");
+      throwIfAborted();
+      updatePendingPayment(current.accountId, frozen.transactionId, { status: "confirming" });
+      lock.releaseDeadline();
 
       const claim = {
         transactionId: frozen.transactionId,
@@ -5677,6 +5704,11 @@ export function createChatService(
               (bubble) => bubble.transactionId && paymentTransactionIdsEqual(bubble.transactionId, txId),
             );
             if (existing && verified.status !== "confirmed") {
+              if (app.status === "failed") {
+                existing.paymentAdvisory = "Sender cancelled";
+                working = working.map((bubble) => (bubble === existing ? { ...existing } : bubble));
+                controlsMutated = true;
+              }
               continue;
             }
             const payId =
@@ -5784,12 +5816,23 @@ export function createChatService(
           // Skip envelopes this device cannot decrypt yet.
         }
       }
-      let unconfirmedLookups = 0;
-      for (const bubble of working) {
+      const lookupOrder = working
+        .map((bubble, index) => ({ bubble, index }))
+        .filter(
+          ({ bubble }) =>
+            bubble.transactionId &&
+            bubble.amount &&
+            !bubble.deleted &&
+            bubble.paymentStatus !== "confirmed" &&
+            bubble.paymentStatus !== "failed" &&
+            bubble.paymentStatus !== "rejected",
+        )
+        .sort((left, right) => (right.bubble.sequence ?? right.index) - (left.bubble.sequence ?? left.index))
+        .slice(0, 8)
+        .map(({ bubble }) => bubble);
+      for (const bubble of lookupOrder) {
         if (!bubble.transactionId || bubble.paymentStatus === "confirmed" || bubble.deleted) continue;
         if (!bubble.amount) continue;
-        if (unconfirmedLookups >= 8) continue;
-        unconfirmedLookups += 1;
         try {
           parsePaymentTransactionId(bubble.transactionId);
         } catch {
@@ -5798,7 +5841,13 @@ export function createChatService(
           controlsMutated = true;
           continue;
         }
-        const receipt = await mirror.getTransaction(bubble.transactionId).catch(() => null);
+        let receipt: Awaited<ReturnType<MirrorClient["getTransaction"]>> = null;
+        let lookupFailed = false;
+        try {
+          receipt = await mirror.getTransaction(bubble.transactionId);
+        } catch {
+          lookupFailed = true;
+        }
         const verified = verifyPaymentClaim(
           {
             transactionId: bubble.transactionId,
@@ -5819,6 +5868,8 @@ export function createChatService(
               markPaymentConfirmed(current.accountId, bubble.transactionId, peer);
             }
             bubble.paymentStatus = "confirmed";
+            delete bubble.paymentError;
+            delete bubble.paymentAdvisory;
           }
           controlsMutated = true;
         } else if (verified.status === "unverified" || verified.status === "failed") {
@@ -5830,17 +5881,36 @@ export function createChatService(
           bubble.transactionId &&
           paymentMayHaveExpired(bubble.transactionId)
         ) {
-          let receiptMissing = false;
-          try {
-            receiptMissing = (await mirror.getTransaction(bubble.transactionId)) === null;
-          } catch {
-            receiptMissing = false;
-          }
-          if (receiptMissing) {
+          if (!lookupFailed && receipt === null) {
             bubble.paymentStatus = "failed";
             bubble.paymentError = "This payment expired before the mirror node recorded it.";
             controlsMutated = true;
           }
+        }
+      }
+      for (const bubble of working) {
+        if (bubble.paymentStatus !== "failed" || !bubble.transactionId || !bubble.amount || bubble.deleted) continue;
+        try {
+          const receipt = await mirror.getTransaction(bubble.transactionId);
+          if (!receipt) continue;
+          const verified = verifyPaymentClaim(
+            {
+              transactionId: bubble.transactionId,
+              tinybars: bubble.tinybars ?? "1",
+              from: bubble.paymentFrom ?? bubble.from,
+              to: bubble.paymentTo ?? (bubble.from === current.accountId ? peer : current.accountId),
+              network: bubble.paymentNetwork ?? "mainnet",
+            },
+            receipt,
+          );
+          if (verified.status === "confirmed") {
+            bubble.paymentStatus = "confirmed";
+            delete bubble.paymentError;
+            delete bubble.paymentAdvisory;
+            controlsMutated = true;
+          }
+        } catch {
+          // A mirror error leaves the expired bubble failed.
         }
       }
       await persistThread(peer, thread);
