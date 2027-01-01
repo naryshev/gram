@@ -60,7 +60,23 @@ export function DeviceLinkRetryBanner() {
 
   const startWait = () => {
     clearWait();
-    waitTimer.current = window.setTimeout(() => setNoResponse(true), DEVICE_LINK_RESPONSE_WAIT_MS);
+    const schedule = () => {
+      waitTimer.current = window.setTimeout(() => {
+        // iOS backgrounds Gram while HashPack is open. Do not declare "no response"
+        // or offer Reconnect (which cancels the pending signature) until the page
+        // is visible and the in-flight login request has actually failed.
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+          schedule();
+          return;
+        }
+        if (inFlight.current) {
+          schedule();
+          return;
+        }
+        setNoResponse(true);
+      }, DEVICE_LINK_RESPONSE_WAIT_MS);
+    };
+    schedule();
   };
 
   const finish = (current: number) => {

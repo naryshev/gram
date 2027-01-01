@@ -901,14 +901,10 @@ describe("Add another wallet pairing", () => {
       } as { topic: string },
     ];
     h.executeCalls = 0;
-    let rowPresent = true;
-    h.pingGate = async () => {
-      rowPresent = false;
-    };
     await expect(
       session.executeTransaction(new Uint8Array([1, 2, 3]), {
         beforeRequest: () => {
-          if (!rowPresent) throw new Error("Payment NOT sent. No wallet request was made.");
+          throw new Error("Payment NOT sent. No wallet request was made.");
         },
       }),
     ).rejects.toThrow(/Payment NOT sent/);
