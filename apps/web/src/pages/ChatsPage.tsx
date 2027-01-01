@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PAYMENT_RESEND_CONFIRM } from "../lib/payment-ids.js";
+import { formatPaymentUiError, withPaymentOutcome } from "../lib/payment-errors.js";
 import { useThreadScroll } from "../hooks/useThreadScroll.js";
 import { ThreadLog } from "../components/ThreadLog.js";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
@@ -208,6 +209,7 @@ export function ChatsPage() {
   const setThread = useSession((state) => state.setThread);
   const [balanceTinybars, setBalanceTinybars] = useState<bigint | null>(null);
   const [resendPrompt, setResendPrompt] = useState<string | null>(null);
+  const [retryError, setRetryError] = useState("");
   const resendResolveRef = useRef<((confirmed: boolean) => void) | null>(null);
   const threadQuery = useShell((state) => state.threadQuery);
 
@@ -500,7 +502,7 @@ export function ChatsPage() {
           resendResolveRef.current = resolve;
           setResendPrompt(cause instanceof Error ? cause.message : "You may have already sent HBAR to this person, send again?");
         });
-        if (!confirmed) throw new Error("Payment was not sent again.");
+        if (!confirmed) throw withPaymentOutcome("Payment was not sent again.", "unsent");
         sent = await runtime.chat.sendHbar(target, parsed.tinybars, { confirmResend: true });
       }
       const loaded = await runtime.chat.loadThread(target);
@@ -509,6 +511,15 @@ export function ChatsPage() {
     } catch (cause) {
       const loaded = await runtime.chat.loadThread(target).catch(() => []);
       if (loaded.length > 0) setThread(target, loaded);
+      if (cause instanceof Error && /still confirming/i.test(cause.message)) {
+        const currentThread = useSession.getState().threads[target] ?? loaded;
+        setThread(
+          target,
+          currentThread.map((bubble) =>
+            bubble.id === optimisticId ? { ...bubble, paymentStatus: "confirming", sending: false } : bubble,
+          ),
+        );
+      }
       throw cause;
     }
     const account = await runtime.mirror.getAccount(current.accountId);
@@ -565,6 +576,11 @@ export function ChatsPage() {
             selectionMode={msgActions.selectionMode}
             onExitSelection={msgActions.exitSelection}
           />
+          {retryError ? (
+            <p className="hint err" role="alert" data-testid="payment-retry-error">
+              {retryError}
+            </p>
+          ) : null}
           {pendingDms.queueLocked && peerId && !selfChat ? (
             <div className="pending-dm-banner is-error" role="alert" data-testid="pending-queue-locked">
               <span>
@@ -670,6 +686,7 @@ export function ChatsPage() {
                         message.transactionId
                           ? () => {
                               void (async () => {
+                                setRetryError("");
                                 try {
                                   await runtime.chat.retryPayment?.(peerId, message.transactionId!);
                                 } catch (cause) {
@@ -677,7 +694,10 @@ export function ChatsPage() {
                                     cause instanceof Error
                                       ? (cause as { paymentFailure?: string }).paymentFailure
                                       : undefined;
-                                  if (failure !== PAYMENT_RESEND_CONFIRM) return;
+                                  if (failure !== PAYMENT_RESEND_CONFIRM) {
+                                    setRetryError(formatPaymentUiError(cause, "Payment retry failed."));
+                                    return;
+                                  }
                                   const confirmed = await new Promise<boolean>((resolve) => {
                                     resendResolveRef.current = resolve;
                                     setResendPrompt(
@@ -687,9 +707,14 @@ export function ChatsPage() {
                                     );
                                   });
                                   if (!confirmed) return;
-                                  await runtime.chat.retryPayment?.(peerId, message.transactionId!, {
-                                    confirmResend: true,
-                                  });
+                                  try {
+                                    await runtime.chat.retryPayment?.(peerId, message.transactionId!, {
+                                      confirmResend: true,
+                                    });
+                                  } catch (retryCause) {
+                                    setRetryError(formatPaymentUiError(retryCause, "Payment retry failed."));
+                                    return;
+                                  }
                                 }
                                 const rows = await runtime.chat.loadThread(peerId);
                                 setThread(peerId, rows);

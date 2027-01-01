@@ -67,11 +67,19 @@ export function parsePaymentNetwork(raw: unknown): PaymentNetwork {
 export const PAYMENT_VALID_DURATION_SECONDS = 180;
 export const PAYMENT_VALID_DURATION_MS = PAYMENT_VALID_DURATION_SECONDS * 1000;
 export const PAYMENT_EXPIRY_MARGIN_MS = 30_000;
-/** Mirror indexing lag included in the recent-transfer lookback. */
+/** Mirror indexing lag included in payment expiry and the recent-transfer lookback. */
 export const PAYMENT_MIRROR_LAG_MS = 5 * 60_000;
-/** Validity window plus mirror lag plus expiry margin. */
-export const PAYMENT_RECENT_TRANSFER_LOOKBACK_MS =
+/**
+ * Validity window plus the full mirror-lag allowance plus margin.
+ * Orphan expiry and the recent-transfer prompt share this so they cannot drift.
+ */
+export const PAYMENT_ORPHAN_FAIL_MS =
   PAYMENT_VALID_DURATION_MS + PAYMENT_MIRROR_LAG_MS + PAYMENT_EXPIRY_MARGIN_MS;
+/** At least as long as the orphan fail time, so a new send before that always prompts. */
+export const PAYMENT_RECENT_TRANSFER_LOOKBACK_MS = PAYMENT_ORPHAN_FAIL_MS;
+
+export const PAYMENT_ORPHAN_UNCERTAIN_MESSAGE =
+  "Payment may not have gone through. Check before resending.";
 
 export const PAYMENT_RESEND_CONFIRM = "payment_resend_confirm";
 
@@ -93,6 +101,10 @@ export function paymentValidStartMs(transactionId: string): number {
 
 export function paymentMayHaveExpired(transactionId: string, now = Date.now()): boolean {
   return now > paymentValidStartMs(transactionId) + PAYMENT_VALID_DURATION_MS + PAYMENT_EXPIRY_MARGIN_MS;
+}
+
+export function paymentOrphanMayHaveFailed(transactionId: string, now = Date.now()): boolean {
+  return now > paymentValidStartMs(transactionId) + PAYMENT_ORPHAN_FAIL_MS;
 }
 
 export function hashscanTransactionUrl(transactionId: string): string {

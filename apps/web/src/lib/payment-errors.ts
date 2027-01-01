@@ -18,6 +18,32 @@ export type PaymentFailureKind =
   | "wallet_not_responding"
   | "unknown";
 
+export type PaymentOutcome = "unsent" | "uncertain";
+
+export const PAYMENT_NOT_SENT_MESSAGE = "Payment NOT sent";
+export const PAYMENT_MAY_HAVE_BEEN_SENT_MESSAGE = "Payment may have been sent. Checking…";
+
+export function paymentOutcomeOf(cause: unknown): PaymentOutcome | undefined {
+  if (!cause || typeof cause !== "object") return undefined;
+  const outcome = (cause as { paymentOutcome?: unknown }).paymentOutcome;
+  if (outcome === "unsent" || outcome === "uncertain") return outcome;
+  return undefined;
+}
+
+export function withPaymentOutcome(message: string, outcome: PaymentOutcome, extra?: Record<string, unknown>): Error {
+  return Object.assign(new Error(message), { paymentOutcome: outcome, ...extra });
+}
+
+export function formatPaymentUiError(cause: unknown, fallback: string): string {
+  const outcome = paymentOutcomeOf(cause);
+  if (outcome === "uncertain") return PAYMENT_MAY_HAVE_BEEN_SENT_MESSAGE;
+  const message = cause instanceof Error ? cause.message : fallback;
+  if (outcome === "unsent") {
+    return message.startsWith(PAYMENT_NOT_SENT_MESSAGE) ? message : `${PAYMENT_NOT_SENT_MESSAGE}. ${message}`;
+  }
+  return message;
+}
+
 export function classifyPaymentFailure(cause: unknown): {
   kind: PaymentFailureKind;
   message: string;

@@ -28,6 +28,8 @@ const h = vi.hoisted(() => {
     disconnectAllThrows: false,
     deferDisconnectAll: false,
     pendingDisconnectAll: [] as Array<() => void>,
+    executeCalls: 0,
+    pingGate: null as null | (() => Promise<void>),
   };
   return state;
 });
@@ -62,6 +64,9 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
             h.deletedSessions.push(topic);
             h.sessions = h.sessions.filter((s) => s.topic !== topic);
           },
+        },
+        ping: async () => {
+          if (h.pingGate) await h.pingGate();
         },
         core: {
           pairing: {
@@ -142,6 +147,7 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
       return "AQID";
     }
     async signAndExecuteTransaction() {
+      h.executeCalls += 1;
       return { transactionId: "0.0.1@1.2" };
     }
   }
@@ -162,6 +168,7 @@ import {
   resetWalletConnectStateForTests,
 } from "../src/adapters/wallet-connect.js";
 import { EVM_ACCOUNT_MESSAGE } from "../src/lib/account.js";
+import { isHederaWalletSession } from "../src/adapters/hedera-session.js";
 
 function setVisibility(state: "visible" | "hidden") {
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
@@ -193,6 +200,8 @@ beforeEach(() => {
   h.disconnectAllThrows = false;
   h.deferDisconnectAll = false;
   h.pendingDisconnectAll = [];
+  h.executeCalls = 0;
+  h.pingGate = null;
   localStorage.removeItem("gram-wc-logged-out");
   setVisibility("visible");
 });
@@ -866,6 +875,31 @@ describe("Add another wallet pairing", () => {
     expect(h.disconnectAllCalls).toBe(0);
     expect(h.deletedSessions).toHaveLength(0);
     expect(inst.signers.map((x) => x.getAccountId().toString())).toContain("0.0.1234");
+  });
+
+  it("does not request a wallet signature when the pre-request check aborts", async () => {
+    const connector = createWalletConnectConnector("project");
+    const session = await connector.connect();
+    if (!isHederaWalletSession(session)) throw new Error("expected a Hedera wallet session");
+    h.sessions = [
+      {
+        topic: "session",
+        namespaces: { hedera: { accounts: ["hedera:mainnet:0.0.1234"] } },
+      } as { topic: string },
+    ];
+    h.executeCalls = 0;
+    let rowPresent = true;
+    h.pingGate = async () => {
+      rowPresent = false;
+    };
+    await expect(
+      session.executeTransaction(new Uint8Array([1, 2, 3]), {
+        beforeRequest: () => {
+          if (!rowPresent) throw new Error("Payment NOT sent. No wallet request was made.");
+        },
+      }),
+    ).rejects.toThrow(/Payment NOT sent/);
+    expect(h.executeCalls).toBe(0);
   });
 
   it("starts a fresh pairing on tap when none was prepared", async () => {

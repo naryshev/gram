@@ -801,7 +801,7 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
       if (!signatureMapB64url) throw new Error("Wallet returned a signature Gram could not normalize");
       return { signatureMapB64url };
     },
-    async executeTransaction(transactionBytes: Uint8Array) {
+    async executeTransaction(transactionBytes: Uint8Array, options?: { beforeRequest?: () => void }) {
       const stopWatching = watchRelayResumeWhileSigning(connector);
       try {
         await nudgeRelayTransport(connector);
@@ -814,6 +814,8 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
         // before firing hedera_signAndExecuteTransaction so a dead wallet is not
         // handed a payment request that will never settle.
         await assertWalletSessionAlive(connector, accountId);
+        // Recheck synchronously after the awaits above and before the WC request.
+        options?.beforeRequest?.();
         let binary = "";
         for (const byte of transactionBytes) binary += String.fromCharCode(byte);
         const request = Promise.resolve().then(() =>

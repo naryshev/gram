@@ -1,0 +1,446 @@
+import { describe, expect, it } from "vitest";
+import { memoryKeyStore, type KeyStore } from "@gram/crypto";
+import { encodeBase64Url } from "@gram/protocol";
+import { createMemorySession } from "../src/adapters/hedera-session.js";
+import { createChatService } from "../src/lib/chat-service.js";
+import type { MirrorClient } from "../src/lib/mirror.js";
+import { apiChatOptions, createFakeV1 } from "./fake-v1.js";
+
+function stores(): (name: string) => KeyStore {
+  const map = new Map<string, KeyStore>();
+  return (name) => {
+    const existing = map.get(name);
+    if (existing) return existing;
+    const created = memoryKeyStore();
+    map.set(name, created);
+    return created;
+  };
+}
+
+describe("payment follow-ups", () => {
+  it("does not prompt the wallet when the pending row disappears before the wallet request", async () => {
+    await import("../src/polyfills.js");
+    const { PrivateKey } = await import("@hiero-ledger/sdk");
+    const aliceKey = PrivateKey.generateED25519();
+    const bobKey = PrivateKey.generateED25519();
+    const keys = {
+      "0.0.100": aliceKey.publicKey.toStringRaw(),
+      "0.0.200": bobKey.publicKey.toStringRaw(),
+    };
+    let executes = 0;
+    const mirror: MirrorClient = {
+      async getAccount(accountId) {
+        const keyHex = keys[accountId as keyof typeof keys];
+        if (!keyHex) return null;
+        return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex };
+      },
+      async getMessages() {
+        return [];
+      },
+      async getTransaction() {
+        return null;
+      },
+      async listRecentCryptoTransfers() {
+        return [];
+      },
+    };
+    const session = (accountId: "0.0.100" | "0.0.200", key: typeof aliceKey) =>
+      createMemorySession({
+        accountId,
+        async signMessage(message: string) {
+          const prefix = new TextEncoder().encode(`\x19Hedera Signed Message:\n${message.length}${message}`);
+          return { signatureMapB64url: encodeBase64Url(key.sign(prefix)) };
+        },
+        async executeTransaction() {
+          executes += 1;
+          return { transactionId: `${accountId}@1.1` };
+        },
+      });
+    const fake = createFakeV1();
+    let wipeOnPaymentPost = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (wipeOnPaymentPost && (init?.method ?? "GET").toUpperCase() === "POST" && url.includes("/messages")) {
+        localStorage.removeItem("gram-pending-payments:0.0.100");
+      }
+      return fake.fetch(input, init);
+    };
+    const alice = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions({ ...fake, fetch: fetchImpl }));
+    const bob = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+    await alice.ensureReady(session("0.0.100", aliceKey), { explicitDeviceLink: true });
+    await bob.ensureReady(session("0.0.200", bobKey), { explicitDeviceLink: true });
+    await alice.openPeer("0.0.200");
+    wipeOnPaymentPost = true;
+    await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toThrow(/payment record was cleared/);
+    expect(executes).toBe(0);
+  }, 20_000);
+
+  it("marks an orphaned sending bubble failed after expiry and then sends once", async () => {
+    const { alice, executes } = await recipient({ walletError: true });
+    const orphanId = "0.0.100@1700000000.1";
+    localStorage.setItem(
+      "gram-bubbles:0.0.100",
+      JSON.stringify({
+        "0.0.200": [
+          {
+            id: "orphan",
+            from: "0.0.100",
+            amount: "1",
+            tinybars: "100000000",
+            transactionId: orphanId,
+            paymentFrom: "0.0.100",
+            paymentTo: "0.0.200",
+            paymentStatus: "sending",
+            sending: true,
+          },
+        ],
+      }),
+    );
+    const loaded = await alice.loadThread("0.0.200");
+    const orphan = loaded.find((bubble) => bubble.id === "orphan");
+    expect(orphan?.paymentStatus).toBe("failed");
+    expect(orphan?.paymentError).toBe("Payment may not have gone through. Check before resending.");
+    expect(orphan?.paymentError).not.toMatch(/NOT sent/);
+    await alice.sendHbar("0.0.200", 100_000_000n, { confirmResend: true }).catch(() => undefined);
+    expect(executes()).toBe(1);
+  }, 20_000);
+
+  it("does not call a late orphan unsent, prompts a new send, and confirms when the mirror catches up", async () => {
+    const seconds = Math.floor(Date.now() / 1000) - 270;
+    const orphanId = `0.0.100@${seconds}.1`;
+    let landed = false;
+    const { alice, executes } = await recipient({
+      confirmIdNow: () => (landed ? orphanId : undefined),
+    });
+    localStorage.setItem(
+      "gram-bubbles:0.0.100",
+      JSON.stringify({
+        "0.0.200": [
+          {
+            id: "late-orphan",
+            from: "0.0.100",
+            amount: "1",
+            tinybars: "100000000",
+            transactionId: orphanId,
+            paymentFrom: "0.0.100",
+            paymentTo: "0.0.200",
+            paymentStatus: "confirming",
+          },
+        ],
+      }),
+    );
+    const { rememberRecentPayment } = await import("../src/lib/payment-pending.js");
+    rememberRecentPayment("0.0.100", {
+      peer: "0.0.200",
+      transactionId: orphanId,
+      tinybars: "100000000",
+      createdAt: Date.now() - 270_000,
+    });
+    const waiting = await alice.loadThread("0.0.200");
+    const bubble = waiting.find((row) => row.id === "late-orphan");
+    expect(bubble?.paymentStatus).not.toBe("failed");
+    expect(bubble?.paymentError ?? "").not.toMatch(/NOT sent/);
+    await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toMatchObject({
+      paymentFailure: "payment_resend_confirm",
+    });
+    expect(executes()).toBe(0);
+    landed = true;
+    const confirmed = await alice.loadThread("0.0.200");
+    expect(confirmed.find((row) => row.id === "late-orphan")?.paymentStatus).toBe("confirmed");
+  }, 20_000);
+
+  it("passes the pre-request check into the wallet adapter", async () => {
+    await import("../src/polyfills.js");
+    const { PrivateKey } = await import("@hiero-ledger/sdk");
+    const aliceKey = PrivateKey.generateED25519();
+    const bobKey = PrivateKey.generateED25519();
+    const keys = {
+      "0.0.100": aliceKey.publicKey.toStringRaw(),
+      "0.0.200": bobKey.publicKey.toStringRaw(),
+    };
+    let executes = 0;
+    let sawCheck = false;
+    const mirror: MirrorClient = {
+      async getAccount(accountId) {
+        const keyHex = keys[accountId as keyof typeof keys];
+        if (!keyHex) return null;
+        return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex };
+      },
+      async getMessages() {
+        return [];
+      },
+      async getTransaction() {
+        return null;
+      },
+      async listRecentCryptoTransfers() {
+        return [];
+      },
+    };
+    const session = (accountId: "0.0.100" | "0.0.200", key: typeof aliceKey) =>
+      createMemorySession({
+        accountId,
+        async signMessage(message: string) {
+          const prefix = new TextEncoder().encode(`\x19Hedera Signed Message:\n${message.length}${message}`);
+          return { signatureMapB64url: encodeBase64Url(key.sign(prefix)) };
+        },
+        async executeTransaction(_bytes, options) {
+          if (typeof options?.beforeRequest !== "function") {
+            throw new Error("chat-service did not pass the pre-request check");
+          }
+          sawCheck = true;
+          localStorage.removeItem("gram-pending-payments:0.0.100");
+          options.beforeRequest();
+          executes += 1;
+          return { transactionId: `${accountId}@1.1` };
+        },
+      });
+    const fake = createFakeV1();
+    const alice = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+    const bob = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+    await alice.ensureReady(session("0.0.100", aliceKey), { explicitDeviceLink: true });
+    await bob.ensureReady(session("0.0.200", bobKey), { explicitDeviceLink: true });
+    await alice.openPeer("0.0.200");
+    const failure = await alice.sendHbar("0.0.200", 100_000_000n).catch((cause: unknown) => cause);
+    expect(sawCheck).toBe(true);
+    expect(executes).toBe(0);
+    expect(failure).toMatchObject({ paymentOutcome: "unsent" });
+  }, 20_000);
+
+  it("does not rewrite payment storage after another tab signs the account out", async () => {
+    await import("../src/polyfills.js");
+    const { PrivateKey } = await import("@hiero-ledger/sdk");
+    const { clearAccountLocalData } = await import("../src/lib/multi-account.js");
+    const aliceKey = PrivateKey.generateED25519();
+    const bobKey = PrivateKey.generateED25519();
+    const keys = {
+      "0.0.100": aliceKey.publicKey.toStringRaw(),
+      "0.0.200": bobKey.publicKey.toStringRaw(),
+    };
+    let executes = 0;
+    const mirror: MirrorClient = {
+      async getAccount(accountId) {
+        const keyHex = keys[accountId as keyof typeof keys];
+        if (!keyHex) return null;
+        return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex };
+      },
+      async getMessages() {
+        return [];
+      },
+      async getTransaction() {
+        return null;
+      },
+      async listRecentCryptoTransfers() {
+        return [];
+      },
+    };
+    const session = (accountId: "0.0.100" | "0.0.200", key: typeof aliceKey) =>
+      createMemorySession({
+        accountId,
+        async signMessage(message: string) {
+          const prefix = new TextEncoder().encode(`\x19Hedera Signed Message:\n${message.length}${message}`);
+          return { signatureMapB64url: encodeBase64Url(key.sign(prefix)) };
+        },
+        async executeTransaction() {
+          executes += 1;
+          return { transactionId: `${accountId}@1.1` };
+        },
+      });
+    const fake = createFakeV1();
+    let signOutOnPost = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (signOutOnPost && (init?.method ?? "GET").toUpperCase() === "POST" && url.includes("/messages")) {
+        clearAccountLocalData("0.0.100");
+      }
+      return fake.fetch(input, init);
+    };
+    const alice = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions({ ...fake, fetch: fetchImpl }));
+    const bob = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+    await alice.ensureReady(session("0.0.100", aliceKey), { explicitDeviceLink: true });
+    await bob.ensureReady(session("0.0.200", bobKey), { explicitDeviceLink: true });
+    await alice.openPeer("0.0.200");
+    signOutOnPost = true;
+    await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toMatchObject({ paymentOutcome: "unsent" });
+    expect(executes).toBe(0);
+    expect(localStorage.getItem("gram-pending-payments:0.0.100")).toBeNull();
+    expect(localStorage.getItem("gram-bubbles:0.0.100")).toBeNull();
+  }, 20_000);
+
+  it("keeps 12 old failed bubbles under the failed-recheck cap", async () => {
+    const { bob, lookedUp } = await recipient();
+    const failed = Array.from({ length: 12 }, (_, index) => ({
+      id: `failed-${index}`,
+      from: "0.0.100",
+      amount: "1",
+      tinybars: "100000000",
+      transactionId: `0.0.100@${Math.floor(Date.now() / 1000) - index}.1`,
+      paymentFrom: "0.0.100",
+      paymentTo: "0.0.200",
+      paymentStatus: "failed" as const,
+      paymentError: "This payment expired before the mirror node recorded it.",
+    }));
+    localStorage.setItem("gram-bubbles:0.0.200", JSON.stringify({ "0.0.100": failed }));
+    await bob.loadThread("0.0.100");
+    expect(lookedUp.size).toBeLessThanOrEqual(4);
+  }, 20_000);
+
+  it("eventually checks an older payment behind eight newer pending ones", async () => {
+    const older = `0.0.100@${Math.floor(Date.now() / 1000) - 30}.1`;
+    const { bob } = await recipient({ confirmId: older });
+    const newer = Array.from({ length: 8 }, (_, index) => ({
+      id: `pending-${index}`,
+      from: "0.0.100",
+      amount: "1",
+      tinybars: "100000000",
+      transactionId: `0.0.100@${Math.floor(Date.now() / 1000) - index}.2`,
+      paymentFrom: "0.0.100",
+      paymentTo: "0.0.200",
+      paymentStatus: "pending" as const,
+    }));
+    localStorage.setItem(
+      "gram-bubbles:0.0.200",
+      JSON.stringify({
+        "0.0.100": [
+          ...newer,
+          {
+            id: "older",
+            from: "0.0.100",
+            amount: "1",
+            tinybars: "100000000",
+            transactionId: older,
+            paymentFrom: "0.0.100",
+            paymentTo: "0.0.200",
+            paymentStatus: "pending",
+          },
+        ],
+      }),
+    );
+    await bob.loadThread("0.0.100");
+    const second = await bob.loadThread("0.0.100");
+    expect(second.find((bubble) => bubble.id === "older")?.paymentStatus).toBe("confirmed");
+  }, 20_000);
+
+  it("does not label Sender cancelled unless the payment sender posted the update", async () => {
+    const { alice, bob } = await recipient({ rejectWallet: true });
+    await alice.sendHbar("0.0.200", 100_000_000n).catch(() => undefined);
+    await bob.pollInbox();
+    const thread = await bob.loadThread("0.0.100");
+    const payment = thread.find((bubble) => bubble.amount);
+    expect(payment?.paymentAdvisory).toBe("Sender cancelled");
+    expect(payment?.paymentStatus).not.toBe("confirmed");
+  }, 20_000);
+
+  it("does not confirm a failed bubble whose transaction was confirmed in another thread", async () => {
+    const crossId = `0.0.100@${Math.floor(Date.now() / 1000)}.9`;
+    const { bob } = await recipient({ confirmId: crossId });
+    const { markPaymentConfirmed } = await import("../src/lib/payment-pending.js");
+    markPaymentConfirmed("0.0.200", crossId, "0.0.300");
+    localStorage.setItem(
+      "gram-bubbles:0.0.200",
+      JSON.stringify({
+        "0.0.100": [
+          {
+            id: "failed-cross",
+            from: "0.0.100",
+            amount: "1",
+            tinybars: "100000000",
+            transactionId: crossId,
+            paymentFrom: "0.0.100",
+            paymentTo: "0.0.200",
+            paymentStatus: "failed",
+            paymentError: "This payment expired before the mirror node recorded it.",
+          },
+        ],
+      }),
+    );
+    const thread = await bob.loadThread("0.0.100");
+    expect(thread.find((bubble) => bubble.id === "failed-cross")?.paymentStatus).toBe("unverified");
+  }, 20_000);
+
+  it("stops waiting for the payment lock and reports still confirming", async () => {
+    const { setPaymentLockWaitMs, PAYMENT_LOCK_WAIT_MS } = await import("../src/lib/payment-lock.js");
+    setPaymentLockWaitMs(40);
+    try {
+      const { alice } = await recipient({ hangWallet: true });
+      const first = alice.sendHbar("0.0.200", 100_000_000n);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toThrow(/still confirming/);
+      void first;
+    } finally {
+      setPaymentLockWaitMs(PAYMENT_LOCK_WAIT_MS);
+    }
+  }, 20_000);
+});
+
+async function recipient(options?: {
+  confirmId?: string;
+  confirmIdNow?: () => string | undefined;
+  rejectWallet?: boolean;
+  hangWallet?: boolean;
+  walletError?: boolean;
+}) {
+  await import("../src/polyfills.js");
+  const { PrivateKey } = await import("@hiero-ledger/sdk");
+  const aliceKey = PrivateKey.generateED25519();
+  const bobKey = PrivateKey.generateED25519();
+  const keys = {
+    "0.0.100": aliceKey.publicKey.toStringRaw(),
+    "0.0.200": bobKey.publicKey.toStringRaw(),
+  };
+  const lookedUp = new Set<string>();
+  let executes = 0;
+  const mirror: MirrorClient = {
+    async getAccount(accountId) {
+      const keyHex = keys[accountId as keyof typeof keys];
+      if (!keyHex) return null;
+      return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex };
+    },
+    async getMessages() {
+      return [];
+    },
+    async getTransaction(transactionId) {
+      lookedUp.add(transactionId);
+      const confirmId = options?.confirmIdNow?.() ?? options?.confirmId;
+      if (!confirmId) return null;
+      const wanted = confirmId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
+      const got = transactionId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
+      if (got !== wanted) return null;
+      return {
+        transactionId: wanted,
+        entityId: null,
+        consensusTimestamp: "1700000201.000000001",
+        result: "SUCCESS",
+        transfers: [
+          { account: "0.0.100", tinybars: -100_000_000n },
+          { account: "0.0.200", tinybars: 100_000_000n },
+        ],
+      };
+    },
+    async listRecentCryptoTransfers() {
+      return [];
+    },
+  };
+  const session = (accountId: "0.0.100" | "0.0.200", key: typeof aliceKey) =>
+    createMemorySession({
+      accountId,
+      async signMessage(message: string) {
+        const prefix = new TextEncoder().encode(`\x19Hedera Signed Message:\n${message.length}${message}`);
+        return { signatureMapB64url: encodeBase64Url(key.sign(prefix)) };
+      },
+      async executeTransaction() {
+        executes += 1;
+        if (options?.rejectWallet) throw new Error("User rejected");
+        if (options?.hangWallet) return new Promise(() => undefined);
+        if (options?.walletError) throw new Error("Wallet not responding, reopen HashPack");
+        return { transactionId: `${accountId}@1.1` };
+      },
+    });
+  const fake = createFakeV1();
+  const alice = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+  const bob = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+  await alice.ensureReady(session("0.0.100", aliceKey), { explicitDeviceLink: true });
+  await bob.ensureReady(session("0.0.200", bobKey), { explicitDeviceLink: true });
+  await alice.openPeer("0.0.200");
+  await bob.openPeer("0.0.100");
+  return { alice, bob, lookedUp, executes: () => executes };
+}

@@ -49,9 +49,9 @@ export function gateSessionUntilSplashRelease(session: WalletSession): WalletSes
   if (isHederaWalletSession(session)) {
     const hedera: HederaWalletSession = {
       ...gated,
-      async executeTransaction(bytes: Uint8Array) {
+      async executeTransaction(bytes: Uint8Array, options?: { beforeRequest?: () => void }) {
         await waitForSplashRelease();
-        return session.executeTransaction(bytes);
+        return session.executeTransaction(bytes, options);
       },
     };
     markSessionNotLive(hedera);
