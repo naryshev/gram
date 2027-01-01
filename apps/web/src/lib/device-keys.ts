@@ -170,6 +170,7 @@ interface SaveDeviceOptions {
   beforeSave?: () => void;
   /** Replace only if the stored record is still this snapshot. */
   expected?: { value: unknown };
+  clearConversations?: { accountId: string; generation: Uint8Array };
 }
 
 export async function readDeviceRecord(store: DeviceKeyStore): Promise<unknown> {
@@ -261,6 +262,7 @@ async function saveDeviceInner(
         options.expected.value,
         wrapped,
         replacementWrapping ? { key: WRAP_KEY, value: replacementWrapping } : undefined,
+        ...(options.clearConversations ? [options.clearConversations] : []),
       );
     } else {
       const current = await readDeviceRecord(store);

@@ -98,6 +98,9 @@ function installMockIndexedDb(options?: {
                     return key;
                   });
                 },
+                getAllKeys() {
+                  return makeRequest(() => [...map.keys()]);
+                },
                 delete(key: string) {
                   return makeRequest(() => {
                     map.delete(key);
@@ -342,7 +345,7 @@ describe("IndexedDB key store", () => {
     expect(mock.deleteCalls).toBe(1);
     expect(mock.stores.get("bytes")?.size).toBe(0);
   });
-  it("replaces a device record only when the stored bytes still match", async () => {
+  it("replaces a device record only when the stored bytes still match and clears old conversations on reset", async () => {
     const mock = installMockIndexedDb();
     const first = indexedDbKeyStore("0.0.100:device");
     const second = indexedDbKeyStore("0.0.100:device");
@@ -375,6 +378,56 @@ describe("IndexedDB key store", () => {
     ).resolves.toBe(true);
     expect(await first.get("device-secret")).toEqual(new Uint8Array([2]));
     expect(await first.getKey("mls-wrap-key")).toBe(wrapping);
+
+
+    const { saveDevice, readDeviceRecord, createDevice } = await import("../src/lib/device-keys.js");
+    const device = indexedDbKeyStore("0.0.100:device");
+    await device.put("device-secret", new Uint8Array([1, 2, 3]));
+    const bytes = mock.stores.get("bytes")!;
+    const keys = mock.stores.get("keys")!;
+    for (const name of ["bytes", "keys"]) {
+      const map = mock.stores.get(name)!;
+      const key = name === "bytes" ? "mls-state" : "mls-wrap-key";
+      map.set("0.0.100:0.0.800:" + key, new Uint8Array([1]));
+      map.set("0.0.100:self:0.0.100:" + key, new Uint8Array([2]));
+      map.set("0.0.200:0.0.800:" + key, new Uint8Array([3]));
+      map.set("0.0.1000:0.0.800:" + key, new Uint8Array([4]));
+    }
+    const generation = new Uint8Array([9, 9, 9]);
+    const openFresh = await createDevice("0.0.100");
+    await expect(
+      saveDevice(device, openFresh, {
+        replace: true,
+        repairWrappingKey: true,
+        expected: { value: new Uint8Array([0]) },
+        clearConversations: { accountId: "0.0.100", generation },
+      }),
+    ).rejects.toThrow(/stored device changed/);
+    expect(await indexedDbKeyStore("0.0.100:0.0.800").get("mls-state")).toEqual(new Uint8Array([1]));
+    expect(await device.readConversationReset!()).toBeUndefined();
+    expect(keys.has("0.0.100:0.0.800:mls-wrap-key")).toBe(true);
+
+    await saveDevice(device, openFresh, {
+      replace: true,
+      repairWrappingKey: true,
+      expected: { value: await readDeviceRecord(device) },
+      clearConversations: { accountId: "0.0.100", generation },
+    });
+    expect(bytes.has("0.0.100:0.0.800:mls-state")).toBe(false);
+    expect(bytes.has("0.0.100:self:0.0.100:mls-state")).toBe(false);
+    expect(keys.has("0.0.100:0.0.800:mls-wrap-key")).toBe(false);
+    expect(keys.has("0.0.100:self:0.0.100:mls-wrap-key")).toBe(false);
+    expect(keys.has("0.0.100:device:mls-wrap-key")).toBe(true);
+    expect(bytes.get("0.0.200:0.0.800:mls-state")).toEqual(new Uint8Array([3]));
+    expect(bytes.get("0.0.1000:0.0.800:mls-state")).toEqual(new Uint8Array([4]));
+    expect(keys.has("0.0.200:0.0.800:mls-wrap-key")).toBe(true);
+    expect(await device.readConversationReset!()).toEqual(generation);
+
+    const conversation = indexedDbKeyStore("0.0.100:0.0.800");
+    await expect(conversation.putConversationBytes!("mls-state", new Uint8Array([5]), undefined)).resolves.toBe(false);
+    expect(await conversation.get("mls-state")).toBeUndefined();
+    await expect(conversation.putConversationBytes!("mls-state", new Uint8Array([6]), generation)).resolves.toBe(true);
+    expect(await conversation.get("mls-state")).toEqual(new Uint8Array([6]));
   });
 
 });

@@ -250,7 +250,7 @@ import {
 } from "./payment-pending.js";
 import { verifyPaymentClaim } from "./payment-verify.js";
 import { withPaymentSendLock } from "./payment-lock.js";
-import { indexedDbKeyStore } from "./keystore-idb.js";
+import { indexedDbKeyStore, type DeviceKeyStore } from "./keystore-idb.js";
 import { createMirrorClient, paymentRedemptionKey, type MirrorClient } from "./mirror.js";
 import {
   accountsFromState,
@@ -438,6 +438,10 @@ export const UNVERIFIED_REVOCATION_MESSAGE =
 export interface DeviceResetChoice {
   deviceId: string;
   label: string | null;
+  linkedAt?: string | null;
+  lastSeen?: string | null;
+  sameInstallation?: boolean;
+  inboxTopic?: string | null;
 }
 
 export interface ChatService {
@@ -446,7 +450,7 @@ export interface ChatService {
   /** Explicit, user-confirmed recovery for a device record that cannot be loaded. */
   resetDevice?(
     session: WalletSession,
-    options: { confirmed: true; isCurrent?: () => boolean; previousDeviceId?: string },
+    options: { confirmed: true; isCurrent?: () => boolean; /** null registers without revoking any device. */ previousDeviceId?: string | null },
   ): Promise<void>;
   ensureReady(session: WalletSession, options?: EnsureReadyOptions): Promise<void>;
   /** True when this browser's device still needs an interactive wallet signature to link. */
@@ -1315,6 +1319,7 @@ export function createChatService(
   let storedDevice: StoredDevice | null = null;
   let session: HederaWalletSession | null = null;
   const threads = new Map<string, ThreadState>();
+  const pendingConversationCleanups = new Map<string, { deviceId: string; topics: string[] }>();
   const groups = new Map<string, GroupRecord>();
   const topicConversationIds = new Map<string, string>();
   /** Highest sequence observed per topic, so receipt acks never exceed the topic head (400). */
@@ -2512,13 +2517,168 @@ export function createChatService(
     }
   }
 
+  const conversationVersions = new Map<string, number>();
+  const conversationResetGenerations = new Map<string, unknown>();
+  const observedConversations = new Map<string, Set<string>>();
+  const conversationWrites = new Map<string, Set<Promise<void>>>();
+  const conversationStateOwners = new WeakMap<object, { accountId: string; version: number }>();
+
+  function observeConversation(accountId: string, topicId: string): void {
+    let topics = observedConversations.get(accountId);
+    if (!topics) {
+      topics = new Set<string>();
+      observedConversations.set(accountId, topics);
+    }
+    topics.add(topicId);
+  }
+
+  function conversationTopics(accountId: string): string[] {
+    const topics = new Set<string>(observedConversations.get(accountId) ?? []);
+    const add = (topic: unknown) => {
+      if (typeof topic === "string" && topic && topic !== "device") topics.add(topic);
+    };
+    add("self:" + accountId);
+    try {
+      const saved = readAccountJson<Record<string, string>>(THREAD_KEY, accountId, {});
+      if (saved && typeof saved === "object") Object.values(saved).forEach(add);
+      const savedGroups = readAccountJson<GroupRecord[]>(GROUP_KEY, accountId, []);
+      if (Array.isArray(savedGroups)) savedGroups.forEach((group) => add(group?.topicId));
+      for (const key of [CURSOR_KEY, THREAD_START_KEY]) {
+        const values = readAccountJson<Record<string, unknown>>(key, accountId, {});
+        if (values && typeof values === "object") Object.keys(values).forEach(add);
+      }
+    } catch {
+      // IndexedDB enumerates all stored conversations independently of local metadata.
+    }
+    if (session?.accountId === accountId) {
+      for (const thread of threads.values()) add(thread.topicId);
+      for (const detached of pendingDetached.values()) {
+        for (const thread of detached.threads.values()) add(thread.topicId);
+      }
+      for (const group of groups.values()) add(group.topicId);
+    }
+    return [...topics].filter((topic) => topic !== "device");
+  }
+
+  async function finishConversationCleanup(accountId: string, deviceId: string): Promise<void> {
+    let pending = pendingConversationCleanups.get(accountId);
+    if (!pending) {
+      try {
+        const raw = localStorage.getItem("gram-device-reset-cleanup:" + accountId);
+        if (raw) pending = JSON.parse(raw) as { deviceId: string; topics: string[] };
+      } catch {
+        throw new Error("Couldn't read the previous device reset cleanup.");
+      }
+    }
+    if (!pending || pending.deviceId !== deviceId) return;
+    await Promise.allSettled([...(conversationWrites.get(accountId) ?? [])]);
+    for (const topic of pending.topics) {
+      if (topic === "device") continue;
+      const conversation = keyStoreFor(accountId + ":" + topic);
+      await conversation.del("mls-state");
+      await conversation.del("mls-wrap-key");
+    }
+    pendingConversationCleanups.delete(accountId);
+    try {
+      localStorage.removeItem("gram-device-reset-cleanup:" + accountId);
+    } catch {
+      // The in-memory marker is cleared.
+    }
+  }
+
+  function discardConversationMemory(accountId: string): void {
+    conversationVersions.set(accountId, (conversationVersions.get(accountId) ?? 0) + 1);
+    if (session?.accountId !== accountId) return;
+    for (const thread of threads.values()) {
+      if (thread.mls) conversationStateOwners.set(thread.mls, { accountId, version: -1 });
+    }
+    for (const detached of pendingDetached.values()) {
+      for (const thread of detached.threads.values()) {
+        if (thread.mls) conversationStateOwners.set(thread.mls, { accountId, version: -1 });
+      }
+    }
+    for (const [key, thread] of threads) threads.set(key, { ...thread, mls: null });
+    pendingDetached.clear();
+  }
+
   async function persistThread(peer: string, thread: ThreadState): Promise<void> {
     if (!thread.mls || !session) return;
-    const store = keyStoreFor(`${session.accountId}:${thread.topicId}`);
-    await exportWrappedState(store, thread.mls);
-    const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, session.accountId, {});
+    const accountId = session.accountId;
+    const mls = thread.mls;
+    const topicId = thread.topicId;
+    observeConversation(accountId, topicId);
+    const version = conversationVersions.get(accountId) ?? 0;
+    let owner = conversationStateOwners.get(mls);
+    if (!owner) {
+      owner = { accountId, version };
+      conversationStateOwners.set(mls, owner);
+    }
+    if (owner.accountId === accountId && owner.version !== version) return;
+    const store = keyStoreFor(accountId + ":" + topicId) as DeviceKeyStore;
+    let stale = false;
+    const current = () => (conversationVersions.get(accountId) ?? 0) === version;
+    const operation = (async () => {
+      let generation: unknown;
+      let guarded = false;
+      if (store.putConversationBytes && store.readConversationReset) {
+        if (!conversationResetGenerations.has(accountId)) {
+          conversationResetGenerations.set(accountId, await store.readConversationReset());
+        }
+        generation = conversationResetGenerations.get(accountId);
+        guarded = true;
+      }
+      if (!current()) {
+        stale = true;
+        return;
+      }
+      const guardedStore: DeviceKeyStore = {
+        get: (key) => store.get(key),
+        getKey: (key) => store.getKey(key),
+        del: (key) => store.del(key),
+        put: async (key, value) => {
+          if (!current()) {
+            stale = true;
+            return;
+          }
+          if (guarded) {
+            if (!(await store.putConversationBytes!(key, value, generation))) stale = true;
+          } else {
+            await store.put(key, value);
+          }
+        },
+        putKey: async (key, value) => {
+          if (!current()) {
+            stale = true;
+            return false;
+          }
+          if (guarded && store.putConversationKey) {
+            return store.putConversationKey(key, value, generation);
+          }
+          return store.putKey(key, value);
+        },
+      };
+      await exportWrappedState(guardedStore, mls);
+    })();
+    let writes = conversationWrites.get(accountId);
+    if (!writes) {
+      writes = new Set();
+      conversationWrites.set(accountId, writes);
+    }
+    const tracked = operation.catch(() => undefined);
+    writes.add(tracked);
+    try {
+      try {
+        await operation;
+      } catch (cause) {
+        if (!stale) throw cause;
+      }
+    } finally {
+      writes.delete(tracked);
+    }
+    if (stale || !current()) return;
+    const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, accountId, {});
     cursors[thread.topicId] = thread.cursor;
-    writeAccountJson(CURSOR_KEY, session.accountId, cursors);
+    writeAccountJson(CURSOR_KEY, accountId, cursors);
     void peer;
   }
 
@@ -2616,9 +2776,15 @@ export function createChatService(
 
   async function restoreThread(topicId: string): Promise<ClientState | null> {
     if (!session) return null;
-    const store = keyStoreFor(`${session.accountId}:${topicId}`);
+    const accountId = session.accountId;
+    const version = conversationVersions.get(accountId) ?? 0;
+    observeConversation(accountId, topicId);
+    const store = keyStoreFor(accountId + ":" + topicId);
     try {
-      return await importWrappedState(store);
+      const state = await importWrappedState(store);
+      if ((conversationVersions.get(accountId) ?? 0) !== version) return null;
+      conversationStateOwners.set(state, { accountId, version });
+      return state;
     } catch {
       return null;
     }
@@ -3774,7 +3940,11 @@ export function createChatService(
         keyType: pending.keyType,
       });
     }
-    if (!pending.resetRequiresRevocation || pending.replaceRevokeEnvelope) {
+    if (
+      !pending.resetRequiresRevocation ||
+      pending.replaceRevokeEnvelope ||
+      explicitResetChoice(pending.accountId, pending.deviceId)
+    ) {
       clearResetRevocation(pending.accountId, pending.deviceId);
     }
     await revokeReplacedInstallationDevice(api).catch(() => {});
@@ -3838,6 +4008,7 @@ export function createChatService(
 
   async function revokeReplacedInstallationDevice(api: GramApiSession): Promise<void> {
     if (!apiUrl || !storedDevice) return;
+    if (explicitResetChoice(storedDevice.material.account, storedDevice.material.deviceId)) return;
     const token = api.tokens?.access;
     if (!token) return;
     const response = await baseFetch(`${apiUrl.replace(/\/$/, "")}/v1/devices/replaced`, {
@@ -3967,6 +4138,7 @@ export function createChatService(
   type PendingResetRevocation = { newDeviceId: string; oldDeviceId: string; envelope: string };
   const pendingResetRevocations = new Map<string, PendingResetRevocation>();
   let resetRelink: { accountId: string; deviceId: string; oldAlreadyRevoked?: boolean } | null = null;
+  const explicitResetChoices = new Map<string, { deviceId: string }>();
 
   function readLocal(key: string): string | null {
     try {
@@ -4077,7 +4249,7 @@ export function createChatService(
         resetRelink.oldAlreadyRevoked === true) ||
       readLocal("gram-device-reset-old:" + next.accountId) === device.material.deviceId;
     let replaceCandidate: Awaited<ReturnType<typeof lookupReplaceCandidate>>;
-    if (resetOldAlreadyRevoked) {
+    if (resetOldAlreadyRevoked || explicitResetChoice(next.accountId, device.material.deviceId)) {
       replaceCandidate = null;
     } else if (resetRequiresRevocation && apiUrl && installationId()) {
       const response = await fetchImpl(
@@ -4237,12 +4409,23 @@ export function createChatService(
   /** Load the stored device, or create one only when the store is really empty. */
   async function obtainDevice(store: KeyStore, accountId: string, epoch: number): Promise<StoredDevice> {
     try {
+      const loadedGeneration = await (store as DeviceKeyStore).readConversationReset?.();
       let device = await loadDevice(store, accountId);
       if (!device) {
         device = await createDevice(accountId);
         await saveDevice(store, device);
       }
+      await finishConversationCleanup(accountId, device.material.deviceId);
       if (!isStale(epoch, accountId)) {
+        if (
+          (store as DeviceKeyStore).readConversationReset &&
+          (!conversationResetGenerations.has(accountId) ||
+            !storedDevice ||
+            storedDevice.material.account !== accountId ||
+            storedDevice.material.deviceId !== device.material.deviceId)
+        ) {
+          conversationResetGenerations.set(accountId, loadedGeneration);
+        }
         clearDeviceLoadFailedOnly(accountId);
         rememberLocalDevice(accountId, device.material.deviceId);
       }
@@ -4812,6 +4995,8 @@ export function createChatService(
         ) return;
         const current = session;
         // Drop the old in-memory key immediately and invalidate work started with it.
+        discardConversationMemory(data.accountId);
+        conversationResetGenerations.delete(data.accountId);
         service.detachAccount?.();
         setDeviceLoadFailed(data.accountId, false);
         void service
@@ -4842,7 +5027,7 @@ export function createChatService(
 
   async function resetUnreadableDevice(
     requested: WalletSession,
-    options: { confirmed: true; isCurrent?: () => boolean; previousDeviceId?: string },
+    options: { confirmed: true; isCurrent?: () => boolean; previousDeviceId?: string | null },
   ): Promise<void> {
     if (options?.confirmed !== true) throw new Error("Confirm the device reset first.");
     if (!isHederaWalletSession(requested) || requested.network !== "mainnet") {
@@ -4860,7 +5045,10 @@ export function createChatService(
     if (deviceReset) throw new Error("A device reset is already in progress.");
     const token = {};
     deviceReset = token;
-    const store = keyStoreFor(accountId + ":device");
+    const store = keyStoreFor(accountId + ":device") as DeviceKeyStore;
+    const selected = options.previousDeviceId;
+    const hasChoice = selected !== undefined;
+    if (selected === "") throw new Error("Choose the previous device before resetting this device. This device was not reset.");
     const check = () => {
       if (isStale(epoch, accountId) || (options.isCurrent && !options.isCurrent())) {
         throw new Error("The active account changed. This device was not reset.");
@@ -4876,12 +5064,36 @@ export function createChatService(
       if (!account || (account.keyType !== "ED25519" && account.keyType !== "ECDSA_SECP256K1") || !account.keyHex) {
         throw new Error("Couldn't verify this account's wallet. This device was not reset.");
       }
+      // Require the choice before opening the wallet, unless the original device is readable again.
+      if (apiUrl) {
+        let readable: StoredDevice | null = null;
+        try {
+          readable = await loadDevice(store, accountId);
+        } catch {
+          // The unreadable record still needs a choice.
+        }
+        check();
+        if (!readable || hasChoice) {
+          const previous = await findResetPreviousDevice(accountId, readable);
+          check();
+          if (!readable && !hasChoice && previous.ambiguous) {
+            throw new Error("Choose the previous device to revoke, or register a new device without revoking. This device was not reset.");
+          }
+        }
+      }
       const signedAt = Date.now();
       const text = [
         "Gram: reset this device",
         "Network: mainnet",
         "Account: " + accountId,
         ...(revokedDeviceId ? ["Device: " + revokedDeviceId] : []),
+        ...(hasChoice
+          ? [
+              selected === null
+                ? "Previous device: none / register a new device without revoking any device"
+                : "Previous device to revoke: " + selected,
+            ]
+          : []),
         "This device will lose access to past encrypted messages and must be linked again.",
         "You must add this device back to your groups. Past messages won't be readable on it.",
         "Issued at: " + utcStamp(new Date()),
@@ -4933,32 +5145,39 @@ export function createChatService(
         let oldAlreadyRevoked = false;
         const fresh = await createDevice(accountId);
         check();
+        let explicitChoice = false;
         if (apiUrl) {
           const previous = await findResetPreviousDevice(accountId, existingDevice);
           check();
-          // A device already marked revoked needs no second revocation.
-          const candidate =
-            revokedDeviceId !== null && previous.row?.deviceId === revokedDeviceId
-              ? null
-              : await strictReplaceCandidate(accountId);
-          check();
           let target = previous.row;
-          if (options.previousDeviceId) {
-            target = previous.active.find((row) => row.deviceId === options.previousDeviceId) ?? null;
-            if (!target) throw new Error("The selected previous device is no longer active. This device was not reset.");
+          let candidate: Awaited<ReturnType<typeof strictReplaceCandidate>> = null;
+          if (!previous.row) {
+            // Neither an installation candidate nor a single active device identifies this browser.
+            if (!hasChoice) {
+              if (previous.ambiguous || previous.active.length > 0) {
+                throw new Error("Choose the previous device to revoke, or register a new device without revoking. This device was not reset.");
+              }
+            } else if (selected !== null) {
+              target = previous.active.find((row) => row.deviceId === selected) ?? null;
+              if (!target) throw new Error("The selected previous device is no longer active. This device was not reset.");
+            }
+            explicitChoice = true;
+          } else {
+            if (hasChoice && selected !== previous.row.deviceId) {
+              throw new Error("The selected previous device doesn't match this browser. This device was not reset.");
+            }
+            // A device already marked revoked needs no second revocation.
+            candidate =
+              revokedDeviceId !== null && previous.row.deviceId === revokedDeviceId
+                ? null
+                : await strictReplaceCandidate(accountId);
+            check();
           }
           if (target?.status === "revoked") oldAlreadyRevoked = true;
           if (
-            !target &&
-            !candidate &&
-            previous.ambiguous
-          ) {
-            throw new Error("Choose the previous device to revoke before resetting this device. This device was not reset.");
-          }
-          if (
             target &&
             target.status === "active" &&
-            (!candidate || candidate.deviceId !== target.deviceId)
+            (explicitChoice || !candidate || candidate.deviceId !== target.deviceId)
           ) {
             // The installation replacement endpoint can't revoke this older binding.
             const parsed = parseBindingText(target.binding.text);
@@ -4970,7 +5189,11 @@ export function createChatService(
               device: target,
             });
             check();
-            if (!previousBinding) {
+            if (
+              !previousBinding ||
+              previousBinding.deviceId !== target.deviceId ||
+              (explicitChoice && previousBinding.deviceId !== selected)
+            ) {
               throw new Error("Couldn't verify the previous device. This device was not reset.");
             }
             const revokeText = buildRevocationText({
@@ -5031,34 +5254,77 @@ export function createChatService(
           "gram-device-reset:" + accountId,
           "gram-device-reset-revoke:" + accountId,
           "gram-device-reset-old:" + accountId,
+          "gram-device-reset-choice:" + accountId,
+          "gram-device-reset-cleanup:" + accountId,
         ];
         const previousMetadata = markerKeys.map((key) => readLocal(key));
         const previousPending = pendingResetRevocations.get(accountId);
+        const previousExplicit = explicitResetChoices.get(accountId);
+        const previousCleanup = pendingConversationCleanups.get(accountId);
         const restoreMetadata = () => {
           markerKeys.forEach((key, index) => writeLocal(key, previousMetadata[index] ?? null));
           if (previousPending) pendingResetRevocations.set(accountId, previousPending);
           else pendingResetRevocations.delete(accountId);
+          if (previousExplicit) explicitResetChoices.set(accountId, previousExplicit);
+          else explicitResetChoices.delete(accountId);
+          if (previousCleanup) pendingConversationCleanups.set(accountId, previousCleanup);
+          else pendingConversationCleanups.delete(accountId);
         };
+        const generation = crypto.getRandomValues(new Uint8Array(16));
+        const cleanup = { deviceId: fresh.material.deviceId, topics: conversationTopics(accountId) };
         if (apiUrl) {
           writeLocal(markerKeys[0]!, fresh.material.deviceId);
           writeLocal(markerKeys[1]!, fallbackRevocation ? JSON.stringify(fallbackRevocation) : null);
           writeLocal(markerKeys[2]!, oldAlreadyRevoked ? fresh.material.deviceId : null);
+          writeLocal(markerKeys[3]!, explicitChoice ? fresh.material.deviceId : null);
           if (fallbackRevocation) pendingResetRevocations.set(accountId, fallbackRevocation);
           else pendingResetRevocations.delete(accountId);
+          if (explicitChoice) explicitResetChoices.set(accountId, { deviceId: fresh.material.deviceId });
+          else explicitResetChoices.delete(accountId);
+        }
+        // IndexedDB deletes conversation state atomically with the new device.
+        // Other stores retry a cleanup tied to the new device after a successful commit.
+        const atomicCleanup = Boolean(store.compareAndSwapBytes);
+        if (!atomicCleanup) {
+          writeLocal(markerKeys[4]!, JSON.stringify(cleanup));
+          pendingConversationCleanups.set(accountId, cleanup);
+        } else {
+          writeLocal(markerKeys[4]!, null);
+          pendingConversationCleanups.delete(accountId);
         }
         try {
+          if (apiUrl && explicitChoice && readLocal(markerKeys[3]!) !== fresh.material.deviceId) {
+            throw new Error("Couldn't save the device reset choice. This device was not reset.");
+          }
           await saveDevice(store, fresh, {
             replace: true,
             repairWrappingKey: true,
             expected: { value: before },
+            clearConversations: { accountId, generation },
             beforeSave: check,
           });
         } catch (cause) {
           restoreMetadata();
           throw cause;
         }
-        publishDeviceChange(accountId, fresh.material.deviceId);
-        resetRelink = { accountId, deviceId: fresh.material.deviceId, oldAlreadyRevoked };
+        discardConversationMemory(accountId);
+        if (atomicCleanup) conversationResetGenerations.set(accountId, generation);
+        try {
+          if (!atomicCleanup) await finishConversationCleanup(accountId, fresh.material.deviceId);
+        } catch (cause) {
+          if (!isStale(epoch, accountId)) {
+            lifecycle += 1;
+            authInFlight = null;
+            bindInFlight = null;
+            engine = null;
+            storedDevice = null;
+            setDeviceLoadFailed(accountId, false);
+          }
+          throw cause;
+        } finally {
+          publishDeviceChange(accountId, fresh.material.deviceId);
+          resetRelink = { accountId, deviceId: fresh.material.deviceId, oldAlreadyRevoked };
+        }
         if (isStale(epoch, accountId)) return;
         lifecycle += 1;
         authInFlight = null;
@@ -5110,16 +5376,14 @@ export function createChatService(
       const row = own.devices.find((item) => item.deviceId === known);
       if (row) return { row, active, ambiguous: false };
     }
-    const inbox = readLocal(accountStorageKey(INBOX_KEY, accountId)) ?? inboxTopic;
-    if (inbox) {
-      const matches = own.devices.filter((row) => {
-        const binding = parseBindingText(row.binding.text);
-        return row.deviceId !== undefined && (own.inboxTopics[row.deviceId] === inbox || binding?.inboxTopic === inbox);
-      });
-      if (matches.length === 1) return { row: matches[0]!, active, ambiguous: false };
-    }
-    if (active.length === 1) return { row: active[0]!, active, ambiguous: false };
-    return { row: null, active, ambiguous: active.length > 1 };
+    // Never infer which device an unreadable record belonged to.
+    return { row: null, active, ambiguous: active.length > 0 };
+  }
+
+  function explicitResetChoice(accountId: string, deviceId: string): boolean {
+    const memory = explicitResetChoices.get(accountId);
+    if (memory?.deviceId === deviceId) return true;
+    return readLocal("gram-device-reset-choice:" + accountId) === deviceId;
   }
 
   async function finishResetRevocation(accountId: string, deviceId: string): Promise<void> {
@@ -5966,14 +6230,35 @@ export function createChatService(
     async deviceResetChoices(next) {
       if (!apiUrl || !session || session.accountId !== next.accountId) return [];
       if (getUnverifiedDeviceRevocation(next.accountId)) return [];
-      const candidate = await strictReplaceCandidate(next.accountId);
-      if (candidate) return [];
-      const previous = await findResetPreviousDevice(next.accountId, null);
-      if (!previous.ambiguous) return [];
-      return previous.active.map((row) => ({
-        deviceId: row.deviceId,
-        label: row.deviceLabel ?? null,
-      }));
+      const epoch = lifecycle;
+      let readable: StoredDevice | null = null;
+      try {
+        readable = await loadDevice(keyStoreFor(next.accountId + ":device"), next.accountId);
+      } catch {
+        // Use local identification metadata for the unreadable device.
+      }
+      if (isStale(epoch, next.accountId)) return [];
+      const previous = await findResetPreviousDevice(next.accountId, readable);
+      if (isStale(epoch, next.accountId) || !previous.ambiguous) return [];
+      const candidate = await lookupReplaceCandidate(next.accountId);
+      if (isStale(epoch, next.accountId)) return [];
+      const api = apiSession;
+      const listed =
+        api?.tokens?.access
+          ? await api.client.devicesList().catch(() => [])
+          : [];
+      if (isStale(epoch, next.accountId)) return [];
+      return previous.active.map((row) => {
+        const details = listed.find((item) => item.deviceId === row.deviceId);
+        const binding = parseBindingText(row.binding.text);
+        return {
+          deviceId: row.deviceId,
+          label: details?.label ?? row.deviceLabel ?? null,
+          linkedAt: details?.linkedAt ?? binding?.issuedAt ?? null,
+          sameInstallation: candidate?.deviceId === row.deviceId,
+          inboxTopic: binding?.inboxTopic ?? null,
+        };
+      });
     },
 
     async openSelf() {
@@ -8263,6 +8548,11 @@ export function createChatService(
       await clearAccountKeystore(accountId);
       // Pending-DM queue key lives in the "pending-dms:<account>" namespace.
       await clearAccountPendingDmKey(accountId);
+      writeLocal("gram-local-device:" + accountId, null);
+      pendingConversationCleanups.delete(accountId);
+      explicitResetChoices.delete(accountId);
+      pendingResetRevocations.delete(accountId);
+      conversationResetGenerations.delete(accountId);
       if (isCurrent) {
         setPendingDmsAccount(null);
         disposeChatStateControl();

@@ -9,6 +9,11 @@ import {
 import { UNVERIFIED_REVOCATION_MESSAGE, type DeviceResetChoice } from "../lib/chat-service.js";
 import { DEVICE_LOAD_ERROR_MESSAGE } from "../lib/device-keys.js";
 
+function displayTime(value: string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+}
+
 export function DeviceUnlockRetryBanner() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
@@ -31,11 +36,14 @@ export function DeviceUnlockRetryBanner() {
   const [choices, setChoices] = useState<DeviceResetChoice[]>([]);
   const [previousDeviceId, setPreviousDeviceId] = useState("");
   const [loadingChoices, setLoadingChoices] = useState(false);
+  const [choicesError, setChoicesError] = useState(false);
+  const [choicesRevision, setChoicesRevision] = useState(0);
   const inFlight = useRef(false);
 
   useEffect(() => {
     setChoices([]);
     setPreviousDeviceId("");
+    setChoicesError(false);
     if (!failed || !session || confirmAccount !== session.accountId || !runtime.chat.deviceResetChoices) {
       setLoadingChoices(false);
       return;
@@ -48,7 +56,7 @@ export function DeviceUnlockRetryBanner() {
         if (!cancelled) setChoices(rows);
       })
       .catch(() => {
-        // The reset itself checks the previous device again and reports any error.
+        if (!cancelled) setChoicesError(true);
       })
       .finally(() => {
         if (!cancelled) setLoadingChoices(false);
@@ -56,7 +64,7 @@ export function DeviceUnlockRetryBanner() {
     return () => {
       cancelled = true;
     };
-  }, [confirmAccount, failed, runtime, session]);
+  }, [confirmAccount, failed, runtime, session, choicesRevision]);
 
   if (!session || !failed) return null;
 
@@ -81,7 +89,14 @@ export function DeviceUnlockRetryBanner() {
   };
 
   const reset = async () => {
-    if (inFlight.current || !confirming || !runtime.chat.resetDevice) return;
+    if (
+      inFlight.current ||
+      !confirming ||
+      !runtime.chat.resetDevice ||
+      loadingChoices ||
+      choicesError ||
+      (choices.length > 0 && !previousDeviceId)
+    ) return;
     inFlight.current = true;
     setBusy(true);
     setResetError(null);
@@ -90,7 +105,9 @@ export function DeviceUnlockRetryBanner() {
       await runtime.chat.resetDevice(session, {
         confirmed: true,
         isCurrent,
-        ...(previousDeviceId ? { previousDeviceId } : {}),
+        ...(choices.length > 0 && previousDeviceId
+          ? { previousDeviceId: previousDeviceId === "none" ? null : previousDeviceId }
+          : {}),
       });
       if (!isCurrent()) return;
       await runtime.chat.openSelf?.();
@@ -100,6 +117,9 @@ export function DeviceUnlockRetryBanner() {
           accountId: session.accountId,
           message: cause instanceof Error ? cause.message : "Couldn't reset this device. Try again.",
         });
+        if (cause instanceof Error && /Choose the previous device|selected previous device/.test(cause.message)) {
+          setChoicesRevision((value) => value + 1);
+        }
       }
     } finally {
       inFlight.current = false;
@@ -127,24 +147,51 @@ export function DeviceUnlockRetryBanner() {
             readable on this device. You'll need to be re-added to your existing groups; this
             device won't rejoin them automatically. Your wallet will ask you to sign to confirm.
           </p>
+          {choicesError ? (
+            <p>
+              Couldn't load your account's devices.{" "}
+              <button type="button" disabled={busy} onClick={() => setChoicesRevision((value) => value + 1)}>
+                Try loading devices again
+              </button>
+            </p>
+          ) : null}
           {choices.length > 0 ? (
-            <label>
-              Gram couldn't tell which previous device belongs to this browser. Choose the old
-              device to revoke:
-              <select
-                aria-label="Previous device to revoke"
-                value={previousDeviceId}
-                disabled={busy}
-                onChange={(event) => setPreviousDeviceId(event.target.value)}
-              >
-                <option value="">Choose a device</option>
-                {choices.map((choice) => (
-                  <option key={choice.deviceId} value={choice.deviceId}>
-                    {choice.label ? choice.label + " (" + choice.deviceId + ")" : choice.deviceId}
-                  </option>
-                ))}
-              </select>
-            </label>
+            <fieldset disabled={busy}>
+              <legend>
+                Gram couldn't tell which previous device belongs to this browser. Choose which
+                device this browser was. The device you choose will be revoked.
+              </legend>
+              {choices.map((choice) => (
+                <label key={choice.deviceId} style={{ display: "block" }}>
+                  <input
+                    type="radio"
+                    name="previous-device"
+                    value={choice.deviceId}
+                    checked={previousDeviceId === choice.deviceId}
+                    onChange={() => setPreviousDeviceId(choice.deviceId)}
+                  />{" "}
+                  {[
+                    (choice.label || "Unlabeled device") + " (" + choice.deviceId + ")",
+                    choice.sameInstallation ? "Same installation as this browser" : null,
+                    choice.inboxTopic ? "Inbox " + choice.inboxTopic : null,
+                    choice.linkedAt ? "Linked " + displayTime(choice.linkedAt) : null,
+                    choice.lastSeen ? "Last seen " + displayTime(choice.lastSeen) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" — ")}
+                </label>
+              ))}
+              <label style={{ display: "block" }}>
+                <input
+                  type="radio"
+                  name="previous-device"
+                  value="none"
+                  checked={previousDeviceId === "none"}
+                  onChange={() => setPreviousDeviceId("none")}
+                />{" "}
+                None / register a new device without revoking
+              </label>
+            </fieldset>
           ) : null}
           {resetError?.accountId === session.accountId ? <p>{resetError.message}</p> : null}
         </div>
@@ -167,7 +214,7 @@ export function DeviceUnlockRetryBanner() {
             </button>
             <button
               type="button"
-              disabled={busy || loadingChoices || (choices.length > 0 && !previousDeviceId)}
+              disabled={busy || loadingChoices || choicesError || (choices.length > 0 && !previousDeviceId)}
               onClick={() => void reset()}
             >
               {busy ? "Waiting for wallet…" : "Sign and reset"}
