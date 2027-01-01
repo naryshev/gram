@@ -52,6 +52,7 @@ export function perAccountStorageKeys(accountId: string): string[] {
     "gram-recent-payments",
     "gram-uncertain-payments",
     "gram-uncertain-overflow",
+    "gram-payment-generation",
     "gram-groups",
     "gram-self-notes",
     "gram-self-bubbles",

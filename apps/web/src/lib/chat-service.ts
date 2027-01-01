@@ -237,7 +237,9 @@ import {
   clearUncertainPayment,
   clearUnresolvedOverflow,
   listUncertainPayments,
+  consumePaymentConfirmGeneration,
   overflowPaymentAmount,
+  paymentConfirmGeneration,
   peerHasUnresolvedOverflow,
   rememberUncertainPayment,
 } from "./payment-pending.js";
@@ -4950,6 +4952,7 @@ export function createChatService(
       }
     }
     markPaymentConfirmed(current.accountId, transactionId, peer);
+    consumePaymentConfirmGeneration(current.accountId, peer);
     clearUncertainPayment(current.accountId, transactionId);
     clearUnresolvedOverflow(current.accountId, peer);
     updatePendingPayment(current.accountId, transactionId, { status: "confirmed", confirmed: true });
@@ -5097,7 +5100,7 @@ export function createChatService(
         ),
         {
           paymentFailure: PAYMENT_RESEND_CONFIRM,
-          paymentConfirmToken: "overflow",
+          paymentConfirmToken: paymentConfirmGeneration(accountId, peer),
         },
       );
     }
@@ -5204,11 +5207,10 @@ export function createChatService(
       }
       unresolvedAmount = row.tinybars;
     }
-    const confirmToken = unresolvedConfirmToken([...found.keys()]);
     if (unresolvedAmount && !confirmResend) {
       throw Object.assign(new Error(paymentUncertainConfirmMessage(formatTinybars(parseTinybarsAmount(unresolvedAmount)))), {
         paymentFailure: PAYMENT_RESEND_CONFIRM,
-        paymentConfirmToken: confirmToken,
+        paymentConfirmToken: paymentConfirmGeneration(accountId, peer),
       });
     }
     return null;
@@ -5291,7 +5293,7 @@ export function createChatService(
       }
     }
     if (options?.confirmResend) {
-      const expected = currentUnresolvedToken(current.accountId, to);
+      const expected = paymentConfirmGeneration(current.accountId, to);
       if ((options.confirmToken ?? "") !== expected) {
         const uncertain = await guardUncertainPayments(current.accountId, to, false);
         if (uncertain) return uncertain;
@@ -5375,6 +5377,7 @@ export function createChatService(
             else if (localRecent[0]) recentAmount = parseTinybarsAmount(localRecent[0].tinybars);
             throw Object.assign(new Error(paymentResendConfirmMessage(formatTinybars(recentAmount))), {
               paymentFailure: PAYMENT_RESEND_CONFIRM,
+              paymentConfirmToken: paymentConfirmGeneration(current.accountId, to),
             });
           }
         } catch (cause) {
@@ -5386,6 +5389,7 @@ export function createChatService(
         if (recentError) {
           throw Object.assign(new Error(PAYMENT_RECENT_CHECK_FAILED_MESSAGE), {
             paymentFailure: PAYMENT_RESEND_CONFIRM,
+            paymentConfirmToken: paymentConfirmGeneration(current.accountId, to),
           });
         }
       }
@@ -5411,6 +5415,7 @@ export function createChatService(
         confirmed: false,
         status: "pending" as const,
       };
+      if (options?.confirmResend) consumePaymentConfirmGeneration(current.accountId, to);
       if (options?.replaceTransactionId) {
         saveReplacementPayment(current.accountId, options.replaceTransactionId, pendingRow);
       } else {
@@ -6679,7 +6684,7 @@ export function createChatService(
           new Error(paymentUncertainConfirmMessage(formatTinybars(parseTinybarsAmount(pending.tinybars)))),
           {
             paymentFailure: PAYMENT_RESEND_CONFIRM,
-            paymentConfirmToken: currentUnresolvedToken(current.accountId, parsePaymentAccount(peer)),
+            paymentConfirmToken: paymentConfirmGeneration(current.accountId, parsePaymentAccount(peer)),
           },
         );
       }

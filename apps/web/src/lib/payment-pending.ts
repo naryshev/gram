@@ -417,6 +417,39 @@ export function listUncertainPayments(accountId: string, peer?: string, sinceMs 
   return kept.filter((row) => !peer || row.peer === peer);
 }
 
+const PAYMENT_GENERATION_KEY = "gram-payment-generation";
+
+function readPaymentGenerations(accountId: string): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(`${PAYMENT_GENERATION_KEY}:${accountId}`);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : {};
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [peer, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) out[peer] = value;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function paymentConfirmGeneration(accountId: string, peer: string): string {
+  const owner = parsePaymentAccount(accountId);
+  const conversation = parsePaymentAccount(peer);
+  return String(readPaymentGenerations(owner)[conversation] ?? 0);
+}
+
+export function consumePaymentConfirmGeneration(accountId: string, peer: string): string {
+  const owner = parsePaymentAccount(accountId);
+  const conversation = parsePaymentAccount(peer);
+  const generations = readPaymentGenerations(owner);
+  const next = (generations[conversation] ?? 0) + 1;
+  generations[conversation] = next;
+  localStorage.setItem(`${PAYMENT_GENERATION_KEY}:${owner}`, JSON.stringify(generations));
+  return String(next);
+}
+
 export function clearUncertainPayment(accountId: string, transactionId: string): void {
   const owner = parsePaymentAccount(accountId);
   const wanted = parsePaymentTransactionId(transactionId).mirrorId;

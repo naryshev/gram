@@ -314,8 +314,9 @@ describe("payment follow-ups", () => {
     });
     expect(rejected.executes()).toBe(1);
 
+    localStorage.clear();
     const broad = await recipient({ rejectWallet: true });
-    const sent = await broad.alice.sendHbar("0.0.200", 100_000_000n, { confirmResend: true });
+    const sent = await broad.alice.sendHbar("0.0.200", 100_000_000n);
     expect(sent.status).toBe("confirming");
     expect(broad.executes()).toBe(1);
   }, 20_000);
@@ -568,7 +569,7 @@ describe("payment follow-ups", () => {
     });
     await alice.loadThread("0.0.200");
     expect(listUncertainPayments("0.0.100", "0.0.200").filter((row) => !row.resolved)).toHaveLength(0);
-    await alice.sendHbar("0.0.200", 200_000_000n, { confirmResend: true }).catch(() => undefined);
+    await alice.sendHbar("0.0.200", 200_000_000n).catch(() => undefined);
     expect(executes()).toBe(1);
   }, 20_000);
 
@@ -599,15 +600,75 @@ describe("payment follow-ups", () => {
   it("confirms an uncertain payment when Retry finds a successful mirror record", async () => {
     const seconds = Math.floor(Date.now() / 1000) - 540;
     const pendingId = `0.0.100@${seconds}.1`;
-    const { alice, executes } = await recipient({ confirmId: pendingId });
+    let landed = false;
+    const { alice, executes } = await recipient({ confirmIdNow: () => (landed ? pendingId : undefined) });
     await seedPending(pendingId);
     await alice.resumePendingPayments?.();
+    const { getPendingPayment } = await import("../src/lib/payment-pending.js");
+    expect(getPendingPayment("0.0.100", pendingId)?.status).toBe("uncertain");
+    landed = true;
     const retried = await alice.retryPayment?.("0.0.200", pendingId);
     expect(retried?.paymentStatus).toBe("confirmed");
     expect(executes()).toBe(0);
-    const { getPendingPayment } = await import("../src/lib/payment-pending.js");
     expect(getPendingPayment("0.0.100", pendingId)?.status).toBe("confirmed");
   }, 20_000);
+
+  it("lets only one successful tab spend a shared payment acceptance", async () => {
+    const seconds = Math.floor(Date.now() / 1000) - 540;
+    const pendingId = `0.0.100@${seconds}.1`;
+    let confirmReplacement = false;
+    const { alice, openSecond, executes } = await recipient({
+      confirmIdNow: () => undefined,
+      confirmReplacementOnly: () => confirmReplacement,
+      originalId: pendingId,
+    });
+    const second = await openSecond();
+    const third = await openSecond();
+    await seedPending(pendingId);
+    await alice.resumePendingPayments?.();
+    const prompt = await alice.sendHbar("0.0.200", 100_000_000n).catch((cause: unknown) => cause);
+    const token = (prompt as { paymentConfirmToken?: string }).paymentConfirmToken;
+    confirmReplacement = true;
+    await alice.sendHbar("0.0.200", 100_000_000n, { confirmResend: true, confirmToken: token });
+    expect(executes()).toBe(1);
+    await expect(
+      second.sendHbar("0.0.200", 100_000_000n, { confirmResend: true, confirmToken: token }),
+    ).rejects.toMatchObject({ paymentFailure: "payment_resend_confirm" });
+    await expect(
+      third.sendHbar("0.0.200", 200_000_000n, { confirmResend: true, confirmToken: token }),
+    ).rejects.toMatchObject({ paymentFailure: "payment_resend_confirm" });
+    expect(executes()).toBe(1);
+
+    localStorage.clear();
+    let confirmOrphanReplacement = false;
+    const orphan = await recipient({ confirmReplacementOnly: () => confirmOrphanReplacement, originalId: pendingId });
+    const orphanSecond = await orphan.openSecond();
+    seedOrphan(pendingId);
+    const orphanPrompt = await orphan.alice.sendHbar("0.0.200", 100_000_000n).catch((cause: unknown) => cause);
+    const orphanToken = (orphanPrompt as { paymentConfirmToken?: string }).paymentConfirmToken;
+    confirmOrphanReplacement = true;
+    await orphan.alice.sendHbar("0.0.200", 100_000_000n, { confirmResend: true, confirmToken: orphanToken });
+    await expect(
+      orphanSecond.sendHbar("0.0.200", 100_000_000n, { confirmResend: true, confirmToken: orphanToken }),
+    ).rejects.toMatchObject({ paymentFailure: "payment_resend_confirm" });
+    expect(orphan.executes()).toBe(1);
+
+    localStorage.clear();
+    let retryLanded = false;
+    const retried = await recipient({ confirmIdNow: () => (retryLanded ? pendingId : undefined) });
+    await seedPending(pendingId);
+    await retried.alice.resumePendingPayments?.();
+    const composerPrompt = await retried.alice.sendHbar("0.0.200", 100_000_000n).catch((cause: unknown) => cause);
+    retryLanded = true;
+    await retried.alice.retryPayment?.("0.0.200", pendingId);
+    await expect(
+      retried.alice.sendHbar("0.0.200", 100_000_000n, {
+        confirmResend: true,
+        confirmToken: (composerPrompt as { paymentConfirmToken?: string }).paymentConfirmToken,
+      }),
+    ).rejects.toMatchObject({ paymentFailure: "payment_resend_confirm" });
+    expect(retried.executes()).toBe(0);
+  }, 40_000);
 
   it("clears an expired orphan uncertain entry when background confirmation succeeds", async () => {
     const seconds = Math.floor(Date.now() / 1000) - 540;
@@ -854,6 +915,10 @@ async function recipient(options?: {
   mirrorError?: boolean;
   rejectCode?: number;
   onLookup?: () => void;
+  confirmSent?: boolean;
+  confirmSentNow?: () => boolean;
+  confirmReplacementOnly?: () => boolean;
+  originalId?: string;
 }) {
   await import("../src/polyfills.js");
   const { PrivateKey } = await import("@hiero-ledger/sdk");
@@ -879,10 +944,15 @@ async function recipient(options?: {
       options?.onLookup?.();
       if (options?.mirrorError) throw new Error("mirror unavailable");
       const confirmId = options?.confirmIdNow?.() ?? options?.confirmId;
-      if (!confirmId) return null;
-      const wanted = confirmId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
+      const confirmSent = options?.confirmSentNow?.() ?? options?.confirmSent;
+      const replacementOnly = options?.confirmReplacementOnly?.() ?? false;
+      if (!confirmSent && !replacementOnly && !confirmId) return null;
+      if (replacementOnly && options?.originalId && transactionId.replace("@", "-") === options.originalId.replace("@", "-")) {
+        return null;
+      }
+      const wanted = (confirmSent || replacementOnly ? transactionId : confirmId!).replace("@", "-").replace(/\.(\d+)$/, "-$1");
       const got = transactionId.replace("@", "-").replace(/\.(\d+)$/, "-$1");
-      if (got !== wanted) return null;
+      if (!confirmSent && !replacementOnly && got !== wanted) return null;
       return {
         transactionId: wanted,
         entityId: null,
