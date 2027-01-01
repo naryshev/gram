@@ -23,6 +23,12 @@ import {
   type KeyPackage,
   type PrivateKeyPackage,
 } from "ts-mls";
+import { deviceKeySetupError, withCurveFallbacks } from "./curve-fallback.js";
+
+/** ts-mls suite with JS Ed25519/X25519 fallbacks on browsers lacking WebCrypto support. */
+async function loadDeviceSuite(): Promise<CiphersuiteImpl> {
+  return withCurveFallbacks(await loadSuite());
+}
 
 export function decodeKeyPackageBytes(bytes: Uint8Array): KeyPackage {
   const decoded = mlsMessageDecoder(bytes, 0);
@@ -92,7 +98,15 @@ function encodeDeviceSecret(device: StoredDevice): Uint8Array {
 }
 
 export async function createDevice(accountId: string): Promise<StoredDevice> {
-  const suite = await loadSuite();
+  try {
+    return await createDeviceInner(accountId);
+  } catch (cause) {
+    throw deviceKeySetupError(cause);
+  }
+}
+
+async function createDeviceInner(accountId: string): Promise<StoredDevice> {
+  const suite = await loadDeviceSuite();
   const signatureKeyPair = await generateSignatureKeyPair(suite);
   const deviceId = deriveDeviceId(signatureKeyPair.publicKey);
   const identity = deviceIdentity("mainnet", accountId, deviceId);
@@ -166,7 +180,7 @@ export async function loadDevice(store: KeyStore, accountId: string): Promise<St
     if (!privatePackage) return null;
     const deviceId = deriveDeviceId(publicPackage.leafNode.signaturePublicKey);
     return {
-      suite: await loadSuite(),
+      suite: await loadDeviceSuite(),
       privatePackage,
       material: {
         network: "mainnet",
