@@ -39,6 +39,13 @@
     framed = true;
   }
 
+  var parentDiffers;
+  try {
+    parentDiffers = window.parent !== window;
+  } catch {
+    parentDiffers = true;
+  }
+
   var ancestors = [];
   try {
     if (window.location.ancestorOrigins) {
@@ -62,7 +69,9 @@
     list.appendChild(item);
   });
   show("framed", String(framed));
+  show("parent-differs", String(parentDiffers));
   show("referrer", referrerOrigin || "(none)");
+  show("user-agent", String(window.navigator.userAgent || "").slice(0, 512));
   show("response", "Waiting…");
 
   var sent = false;
@@ -83,6 +92,7 @@
     var payload = {
       diagnosticPage: true,
       framed: framed,
+      parentDiffers: parentDiffers,
       ancestorOrigins: ancestors,
       referrerOrigin: referrerOrigin,
       userAgent: String(window.navigator.userAgent || "").slice(0, 512),
@@ -126,7 +136,7 @@
   } catch {
     parentWindow = null;
   }
-  if (parentWindow && (framed || parentWindow !== window)) {
+  if (parentWindow && (framed || parentDiffers)) {
     window.addEventListener("message", onMessage);
     try {
       // This discovery message contains no wallet or user data.

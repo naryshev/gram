@@ -182,6 +182,7 @@ export const diagnosticRoutes: FastifyPluginAsync = async (app) => {
     if (
       !record(body) ||
       typeof body.framed !== "boolean" ||
+      (body.parentDiffers !== undefined && typeof body.parentDiffers !== "boolean") ||
       !Array.isArray(body.ancestorOrigins) ||
       body.ancestorOrigins.length > 16 ||
       !(staticPage
@@ -208,6 +209,7 @@ export const diagnosticRoutes: FastifyPluginAsync = async (app) => {
       {
         tag: "frame_diag",
         framed: body.framed,
+        ...(typeof body.parentDiffers === "boolean" ? { parentDiffers: body.parentDiffers } : {}),
         ancestorOrigins: (body.ancestorOrigins as unknown[]).map(originOnly),
         referrerOrigin: originOnly(body.referrerOrigin),
         userAgent: text(body.userAgent ?? request.headers["user-agent"]),
