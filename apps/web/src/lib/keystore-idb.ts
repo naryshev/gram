@@ -106,8 +106,14 @@ async function clearObjectStores(): Promise<void> {
   await done;
 }
 
+/** Extra IndexedDB operations used to preserve an existing device identity. */
+export interface DeviceKeyStore extends KeyStore {
+  hasBytes?(key: string): Promise<boolean>;
+  addBytes?(key: string, value: Uint8Array): Promise<boolean>;
+}
+
 /** IndexedDB KeyStore. CryptoKeys stay non-extractable structured clones. */
-export function indexedDbKeyStore(namespace: string): KeyStore {
+export function indexedDbKeyStore(namespace: string): DeviceKeyStore {
   if (typeof indexedDB === "undefined") return memoryKeyStore();
   const prefix = `${namespace}:`;
   return {
@@ -121,6 +127,29 @@ export function indexedDbKeyStore(namespace: string): KeyStore {
       await requestOf(
         db.transaction(BYTE_STORE, "readwrite").objectStore(BYTE_STORE).put(new Uint8Array(value), prefix + key),
       );
+    },
+    async hasBytes(key) {
+      const db = await openDb();
+      const count = await requestOf(db.transaction(BYTE_STORE).objectStore(BYTE_STORE).count(prefix + key));
+      return count > 0;
+    },
+    async addBytes(key, value) {
+      const db = await openDb();
+      return new Promise<boolean>((resolve, reject) => {
+        const tx = db.transaction(BYTE_STORE, "readwrite");
+        const store = tx.objectStore(BYTE_STORE);
+        let inserted = false;
+        const existing = store.count(prefix + key);
+        existing.onsuccess = () => {
+          if (existing.result === 0) {
+            store.add(new Uint8Array(value), prefix + key);
+            inserted = true;
+          }
+        };
+        tx.oncomplete = () => resolve(inserted);
+        tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
+        tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+      });
     },
     async del(key) {
       const db = await openDb();

@@ -22,6 +22,7 @@ import type { HederaWalletSession } from "../adapters/hedera-session.js";
 import type { LiveDirectory } from "./live-directory.js";
 import type { MirrorClient } from "./mirror.js";
 import { verifyWalletSignature } from "./wallet-verify.js";
+import { isSmallOrderEd25519Key } from "./curve-fallback.js";
 
 export interface VerifiedBinding {
   account: AccountId;
@@ -127,7 +128,7 @@ async function verifyKeyRevokeSignature(input: {
   } else if (signerDeviceId === input.targetDeviceId && input.targetSigningPublicKey) {
     signerPublicKey = input.targetSigningPublicKey;
   }
-  if (!signerPublicKey) return false;
+  if (!signerPublicKey || isSmallOrderEd25519Key(signerPublicKey)) return false;
   await import("../polyfills.js");
   const { PublicKey } = await import("@hiero-ledger/sdk");
   const publicKey = PublicKey.fromBytesED25519(signerPublicKey);
@@ -168,7 +169,7 @@ export async function applyDirectoryMessage(input: {
     const ok = await verifyWalletSignature({ text: body.text, signatureMapB64url: body.sig, key });
     if (!ok) return null;
     const raw = hexToBytes(binding.deviceSigningKeyHex);
-    if (!raw || deriveDeviceId(raw) !== binding.deviceId) return null;
+    if (!raw || isSmallOrderEd25519Key(raw) || deriveDeviceId(raw) !== binding.deviceId) return null;
     const id = `${binding.account}/${binding.deviceId}`;
     if (input.revoked.has(id)) return null;
     const active = input.activeDevices.get(binding.account) ?? new Set<string>();
@@ -349,7 +350,7 @@ async function checkDirectoryBinding(
   const ok = await verifyWalletSignature({ text: input.text, signatureMapB64url: input.sig, key });
   if (!ok) return null;
   const raw = hexToBytes(binding.deviceSigningKeyHex);
-  if (!raw || deriveDeviceId(raw) !== binding.deviceId) return null;
+  if (!raw || isSmallOrderEd25519Key(raw) || deriveDeviceId(raw) !== binding.deviceId) return null;
   return { binding, raw, key, id: `${binding.account}/${binding.deviceId}` };
 }
 

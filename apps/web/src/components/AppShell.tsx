@@ -27,6 +27,7 @@ import { ChatFilterPills } from "./ChatFilterPills.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { DEVICE_LINK_REFRESH_NOTICE } from "../lib/chat-service.js";
 import { DeviceLinkRetryBanner } from "./DeviceLinkRetryBanner.js";
+import { DeviceUnlockRetryBanner } from "./DeviceUnlockRetryBanner.js";
 import { inspectorAvailable, ThreadInspector } from "./ThreadInspector.js";
 
 type MobilePane = "connect" | "chats" | "you";
@@ -1333,6 +1334,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         {refreshStatus}
       </p>
       <DeviceLinkRetryBanner />
+      <DeviceUnlockRetryBanner />
       <ProfileCardHost />
       <NewChatSheet
         open={newChatOpen && Boolean(session)}
