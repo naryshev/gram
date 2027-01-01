@@ -98,7 +98,7 @@ describe("payment round 3", () => {
   it("does not send a different amount while an earlier payment is confirming", async () => {
     const { alice } = await pair();
     await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toThrow(/Wallet not responding/);
-    await expect(alice.sendHbar("0.0.200", 200_000_000n)).rejects.toThrow(/new amount was not sent/);
+    await expect(alice.sendHbar("0.0.200", 200_000_000n)).rejects.toThrow(/may have gone through|new amount was not sent/);
   }, 20_000);
 
   it("does not prompt the wallet when posting the pending message fails", async () => {
@@ -168,7 +168,7 @@ describe("payment round 3", () => {
       tinybars: "100000000",
       createdAt: Date.now(),
     });
-    await expect(alice.retryPayment?.("0.0.200", "0.0.100@1700000000.1")).rejects.toThrow(/already sent/);
+    await expect(alice.retryPayment?.("0.0.200", "0.0.100@1700000000.1")).rejects.toThrow(/may have gone through|already sent/);
     expect(getPendingPayment("0.0.100", "0.0.100@1700000000.1")?.status).toBe("failed");
   }, 20_000);
 

@@ -112,7 +112,14 @@ export function saveReplacementPayment(
   const oldMirror = parsePaymentTransactionId(oldTransactionId).mirrorId;
   const rows = listPendingPayments(owner);
   const old = rows.find((row) => parsePaymentTransactionId(row.transactionId).mirrorId === oldMirror);
-  if (!old || old.replacedBy || (old.status !== "failed" && old.status !== "rejected")) {
+  if (
+    !old ||
+    old.replacedBy ||
+    (old.status !== "failed" &&
+      old.status !== "rejected" &&
+      old.status !== "confirming" &&
+      old.status !== "pending")
+  ) {
     throw new Error("That payment is no longer retryable.");
   }
   const from = parsePaymentAccount(payment.from);

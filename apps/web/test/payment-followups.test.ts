@@ -345,6 +345,39 @@ describe("payment follow-ups", () => {
     expect(formatPaymentUiError(failure, "retry failed")).not.toMatch(/NOT sent/);
   }, 20_000);
 
+  it.each([300, 540])("prompts composer and Retry for a retained pending payment at %ss", async (age) => {
+    const seconds = Math.floor(Date.now() / 1000) - age;
+    const pendingId = `0.0.100@${seconds}.1`;
+    const { alice, executes, lookedUp } = await recipient();
+    await seedPending(pendingId);
+    await alice.resumePendingPayments?.();
+    expect(lookedUp.has(pendingId)).toBe(true);
+    lookedUp.clear();
+    await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toMatchObject({
+      paymentFailure: "payment_resend_confirm",
+    });
+    expect(lookedUp.has(pendingId)).toBe(true);
+    await expect(alice.sendHbar("0.0.200", 200_000_000n)).rejects.toMatchObject({
+      paymentFailure: "payment_resend_confirm",
+    });
+    await expect(alice.retryPayment?.("0.0.200", pendingId)).rejects.toMatchObject({
+      paymentFailure: "payment_resend_confirm",
+    });
+    expect(executes()).toBe(0);
+  }, 20_000);
+
+  it.each([300, 540])("confirms a retained pending payment found successful at %ss and does not send", async (age) => {
+    const seconds = Math.floor(Date.now() / 1000) - age;
+    const pendingId = `0.0.100@${seconds}.1`;
+    const { alice, executes } = await recipient({ confirmId: pendingId });
+    await seedPending(pendingId);
+    const sent = await alice.sendHbar("0.0.200", 100_000_000n);
+    expect(executes()).toBe(0);
+    expect(sent.status).toBe("confirmed");
+    const thread = await alice.loadThread("0.0.200");
+    expect(thread.find((bubble) => bubble.transactionId === pendingId)?.paymentStatus).toBe("confirmed");
+  }, 20_000);
+
   it("keeps 12 old failed bubbles under the failed-recheck cap", async () => {
     const { bob, lookedUp } = await recipient();
     const failed = Array.from({ length: 12 }, (_, index) => ({
@@ -450,6 +483,40 @@ describe("payment follow-ups", () => {
     }
   }, 20_000);
 });
+
+async function seedPending(transactionId: string) {
+  const { persistPendingPayment } = await import("../src/lib/payment-pending.js");
+  persistPendingPayment("0.0.100", {
+    transactionId,
+    conversation: "0.0.200",
+    tinybars: "100000000",
+    from: "0.0.100",
+    to: "0.0.200",
+    network: "mainnet",
+    createdAt: new Date().toISOString(),
+    bubbleId: "pending-retained",
+    posted: true,
+    confirmed: false,
+    status: "confirming",
+  });
+  localStorage.setItem(
+    "gram-bubbles:0.0.100",
+    JSON.stringify({
+      "0.0.200": [
+        {
+          id: "pending-retained",
+          from: "0.0.100",
+          amount: "1",
+          tinybars: "100000000",
+          transactionId,
+          paymentFrom: "0.0.100",
+          paymentTo: "0.0.200",
+          paymentStatus: "confirming",
+        },
+      ],
+    }),
+  );
+}
 
 function seedOrphan(transactionId: string) {
   localStorage.setItem(
