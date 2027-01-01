@@ -1,3 +1,5 @@
+import { withPaymentOutcome } from "./payment-errors.js";
+
 export const PAYMENT_LOCK_UNAVAILABLE_MESSAGE =
   "This browser can't send payments safely, update it. Payments need Chrome or Android WebView 69+, Firefox 96+, or Safari or iOS 15.4+, over HTTPS.";
 
@@ -31,7 +33,7 @@ function assertPaymentLocksAvailable(): void {
   const locks = globalThis.navigator?.locks;
   const insecure = typeof window !== "undefined" && window.isSecureContext === false;
   if (!locks?.request || insecure) {
-    throw new Error(PAYMENT_LOCK_UNAVAILABLE_MESSAGE);
+    throw withPaymentOutcome(PAYMENT_LOCK_UNAVAILABLE_MESSAGE, "unsent");
   }
 }
 
@@ -69,7 +71,7 @@ export async function withPaymentSendLock<T>(
       },
     );
   } catch (cause) {
-    if (waiter.signal.aborted) throw new Error(PAYMENT_LOCK_BUSY_MESSAGE);
+    if (waiter.signal.aborted) throw withPaymentOutcome(PAYMENT_LOCK_BUSY_MESSAGE, "unsent");
     throw cause;
   } finally {
     clearTimeout(waitTimer);

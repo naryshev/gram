@@ -10,6 +10,7 @@ import { useShell } from "../state/shell.js";
 import { useSession } from "../state/session.js";
 import { readGramSettings } from "../lib/gram-settings.js";
 import { prepareAttachmentForUpload } from "../lib/chat-storage.js";
+import { formatPaymentUiError } from "../lib/payment-errors.js";
 
 type ComposerMode = "text" | "pay";
 
@@ -216,8 +217,7 @@ export function MessageComposer({
                 setWalletDead(true);
               }
               setError(true);
-              const message = cause instanceof Error ? cause.message : "HBAR transfer was not completed.";
-              setStatus(/Payment NOT sent/i.test(message) ? message : `Payment NOT sent. ${message}`);
+              setStatus(formatPaymentUiError(cause, "HBAR transfer was not completed."));
             } finally {
               if (mountedRef.current) setBusy(false);
             }

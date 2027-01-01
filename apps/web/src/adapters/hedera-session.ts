@@ -30,7 +30,8 @@ export function createMemorySession(options: {
       }),
     executeTransaction:
       options.executeTransaction ??
-      (async () => {
+      (async (_bytes, requestOptions) => {
+        requestOptions?.beforeRequest?.();
         throw new Error("executeTransaction is not available");
       }),
     async disconnect() {},

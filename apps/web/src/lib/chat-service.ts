@@ -200,7 +200,7 @@ import {
   pollPaymentConfirmation,
   watchPaymentResume,
 } from "./payment-confirm.js";
-import { classifyPaymentFailure, PAYMENT_TIMEOUT_MESSAGE } from "./payment-errors.js";
+import { classifyPaymentFailure, PAYMENT_TIMEOUT_MESSAGE, paymentOutcomeOf, withPaymentOutcome } from "./payment-errors.js";
 import {
   hashscanTransactionUrl,
   parsePaymentAccount,
@@ -779,6 +779,13 @@ function readAccountJson<T>(key: string, accountId: string, fallback: T): T {
 
 function writeAccountJson(key: string, accountId: string, value: unknown): void {
   writeJson(accountStorageKey(key, accountId), value);
+}
+
+function accountPaymentStoragePresent(accountId: string): boolean {
+  return (
+    localStorage.getItem(`gram-pending-payments:${accountId}`) !== null ||
+    localStorage.getItem(accountStorageKey(BUBBLE_KEY, accountId)) !== null
+  );
 }
 
 function defaultBlobStore(): BlobStore {
@@ -4880,7 +4887,9 @@ export function createChatService(
     if (pending?.posted && status === "pending") return;
     const thread = threads.get(peer);
     if (!thread?.mls) {
-      if (status === "pending") throw new Error("Encrypted chat is not ready. The payment was not sent.");
+      if (status === "pending") {
+        throw withPaymentOutcome("Encrypted chat is not ready. The payment was not sent.", "unsent");
+      }
       return;
     }
     await syncDirectory();
@@ -5028,11 +5037,11 @@ export function createChatService(
     const to = parsePaymentAccount(peer);
     const tinybars = parseTinybarsAmount(tinybarsInput);
     if (to === current.accountId) {
-      throw new Error("Saved Notes cannot send an HBAR payment to the same wallet.");
+      throw withPaymentOutcome("Saved Notes cannot send an HBAR payment to the same wallet.", "unsent");
     }
     return withPaymentSendLock(current.accountId, to, async (lock) => {
     const throwIfAborted = () => {
-      if (lock.signal.aborted) throw new Error("Payment send timed out.");
+      if (lock.signal.aborted) throw withPaymentOutcome("Payment send timed out.", "unsent");
     };
     throwIfAborted();
     if (options?.replaceTransactionId) {
@@ -5042,7 +5051,7 @@ export function createChatService(
         original.replacedBy ||
         (original.status !== "failed" && original.status !== "rejected")
       ) {
-        throw new Error("That payment is no longer retryable.");
+        throw withPaymentOutcome("That payment is no longer retryable.", "unsent");
       }
     }
     const open = listOpenPendingPayments(current.accountId).find(
@@ -5051,8 +5060,9 @@ export function createChatService(
     if (open) {
       const earlier = open.tinybars;
       if (earlier && parseTinybarsAmount(earlier) !== tinybars) {
-        throw new Error(
+        throw withPaymentOutcome(
           `The new amount was not sent. An earlier payment of ${formatTinybars(parseTinybarsAmount(earlier))} HBAR is still confirming.`,
+          "unsent",
         );
       }
       await resumePendingPaymentsInternal();
@@ -5069,14 +5079,14 @@ export function createChatService(
         ),
       };
     }
-    if (paymentSendInFlight) throw new Error("A payment is already in progress.");
+    if (paymentSendInFlight) throw withPaymentOutcome("A payment is already in progress.", "unsent");
     paymentSendInFlight = true;
     try {
       const account = await mirror.getAccount(current.accountId);
       throwIfAborted();
-      if (!account) throw new Error("Could not read the connected account balance.");
+      if (!account) throw withPaymentOutcome("Could not read the connected account balance.", "unsent");
       if (tinybars > account.tinybars) {
-        throw new Error("That amount is more than the wallet balance.");
+        throw withPaymentOutcome("That amount is more than the wallet balance.", "unsent");
       }
       if (!options?.confirmResend) {
         let recentError = false;
@@ -5118,7 +5128,7 @@ export function createChatService(
       await openPeerInternal(to, false);
       throwIfAborted();
       if (!threads.get(to)?.mls) {
-        throw new Error("Encrypted chat is not ready. The payment was not sent.");
+        throw withPaymentOutcome("Encrypted chat is not ready. The payment was not sent.", "unsent");
       }
       const frozen = await buildFrozenHbarTransfer(current.accountId, to, tinybars);
       throwIfAborted();
@@ -5162,24 +5172,30 @@ export function createChatService(
       throwIfAborted();
       const saved = getPendingPayment(current.accountId, frozen.transactionId);
       if (!saved || session?.accountId !== current.accountId) {
-        upsertPaymentBubble(
-          current.accountId,
-          to,
-          paymentBubbleFromPending(pending, "failed", "Payment NOT sent. No wallet request was made."),
-        );
-        throw new Error(
+        if (accountPaymentStoragePresent(current.accountId) && session?.accountId === current.accountId) {
+          upsertPaymentBubble(
+            current.accountId,
+            to,
+            paymentBubbleFromPending(pending, "failed", "Payment NOT sent. No wallet request was made."),
+          );
+        }
+        throw withPaymentOutcome(
           "Payment NOT sent. The payment record was cleared before the wallet request. The posted payment message will resolve from the mirror.",
+          "unsent",
         );
       }
       const confirming = updatePendingPayment(current.accountId, frozen.transactionId, { status: "confirming" });
       if (!confirming) {
-        upsertPaymentBubble(
-          current.accountId,
-          to,
-          paymentBubbleFromPending(pending, "failed", "Payment NOT sent. No wallet request was made."),
-        );
-        throw new Error(
+        if (accountPaymentStoragePresent(current.accountId) && session?.accountId === current.accountId) {
+          upsertPaymentBubble(
+            current.accountId,
+            to,
+            paymentBubbleFromPending(pending, "failed", "Payment NOT sent. No wallet request was made."),
+          );
+        }
+        throw withPaymentOutcome(
           "Payment NOT sent. The payment record was cleared before the wallet request. The posted payment message will resolve from the mirror.",
+          "unsent",
         );
       }
       lock.releaseDeadline();
@@ -5195,7 +5211,7 @@ export function createChatService(
         beforeRequest: () => {
           const savedNow = getPendingPayment(current.accountId, frozen.transactionId);
           if (!savedNow || session?.accountId !== current.accountId) {
-            throw new Error("Payment NOT sent. No wallet request was made.");
+            throw withPaymentOutcome("Payment NOT sent. No wallet request was made.", "unsent");
           }
         },
       }).then(
@@ -5250,17 +5266,19 @@ export function createChatService(
           return { transactionId: frozen.transactionId, tinybars, status: "confirmed", bubble };
         }
         const walletMessage = walletResult.cause instanceof Error ? walletResult.cause.message : "";
-        if (/Payment NOT sent/i.test(walletMessage)) {
-          updatePendingPayment(current.accountId, frozen.transactionId, {
-            status: "failed",
-            error: walletMessage,
-          });
-          upsertPaymentBubble(
-            current.accountId,
-            to,
-            paymentBubbleFromPending(pending, "failed", walletMessage),
-          );
-          throw Object.assign(new Error(walletMessage), { paymentFailure: "unsent" });
+        if (paymentOutcomeOf(walletResult.cause) === "unsent") {
+          if (accountPaymentStoragePresent(current.accountId) && session?.accountId === current.accountId) {
+            updatePendingPayment(current.accountId, frozen.transactionId, {
+              status: "failed",
+              error: walletMessage,
+            });
+            upsertPaymentBubble(
+              current.accountId,
+              to,
+              paymentBubbleFromPending(pending, "failed", walletMessage),
+            );
+          }
+          throw withPaymentOutcome(walletMessage, "unsent", { paymentFailure: "unsent" });
         }
         if (failure.kind === "insufficient" && receipt?.result && receipt.result !== "SUCCESS") {
           updatePendingPayment(current.accountId, frozen.transactionId, {
@@ -5305,7 +5323,7 @@ export function createChatService(
             await announcePaymentInternal(to, frozen.transactionId, tinybars, "failed").catch(() => undefined);
           }
           if (failure.kind === "wallet_not_responding") {
-            throw Object.assign(new Error(failure.message), { paymentFailure: failure.kind });
+            throw withPaymentOutcome(failure.message, "uncertain", { paymentFailure: failure.kind });
           }
         }
       }
@@ -6305,12 +6323,15 @@ export function createChatService(
     async retryPayment(peer, transactionId, options) {
       const current = requireSession();
       const pending = getPendingPayment(current.accountId, transactionId);
-      if (!pending) throw new Error("That payment is no longer pending.");
+      if (!pending) throw withPaymentOutcome("That payment is no longer pending.", "unsent");
       let receipt: Awaited<ReturnType<MirrorClient["getTransaction"]>>;
       try {
         receipt = await mirror.getTransaction(pending.transactionId);
       } catch {
-        throw new Error("The mirror node could not be checked. Retry is blocked until the payment can be rechecked.");
+        throw withPaymentOutcome(
+          "The mirror node could not be checked. Retry is blocked until the payment can be rechecked.",
+          "unsent",
+        );
       }
       const terminalFailure = Boolean(receipt?.result && receipt.result !== "SUCCESS");
       const expiredMissing = receipt === null && paymentMayHaveExpired(pending.transactionId);

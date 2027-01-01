@@ -149,6 +149,123 @@ describe("payment follow-ups", () => {
     expect(confirmed.find((row) => row.id === "late-orphan")?.paymentStatus).toBe("confirmed");
   }, 20_000);
 
+  it("passes the pre-request check into the wallet adapter", async () => {
+    await import("../src/polyfills.js");
+    const { PrivateKey } = await import("@hiero-ledger/sdk");
+    const aliceKey = PrivateKey.generateED25519();
+    const bobKey = PrivateKey.generateED25519();
+    const keys = {
+      "0.0.100": aliceKey.publicKey.toStringRaw(),
+      "0.0.200": bobKey.publicKey.toStringRaw(),
+    };
+    let executes = 0;
+    let sawCheck = false;
+    const mirror: MirrorClient = {
+      async getAccount(accountId) {
+        const keyHex = keys[accountId as keyof typeof keys];
+        if (!keyHex) return null;
+        return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex };
+      },
+      async getMessages() {
+        return [];
+      },
+      async getTransaction() {
+        return null;
+      },
+      async listRecentCryptoTransfers() {
+        return [];
+      },
+    };
+    const session = (accountId: "0.0.100" | "0.0.200", key: typeof aliceKey) =>
+      createMemorySession({
+        accountId,
+        async signMessage(message: string) {
+          const prefix = new TextEncoder().encode(`\x19Hedera Signed Message:\n${message.length}${message}`);
+          return { signatureMapB64url: encodeBase64Url(key.sign(prefix)) };
+        },
+        async executeTransaction(_bytes, options) {
+          if (typeof options?.beforeRequest !== "function") {
+            throw new Error("chat-service did not pass the pre-request check");
+          }
+          sawCheck = true;
+          localStorage.removeItem("gram-pending-payments:0.0.100");
+          options.beforeRequest();
+          executes += 1;
+          return { transactionId: `${accountId}@1.1` };
+        },
+      });
+    const fake = createFakeV1();
+    const alice = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+    const bob = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+    await alice.ensureReady(session("0.0.100", aliceKey), { explicitDeviceLink: true });
+    await bob.ensureReady(session("0.0.200", bobKey), { explicitDeviceLink: true });
+    await alice.openPeer("0.0.200");
+    const failure = await alice.sendHbar("0.0.200", 100_000_000n).catch((cause: unknown) => cause);
+    expect(sawCheck).toBe(true);
+    expect(executes).toBe(0);
+    expect(failure).toMatchObject({ paymentOutcome: "unsent" });
+  }, 20_000);
+
+  it("does not rewrite payment storage after another tab signs the account out", async () => {
+    await import("../src/polyfills.js");
+    const { PrivateKey } = await import("@hiero-ledger/sdk");
+    const { clearAccountLocalData } = await import("../src/lib/multi-account.js");
+    const aliceKey = PrivateKey.generateED25519();
+    const bobKey = PrivateKey.generateED25519();
+    const keys = {
+      "0.0.100": aliceKey.publicKey.toStringRaw(),
+      "0.0.200": bobKey.publicKey.toStringRaw(),
+    };
+    let executes = 0;
+    const mirror: MirrorClient = {
+      async getAccount(accountId) {
+        const keyHex = keys[accountId as keyof typeof keys];
+        if (!keyHex) return null;
+        return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex };
+      },
+      async getMessages() {
+        return [];
+      },
+      async getTransaction() {
+        return null;
+      },
+      async listRecentCryptoTransfers() {
+        return [];
+      },
+    };
+    const session = (accountId: "0.0.100" | "0.0.200", key: typeof aliceKey) =>
+      createMemorySession({
+        accountId,
+        async signMessage(message: string) {
+          const prefix = new TextEncoder().encode(`\x19Hedera Signed Message:\n${message.length}${message}`);
+          return { signatureMapB64url: encodeBase64Url(key.sign(prefix)) };
+        },
+        async executeTransaction() {
+          executes += 1;
+          return { transactionId: `${accountId}@1.1` };
+        },
+      });
+    const fake = createFakeV1();
+    let signOutOnPost = false;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (signOutOnPost && (init?.method ?? "GET").toUpperCase() === "POST" && url.includes("/messages")) {
+        clearAccountLocalData("0.0.100");
+      }
+      return fake.fetch(input, init);
+    };
+    const alice = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions({ ...fake, fetch: fetchImpl }));
+    const bob = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+    await alice.ensureReady(session("0.0.100", aliceKey), { explicitDeviceLink: true });
+    await bob.ensureReady(session("0.0.200", bobKey), { explicitDeviceLink: true });
+    await alice.openPeer("0.0.200");
+    signOutOnPost = true;
+    await expect(alice.sendHbar("0.0.200", 100_000_000n)).rejects.toMatchObject({ paymentOutcome: "unsent" });
+    expect(executes).toBe(0);
+    expect(localStorage.getItem("gram-pending-payments:0.0.100")).toBeNull();
+    expect(localStorage.getItem("gram-bubbles:0.0.100")).toBeNull();
+  }, 20_000);
+
   it("keeps 12 old failed bubbles under the failed-recheck cap", async () => {
     const { bob, lookedUp } = await recipient();
     const failed = Array.from({ length: 12 }, (_, index) => ({

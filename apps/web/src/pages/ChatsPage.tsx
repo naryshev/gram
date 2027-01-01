@@ -1,5 +1,6 @@
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PAYMENT_RESEND_CONFIRM } from "../lib/payment-ids.js";
+import { formatPaymentUiError, withPaymentOutcome } from "../lib/payment-errors.js";
 import { useThreadScroll } from "../hooks/useThreadScroll.js";
 import { ThreadLog } from "../components/ThreadLog.js";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
@@ -501,7 +502,7 @@ export function ChatsPage() {
           resendResolveRef.current = resolve;
           setResendPrompt(cause instanceof Error ? cause.message : "You may have already sent HBAR to this person, send again?");
         });
-        if (!confirmed) throw new Error("Payment was not sent again.");
+        if (!confirmed) throw withPaymentOutcome("Payment was not sent again.", "unsent");
         sent = await runtime.chat.sendHbar(target, parsed.tinybars, { confirmResend: true });
       }
       const loaded = await runtime.chat.loadThread(target);
@@ -694,13 +695,7 @@ export function ChatsPage() {
                                       ? (cause as { paymentFailure?: string }).paymentFailure
                                       : undefined;
                                   if (failure !== PAYMENT_RESEND_CONFIRM) {
-                                    const messageText =
-                                      cause instanceof Error ? cause.message : "Payment retry failed.";
-                                    setRetryError(
-                                      /Payment NOT sent/i.test(messageText)
-                                        ? messageText
-                                        : `Payment NOT sent. ${messageText}`,
-                                    );
+                                    setRetryError(formatPaymentUiError(cause, "Payment retry failed."));
                                     return;
                                   }
                                   const confirmed = await new Promise<boolean>((resolve) => {
@@ -717,13 +712,7 @@ export function ChatsPage() {
                                       confirmResend: true,
                                     });
                                   } catch (retryCause) {
-                                    const messageText =
-                                      retryCause instanceof Error ? retryCause.message : "Payment retry failed.";
-                                    setRetryError(
-                                      /Payment NOT sent/i.test(messageText)
-                                        ? messageText
-                                        : `Payment NOT sent. ${messageText}`,
-                                    );
+                                    setRetryError(formatPaymentUiError(retryCause, "Payment retry failed."));
                                     return;
                                   }
                                 }
