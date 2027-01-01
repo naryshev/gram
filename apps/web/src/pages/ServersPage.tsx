@@ -412,6 +412,7 @@ export function ServersPage() {
 
   async function handleCreateInvite() {
     if (!community) return;
+    if (isEmbeddedWindow() && !(await confirmIfFramed(`Create an invite link for ${community.name}?`))) return;
     setMenuOpen(false);
     setBusyAction("invite");
     setStatusMessage("");
@@ -489,6 +490,13 @@ export function ServersPage() {
 
   async function handleAttachExistingGroup(groupId: string) {
     if (!community) return;
+    if (isEmbeddedWindow()) {
+      const groupName = allGroups.find((g) => g.id === groupId)?.name;
+      const question = groupName
+        ? `Add ${groupName} to ${community.name}?`
+        : `Add this group to ${community.name}?`;
+      if (!(await confirmIfFramed(question))) return;
+    }
     setBusyAction(`attach-${groupId}`);
     setStatusMessage("");
     setStatusError(false);

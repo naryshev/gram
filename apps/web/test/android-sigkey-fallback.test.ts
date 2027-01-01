@@ -1,3 +1,4 @@
+import { Dhkem } from "@hpke/common";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { memoryKeyStore } from "@gram/crypto";
 import { decodeBase64Url } from "@gram/protocol";
@@ -180,6 +181,47 @@ describe("Android signature key fallback", () => {
       info,
     );
     expect(new TextDecoder().decode(openedByJs)).toBe("secret payload");
+
+    // The JS KEM previously defaulted its sizes to 0. Observe the shared secrets
+    // produced by the fallback suite itself, and seal its own ciphertext.
+    const sharedSecretLengths: number[] = [];
+    const dhkem = Dhkem.prototype as unknown as {
+      _generateSharedSecret(this: unknown, dh: Uint8Array, context: Uint8Array): Promise<ArrayBuffer | Uint8Array>;
+    };
+    const originalSharedSecret = dhkem._generateSharedSecret;
+    const sharedSpy = vi.spyOn(dhkem, "_generateSharedSecret").mockImplementation(async function (
+      this: unknown,
+      dh: Uint8Array,
+      context: Uint8Array,
+    ) {
+      const secret = await originalSharedSecret.call(this, dh, context);
+      sharedSecretLengths.push(secret.byteLength);
+      return secret;
+    });
+    const sealedByFallback = await jsHpke.seal(
+      await jsHpke.importPublicKey(fallback.material.publicPackage.leafNode.hpkePublicKey),
+      plain,
+      info,
+    );
+    const correctRecipient = await jsHpke.open(
+      await jsHpke.importPrivateKey(fallback.privatePackage.hpkePrivateKey),
+      sealedByFallback.enc,
+      sealedByFallback.ct,
+      info,
+    );
+    expect(new TextDecoder().decode(correctRecipient)).toBe("secret payload");
+    expect(sharedSecretLengths).toEqual([32, 32]);
+    expect(sealedByFallback.enc.length).toBe(32);
+    await expect(
+      jsHpke.open(
+        await jsHpke.importPrivateKey(native.privatePackage.hpkePrivateKey),
+        sealedByFallback.enc,
+        sealedByFallback.ct,
+        info,
+      ),
+    ).rejects.toThrow();
+    expect(sharedSecretLengths).toEqual([32, 32, 32]);
+    sharedSpy.mockRestore();
 
     // A different recipient key must not open the ciphertext.
     await expect(

@@ -188,11 +188,13 @@ import {
 import { formatTinybars } from "./hbar.js";
 import {
   createDevice,
+  DeviceLoadError,
   devicePkB64,
   loadDevice,
   saveDevice,
   type StoredDevice,
 } from "./device-keys.js";
+import { setDeviceLoadFailed } from "./device-load-status.js";
 import { buildFrozenHbarTransfer, receiptPredatesThread } from "./hcs.js";
 import {
   PAYMENT_CONFIRM_BACKGROUND_MS,
@@ -4111,6 +4113,24 @@ export function createChatService(
     return entry.promise;
   }
 
+  /** Load the stored device, or create one only when the store is really empty. */
+  async function obtainDevice(store: KeyStore, accountId: string, epoch: number): Promise<StoredDevice> {
+    try {
+      let device = await loadDevice(store, accountId);
+      if (!device) {
+        device = await createDevice(accountId);
+        await saveDevice(store, device);
+      }
+      if (!isStale(epoch, accountId)) setDeviceLoadFailed(accountId, false);
+      return device;
+    } catch (cause) {
+      if (cause instanceof DeviceLoadError && !isStale(epoch, accountId)) {
+        setDeviceLoadFailed(accountId, true);
+      }
+      throw cause;
+    }
+  }
+
   async function bindDeviceUncoalesced(
     next: HederaWalletSession,
     epoch: number,
@@ -4120,8 +4140,7 @@ export function createChatService(
     const deviceStore = keyStoreFor(next.accountId + ":device");
     let device = storedDevice;
     if (!device) {
-      device = (await loadDevice(deviceStore, next.accountId)) ?? (await createDevice(next.accountId));
-      await saveDevice(deviceStore, device);
+      device = await obtainDevice(deviceStore, next.accountId, epoch);
       if (isStale(epoch, next.accountId)) return device;
       storedDevice = device;
       engine = await createMlsEngine(device);
@@ -4133,7 +4152,7 @@ export function createChatService(
       if (!(cause instanceof Error) || cause.message !== "revoked-device") throw cause;
       if (isStale(epoch, next.accountId)) return device;
       const fresh = await createDevice(next.accountId);
-      await saveDevice(deviceStore, fresh);
+      await saveDevice(deviceStore, fresh, { replace: true });
       if (isStale(epoch, next.accountId)) return fresh;
       storedDevice = fresh;
       engine = await createMlsEngine(fresh);
@@ -4707,11 +4726,7 @@ export function createChatService(
       hydrateLocalGroups(next.accountId);
       emitThreadPeers(next.accountId);
       const deviceStore = keyStoreFor(`${next.accountId}:device`);
-      let device = await loadDevice(deviceStore, next.accountId);
-      if (!device) {
-        device = await createDevice(next.accountId);
-        await saveDevice(deviceStore, device);
-      }
+      const device = await obtainDevice(deviceStore, next.accountId, epoch);
       if (isStale(epoch, next.accountId)) return;
       storedDevice = device;
       const nextEngine = await createMlsEngine(device);

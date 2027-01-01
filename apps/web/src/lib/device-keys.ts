@@ -23,7 +23,8 @@ import {
   type KeyPackage,
   type PrivateKeyPackage,
 } from "ts-mls";
-import { deviceKeySetupError, withCurveFallbacks } from "./curve-fallback.js";
+import { deviceKeySetupError, isSmallOrderEd25519Key, withCurveFallbacks } from "./curve-fallback.js";
+import type { DeviceKeyStore } from "./keystore-idb.js";
 
 /** ts-mls suite with JS Ed25519/X25519 fallbacks on browsers lacking WebCrypto support. */
 async function loadDeviceSuite(): Promise<CiphersuiteImpl> {
@@ -37,6 +38,9 @@ export function decodeKeyPackageBytes(bytes: Uint8Array): KeyPackage {
   if (consumed !== bytes.length) throw new Error("KeyPackage has trailing bytes");
   if (message.wireformat !== wireformats.mls_key_package) {
     throw new Error("bytes are not a KeyPackage");
+  }
+  if (isSmallOrderEd25519Key(message.keyPackage.leafNode.signaturePublicKey)) {
+    throw new Error("KeyPackage has a small-order Ed25519 signature public key");
   }
   return message.keyPackage;
 }
@@ -136,7 +140,57 @@ async function createDeviceInner(accountId: string): Promise<StoredDevice> {
   };
 }
 
-export async function saveDevice(store: KeyStore, device: StoredDevice): Promise<void> {
+export const DEVICE_LOAD_ERROR_MESSAGE = "Couldn't unlock this device's keys. Try again.";
+
+/** A stored device could not be loaded or saved. Never treat this as an empty store. */
+export class DeviceLoadError extends Error {
+  constructor(cause?: unknown) {
+    super(DEVICE_LOAD_ERROR_MESSAGE, cause === undefined ? undefined : { cause });
+    this.name = "DeviceLoadError";
+  }
+}
+
+function deviceLoadError(cause?: unknown): DeviceLoadError {
+  if (cause instanceof DeviceLoadError) return cause;
+  if (import.meta.env.DEV) console.error("[gram] device key storage failed", cause ?? "");
+  return new DeviceLoadError(cause);
+}
+
+async function hasStoredDevice(store: DeviceKeyStore): Promise<boolean> {
+  if (store.hasBytes) return store.hasBytes(DEVICE_KEY);
+  return (await store.get(DEVICE_KEY)) !== undefined;
+}
+
+const saveQueues = new WeakMap<KeyStore, Promise<void>>();
+
+/** Never replaces an existing record unless the caller explicitly replaces it. */
+export async function saveDevice(
+  store: KeyStore,
+  device: StoredDevice,
+  options?: { replace?: boolean },
+): Promise<void> {
+  const previous = saveQueues.get(store) ?? Promise.resolve();
+  const run = previous
+    .catch(() => undefined)
+    .then(() => saveDeviceInner(store, device, options?.replace === true));
+  saveQueues.set(store, run);
+  try {
+    await run;
+  } finally {
+    if (saveQueues.get(store) === run) saveQueues.delete(store);
+  }
+}
+
+async function saveDeviceInner(store: DeviceKeyStore, device: StoredDevice, replace: boolean): Promise<void> {
+  if (!replace) {
+    let exists: boolean;
+    try {
+      exists = await hasStoredDevice(store);
+    } catch (cause) {
+      throw deviceLoadError(cause);
+    }
+    if (exists) throw deviceLoadError();
+  }
   const key = await wrappingKey(store);
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const plain = encodeDeviceSecret(device);
@@ -152,14 +206,24 @@ export async function saveDevice(store: KeyStore, device: StoredDevice): Promise
   wrapped[0] = VERSION;
   wrapped.set(iv, 1);
   wrapped.set(cipher, 13);
-  await store.put(DEVICE_KEY, wrapped);
+  if (replace) {
+    await store.put(DEVICE_KEY, wrapped);
+  } else if (store.addBytes) {
+    if (!(await store.addBytes(DEVICE_KEY, wrapped))) throw deviceLoadError();
+  } else {
+    if (await hasStoredDevice(store)) throw deviceLoadError();
+    await store.put(DEVICE_KEY, wrapped);
+  }
 }
 
-export async function loadDevice(store: KeyStore, accountId: string): Promise<StoredDevice | null> {
-  const key = await store.getKey(WRAP_KEY);
-  const wrapped = await store.get(DEVICE_KEY);
-  if (!key || !wrapped || wrapped[0] !== VERSION || wrapped.length <= 13) return null;
+export async function loadDevice(store: DeviceKeyStore, accountId: string): Promise<StoredDevice | null> {
   try {
+    const key = await store.getKey(WRAP_KEY);
+    const wrapped = await store.get(DEVICE_KEY);
+    if (!wrapped && !(await hasStoredDevice(store))) return null;
+    if (!key || !wrapped || wrapped[0] !== VERSION || wrapped.length <= 13) {
+      throw new Error("stored device key cannot be read");
+    }
     const decrypted = new Uint8Array(
       await crypto.subtle.decrypt(
         {
@@ -177,7 +241,7 @@ export async function loadDevice(store: KeyStore, accountId: string): Promise<St
     const publicLen = new DataView(plain.buffer, plain.byteOffset, plain.byteLength).getUint32(1);
     const publicPackage = decodeKeyPackageBytes(plain.subarray(5, 5 + publicLen));
     const privatePackage = decode(privateKeyPackageDecoder, plain.subarray(5 + publicLen));
-    if (!privatePackage) return null;
+    if (!privatePackage) throw new Error("stored device key did not decode");
     const deviceId = deriveDeviceId(publicPackage.leafNode.signaturePublicKey);
     return {
       suite: await loadDeviceSuite(),
@@ -190,8 +254,8 @@ export async function loadDevice(store: KeyStore, accountId: string): Promise<St
         publicPackage,
       },
     };
-  } catch {
-    return null;
+  } catch (cause) {
+    throw deviceLoadError(cause);
   }
 }
 

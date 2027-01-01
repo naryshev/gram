@@ -1,3 +1,4 @@
+import { runAfterFramedConfirmation } from "./FramedConfirm.js";
 import { useRef, useState } from "react";
 import { openHashPackApp } from "../adapters/wallet-connect.js";
 import { assertMainnetSession } from "../adapters/chain-wallet.js";
@@ -45,7 +46,7 @@ export function WalletNotRespondingPanel({
         <button className="btn" type="button" disabled={busy} onClick={() => session && openHashPackApp(session.accountId)}>
           Open HashPack
         </button>
-        <button className="ghost" type="button" disabled={busy} onClick={() => void reconnect()}>
+        <button className="ghost" type="button" disabled={busy} onClick={() => runAfterFramedConfirmation("Reconnect your wallet?", () => void reconnect())}>
           Reconnect wallet
         </button>
         <button className="ghost" type="button" disabled={busy} onClick={() => void onRetry()}>

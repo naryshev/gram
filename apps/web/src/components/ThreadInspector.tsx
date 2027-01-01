@@ -22,7 +22,7 @@ import { useShell } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { GroupInvitePanel } from "./GroupInvitePanel.js";
 import { VerifiedMark } from "./VerifiedMark.js";
-import { confirmIfFramed } from "./FramedConfirm.js";
+import { confirmIfFramed, runAfterFramedConfirmation } from "./FramedConfirm.js";
 
 const URL_RE = /https?:\/\/[^\s]+/gi;
 
@@ -583,9 +583,17 @@ export function ThreadInspector() {
               className="ghost"
               type="button"
               onClick={() => {
-                if (friend) unbookmarkFriend(session.accountId, target.accountId!);
-                else bookmarkFriend(session.accountId, target.accountId!);
-                setFriend(!friend);
+                const accountId = target.accountId!;
+                runAfterFramedConfirmation(
+                  friend
+                    ? `Remove ${accountId} from your bookmarked friends?`
+                    : `Bookmark ${accountId} as a friend?`,
+                  () => {
+                    if (friend) unbookmarkFriend(session.accountId, accountId);
+                    else bookmarkFriend(session.accountId, accountId);
+                    setFriend(!friend);
+                  },
+                );
               }}
             >
               {friend ? "Unbookmark friend" : "Bookmark friend"}

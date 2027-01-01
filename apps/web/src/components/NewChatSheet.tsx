@@ -1,3 +1,4 @@
+import { confirmIfFramed, isEmbeddedWindow, runAfterFramedConfirmation } from "./FramedConfirm.js";
 import {
   useCallback,
   useEffect,
@@ -445,15 +446,18 @@ export function NewChatSheet({
       setComposing(accountId);
       return;
     }
-    try {
-      bookmarkFriend(session.accountId, accountId);
-      setStatus("Added to friends.");
-    } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : "Could not add that friend.");
-    }
+    runAfterFramedConfirmation(`Bookmark ${accountId} as a friend?`, () => {
+      try {
+        bookmarkFriend(session.accountId, accountId);
+        setStatus("Added to friends.");
+      } catch (cause) {
+        setStatus(cause instanceof Error ? cause.message : "Could not add that friend.");
+      }
+    });
   }
 
   async function sendRequest(accountId: string, intro: string) {
+    if (isEmbeddedWindow() && !(await confirmIfFramed(`Send a friend request to ${accountId}?`))) return;
     setBusy(true);
     try {
       await runtime.chat.sendFriendRequest(accountId, intro);
