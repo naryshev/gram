@@ -1,37 +1,36 @@
-const fallbackHeld = new Set<string>();
+export const PAYMENT_LOCK_UNAVAILABLE_MESSAGE =
+  "This browser can't send payments safely, update it";
+
+export const PAYMENT_LOCK_DEADLINE_MS = 180_000;
 
 function lockName(accountId: string, peer: string): string {
   return `gram-pay:${accountId}:${peer}`;
 }
 
-function fallbackKey(accountId: string, peer: string): string {
-  return `gram-pay-lock:${accountId}:${peer}`;
-}
-
 /**
- * Exclusive send lock for one account and peer. Uses the Web Locks API when it
- * exists. Without it, a second concurrent send is refused instead of allowed.
+ * Exclusive send lock for one account and peer. Without the Web Locks API the
+ * send is refused. The lock callback is bounded by an overall deadline.
  */
 export async function withPaymentSendLock<T>(
   accountId: string,
   peer: string,
   work: () => Promise<T>,
 ): Promise<T> {
-  const name = lockName(accountId, peer);
   const locks = globalThis.navigator?.locks;
-  if (locks?.request) {
-    return locks.request(name, { mode: "exclusive" }, () => work());
+  if (!locks?.request) {
+    throw new Error(PAYMENT_LOCK_UNAVAILABLE_MESSAGE);
   }
-  const key = fallbackKey(accountId, peer);
-  if (fallbackHeld.has(name) || localStorage.getItem(key)) {
-    throw new Error("A payment is already in progress.");
-  }
-  fallbackHeld.add(name);
-  localStorage.setItem(key, "1");
-  try {
-    return await work();
-  } finally {
-    fallbackHeld.delete(name);
-    localStorage.removeItem(key);
-  }
+  return locks.request(lockName(accountId, peer), { mode: "exclusive" }, async () => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        work(),
+        new Promise<T>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("Payment send timed out.")), PAYMENT_LOCK_DEADLINE_MS);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  });
 }

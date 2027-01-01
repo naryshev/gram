@@ -19,9 +19,35 @@ if (typeof HTMLDialogElement !== "undefined") {
   }
 }
 
+function installTestLocks(): void {
+  const tails = new Map<string, Promise<void>>();
+  const locks = {
+    request<T>(
+      name: string,
+      optionsOrCallback: { mode?: string } | (() => Promise<T> | T),
+      maybeCallback?: () => Promise<T> | T,
+    ): Promise<T> {
+      const callback = typeof optionsOrCallback === "function" ? optionsOrCallback : maybeCallback;
+      if (!callback) return Promise.reject(new Error("Lock callback is required."));
+      const previous = tails.get(name) ?? Promise.resolve();
+      let release: () => void = () => undefined;
+      const current = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      tails.set(
+        name,
+        previous.then(() => current),
+      );
+      return previous.then(() => callback()).finally(() => release());
+    },
+  };
+  Object.defineProperty(navigator, "locks", { configurable: true, value: locks });
+}
+
 // Existing tests exercise the app shell directly; splash tests opt back in.
 beforeEach(() => {
   setSplashShownForTests(true);
+  installTestLocks();
 });
 
 afterEach(() => {

@@ -17,6 +17,7 @@ import { useSplashRelease } from "../state/splash-release.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
 import { useMobileThreadBack } from "../components/MobileThreadContext.js";
 import { PaymentBubble } from "../components/PaymentBubble.js";
+import { PaymentResendDialog } from "../components/PaymentResendDialog.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
 import { mergeChatBubbles } from "../lib/bubbles.js";
@@ -207,7 +208,6 @@ export function ChatsPage() {
   const setThread = useSession((state) => state.setThread);
   const [balanceTinybars, setBalanceTinybars] = useState<bigint | null>(null);
   const [resendPrompt, setResendPrompt] = useState<string | null>(null);
-  const resendDialogRef = useRef<HTMLDialogElement>(null);
   const resendResolveRef = useRef<((confirmed: boolean) => void) | null>(null);
   const threadQuery = useShell((state) => state.threadQuery);
 
@@ -225,11 +225,6 @@ export function ChatsPage() {
   const peerView = peerId ? viewProfile(peerId, peerProfile.data ?? null) : null;
   const messages = peerId ? (threads[peerId] ?? []) : [];
   const outboxSnap = useSyncExternalStore(subscribeOutbox, getOutboxSnapshot, getOutboxSnapshot);
-
-  useEffect(() => {
-    if (!resendPrompt) return;
-    resendDialogRef.current?.showModal();
-  }, [resendPrompt]);
 
   useEffect(() => {
     if (!session) return;
@@ -674,9 +669,31 @@ export function ChatsPage() {
                       onRetry={
                         message.transactionId
                           ? () => {
-                              void runtime.chat.retryPayment?.(peerId, message.transactionId!).then(() =>
-                                runtime.chat.loadThread(peerId).then((rows) => setThread(peerId, rows)),
-                              );
+                              void (async () => {
+                                try {
+                                  await runtime.chat.retryPayment?.(peerId, message.transactionId!);
+                                } catch (cause) {
+                                  const failure =
+                                    cause instanceof Error
+                                      ? (cause as { paymentFailure?: string }).paymentFailure
+                                      : undefined;
+                                  if (failure !== PAYMENT_RESEND_CONFIRM) return;
+                                  const confirmed = await new Promise<boolean>((resolve) => {
+                                    resendResolveRef.current = resolve;
+                                    setResendPrompt(
+                                      cause instanceof Error
+                                        ? cause.message
+                                        : "You may have already sent HBAR to this person, send again?",
+                                    );
+                                  });
+                                  if (!confirmed) return;
+                                  await runtime.chat.retryPayment?.(peerId, message.transactionId!, {
+                                    confirmResend: true,
+                                  });
+                                }
+                                const rows = await runtime.chat.loadThread(peerId);
+                                setThread(peerId, rows);
+                              })();
                             }
                           : undefined
                       }
@@ -768,33 +785,18 @@ export function ChatsPage() {
         </div>
       )}
       {resendPrompt ? (
-        <dialog
-          ref={resendDialogRef}
-          className="pay-resend-dialog"
-          aria-labelledby="pay-resend-title"
+        <PaymentResendDialog
+          prompt={resendPrompt}
           onClose={() => {
             resendResolveRef.current?.(false);
             resendResolveRef.current = null;
             setResendPrompt(null);
           }}
-        >
-          <h2 id="pay-resend-title">Send again?</h2>
-          <p>{resendPrompt}</p>
-          <form method="dialog">
-            <button value="cancel" autoFocus>
-              Cancel
-            </button>
-            <button
-              value="send"
-              onClick={() => {
-                resendResolveRef.current?.(true);
-                resendResolveRef.current = null;
-              }}
-            >
-              Send again
-            </button>
-          </form>
-        </dialog>
+          onConfirm={() => {
+            resendResolveRef.current?.(true);
+            resendResolveRef.current = null;
+          }}
+        />
       ) : null}
     </div>
   );

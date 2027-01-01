@@ -148,34 +148,66 @@ export function paymentRedemptionKey(transactionId: string, consensusTimestamp: 
   return `${normalizeMirrorTransactionId(transactionId)}|${consensusTimestamp}`;
 }
 
+const MIRROR_RETRY_AFTER_CAP_MS = 10_000;
+const MIRROR_RETRY_TOTAL_MS = 20_000;
+
 function retryAfterDelayMs(response: Response, fallback: number): number {
   const header = response.headers.get("retry-after");
-  if (header === null || header.length === 0) return fallback;
-  const seconds = Number(header);
-  if (Number.isFinite(seconds) && seconds >= 0) return Math.max(fallback, Math.ceil(seconds * 1000));
-  const dateMs = Date.parse(header);
-  if (Number.isFinite(dateMs)) return Math.max(fallback, dateMs - Date.now());
-  return fallback;
+  let delay = fallback;
+  if (header !== null && header.length > 0) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds >= 0) delay = Math.max(fallback, Math.ceil(seconds * 1000));
+    else {
+      const dateMs = Date.parse(header);
+      if (Number.isFinite(dateMs)) delay = Math.max(fallback, dateMs - Date.now());
+    }
+  }
+  return Math.min(MIRROR_RETRY_AFTER_CAP_MS, Math.max(0, delay));
 }
 
 const MIRROR_FETCH_TIMEOUT_MS = 8_000;
 
-async function fetchWithTimeout(fetchImpl: typeof fetch, url: string): Promise<Response> {
+async function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+): Promise<{ response: Response; readJson: () => Promise<unknown>; finish: () => void }> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), MIRROR_FETCH_TIMEOUT_MS);
+  const finish = () => clearTimeout(timer);
   try {
-    return await fetchImpl(url, { signal: controller.signal });
-  } finally {
-    clearTimeout(timer);
+    const response = await fetchImpl(url, { signal: controller.signal });
+    return {
+      response,
+      finish,
+      readJson: async () => {
+        try {
+          return await response.json();
+        } finally {
+          finish();
+        }
+      },
+    };
+  } catch (cause) {
+    finish();
+    throw cause;
   }
 }
 
-async function fetchWithBackoff(fetchImpl: typeof fetch, url: string): Promise<Response> {
+async function fetchWithBackoff(
+  fetchImpl: typeof fetch,
+  url: string,
+): Promise<{ response: Response; readJson: () => Promise<unknown>; finish: () => void }> {
   let delay = 400;
+  let waited = 0;
   for (let attempt = 0; attempt < 5; attempt++) {
-    const response = await fetchWithTimeout(fetchImpl, url);
-    if (response.status !== 429) return response;
-    await new Promise((resolve) => setTimeout(resolve, retryAfterDelayMs(response, delay)));
+    const result = await fetchWithTimeout(fetchImpl, url);
+    if (result.response.status !== 429) return result;
+    const pause = retryAfterDelayMs(result.response, delay);
+    if (waited + pause > MIRROR_RETRY_TOTAL_MS) {
+      throw new Error("Mirror node rate-limited this request. Try again in a few seconds.");
+    }
+    waited += pause;
+    await new Promise((resolve) => setTimeout(resolve, pause));
     delay *= 2;
   }
   throw new Error("Mirror node rate-limited this request. Try again in a few seconds.");
@@ -192,10 +224,16 @@ export function createMirrorClient(fetchImpl: typeof fetch = fetch): MirrorClien
     async getAccount(accountId) {
       const parsed = parseAccountId(accountId);
       if (!parsed.ok) throw new Error(parsed.message);
-      const response = await fetchWithBackoff(fetchImpl, `${MIRROR_BASE}/accounts/${parsed.accountId}`);
-      if (response.status === 404) return null;
-      if (!response.ok) throw new Error(`Mirror account lookup failed (${response.status})`);
-      const body = (await response.json()) as MirrorAccountResponse;
+      const lookup = await fetchWithBackoff(fetchImpl, `${MIRROR_BASE}/accounts/${parsed.accountId}`);
+      if (lookup.response.status === 404) {
+        lookup.finish();
+        return null;
+      }
+      if (!lookup.response.ok) {
+        lookup.finish();
+        throw new Error(`Mirror account lookup failed (${lookup.response.status})`);
+      }
+      const body = (await lookup.readJson()) as MirrorAccountResponse;
       const id = parseAccountId(body.account ?? parsed.accountId);
       if (!id.ok) return null;
       const tinybars = BigInt(body.balance?.balance ?? 0);
@@ -223,10 +261,16 @@ export function createMirrorClient(fetchImpl: typeof fetch = fetch): MirrorClien
         }`;
       const rows: MirrorChunkRow[] = [];
       while (url) {
-        const response = await fetchWithBackoff(fetchImpl, url);
-        if (response.status === 404) return [];
-        if (!response.ok) throw new Error(`Mirror topic read failed (${response.status})`);
-        const body = (await response.json()) as MirrorMessagesResponse;
+        const lookup = await fetchWithBackoff(fetchImpl, url);
+        if (lookup.response.status === 404) {
+          lookup.finish();
+          return [];
+        }
+        if (!lookup.response.ok) {
+          lookup.finish();
+          throw new Error(`Mirror topic read failed (${lookup.response.status})`);
+        }
+        const body = (await lookup.readJson()) as MirrorMessagesResponse;
         rows.push(...(body.messages ?? []));
         url = nextUrl(body.links?.next);
       }
@@ -235,11 +279,17 @@ export function createMirrorClient(fetchImpl: typeof fetch = fetch): MirrorClien
 
     async getTransaction(transactionId) {
       const normalized = normalizeMirrorTransactionId(transactionId);
-      const response = await fetchWithBackoff(fetchImpl, `${MIRROR_BASE}/transactions/${normalized}`);
-      if (response.status === 404) return null;
-      if (!response.ok) throw new Error(`Mirror transaction lookup failed (${response.status})`);
-      const parsed = parseMirrorTransactionBody(await response.json(), transactionId);
-      if (!parsed) return null;
+      const lookup = await fetchWithBackoff(fetchImpl, `${MIRROR_BASE}/transactions/${normalized}`);
+      if (lookup.response.status === 404) {
+        lookup.finish();
+        return null;
+      }
+      if (!lookup.response.ok) {
+        lookup.finish();
+        throw new Error(`Mirror transaction lookup failed (${lookup.response.status})`);
+      }
+      const parsed = parseMirrorTransactionBody(await lookup.readJson(), transactionId);
+      if (!parsed) throw new Error("Mirror transaction response was malformed or had no parent row.");
       return {
         transactionId: parsed.transactionId || transactionId,
         entityId: parsed.entityId,
@@ -255,28 +305,59 @@ export function createMirrorClient(fetchImpl: typeof fetch = fetch): MirrorClien
       if (!from.ok) throw new Error(from.message);
       if (!to.ok) throw new Error(to.message);
       const sinceSeconds = Math.max(0, Math.floor(sinceMs / 1000));
-      const url =
-        `${MIRROR_BASE}/transactions?account.id=${from.accountId}` +
-        `&transactiontype=cryptotransfer&order=desc&limit=50&timestamp=gte:${sinceSeconds}`;
-      const response = await fetchWithBackoff(fetchImpl, url);
-      if (response.status === 404) return [];
-      if (!response.ok) throw new Error(`Mirror transfer lookup failed (${response.status})`);
-      const body = (await response.json()) as { transactions?: unknown[] };
-      const rows = Array.isArray(body.transactions) ? body.transactions : [];
+      let url: string | null =
+        `${MIRROR_BASE}/transactions?account.id=${from.accountId}&account.id=${to.accountId}` +
+        `&order=desc&limit=100&timestamp=gte:${sinceSeconds}`;
       const matches: MirrorTransaction[] = [];
-      for (const row of rows) {
-        const parsed = parseMirrorTransactionBody({ transactions: [row] });
-        if (!parsed || parsed.result !== "SUCCESS") continue;
-        const sender = parsed.transfers.find((transfer) => transfer.account === from.accountId);
-        const receiver = parsed.transfers.find((transfer) => transfer.account === to.accountId);
-        if (!sender || sender.tinybars >= 0n || !receiver || receiver.tinybars <= 0n) continue;
-        matches.push({
-          transactionId: parsed.transactionId,
-          entityId: parsed.entityId,
-          consensusTimestamp: parsed.consensusTimestamp,
-          result: parsed.result,
-          transfers: parsed.transfers,
-        });
+      let pages = 0;
+      while (url) {
+        pages += 1;
+        if (pages > 20) throw new Error("Mirror transfer lookup exceeded the page limit.");
+        const lookup = await fetchWithBackoff(fetchImpl, url);
+        if (lookup.response.status === 404) {
+          lookup.finish();
+          throw new Error("Mirror transfer lookup failed (404)");
+        }
+        if (!lookup.response.ok) {
+          lookup.finish();
+          throw new Error(`Mirror transfer lookup failed (${lookup.response.status})`);
+        }
+        const body = (await lookup.readJson()) as {
+          transactions?: Array<{
+            transaction_id?: string;
+            result?: string;
+            consensus_timestamp?: string;
+            transfers?: Array<{ account?: string; amount?: number | string }>;
+          }>;
+          links?: { next?: string | null };
+        };
+        if (!body || !Array.isArray(body.transactions)) {
+          throw new Error("Mirror transfer lookup returned a malformed response.");
+        }
+        for (const row of body.transactions) {
+          if (row?.result !== "SUCCESS") continue;
+          const transfers = [];
+          for (const transfer of row.transfers ?? []) {
+            if (!transfer.account || transfer.amount === undefined) continue;
+            try {
+              const tinybars = typeof transfer.amount === "bigint" ? transfer.amount : BigInt(String(transfer.amount));
+              transfers.push({ account: transfer.account, tinybars });
+            } catch {
+              continue;
+            }
+          }
+          const sender = transfers.find((transfer) => transfer.account === from.accountId);
+          const receiver = transfers.find((transfer) => transfer.account === to.accountId);
+          if (!sender || sender.tinybars >= 0n || !receiver || receiver.tinybars <= 0n) continue;
+          matches.push({
+            transactionId: row.transaction_id ?? "",
+            entityId: null,
+            consensusTimestamp: row.consensus_timestamp ?? null,
+            result: row.result ?? null,
+            transfers,
+          });
+        }
+        url = nextUrl(body.links?.next);
       }
       return matches;
     },

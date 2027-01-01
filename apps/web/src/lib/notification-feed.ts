@@ -156,10 +156,18 @@ export function buildNotifications(
       const groupId = isGroup ? threadKey.slice("group:".length) : "";
       const group = isGroup ? source.groups.find((g) => g.id === groupId) : undefined;
       const where = isGroup ? ` in ${group?.name ?? "a group"}` : "";
+      const title =
+        bubble.paymentStatus === "confirmed"
+          ? "Payment received"
+          : bubble.paymentStatus === "failed" || bubble.paymentStatus === "rejected"
+            ? "Payment failed"
+            : bubble.paymentStatus === "unverified"
+              ? "Payment unverified"
+              : "Payment pending";
       payments.push({
         id,
         kind: "payment",
-        title: "Payment received",
+        title,
         detail: `${bubble.amount} HBAR from ${handleFor(bubble.from, profiles, formatHandle)}${where}`,
         to: isGroup ? groupRoute(groupId, source.groups, source.communities) : `/chats/${threadKey}`,
         at: timeOf(bubble.sentAt ?? bubble.consensusTimestamp),

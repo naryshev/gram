@@ -23,11 +23,19 @@ describe("payment send confirmation", () => {
     await import("../src/polyfills.js");
     const { PrivateKey } = await import("@hiero-ledger/sdk");
     const wallet = PrivateKey.generateED25519();
+    const peerWallet = PrivateKey.generateED25519();
     const keyHex = wallet.publicKey.toStringRaw();
+    const peerKeyHex = peerWallet.publicKey.toStringRaw();
     let frozenId = "";
     const mirror: MirrorClient = {
       async getAccount(accountId) {
-        return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex };
+        return {
+          accountId,
+          tinybars: 500_000_000n,
+          hbar: "5",
+          keyType: "ED25519",
+          keyHex: accountId === "0.0.100" ? keyHex : peerKeyHex,
+        };
       },
       async getMessages() {
         return [];
@@ -66,8 +74,20 @@ describe("payment send confirmation", () => {
     });
     const fake = createFakeV1();
     const chat = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
-    await chat.ensureReady(session);
-    await chat.openPeer("0.0.200").catch(() => undefined);
+    const peerChat = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+    await chat.ensureReady(session, { explicitDeviceLink: true });
+    await peerChat.ensureReady(
+      createMemorySession({
+        accountId: "0.0.200",
+        signMessage: async (text) => {
+          const prefix = new TextEncoder().encode(`\x19Hedera Signed Message:\n${text.length}${text}`);
+          return { signatureMapB64url: encodeBase64Url(peerWallet.sign(prefix)) };
+        },
+        executeTransaction: async () => ({ transactionId: "0.0.200@1.1" }),
+      }),
+      { explicitDeviceLink: true },
+    );
+    await chat.openPeer("0.0.200");
     const sent = await chat.sendHbar("0.0.200", 100_000_000n);
     expect(sent.transactionId).toBe(frozenId);
     expect(sent.status).toBe("confirmed");

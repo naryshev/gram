@@ -39,7 +39,7 @@ function seedNotifications() {
     ],
   });
   useSession.getState().openThread(B);
-  useSession.getState().appendMessage(B, { id: "pay-1", from: B, amount: "5", sentAt: now });
+  useSession.getState().appendMessage(B, { id: "pay-1", from: B, amount: "5", sentAt: now, paymentStatus: "confirmed" });
   useSession.getState().appendMessage(B, { id: "pay-out", from: A, amount: "2", sentAt: now });
 }
 
@@ -62,7 +62,7 @@ describe("UI-32 notification bell", () => {
       },
       communities: [],
       groups: [],
-      threads: { [B]: [{ id: "p1", from: B, amount: "3" }, { id: "p2", from: A, amount: "1" }, { id: "m", from: B, text: "hi" }] },
+      threads: { [B]: [{ id: "p1", from: B, amount: "3", paymentStatus: "confirmed" }, { id: "p2", from: A, amount: "1" }, { id: "m", from: B, text: "hi" }] },
       profiles: {},
       readIds: new Set(["payment:" + B + ":p1"]),
     });
@@ -74,6 +74,30 @@ describe("UI-32 notification bell", () => {
     );
     expect(items).toHaveLength(2);
     expect(unreadNotificationCount(items)).toBe(1);
+  });
+
+  it("shows Payment received only for a confirmed incoming payment", () => {
+    const pending = buildNotifications({
+      selfId: A,
+      friendRequests: EMPTY_FRIEND_REQUESTS,
+      communities: [],
+      groups: [],
+      threads: { [B]: [{ id: "p-pending", from: B, amount: "3", paymentStatus: "pending" }] },
+      profiles: {},
+      readIds: new Set(),
+    });
+    expect(pending.some((item) => item.title === "Payment received")).toBe(false);
+    expect(pending.some((item) => item.title === "Payment pending")).toBe(true);
+    const confirmed = buildNotifications({
+      selfId: A,
+      friendRequests: EMPTY_FRIEND_REQUESTS,
+      communities: [],
+      groups: [],
+      threads: { [B]: [{ id: "p-ok", from: B, amount: "3", paymentStatus: "confirmed" }] },
+      profiles: {},
+      readIds: new Set(),
+    });
+    expect(confirmed.some((item) => item.title === "Payment received")).toBe(true);
   });
 
   it("shows the badge count, marks one read on open, and Mark all read clears it", async () => {

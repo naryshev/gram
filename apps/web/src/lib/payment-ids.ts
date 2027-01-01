@@ -67,13 +67,16 @@ export function parsePaymentNetwork(raw: unknown): PaymentNetwork {
 export const PAYMENT_VALID_DURATION_SECONDS = 180;
 export const PAYMENT_VALID_DURATION_MS = PAYMENT_VALID_DURATION_SECONDS * 1000;
 export const PAYMENT_EXPIRY_MARGIN_MS = 30_000;
-/** Extra lookback when checking the mirror for a recent outgoing transfer. */
-export const PAYMENT_RECENT_TRANSFER_LOOKBACK_MS = PAYMENT_VALID_DURATION_MS + PAYMENT_EXPIRY_MARGIN_MS + 5 * 60_000;
+/** Mirror indexing lag included in the recent-transfer lookback. */
+export const PAYMENT_MIRROR_LAG_MS = 5 * 60_000;
+/** Validity window plus mirror lag plus expiry margin. */
+export const PAYMENT_RECENT_TRANSFER_LOOKBACK_MS =
+  PAYMENT_VALID_DURATION_MS + PAYMENT_MIRROR_LAG_MS + PAYMENT_EXPIRY_MARGIN_MS;
 
 export const PAYMENT_RESEND_CONFIRM = "payment_resend_confirm";
 
 export function paymentResendConfirmMessage(amountHbar: string): string {
-  return `You may have already sent ${amountHbar} HBAR to this person, send again?`;
+  return `You may have already sent HBAR to this person. A recent transfer of ${amountHbar} HBAR was found, and the amount may differ. Send again?`;
 }
 
 export function sameThreadKeepsConfirmed(priorThread: string | null, thread: string): boolean {

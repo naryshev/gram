@@ -24,8 +24,11 @@ async function walletSession(execute: (bytes: Uint8Array) => Promise<{ transacti
   await import("../src/polyfills.js");
   const { PrivateKey } = await import("@hiero-ledger/sdk");
   const wallet = PrivateKey.generateED25519();
+  const peer = PrivateKey.generateED25519();
   return {
     keyHex: wallet.publicKey.toStringRaw(),
+    peerKeyHex: peer.publicKey.toStringRaw(),
+    peer,
     session: createMemorySession({
       accountId: "0.0.100",
       signMessage: async (text) => {
@@ -39,13 +42,20 @@ async function walletSession(execute: (bytes: Uint8Array) => Promise<{ transacti
 
 function mirrorWith(options: {
   keyHex: string;
+  peerKeyHex?: string;
   receipt?: () => MirrorTransaction | null;
   recent?: () => Promise<MirrorTransaction[]>;
   transactionError?: boolean;
 }): MirrorClient {
   return {
     async getAccount(accountId) {
-      return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex: options.keyHex };
+      return {
+        accountId,
+        tinybars: 500_000_000n,
+        hbar: "5",
+        keyType: "ED25519",
+        keyHex: accountId === "0.0.100" ? options.keyHex : (options.peerKeyHex ?? options.keyHex),
+      };
     },
     async getMessages() {
       return [];
@@ -69,12 +79,26 @@ describe("payment round 2 safety", () => {
       throw new WalletNotRespondingError();
     };
     const wallet = await walletSession(execute);
-    const mirror = mirrorWith({ keyHex: wallet.keyHex });
+    const mirror = mirrorWith({ keyHex: wallet.keyHex, peerKeyHex: wallet.peerKeyHex });
     const fake = createFakeV1();
     const first = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
     const second = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
-    await first.ensureReady(wallet.session);
-    await second.ensureReady(wallet.session);
+    await first.ensureReady(wallet.session, { explicitDeviceLink: true });
+    await second.ensureReady(wallet.session, { explicitDeviceLink: true });
+    const peerChat = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+    await peerChat.ensureReady(
+      createMemorySession({
+        accountId: "0.0.200",
+        signMessage: async (text) => {
+          const prefix = new TextEncoder().encode(`\x19Hedera Signed Message:\n${text.length}${text}`);
+          return { signatureMapB64url: encodeBase64Url(wallet.peer.sign(prefix)) };
+        },
+        executeTransaction: async () => ({ transactionId: "0.0.200@1.1" }),
+      }),
+      { explicitDeviceLink: true },
+    );
+    await first.openPeer("0.0.200");
+    await second.openPeer("0.0.200");
     await Promise.allSettled([first.sendHbar("0.0.200", 100_000_000n), second.sendHbar("0.0.200", 100_000_000n)]);
     expect(executes).toBe(1);
   }, 20_000);
@@ -97,10 +121,25 @@ describe("payment round 2 safety", () => {
     };
     const mirror = mirrorWith({
       keyHex: wallet.keyHex,
+      peerKeyHex: wallet.peerKeyHex,
       recent: async () => (executes > 0 ? [recent] : []),
     });
-    const chat = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(createFakeV1()));
-    await chat.ensureReady(wallet.session);
+    const fake = createFakeV1();
+    const chat = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+    await chat.ensureReady(wallet.session, { explicitDeviceLink: true });
+    const peerChat = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(fake));
+    await peerChat.ensureReady(
+      createMemorySession({
+        accountId: "0.0.200",
+        signMessage: async (text) => {
+          const prefix = new TextEncoder().encode(`\x19Hedera Signed Message:\n${text.length}${text}`);
+          return { signatureMapB64url: encodeBase64Url(wallet.peer.sign(prefix)) };
+        },
+        executeTransaction: async () => ({ transactionId: "0.0.200@1.1" }),
+      }),
+      { explicitDeviceLink: true },
+    );
+    await chat.openPeer("0.0.200");
     await expect(chat.sendHbar("0.0.200", 100_000_000n)).rejects.toThrow(/Wallet not responding/);
     localStorage.removeItem("gram-pending-payments:0.0.100");
     localStorage.removeItem("gram-bubbles:0.0.100");
@@ -114,9 +153,9 @@ describe("payment round 2 safety", () => {
       executes += 1;
       return { transactionId: "0.0.100@1.1" };
     });
-    const mirror = mirrorWith({ keyHex: wallet.keyHex, transactionError: true });
+    const mirror = mirrorWith({ keyHex: wallet.keyHex, peerKeyHex: wallet.peerKeyHex, transactionError: true });
     const chat = createChatService(mirror, "0.0.77", stores(), undefined, apiChatOptions(createFakeV1()));
-    await chat.ensureReady(wallet.session);
+    await chat.ensureReady(wallet.session, { explicitDeviceLink: true });
     persistPendingPayment("0.0.100", {
       transactionId: "0.0.100@1700000000.1",
       conversation: "0.0.200",

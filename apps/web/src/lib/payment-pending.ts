@@ -201,3 +201,42 @@ export function markPaymentConfirmed(
   }
   return true;
 }
+
+const RECENT_PAYMENT_KEY = "gram-recent-payments";
+
+export interface RecentPaymentMarker {
+  peer: string;
+  transactionId: string;
+  tinybars: string;
+  createdAt: number;
+}
+
+export function rememberRecentPayment(accountId: string, marker: RecentPaymentMarker): void {
+  const owner = parsePaymentAccount(accountId);
+  const rows = listRecentPayments(owner).filter((row) => row.transactionId !== marker.transactionId);
+  rows.push(marker);
+  localStorage.setItem(`${RECENT_PAYMENT_KEY}:${owner}`, JSON.stringify(rows));
+}
+
+export function listRecentPayments(accountId: string, peer?: string, sinceMs = 0): RecentPaymentMarker[] {
+  const owner = parsePaymentAccount(accountId);
+  try {
+    const raw = localStorage.getItem(`${RECENT_PAYMENT_KEY}:${owner}`);
+    const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((row): row is RecentPaymentMarker => {
+      if (!row || typeof row !== "object") return false;
+      const item = row as Partial<RecentPaymentMarker>;
+      return (
+        typeof item.peer === "string" &&
+        typeof item.transactionId === "string" &&
+        typeof item.tinybars === "string" &&
+        typeof item.createdAt === "number" &&
+        item.createdAt >= sinceMs &&
+        (!peer || item.peer === peer)
+      );
+    });
+  } catch {
+    return [];
+  }
+}
