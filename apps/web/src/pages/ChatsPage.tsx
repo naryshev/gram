@@ -208,6 +208,7 @@ export function ChatsPage() {
   const setThread = useSession((state) => state.setThread);
   const [balanceTinybars, setBalanceTinybars] = useState<bigint | null>(null);
   const [resendPrompt, setResendPrompt] = useState<string | null>(null);
+  const [retryError, setRetryError] = useState("");
   const resendResolveRef = useRef<((confirmed: boolean) => void) | null>(null);
   const threadQuery = useShell((state) => state.threadQuery);
 
@@ -574,6 +575,11 @@ export function ChatsPage() {
             selectionMode={msgActions.selectionMode}
             onExitSelection={msgActions.exitSelection}
           />
+          {retryError ? (
+            <p className="hint err" role="alert" data-testid="payment-retry-error">
+              {retryError}
+            </p>
+          ) : null}
           {pendingDms.queueLocked && peerId && !selfChat ? (
             <div className="pending-dm-banner is-error" role="alert" data-testid="pending-queue-locked">
               <span>
@@ -679,6 +685,7 @@ export function ChatsPage() {
                         message.transactionId
                           ? () => {
                               void (async () => {
+                                setRetryError("");
                                 try {
                                   await runtime.chat.retryPayment?.(peerId, message.transactionId!);
                                 } catch (cause) {
@@ -686,7 +693,16 @@ export function ChatsPage() {
                                     cause instanceof Error
                                       ? (cause as { paymentFailure?: string }).paymentFailure
                                       : undefined;
-                                  if (failure !== PAYMENT_RESEND_CONFIRM) return;
+                                  if (failure !== PAYMENT_RESEND_CONFIRM) {
+                                    const messageText =
+                                      cause instanceof Error ? cause.message : "Payment retry failed.";
+                                    setRetryError(
+                                      /Payment NOT sent/i.test(messageText)
+                                        ? messageText
+                                        : `Payment NOT sent. ${messageText}`,
+                                    );
+                                    return;
+                                  }
                                   const confirmed = await new Promise<boolean>((resolve) => {
                                     resendResolveRef.current = resolve;
                                     setResendPrompt(
@@ -696,9 +712,20 @@ export function ChatsPage() {
                                     );
                                   });
                                   if (!confirmed) return;
-                                  await runtime.chat.retryPayment?.(peerId, message.transactionId!, {
-                                    confirmResend: true,
-                                  });
+                                  try {
+                                    await runtime.chat.retryPayment?.(peerId, message.transactionId!, {
+                                      confirmResend: true,
+                                    });
+                                  } catch (retryCause) {
+                                    const messageText =
+                                      retryCause instanceof Error ? retryCause.message : "Payment retry failed.";
+                                    setRetryError(
+                                      /Payment NOT sent/i.test(messageText)
+                                        ? messageText
+                                        : `Payment NOT sent. ${messageText}`,
+                                    );
+                                    return;
+                                  }
                                 }
                                 const rows = await runtime.chat.loadThread(peerId);
                                 setThread(peerId, rows);

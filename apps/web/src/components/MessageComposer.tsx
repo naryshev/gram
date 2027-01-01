@@ -216,9 +216,8 @@ export function MessageComposer({
                 setWalletDead(true);
               }
               setError(true);
-              setStatus(
-                cause instanceof Error ? cause.message : "HBAR transfer was not completed.",
-              );
+              const message = cause instanceof Error ? cause.message : "HBAR transfer was not completed.";
+              setStatus(/Payment NOT sent/i.test(message) ? message : `Payment NOT sent. ${message}`);
             } finally {
               if (mountedRef.current) setBusy(false);
             }
