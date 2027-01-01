@@ -105,7 +105,9 @@ describe("payment confirmation polling", () => {
 
 describe("payment failure mapping and idempotency", () => {
   it("maps reject, insufficient balance, timeout, and dead wallet distinctly", () => {
-    expect(classifyPaymentFailure(new Error("User rejected")).kind).toBe("rejected");
+    expect(classifyPaymentFailure(new Error("User rejected")).kind).not.toBe("rejected");
+    expect(classifyPaymentFailure(Object.assign(new Error("User rejected"), { code: 5000 })).kind).toBe("rejected");
+    expect(classifyPaymentFailure(new Error("request cancelled")).kind).not.toBe("rejected");
     expect(classifyPaymentFailure(new Error("INSUFFICIENT_PAYER_BALANCE")).kind).toBe("insufficient");
     expect(classifyPaymentFailure(new Error("WalletConnect request timeout")).kind).toBe("timeout");
     expect(classifyPaymentFailure(new Error("Wallet not responding, reopen HashPack")).kind).toBe(

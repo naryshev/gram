@@ -50,6 +50,9 @@ export function perAccountStorageKeys(accountId: string): string[] {
     "gram-pending-payments",
     "gram-confirmed-payments",
     "gram-recent-payments",
+    "gram-uncertain-payments",
+    "gram-uncertain-overflow",
+    "gram-payment-generation",
     "gram-groups",
     "gram-self-notes",
     "gram-self-bubbles",
@@ -311,6 +314,13 @@ export function clearAccountLocalData(accountId: string): void {
   for (const key of perAccountStorageKeys(accountId)) {
     localStorage.removeItem(key);
   }
+  const generationPrefix = `gram-payment-generation:${accountId}`;
+  const generationKeys: string[] = [];
+  for (let index = 0; index < localStorage.length; index += 1) {
+    const key = localStorage.key(index);
+    if (key === generationPrefix || key?.startsWith(`${generationPrefix}:`)) generationKeys.push(key);
+  }
+  for (const key of generationKeys) localStorage.removeItem(key);
   for (const sharedKey of SHARED_ACCOUNT_MAP_KEYS) {
     try {
       const raw = localStorage.getItem(sharedKey);

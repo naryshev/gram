@@ -511,8 +511,13 @@ export async function assertWalletSessionAlive(
 /** Map wallet rejection / timeout / expiry into a clear, actionable message. */
 export function describeSignFailure(cause: unknown): Error {
   const message = cause instanceof Error ? cause.message : String(cause ?? "");
-  if (message === WALLET_RECONNECT_MESSAGE) return new Error(WALLET_RECONNECT_MESSAGE);
-  if (message === WALLET_CONNECT_TIMEOUT_MESSAGE) return new Error(WALLET_SIGN_TIMEOUT_MESSAGE);
+  const code = cause && typeof cause === "object" ? (cause as { code?: unknown }).code : undefined;
+  const withCode = (error: Error) => (code === 4001 || code === 5000 ? Object.assign(error, { code }) : error);
+  if (message === WALLET_RECONNECT_MESSAGE) return withCode(new Error(WALLET_RECONNECT_MESSAGE));
+  if (message === WALLET_CONNECT_TIMEOUT_MESSAGE) return withCode(new Error(WALLET_SIGN_TIMEOUT_MESSAGE));
+  if (code === 4001 || code === 5000) {
+    return withCode(new Error(WALLET_SIGN_REJECTED_MESSAGE));
+  }
   if (/user rejected|user disapproved|rejected|declined|cancell?ed|USER_REJECT/i.test(message)) {
     return new Error(WALLET_SIGN_REJECTED_MESSAGE);
   }

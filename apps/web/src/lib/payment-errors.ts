@@ -36,12 +36,26 @@ export function withPaymentOutcome(message: string, outcome: PaymentOutcome, ext
 
 export function formatPaymentUiError(cause: unknown, fallback: string): string {
   const outcome = paymentOutcomeOf(cause);
-  if (outcome === "uncertain") return PAYMENT_MAY_HAVE_BEEN_SENT_MESSAGE;
-  const message = cause instanceof Error ? cause.message : fallback;
-  if (outcome === "unsent") {
-    return message.startsWith(PAYMENT_NOT_SENT_MESSAGE) ? message : `${PAYMENT_NOT_SENT_MESSAGE}. ${message}`;
+  const display =
+    cause && typeof cause === "object" && typeof (cause as { paymentUiMessage?: unknown }).paymentUiMessage === "string"
+      ? (cause as { paymentUiMessage: string }).paymentUiMessage
+      : undefined;
+  if (display) return display;
+  const failure = cause && typeof cause === "object" ? (cause as { paymentFailure?: unknown }).paymentFailure : undefined;
+  if (failure === "payment_resend_confirm") {
+    return `${PAYMENT_NOT_SENT_MESSAGE}. Payment was not sent again.`;
   }
-  return message;
+  if (outcome === "uncertain" || !outcome) return PAYMENT_MAY_HAVE_BEEN_SENT_MESSAGE;
+  const message = cause instanceof Error ? cause.message : fallback;
+  return message.startsWith(PAYMENT_NOT_SENT_MESSAGE) ? message : `${PAYMENT_NOT_SENT_MESSAGE}. ${message}`;
+}
+
+/** WalletConnect / EIP-1193 user rejection. Other wording is not a definitive reject. */
+export function definitiveWalletRejectCode(cause: unknown): 4001 | 5000 | undefined {
+  if (!cause || typeof cause !== "object") return undefined;
+  const code = (cause as { code?: unknown }).code;
+  if (code === 4001 || code === 5000) return code;
+  return undefined;
 }
 
 export function classifyPaymentFailure(cause: unknown): {
@@ -52,7 +66,7 @@ export function classifyPaymentFailure(cause: unknown): {
   if (/INSUFFICIENT_PAYER_BALANCE|INSUFFICIENT_ACCOUNT_BALANCE|more than the wallet balance|Insufficient HBAR/i.test(message)) {
     return { kind: "insufficient", message: PAYMENT_INSUFFICIENT_MESSAGE };
   }
-  if (/user rejected|user disapproved|rejected|declined|cancell?ed|USER_REJECT/i.test(message)) {
+  if (definitiveWalletRejectCode(cause)) {
     return { kind: "rejected", message: PAYMENT_REJECTED_MESSAGE };
   }
   if (/timed? ?out|timeout|did not respond|still confirming/i.test(message)) {

@@ -33,6 +33,8 @@ export function PaymentBubble({
         ? "Still confirming"
         : status === "unverified"
           ? "Unverified payment"
+          : status === "uncertain"
+          ? "Payment may not have gone through"
           : status === "failed" || status === "rejected"
             ? "Payment failed"
             : paymentReceiptCopy(amount, mine);
@@ -69,7 +71,7 @@ export function PaymentBubble({
           {message.paymentError}
         </p>
       ) : null}
-      {status === "failed" || status === "rejected" || status === "unverified" || status === "confirming" ? (
+      {status === "failed" || status === "rejected" || status === "unverified" || status === "confirming" || status === "uncertain" ? (
         <div className="pay-bubble-actions">
           {onRetry ? (
             <button

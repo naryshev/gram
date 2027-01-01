@@ -7,6 +7,28 @@ describe("payment resend dialog", () => {
     render(
       <PaymentResendDialog
         prompt="You may have already sent HBAR to this person, send again?"
+        promptId={1}
+        onClose={() => undefined}
+        onConfirm={() => undefined}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+  });
+
+  it("refocuses Cancel when a new prompt is shown", () => {
+    const view = render(
+      <PaymentResendDialog
+        prompt="First prompt"
+        promptId={1}
+        onClose={() => undefined}
+        onConfirm={() => undefined}
+      />,
+    );
+    screen.getByRole("button", { name: "Send again" }).focus();
+    view.rerender(
+      <PaymentResendDialog
+        prompt="Second prompt"
+        promptId={2}
         onClose={() => undefined}
         onConfirm={() => undefined}
       />,

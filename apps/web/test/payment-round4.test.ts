@@ -72,7 +72,7 @@ async function readyPair(options?: {
       },
       async executeTransaction() {
         executes += 1;
-        if (options?.rejectWallet) throw new Error("User rejected");
+        if (options?.rejectWallet) throw Object.assign(new Error("User rejected"), { code: 5000 });
         if (options?.walletError) throw new Error("Wallet not responding, reopen HashPack");
         if (options?.hangWallet) return new Promise(() => undefined);
         return { transactionId: `${accountId}@1.1` };
@@ -131,9 +131,10 @@ describe("payment round 4", () => {
       confirmed: false,
       status: "failed",
     });
+    const confirmToken = (await import("../src/lib/payment-pending.js")).paymentConfirmGeneration("0.0.100", "0.0.200");
     await Promise.allSettled([
-      alice.retryPayment?.("0.0.200", "0.0.100@1700000000.1", { confirmResend: true }),
-      alice.retryPayment?.("0.0.200", "0.0.100@1700000000.1", { confirmResend: true }),
+      alice.retryPayment?.("0.0.200", "0.0.100@1700000000.1", { confirmResend: true, confirmToken }),
+      alice.retryPayment?.("0.0.200", "0.0.100@1700000000.1", { confirmResend: true, confirmToken }),
     ]);
     expect(executes()).toBe(1);
     expect(getPendingPayment("0.0.100", "0.0.100@1700000000.1")?.replacedBy).toBeTruthy();
