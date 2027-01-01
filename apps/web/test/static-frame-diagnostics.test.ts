@@ -67,7 +67,6 @@ describe("standalone diagnostic page routing", () => {
       "default-src 'none'",
       "script-src 'self'",
       "connect-src https://gram-api-production.up.railway.app",
-      "frame-ancestors * capacitor:",
       "object-src 'none'",
       "base-uri 'none'",
       "form-action 'none'",
@@ -128,7 +127,7 @@ describe("standalone diagnostic page routing", () => {
   it("limits the relaxed framing policy to the two app-host diagnostic rules", () => {
     const relaxed = config.headers.filter((rule) =>
       rule.headers.some(
-        (h) => h.key === "Content-Security-Policy" && h.value.includes("frame-ancestors *"),
+        (h) => h.key === "Content-Security-Policy" && !h.value.includes("frame-ancestors"),
       ),
     );
     expect(relaxed.map((rule) => [rule.source, rule.has])).toEqual(
@@ -238,6 +237,7 @@ describe("standalone diagnostic page", () => {
     expect(JSON.parse(String(init.body))).toEqual({
       diagnosticPage: true,
       framed: true,
+      parentDiffers: true,
       ancestorOrigins: ["capacitor://localhost", "https://localhost"],
       referrerOrigin: "https://referrer.example",
       userAgent: t.w.navigator.userAgent.slice(0, 512),
@@ -274,7 +274,8 @@ describe("standalone diagnostic page", () => {
   });
 
   it("posts from a top-level diagnostic load", () => {
-    const t = load({ framed: false, url: "https://www.app.usegram.app/frame-diag.html" });
+    const t = load({ framed: false,
+      parentDiffers: false, url: "https://www.app.usegram.app/frame-diag.html" });
     vi.advanceTimersByTime(1000);
     expect(t.fetchMock).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(t.fetchMock.mock.calls[0]![1].body))).toMatchObject({
