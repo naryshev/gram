@@ -15,7 +15,8 @@ export type PaymentUiStatus =
   | "confirmed"
   | "failed"
   | "unverified"
-  | "rejected";
+  | "rejected"
+  | "uncertain";
 
 export function parsePaymentAccount(raw: string): string {
   const parsed = parseAccountId(raw);

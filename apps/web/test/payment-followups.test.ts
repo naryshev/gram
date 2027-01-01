@@ -371,12 +371,48 @@ describe("payment follow-ups", () => {
     const pendingId = `0.0.100@${seconds}.1`;
     const { alice, executes } = await recipient({ confirmId: pendingId });
     await seedPending(pendingId);
-    const sent = await alice.sendHbar("0.0.200", 100_000_000n);
+    const sent = await alice.sendHbar("0.0.200", 200_000_000n);
     expect(executes()).toBe(0);
     expect(sent.status).toBe("confirmed");
     const thread = await alice.loadThread("0.0.200");
     expect(thread.find((bubble) => bubble.transactionId === pendingId)?.paymentStatus).toBe("confirmed");
   }, 20_000);
+
+  it("sends once after an expired payment prompt is accepted, and not when it is cancelled", async () => {
+    const seconds = Math.floor(Date.now() / 1000) - 540;
+    const pendingId = `0.0.100@${seconds}.1`;
+    const cancelled = await recipient({ walletError: true });
+    await seedPending(pendingId);
+    await cancelled.alice.resumePendingPayments?.();
+    await expect(cancelled.alice.sendHbar("0.0.200", 100_000_000n)).rejects.toMatchObject({
+      paymentFailure: "payment_resend_confirm",
+    });
+    expect(cancelled.executes()).toBe(0);
+
+    localStorage.clear();
+    const same = await recipient({ walletError: true });
+    await seedPending(pendingId);
+    await same.alice.resumePendingPayments?.();
+    await same.alice.sendHbar("0.0.200", 100_000_000n, { confirmResend: true }).catch(() => undefined);
+    expect(same.executes()).toBe(1);
+
+    localStorage.clear();
+    const different = await recipient({ walletError: true });
+    await seedPending(pendingId);
+    await different.alice.resumePendingPayments?.();
+    await different.alice.sendHbar("0.0.200", 200_000_000n, { confirmResend: true }).catch(() => undefined);
+    expect(different.executes()).toBe(1);
+
+    localStorage.clear();
+    const retried = await recipient({ walletError: true });
+    await seedPending(pendingId);
+    await retried.alice.resumePendingPayments?.();
+    await expect(retried.alice.retryPayment?.("0.0.200", pendingId)).rejects.toMatchObject({
+      paymentFailure: "payment_resend_confirm",
+    });
+    await retried.alice.retryPayment?.("0.0.200", pendingId, { confirmResend: true }).catch(() => undefined);
+    expect(retried.executes()).toBe(1);
+  }, 60_000);
 
   it("still guards a payment dismissed before it was tracked", async () => {
     const seconds = Math.floor(Date.now() / 1000) - 540;

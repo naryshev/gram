@@ -13,7 +13,7 @@ export interface PendingPayment {
   bubbleId: string;
   posted: boolean;
   confirmed: boolean;
-  status: "pending" | "confirming" | "confirmed" | "failed" | "rejected";
+  status: "pending" | "confirming" | "confirmed" | "failed" | "rejected" | "uncertain";
   error?: string;
   replacedBy?: string;
 }
@@ -118,7 +118,8 @@ export function saveReplacementPayment(
     (old.status !== "failed" &&
       old.status !== "rejected" &&
       old.status !== "confirming" &&
-      old.status !== "pending")
+      old.status !== "pending" &&
+      old.status !== "uncertain")
   ) {
     throw new Error("That payment is no longer retryable.");
   }

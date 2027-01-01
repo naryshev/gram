@@ -5040,15 +5040,15 @@ export function createChatService(
             Date.now() - PAYMENT_UNCERTAIN_RETENTION_MS,
           );
           updatePendingPayment(current.accountId, pending.transactionId, {
-            status: "confirming",
+            status: "uncertain",
             error: PAYMENT_ORPHAN_UNCERTAIN_MESSAGE,
           });
           upsertPaymentBubble(
             current.accountId,
             pending.conversation,
             {
-              ...paymentBubbleFromPending(pending, "confirming", PAYMENT_ORPHAN_UNCERTAIN_MESSAGE),
-              paymentRetryable: false,
+              ...paymentBubbleFromPending(pending, "uncertain", PAYMENT_ORPHAN_UNCERTAIN_MESSAGE),
+              paymentRetryable: true,
             },
           );
           continue;
@@ -5207,7 +5207,8 @@ export function createChatService(
         (original.status !== "failed" &&
           original.status !== "rejected" &&
           original.status !== "confirming" &&
-          original.status !== "pending")
+          original.status !== "pending" &&
+          original.status !== "uncertain")
       ) {
         throw withPaymentOutcome("That payment is no longer retryable.", "unsent");
       }
@@ -5219,6 +5220,17 @@ export function createChatService(
     );
     if (uncertain) return uncertain;
     throwIfAborted();
+    if (options?.confirmResend && !options.replaceTransactionId) {
+      const expired = listPendingPayments(current.accountId).find(
+        (row) =>
+          row.conversation === to &&
+          !row.replacedBy &&
+          (row.status === "uncertain" ||
+            ((row.status === "pending" || row.status === "confirming") &&
+              paymentOrphanMayHaveFailed(row.transactionId))),
+      );
+      if (expired) options = { ...options, replaceTransactionId: expired.transactionId };
+    }
     const open = listOpenPendingPayments(current.accountId).find(
       (row) => row.conversation === to && row.transactionId !== options?.replaceTransactionId,
     );
@@ -6550,7 +6562,8 @@ export function createChatService(
         (pending.status === "rejected" ||
           pending.status === "failed" ||
           pending.status === "confirming" ||
-          pending.status === "pending") &&
+          pending.status === "pending" ||
+          pending.status === "uncertain") &&
         (terminalFailure || expiredMissing || (receipt === null && Boolean(options?.confirmResend) && paymentMayHaveExpired(pending.transactionId)))
       ) {
         const sent = await sendHbarInternal(peer, parseTinybarsAmount(pending.tinybars), {
