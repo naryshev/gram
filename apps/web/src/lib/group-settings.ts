@@ -203,15 +203,19 @@ export function createGroupSystemEventBubble(
   value?: string,
 ): ChatBubble {
   const text = formatGroupSystemNotice(actor, kind, value);
+  const nowMs = Date.now();
+  const sec = Math.floor(nowMs / 1000);
+  const nano = String((nowMs % 1000) * 1_000_000).padStart(9, "0");
   const id =
     typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.randomUUID === "function"
       ? `sys-${globalThis.crypto.randomUUID()}`
-      : `sys-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      : `sys-${nowMs}-${Math.random().toString(16).slice(2)}`;
   return {
     id,
     from: actor,
     text,
-    sentAt: new Date().toISOString(),
+    sentAt: new Date(nowMs).toISOString(),
+    consensusTimestamp: `${sec}.${nano}`,
     systemEvent: { kind, actor, text },
   };
 }

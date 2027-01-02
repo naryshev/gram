@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { mergeChatBubbles, sortChatBubbles } from "../src/lib/bubbles.js";
+import { mergeChatBubbles, sameBubbleBySequence, sortChatBubbles } from "../src/lib/bubbles.js";
+import { createGroupSystemEventBubble } from "../src/lib/group-settings.js";
 import type { ChatBubble } from "../src/lib/chat-service.js";
 
 describe("deterministic bubble ordering and sequence deduplication", () => {
@@ -107,5 +108,95 @@ describe("deterministic bubble ordering and sequence deduplication", () => {
     expect(merged[0]?.waitingWallet).toBe(false);
     expect(merged[0]?.delivered).toBe(true);
     expect(merged[0]?.topicId).toBe("0.0.9000");
+  });
+
+  it("N1: keeps both distinct messages when a relay repeats lastSeq (different id, sender, ts, or missing topicId)", () => {
+    const msgA: ChatBubble = {
+      id: "msg-a",
+      from: "0.0.200",
+      text: "first message",
+      sequence: 77,
+      topicId: "0.0.9000",
+      consensusTimestamp: "1700000077.000000001",
+    };
+    const msgBDiffId: ChatBubble = {
+      id: "msg-b",
+      from: "0.0.200",
+      text: "second message with repeated seq",
+      sequence: 77,
+      topicId: "0.0.9000",
+      consensusTimestamp: "1700000077.000000001",
+    };
+    const msgCDiffSender: ChatBubble = {
+      from: "0.0.300",
+      text: "other sender same seq",
+      sequence: 77,
+      topicId: "0.0.9000",
+    };
+    const msgDDiffTs: ChatBubble = {
+      from: "0.0.200",
+      text: "different consensus ts",
+      sequence: 77,
+      topicId: "0.0.9000",
+      consensusTimestamp: "1700000077.000000002",
+    };
+    const msgENoTopic: ChatBubble = {
+      from: "0.0.200",
+      text: "missing topicId",
+      sequence: 77,
+    };
+
+    const mergedDiffId = mergeChatBubbles([msgA], [msgBDiffId]);
+    expect(mergedDiffId).toHaveLength(2);
+    expect(mergedDiffId.map((b) => b.text)).toEqual(["first message", "second message with repeated seq"]);
+
+    expect(sameBubbleBySequence(msgA, msgCDiffSender)).toBe(false);
+    expect(sameBubbleBySequence(msgA, msgDDiffTs)).toBe(false);
+    expect(sameBubbleBySequence(msgA, msgENoTopic)).toBe(false);
+    expect(mergeChatBubbles([msgA], [msgCDiffSender])).toHaveLength(2);
+    expect(mergeChatBubbles([msgA], [msgDDiffTs])).toHaveLength(2);
+    expect(mergeChatBubbles([msgA], [msgENoTopic])).toHaveLength(2);
+  });
+
+  it("N2: rejects unbounded seconds strings (>20 digits) in consensusTimestamp without expensive BigInt parsing", () => {
+    const hugeTs: ChatBubble = {
+      id: "huge",
+      from: "0.0.100",
+      text: "tampered ts",
+      consensusTimestamp: `${"9".repeat(500)}.000000000`,
+    };
+    const normal: ChatBubble = {
+      id: "normal",
+      from: "0.0.200",
+      text: "normal",
+      consensusTimestamp: "1700000000.000000000",
+    };
+    // Invalid >20-digit seconds returns null from parseConsensusTs, preserving input order safely
+    const sorted = sortChatBubbles([hugeTs, normal]);
+    expect(sorted.map((b) => b.id)).toEqual(["huge", "normal"]);
+  });
+
+  it("N3: stamps local group settings notices with consensusTimestamp so they stay in chronological order", () => {
+    const notice = createGroupSystemEventBubble("0.0.100", "group-name", "Builders");
+    expect(notice.consensusTimestamp).toMatch(/^\d+\.\d{9}$/);
+    const sec = Number(notice.consensusTimestamp!.split(".")[0]);
+    const earlier: ChatBubble = {
+      id: "earlier",
+      from: "0.0.200",
+      text: "before rename",
+      sequence: 1,
+      topicId: "0.0.9000",
+      consensusTimestamp: `${sec - 10}.000000000`,
+    };
+    const later: ChatBubble = {
+      id: "later",
+      from: "0.0.200",
+      text: "after rename",
+      sequence: 2,
+      topicId: "0.0.9000",
+      consensusTimestamp: `${sec + 10}.000000000`,
+    };
+    const sorted = sortChatBubbles([later, notice, earlier]);
+    expect(sorted.map((b) => b.id)).toEqual(["earlier", notice.id, "later"]);
   });
 });

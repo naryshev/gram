@@ -1,15 +1,37 @@
 import type { ChatBubble } from "./chat-service.js";
 import { purgeDeletedBubble } from "./message-ux.js";
 
+const MAX_TS_SECONDS_DIGITS = 20;
+
 function parseConsensusTs(ts: string | undefined): [bigint, bigint] | null {
   if (!ts) return null;
   const parts = ts.split(".");
-  if (parts.length === 0 || !/^\d+$/.test(parts[0]!)) return null;
-  const sec = BigInt(parts[0]!);
+  if (parts.length === 0 || parts.length > 2) return null;
+  const secStr = parts[0]!;
+  if (secStr.length === 0 || secStr.length > MAX_TS_SECONDS_DIGITS || !/^\d+$/.test(secStr)) {
+    return null;
+  }
+  const sec = BigInt(secStr);
   const nanoRaw = parts[1] ?? "0";
   if (!/^\d+$/.test(nanoRaw)) return null;
   const nano = BigInt(nanoRaw.padEnd(9, "0").slice(0, 9));
   return [sec, nano];
+}
+
+export function sameBubbleBySequence(a: ChatBubble, b: ChatBubble): boolean {
+  if (typeof a.sequence !== "number" || typeof b.sequence !== "number") return false;
+  if (a.sequence !== b.sequence) return false;
+  if (!a.topicId || !b.topicId || a.topicId !== b.topicId) return false;
+  if (a.id && b.id && a.id !== b.id) return false;
+  if (a.from !== b.from) return false;
+  if (
+    a.consensusTimestamp &&
+    b.consensusTimestamp &&
+    a.consensusTimestamp !== b.consensusTimestamp
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function compareCommitted(a: ChatBubble, b: ChatBubble): number {
@@ -112,13 +134,7 @@ export function mergeChatBubbles(previous: ChatBubble[], loaded: ChatBubble[]): 
     }
     const bySeq =
       typeof bubble.sequence === "number"
-        ? next.findIndex(
-            (item) =>
-              typeof item.sequence === "number" &&
-              item.sequence === bubble.sequence &&
-              ((bubble.topicId && item.topicId && item.topicId === bubble.topicId) ||
-                (!bubble.topicId && !item.topicId && item.from === bubble.from)),
-          )
+        ? next.findIndex((item) => sameBubbleBySequence(item, bubble))
         : -1;
     if (bySeq >= 0) {
       next[bySeq] = mergeTwoBubbles(next[bySeq]!, bubble);
@@ -127,7 +143,10 @@ export function mergeChatBubbles(previous: ChatBubble[], loaded: ChatBubble[]): 
     const byTs = bubble.consensusTimestamp
       ? next.findIndex(
           (item) =>
-            item.consensusTimestamp && item.consensusTimestamp === bubble.consensusTimestamp,
+            item.consensusTimestamp &&
+            item.consensusTimestamp === bubble.consensusTimestamp &&
+            (!bubble.id || !item.id || item.id === bubble.id) &&
+            item.from === bubble.from,
         )
       : -1;
     if (byTs >= 0) {

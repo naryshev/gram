@@ -1,0 +1,126 @@
+{
+  "domain": "app.usegram.app",
+  "registration": {
+    "input": {
+      "appId": "dapp_0123456789abcdef0123456789abcdef",
+      "account": "0.0.5001",
+      "name": "SaucerSwap",
+      "domains": [
+        "app.saucerswap.finance",
+        "saucerswap.finance"
+      ],
+      "nonce": "00112233445566778899aabbccddeeff",
+      "expiresAt": "2027-01-02T03:04:05.678Z"
+    },
+    "text": "gram: register app v1\nserver: app.usegram.app\nnetwork: hedera:mainnet\napp-id: dapp_0123456789abcdef0123456789abcdef\naccount: 0.0.5001\nname: SaucerSwap\ndomains: app.saucerswap.finance,saucerswap.finance\nnonce: 00112233445566778899aabbccddeeff\nexpires-at: 2027-01-02T03:04:05.678Z\nSigning this message registers the app and domains above with Gram. It does not move funds or authorize any transaction."
+  },
+  "admin": [
+    {
+      "input": {
+        "action": "approve",
+        "appId": "dapp_0123456789abcdef0123456789abcdef",
+        "revision": 1,
+        "capabilities": [
+          "webhooks",
+          "context"
+        ],
+        "nonce": "00112233445566778899aabbccddeeff",
+        "expiresAt": "2027-01-02T03:04:05.678Z"
+      },
+      "text": "[\"gram/app/admin/v1\",\"app.usegram.app\",\"hedera:mainnet\",\"approve\",\"dapp_0123456789abcdef0123456789abcdef\",\"1\",\"context,webhooks\",\"00112233445566778899aabbccddeeff\",\"2027-01-02T03:04:05.678Z\"]"
+    },
+    {
+      "input": {
+        "action": "reject",
+        "appId": "dapp_0123456789abcdef0123456789abcdef",
+        "revision": 2,
+        "capabilities": [
+          "context"
+        ],
+        "nonce": "ffeeddccbbaa99887766554433221100",
+        "expiresAt": "2027-01-02T03:04:05.678Z"
+      },
+      "text": "[\"gram/app/admin/v1\",\"app.usegram.app\",\"hedera:mainnet\",\"reject\",\"dapp_0123456789abcdef0123456789abcdef\",\"2\",\"\",\"ffeeddccbbaa99887766554433221100\",\"2027-01-02T03:04:05.678Z\"]"
+    },
+    {
+      "input": {
+        "action": "approve",
+        "appId": "dapp_0123456789abcdef0123456789abcdef",
+        "revision": 3,
+        "capabilities": [
+          "embed",
+          "business"
+        ],
+        "nonce": "ffeeddccbbaa99887766554433221100",
+        "expiresAt": "2027-01-02T03:04:05.678Z"
+      },
+      "text": "[\"gram/app/admin/v1\",\"app.usegram.app\",\"hedera:mainnet\",\"approve\",\"dapp_0123456789abcdef0123456789abcdef\",\"3\",\"business,embed\",\"ffeeddccbbaa99887766554433221100\",\"2027-01-02T03:04:05.678Z\"]"
+    }
+  ],
+  "manage": {
+    "input": {
+      "appId": "dapp_0123456789abcdef0123456789abcdef",
+      "action": "issue_key",
+      "revision": 2,
+      "scopes": [
+        "usage:read",
+        "context:write"
+      ],
+      "nonce": "00112233445566778899aabbccddeeff",
+      "expiresAt": "2027-01-02T03:04:05.678Z"
+    },
+    "requestHashInput": "[\"scopes\",[\"context:write\",\"usage:read\"]]",
+    "text": "[\"gram/app/manage/v1\",\"app.usegram.app\",\"hedera:mainnet\",\"dapp_0123456789abcdef0123456789abcdef\",\"issue_key\",\"2\",\"ReJ7G7WyEJKj5G-pYJJ8aOPBhQhxoZ7ffa_-u8PqYrA\",\"00112233445566778899aabbccddeeff\",\"2027-01-02T03:04:05.678Z\"]",
+    "requestHash": "ReJ7G7WyEJKj5G-pYJJ8aOPBhQhxoZ7ffa_-u8PqYrA"
+  },
+  "revokeAll": {
+    "input": {
+      "appId": "dapp_0123456789abcdef0123456789abcdef",
+      "ownerAccount": "0.0.5001",
+      "nonce": "00112233445566778899aabbccddeeff",
+      "expiresAt": "2027-01-02T03:04:05.678Z"
+    },
+    "text": "[\"gram/app/keys/revoke-all/v1\",\"app.usegram.app\",\"hedera:mainnet\",\"dapp_0123456789abcdef0123456789abcdef\",\"0.0.5001\",\"00112233445566778899aabbccddeeff\",\"2027-01-02T03:04:05.678Z\"]"
+  },
+  "businessDeviceRegistration": {
+    "input": {
+      "appId": "dapp_0123456789abcdef0123456789abcdef",
+      "account": "0.0.5001",
+      "deviceId": "34750f98bd59fcfc",
+      "deviceSigningKeyHex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "inboxTopic": "0.0.100",
+      "dirTopic": "0.0.101",
+      "revokeDeviceId": null,
+      "revokeDeviceSigningKeyHex": null,
+      "nonce": "00112233445566778899aabbccddeeff",
+      "expiresAt": "2027-01-02T03:04:05.678Z",
+      "bindingExpiresAt": "2027-07-01T02:59:05.678Z"
+    },
+    "text": "gram: register business server device v1\nv: 1\nserver: app.usegram.app\nnetwork: mainnet\napp-id: dapp_0123456789abcdef0123456789abcdef\naccount: 0.0.5001\ndevice-id: 34750f98bd59fcfc\ndevice-signing-key-ed25519: 8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c\ninbox-topic: 0.0.100\ndir-topic: 0.0.101\nrevoke-device-id: none\nrevoke-device-signing-key-ed25519: none\nnonce: 00112233445566778899aabbccddeeff\nexpires-at: 2027-01-02T03:04:05.678Z\nbinding-expires-at: 2027-07-01T02:59:05.678Z\nSigning this message links the business server device above to your account. It does not move funds or authorize any transaction."
+  },
+  "businessDevicesRevokeAll": {
+    "input": {
+      "appId": "dapp_0123456789abcdef0123456789abcdef",
+      "ownerAccount": "0.0.5001",
+      "devices": [
+        {
+          "deviceId": "b62e867fa2f33afe",
+          "deviceSigningKeyHex": "ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1"
+        },
+        {
+          "deviceId": "6a3803d5f059902a",
+          "deviceSigningKeyHex": "8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394"
+        },
+        {
+          "deviceId": "34750f98bd59fcfc",
+          "deviceSigningKeyHex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+        }
+      ],
+      "nonce": "00112233445566778899aabbccddeeff",
+      "expiresAt": "2027-01-02T03:04:05.678Z"
+    },
+    "devicesHashInput": "[[\"34750f98bd59fcfc\",\"8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c\"],[\"6a3803d5f059902a\",\"8139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394\"],[\"b62e867fa2f33afe\",\"ed4928c628d1c2c6eae90338905995612959273a5c63f93636c14614ac8737d1\"]]",
+    "devicesHash": "IWCN0tgEegchH9r80qdBp2Dtsa6jheKS2QyfSSxjRI4",
+    "text": "[\"gram/business-devices/revoke-all/v1\",\"app.usegram.app\",\"hedera:mainnet\",\"dapp_0123456789abcdef0123456789abcdef\",\"0.0.5001\",\"IWCN0tgEegchH9r80qdBp2Dtsa6jheKS2QyfSSxjRI4\",\"00112233445566778899aabbccddeeff\",\"2027-01-02T03:04:05.678Z\"]"
+  }
+}
