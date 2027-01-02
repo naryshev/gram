@@ -15,6 +15,8 @@ import type { Database } from "./db/client.js";
 import { EphemeralCleanupWorker } from "./db/cleanup.js";
 import { HttpError, retryAfterSeconds, sendError, zodToHttpError } from "./errors.js";
 import { authRoutes } from "./routes/auth.js";
+import { walletSigninRoutes } from "./routes/wallet-signin.js";
+import { DeviceCapError } from "./auth/wallet-signin.js";
 import { blobRoutes } from "./routes/blobs.js";
 import { deviceRoutes } from "./routes/devices.js";
 import { diagnosticRoutes, enforceDiagnosticsSunset } from "./routes/diagnostics.js";
@@ -263,6 +265,12 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   });
 
   app.setErrorHandler((error, request, reply) => {
+    if (error instanceof DeviceCapError) {
+      return reply.status(409).send({
+        error: { code: error.code, message: error.message },
+        devices: error.devices,
+      });
+    }
     if (error instanceof HttpError) {
       if (error.status === 429 && error.retryAt !== undefined) {
         reply.header("Retry-After", String(retryAfterSeconds(error.retryAt)));
@@ -314,6 +322,12 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
 
   await app.register(diagnosticRoutes);
   await app.register(authRoutes, { db, jwtSecret: config.jwtSecret });
+  await app.register(walletSigninRoutes, {
+    db,
+    jwtSecret: config.jwtSecret,
+    runtime: resolved,
+    config,
+  });
   await app.register(deviceRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(keyPackageRoutes, { db, jwtSecret: config.jwtSecret });
   await app.register(topicRoutes, {

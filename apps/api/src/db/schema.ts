@@ -61,6 +61,7 @@ export const devices = pgTable(
     dirTopic: text("dir_topic"),
     installationId: text("installation_id"),
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+    bindingVersion: text("binding_version"),
   },
   (table) => [
     primaryKey({ columns: [table.account, table.deviceId] }),
@@ -468,4 +469,27 @@ export const accountClientSettings = pgTable("account_client_settings", {
   account: text("account").primaryKey(),
   settings: jsonb("settings").notNull().default({}),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const walletSigninChallenges = pgTable("wallet_signin_challenges", {
+  nonceHash: text("nonce_hash").primaryKey(),
+  nonce: text("nonce").notNull(),
+  account: text("account").notNull(),
+  devicePk: text("device_pk").notNull(),
+  deviceId: text("device_id").notNull(),
+  installationId: text("installation_id").notNull(),
+  network: text("network").notNull(),
+  domain: text("domain").notNull(),
+  inboxTopic: text("inbox_topic").notNull(),
+  dirTopic: text("dir_topic").notNull(),
+  revokeDeviceId: text("revoke_device_id"),
+  message: text("message").notNull(),
+  issuedAt: timestamp("issued_at", { withTimezone: true }).notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  consumedAt: timestamp("consumed_at", { withTimezone: true }),
+  signatureHash: text("signature_hash"),
+  resultDeviceId: text("result_device_id"),
+  resultReplaced: boolean("result_replaced"),
+  sessionJti: text("session_jti"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
