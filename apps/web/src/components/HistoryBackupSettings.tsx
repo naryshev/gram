@@ -30,7 +30,7 @@ export function HistoryBackupSettings() {
       setEnabled(next.enabled);
       setLastBackupAt(next.lastBackupAt);
       setGeneration(next.generation ?? 1);
-    });
+    }).catch(() => undefined);
     return () => {
       abandonHistoryBackupConfirm();
     };

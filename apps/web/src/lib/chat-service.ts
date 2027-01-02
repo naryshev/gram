@@ -9908,16 +9908,20 @@ export function createChatService(
       if (!current || !api) {
         return { enabled: true, lastBackupAt: null, generation: 1, wrapScheme: null, hasLocalKey: false };
       }
-      await ensureApiAuthenticated(false, false);
-      const meta = await explicitApiClient(api).historyBackupGet();
-      const { readHistoryBackupEnabled } = await import("./history-backup/client.js");
-      return {
-        enabled: readHistoryBackupEnabled(current.accountId) && meta.enabled,
-        lastBackupAt: meta.lastBackupAt,
-        generation: meta.generation,
-        wrapScheme: null,
-        hasLocalKey: false,
-      };
+      try {
+        await ensureApiAuthenticated(false, false);
+        const meta = await explicitApiClient(api).historyBackupGet();
+        const { readHistoryBackupEnabled } = await import("./history-backup/client.js");
+        return {
+          enabled: readHistoryBackupEnabled(current.accountId) && meta.enabled,
+          lastBackupAt: meta.lastBackupAt,
+          generation: meta.generation,
+          wrapScheme: null,
+          hasLocalKey: false,
+        };
+      } catch {
+        return { enabled: false, lastBackupAt: null, generation: 1, wrapScheme: null, hasLocalKey: false };
+      }
     },
 
     async setHistoryBackupEnabled(enabled, deleteServerCopy, gesture) {

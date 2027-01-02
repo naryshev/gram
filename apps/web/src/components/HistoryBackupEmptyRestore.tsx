@@ -22,7 +22,7 @@ export function HistoryBackupEmptyRestore({ threadKey }: { threadKey: string }) 
     void runtime.chat.historyBackupStatus?.().then((status) => {
       setGeneration(status.generation ?? 1);
       setLastBackupAt(status.lastBackupAt);
-    });
+    }).catch(() => undefined);
   }, [runtime.chat]);
 
   if (!session || !runtime.chat.restoreHistoryBackup) return null;
