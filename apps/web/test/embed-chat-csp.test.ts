@@ -80,6 +80,57 @@ describe("embed chat frame-ancestors", () => {
     expect(frameAncestorsDirective(["*"])).toBe(FRAME_ANCESTORS_NONE);
   });
 
+  it("allows exactly the dev origin when the registry 404s", async () => {
+    await expect(
+      resolveEmbedFrameAncestors({
+        url: new URL(`https://app.usegram.app/embed/chat?app=${APP}&v=1`),
+        enabled: true,
+        apiBase: "https://api.example",
+        devOrigins: ["http://127.0.0.1:5190"],
+        fetchImpl: async () => new Response("missing", { status: 404 }),
+      }),
+    ).resolves.toBe("frame-ancestors http://127.0.0.1:5190");
+  });
+
+  it("returns none when the registry 404s and no dev origins are set", async () => {
+    await expect(
+      resolveEmbedFrameAncestors({
+        url: new URL(`https://app.usegram.app/embed/chat?app=${APP}&v=1`),
+        enabled: true,
+        apiBase: "https://api.example",
+        fetchImpl: async () => new Response("missing", { status: 404 }),
+      }),
+    ).resolves.toBe(FRAME_ANCESTORS_NONE);
+  });
+
+  it("returns none for a production 404 even when dev origins are configured", async () => {
+    const devOrigins = parseDevOrigins("http://127.0.0.1:5190", { VERCEL_ENV: "production" });
+    expect(devOrigins).toEqual([]);
+    await expect(
+      resolveEmbedFrameAncestors({
+        url: new URL(`https://app.usegram.app/embed/chat?app=${APP}&v=1`),
+        enabled: true,
+        apiBase: "https://api.example",
+        devOrigins,
+        fetchImpl: async () => new Response("missing", { status: 404 }),
+      }),
+    ).resolves.toBe(FRAME_ANCESTORS_NONE);
+  });
+
+  it("allows only the dev origins when the registry errors", async () => {
+    await expect(
+      resolveEmbedFrameAncestors({
+        url: new URL(`https://app.usegram.app/embed/chat?app=${APP}&v=1`),
+        enabled: true,
+        apiBase: "https://api.example",
+        devOrigins: ["http://127.0.0.1:5190"],
+        fetchImpl: async () => {
+          throw new Error("offline");
+        },
+      }),
+    ).resolves.toBe("frame-ancestors http://127.0.0.1:5190");
+  });
+
   it("ignores GRAM_EMBED_DEV_ORIGINS on production deploys", () => {
     expect(parseDevOrigins("http://127.0.0.1:5199", { VERCEL_ENV: "production" })).toEqual([]);
     expect(parseDevOrigins("http://127.0.0.1:5199", { NODE_ENV: "production" })).toEqual([]);

@@ -25,7 +25,7 @@ function renderContext(dappId: string, title: string): void {
 
 function localDevOrigins(): string[] {
   if (!import.meta.env.DEV) return [];
-  const raw = import.meta.env.VITE_GRAM_EMBED_DEV_ORIGINS;
+  const raw = import.meta.env.VITE_GRAM_EMBED_DEV_ORIGINS ?? import.meta.env.GRAM_EMBED_DEV_ORIGINS;
   if (typeof raw !== "string" || raw.trim().length === 0) return [];
   return raw
     .split(",")
@@ -52,7 +52,9 @@ async function boot(): Promise<void> {
     return;
   }
   const apiBase = gramApiUrl() ?? PRODUCTION_API;
-  const origins = [...((await fetchEmbedOrigins(apiBase, dappId)) ?? []), ...localDevOrigins()];
+  const origins = [...((await fetchEmbedOrigins(apiBase, dappId)) ?? []), ...localDevOrigins()].filter(
+    (origin, index, all) => all.indexOf(origin) === index,
+  );
   const guard = createHostGuard({ win: window, origins });
   if (guard.inert) return;
 

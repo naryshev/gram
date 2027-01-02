@@ -7,6 +7,7 @@ interface ImportMetaEnv {
   readonly VITE_GRAM_API_URL?: string;
   readonly VITE_GRAM_VERIFY?: string;
   readonly VITE_GRAM_EMBED_DEV_ORIGINS?: string;
+  readonly GRAM_EMBED_DEV_ORIGINS?: string;
 }
 
 interface ImportMeta {

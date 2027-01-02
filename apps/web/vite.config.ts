@@ -4,6 +4,16 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
+import {
+  DEFAULT_EMBED_ORIGINS_API,
+  embedChatCsp,
+  messagingAppsEnabled,
+  parseDevOrigins,
+  resolveEmbedFrameAncestors,
+} from "../embed-chat-csp.js";
+
+const EMBED_CHAT_BASE_CSP =
+  "default-src 'self'; script-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:*";
 
 const require = createRequire(import.meta.url);
 const webRoot = fileURLToPath(new URL(".", import.meta.url));
@@ -61,6 +71,7 @@ function manualChunks(id: string): string | undefined {
 }
 
 export default defineConfig({
+  envPrefix: ["VITE_", "GRAM_EMBED_"],
   resolve: {
     alias: {
       "@noble/curves/ed25519.js": join(nobleCurvesDir(), "ed25519.js"),
@@ -119,13 +130,35 @@ export default defineConfig({
             return;
           }
           if (url.startsWith("/embed/chat")) {
-            res.setHeader("Cache-Control", "no-store");
-            res.setHeader("X-Frame-Options", "DENY");
-            res.setHeader(
-              "Content-Security-Policy",
-              "default-src 'self'; script-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'",
-            );
-            req.url = "/embed-chat.html" + (url.includes("?") ? url.slice(url.indexOf("?")) : "");
+            const requestUrl = new URL(url, "http://127.0.0.1");
+            void resolveEmbedFrameAncestors({
+              url: requestUrl,
+              enabled: messagingAppsEnabled(process.env.MESSAGING_APPS_ENABLED),
+              apiBase:
+                process.env.GRAM_EMBED_ORIGINS_API ??
+                process.env.VITE_GRAM_API_URL ??
+                DEFAULT_EMBED_ORIGINS_API,
+              devOrigins: parseDevOrigins(process.env.GRAM_EMBED_DEV_ORIGINS, {
+                NODE_ENV: "development",
+              }),
+            }).then((frameAncestors) => {
+              const setHeader = res.setHeader.bind(res);
+              res.setHeader = ((name: string, value: number | string | readonly string[]) => {
+                if (name.toLowerCase() === "cache-control") return setHeader("Cache-Control", "no-store");
+                return setHeader(name, value);
+              }) as typeof res.setHeader;
+              res.setHeader("Cache-Control", "no-store");
+              res.setHeader(
+                "Content-Security-Policy",
+                embedChatCsp(EMBED_CHAT_BASE_CSP, frameAncestors),
+              );
+              if (frameAncestors === "frame-ancestors 'none'") {
+                res.setHeader("X-Frame-Options", "DENY");
+              }
+              req.url = "/embed-chat.html" + (url.includes("?") ? url.slice(url.indexOf("?")) : "");
+              next();
+            }, next);
+            return;
           }
           next();
         });

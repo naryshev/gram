@@ -107,6 +107,17 @@ export function dappIdFromRequest(url: URL): string | null {
   return DAPP_ID.test(app) ? app : null;
 }
 
+export function mergeAllowedOrigins(
+  registry: string[] | null,
+  devOrigins: readonly string[] = [],
+): string[] {
+  const merged: string[] = [];
+  for (const origin of [...(registry ?? []), ...devOrigins]) {
+    if (!merged.includes(origin)) merged.push(origin);
+  }
+  return merged;
+}
+
 export async function resolveEmbedFrameAncestors(input: {
   url: URL;
   enabled: boolean;
@@ -118,6 +129,7 @@ export async function resolveEmbedFrameAncestors(input: {
   if (!input.enabled) return FRAME_ANCESTORS_NONE;
   const dappId = dappIdFromRequest(input.url);
   if (!dappId) return FRAME_ANCESTORS_NONE;
+  const devOrigins = input.devOrigins ?? [];
   const fetchImpl = input.fetchImpl ?? fetch;
   const timeoutMs = input.timeoutMs ?? EMBED_ORIGINS_TIMEOUT_MS;
   try {
@@ -128,14 +140,18 @@ export async function resolveEmbedFrameAncestors(input: {
       cache: "no-store",
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (response.status !== 200) return FRAME_ANCESTORS_NONE;
+    if (response.status === 404) {
+      return frameAncestorsDirective(mergeAllowedOrigins(null, devOrigins));
+    }
+    if (response.status !== 200) {
+      return frameAncestorsDirective(devOrigins.length > 0 ? [...devOrigins] : null);
+    }
     const body: unknown = await response.json();
     const origins = parseEmbedOriginsBody(body, dappId);
-    if (!origins) return FRAME_ANCESTORS_NONE;
-    const merged = [...origins, ...(input.devOrigins ?? [])];
-    return frameAncestorsDirective(merged);
+    if (!origins) return frameAncestorsDirective(devOrigins.length > 0 ? [...devOrigins] : null);
+    return frameAncestorsDirective(mergeAllowedOrigins(origins, devOrigins));
   } catch {
-    return FRAME_ANCESTORS_NONE;
+    return frameAncestorsDirective(devOrigins.length > 0 ? [...devOrigins] : null);
   }
 }
 
