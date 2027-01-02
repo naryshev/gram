@@ -8,7 +8,7 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ["apps/web/**/*.{ts,tsx}"],
+    files: ["apps/web/**/*.{ts,tsx}", "packages/embed/**/*.{ts,js,mjs}"],
     languageOptions: {
       globals: {
         window: "readonly",
@@ -43,6 +43,7 @@ export default tseslint.config(
       "packages/ledger/src/**/*.ts",
       "packages/core/src/**/*.ts",
       "packages/api-client/src/**/*.ts",
+      "packages/embed/src/**/*.ts",
       "apps/web/src/**/*.ts",
       "apps/web/src/**/*.tsx",
     ],

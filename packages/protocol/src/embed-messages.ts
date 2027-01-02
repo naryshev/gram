@@ -1,0 +1,191 @@
+import { hasExactKeys, isRecord } from "./json-object.js";
+
+export const EMBED_NS = "embed";
+export const EMBED_VERSION = 1;
+export const EMBED_MAX_BYTES = 2048;
+export const EMBED_APP_ORIGIN = "https://app.usegram.app";
+
+export const EMBED_DAPP_ID = /^[a-z0-9][a-z0-9-]{2,62}$/;
+export const EMBED_PEER = /^0\.0\.[1-9][0-9]{0,15}$/;
+export const EMBED_CONTEXT_KIND = /^[a-z][a-z0-9_-]{0,31}$/;
+
+export const EMBED_THEMES = ["light", "dark", "auto"] as const;
+export type EmbedTheme = (typeof EMBED_THEMES)[number];
+
+export const EMBED_ERROR_CODES = [
+  "BAD_MESSAGE",
+  "APP_NOT_APPROVED",
+  "ORIGIN_NOT_ALLOWED",
+  "CONSENT_REVOKED",
+  "PEER_INVALID",
+  "WALLET_UNAVAILABLE",
+  "SESSION_EXPIRED",
+  "RATE_LIMITED",
+  "INTERNAL",
+] as const;
+export type EmbedErrorCode = (typeof EMBED_ERROR_CODES)[number];
+
+/** Never posted to the host. The widget is inert; these exist for the local console and tests. */
+export const EMBED_HOST_HIDDEN_ERRORS: ReadonlySet<EmbedErrorCode> = new Set([
+  "APP_NOT_APPROVED",
+  "ORIGIN_NOT_ALLOWED",
+]);
+
+export const EMBED_PRE_CONSENT_EVENTS: ReadonlySet<WidgetEvent["type"]> = new Set([
+  "ready",
+  "consentRequired",
+  "resize",
+  "error",
+]);
+
+export type EmbedContext = {
+  kind: string;
+  id: string;
+  title: string;
+};
+
+export type HostMessage =
+  | { gram: "embed"; v: 1; type: "open"; peer: string; context?: EmbedContext }
+  | { gram: "embed"; v: 1; type: "setTheme"; theme: EmbedTheme }
+  | { gram: "embed"; v: 1; type: "close" };
+
+export type WidgetEvent =
+  | { gram: "embed"; v: 1; type: "ready" }
+  | { gram: "embed"; v: 1; type: "consentRequired" }
+  | { gram: "embed"; v: 1; type: "state"; signedIn: boolean; unread: number }
+  | { gram: "embed"; v: 1; type: "threadOpened"; peer: string }
+  | { gram: "embed"; v: 1; type: "resize"; h: number }
+  | { gram: "embed"; v: 1; type: "error"; code: EmbedErrorCode };
+
+const encoder = new TextEncoder();
+
+export function isEmbedDappId(value: string): boolean {
+  return EMBED_DAPP_ID.test(value);
+}
+
+export function isEmbedPeer(value: string): boolean {
+  return EMBED_PEER.test(value);
+}
+
+export function isPrintableAscii(text: string, min: number, max: number): boolean {
+  if (text.length < min || text.length > max) return false;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
+export function embedMessageBytes(value: unknown): number | null {
+  try {
+    return encoder.encode(JSON.stringify(value)).length;
+  } catch {
+    return null;
+  }
+}
+
+function oversize(value: unknown): boolean {
+  const bytes = embedMessageBytes(value);
+  return bytes === null || bytes > EMBED_MAX_BYTES;
+}
+
+function envelopeBase(value: unknown): Record<string, unknown> | null {
+  if (!isRecord(value) || oversize(value)) return null;
+  if (value.gram !== EMBED_NS || value.v !== EMBED_VERSION) return null;
+  if (typeof value.type !== "string") return null;
+  return value;
+}
+
+function parseContext(value: unknown): EmbedContext | null {
+  if (!isRecord(value) || !hasExactKeys(value, ["kind", "id", "title"])) return null;
+  if (typeof value.kind !== "string" || !EMBED_CONTEXT_KIND.test(value.kind)) return null;
+  if (typeof value.id !== "string" || !isPrintableAscii(value.id, 1, 64)) return null;
+  if (typeof value.title !== "string" || !isPrintableAscii(value.title, 1, 80)) return null;
+  return { kind: value.kind, id: value.id, title: value.title };
+}
+
+function isTheme(value: unknown): value is EmbedTheme {
+  return value === "light" || value === "dark" || value === "auto";
+}
+
+function isErrorCode(value: unknown): value is EmbedErrorCode {
+  return typeof value === "string" && (EMBED_ERROR_CODES as readonly string[]).includes(value);
+}
+
+function isIntInRange(value: unknown, min: number, max: number): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
+}
+
+export function parseHostMessage(value: unknown): HostMessage | null {
+  const msg = envelopeBase(value);
+  if (!msg) return null;
+  if (msg.type === "open") {
+    if (msg.context === undefined) {
+      if (!hasExactKeys(msg, ["gram", "v", "type", "peer"])) return null;
+    } else if (!hasExactKeys(msg, ["gram", "v", "type", "peer", "context"])) {
+      return null;
+    }
+    if (typeof msg.peer !== "string" || !isEmbedPeer(msg.peer)) return null;
+    if (msg.context === undefined) {
+      return { gram: "embed", v: 1, type: "open", peer: msg.peer };
+    }
+    const context = parseContext(msg.context);
+    if (!context) return null;
+    return { gram: "embed", v: 1, type: "open", peer: msg.peer, context };
+  }
+  if (msg.type === "setTheme") {
+    if (!hasExactKeys(msg, ["gram", "v", "type", "theme"]) || !isTheme(msg.theme)) return null;
+    return { gram: "embed", v: 1, type: "setTheme", theme: msg.theme };
+  }
+  if (msg.type === "close") {
+    if (!hasExactKeys(msg, ["gram", "v", "type"])) return null;
+    return { gram: "embed", v: 1, type: "close" };
+  }
+  return null;
+}
+
+export function parseWidgetEvent(value: unknown): WidgetEvent | null {
+  const msg = envelopeBase(value);
+  if (!msg) return null;
+  if (msg.type === "ready") {
+    if (!hasExactKeys(msg, ["gram", "v", "type"])) return null;
+    return { gram: "embed", v: 1, type: "ready" };
+  }
+  if (msg.type === "consentRequired") {
+    if (!hasExactKeys(msg, ["gram", "v", "type"])) return null;
+    return { gram: "embed", v: 1, type: "consentRequired" };
+  }
+  if (msg.type === "state") {
+    if (!hasExactKeys(msg, ["gram", "v", "type", "signedIn", "unread"])) return null;
+    if (typeof msg.signedIn !== "boolean" || !isIntInRange(msg.unread, 0, 999)) return null;
+    return { gram: "embed", v: 1, type: "state", signedIn: msg.signedIn, unread: msg.unread };
+  }
+  if (msg.type === "threadOpened") {
+    if (!hasExactKeys(msg, ["gram", "v", "type", "peer"])) return null;
+    if (typeof msg.peer !== "string" || !isEmbedPeer(msg.peer)) return null;
+    return { gram: "embed", v: 1, type: "threadOpened", peer: msg.peer };
+  }
+  if (msg.type === "resize") {
+    if (!hasExactKeys(msg, ["gram", "v", "type", "h"]) || !isIntInRange(msg.h, 120, 2000)) return null;
+    return { gram: "embed", v: 1, type: "resize", h: msg.h };
+  }
+  if (msg.type === "error") {
+    if (!hasExactKeys(msg, ["gram", "v", "type", "code"]) || !isErrorCode(msg.code)) return null;
+    return { gram: "embed", v: 1, type: "error", code: msg.code };
+  }
+  return null;
+}
+
+export function hostMayReceive(event: WidgetEvent, consented: boolean): boolean {
+  if (event.type === "error" && EMBED_HOST_HIDDEN_ERRORS.has(event.code)) return false;
+  if (!consented && !EMBED_PRE_CONSENT_EVENTS.has(event.type)) return false;
+  return true;
+}
+
+export function encodeHostMessage(message: HostMessage): HostMessage {
+  return message;
+}
+
+export function encodeWidgetEvent(event: WidgetEvent): WidgetEvent {
+  return event;
+}

@@ -9,6 +9,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./embed-messages": {
+      "types": "./dist/embed-messages.d.ts",
+      "import": "./dist/embed-messages.js"
     }
   },
   "main": "./dist/index.js",
