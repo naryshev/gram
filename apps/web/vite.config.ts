@@ -79,6 +79,7 @@ export default defineConfig({
       input: {
         main: resolve(webRoot, "index.html"),
         embed: resolve(webRoot, "embed.html"),
+        embedChat: resolve(webRoot, "embed-chat.html"),
       },
       output: {
         manualChunks,
@@ -93,7 +94,7 @@ export default defineConfig({
     {
       name: "embed-html-no-crossorigin",
       transformIndexHtml(html, ctx) {
-        if (!ctx.filename.endsWith("embed.html")) return html;
+        if (!ctx.filename.endsWith("embed.html") && !ctx.filename.endsWith("embed-chat.html")) return html;
         // Module scripts are CORS requests. A sandboxed HashPack frame can give
         // this document an opaque origin, and Vite's default crossorigin
         // attribute would then require ACAO on every asset.

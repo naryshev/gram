@@ -67,6 +67,8 @@ describe("embed and app framing headers", () => {
       "/settings",
       "/devices",
       "/groups/1",
+      "/embed/chat",
+      "/embed/chat/",
       "/embed/extra",
       "/embedded",
       "/assets/app.js",
