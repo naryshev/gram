@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { buildBindingText, buildRevocationText } from "@gram/protocol";
 import {
   HISTORY_BACKUP_HEADER,
+  HISTORY_BACKUP_PREFIX,
+  buildBindingText,
+  buildRevocationText,
+} from "@gram/protocol";
+import {
   HISTORY_BACKUP_MAX_MESSAGE_BYTES,
   HistoryBackupError,
   applyHistoryBackupRestoreChunk,
@@ -74,6 +78,7 @@ function fromHex(value: string): Uint8Array {
 describe("history backup unlock text", () => {
   it("starts with the history-backup header and keeps the disclaimer", () => {
     const text = unlock(GOLDEN.account);
+    expect(text.startsWith(HISTORY_BACKUP_PREFIX)).toBe(true);
     expect(text.startsWith(`${HISTORY_BACKUP_HEADER}\n`)).toBe(true);
     expect(text.split("\n")[0]).toBe("gram: history-backup v1");
     expect(text).toContain("account: 0.0.9690555");
@@ -81,6 +86,17 @@ describe("history backup unlock text", () => {
     expect(text).toContain("does not move funds");
     expect(isHistoryBackupUnlockText(text, { account: GOLDEN.account, network: "mainnet" })).toBe(true);
     expect([...text].every((ch) => ch.charCodeAt(0) <= 0x7f)).toBe(true);
+    expect(text.split("\n").slice(1).some((line) => line.startsWith("gram: "))).toBe(false);
+  });
+
+  it("builds unlock text that satisfies the shared adapter header rules", () => {
+    const text = unlock(GOLDEN.account);
+    expect(text.startsWith(HISTORY_BACKUP_PREFIX)).toBe(true);
+    expect(new TextEncoder().encode(text).byteLength).toBeLessThanOrEqual(4096);
+    for (const ch of text) {
+      const code = ch.charCodeAt(0);
+      expect(ch === "\n" || (code >= 0x20 && code <= 0x7e)).toBe(true);
+    }
     expect(text.split("\n").slice(1).some((line) => line.startsWith("gram: "))).toBe(false);
   });
 

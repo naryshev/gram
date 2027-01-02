@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
-import { openHashPackApp } from "../adapters/wallet-connect.js";
-import { createWalletGesture } from "../lib/history-backup/signer.js";
+import {
+  HistoryBackupSignError,
+  createWalletGesture,
+  openHashPackApp,
+} from "../adapters/wallet-connect.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { useSession } from "../state/session.js";
 
@@ -63,7 +66,7 @@ export function HistoryBackupEmptyRestore({ threadKey }: { threadKey: string }) 
           className="btn"
           disabled={busy}
           onClick={() => {
-            const gesture = createWalletGesture(session.accountId);
+            const gesture = createWalletGesture(session.accountId, "history-backup");
             openHashPackApp(session.accountId);
             setBusy(true);
             setError("");
@@ -76,7 +79,11 @@ export function HistoryBackupEmptyRestore({ threadKey }: { threadKey: string }) 
               })
               .catch((cause: unknown) => {
                 const message = cause instanceof Error ? cause.message : "Could not restore chat history.";
-                setError(/tap again/i.test(message) ? "tap again" : message);
+                setError(
+                  cause instanceof HistoryBackupSignError || /tap again|user tap|gesture/i.test(message)
+                    ? "tap again"
+                    : message,
+                );
               })
               .finally(() => setBusy(false));
           }}

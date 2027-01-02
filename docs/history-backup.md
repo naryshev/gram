@@ -14,7 +14,7 @@ Login signs a server nonce that the server sees. That signature is never backup 
 
 HashPack prefixes every `hedera_signMessage` with `"\x19Hedera Signed Message:\n" + len`. That prefix separates message signatures from transaction signatures. It does not separate Gram login, device binding, revoke, and backup messages from each other.
 
-Gram owns the backup text. `buildHistoryBackupUnlockText` in `@gram/crypto` is the single builder. The first line is exactly `gram: history-backup v1`. Then the account, network, generation, and key-id lines, then the disclaimer:
+Gram owns the backup text. `buildHistoryBackupUnlockText` in `@gram/crypto` is the single builder. The first line is exactly `HISTORY_BACKUP_HEADER` from `@gram/protocol`, `gram: history-backup v1`. Then the account, network, generation, and key-id lines, then the disclaimer:
 
 ```text
 gram: history-backup v1
@@ -141,15 +141,15 @@ onSignedIn({ accountId, network: "mainnet", deviceId, isNewDevice })
 
 The hook only notifies. It never prompts. `isNewDevice` means the device was just bound. Already-linked devices still fire the hook with `isNewDevice: false`.
 
-Signing uses the injected interface:
+Signing calls the adapter from #107:
 
 ```ts
-signHistoryBackupMessage(accountId, gesture, text): Promise<Uint8Array>
+signHistoryBackupMessage(accountId, createWalletGesture(accountId, "history-backup"), text)
 ```
 
-`gesture` comes from `createWalletGesture(accountId)`, called synchronously at the top of each tap handler, before any await. The token is created only while `navigator.userActivation.isActive` is true, lasts at most 5 seconds, and is bound to the account and the history-backup purpose. Each token allows one signature, so the confirm step creates a new token. Tokens are not stored or reused. If the token expires before the signature request starts, the UI says `tap again`. If the adapter rejects the text or gesture, it throws `HistoryBackupSignError` before any wallet request. The adapter signs only if `text` is printable ASCII plus newlines, starts with `gram: history-backup v1\n`, and has no other `gram: ` header line. This change does not edit `wallet-connect.ts`. The header string is local until #107 exports it from the shared package.
+`createWalletGesture(accountId, "history-backup")` runs synchronously at the top of each tap handler, before any await. The token lasts 5 seconds and is bound to that account and the history-backup purpose. Each token allows one signature, so the confirm step creates a new token. If the adapter rejects the text or gesture, the UI says `tap again`. The text must be printable ASCII plus `\n`, at most 4096 bytes, start with `gram: history-backup v1\n`, and have no other `gram: ` header line. `HISTORY_BACKUP_HEADER` comes from `@gram/protocol`. This change does not edit `wallet-connect.ts`.
 
-#106 and #108 are on main. This schema is migration 0024, after #108's 0023. This pull request depends on #107 for `signHistoryBackupMessage` and `createWalletGesture`. Until #107 lands, the client keeps the injected `BackupSigner` with those names.
+#106, #107, and #108 are on main. This schema is migration 0024, after #108's 0023.
 
 ## Phishing
 

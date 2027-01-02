@@ -1,8 +1,7 @@
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { deriveDeviceId, encodeBase64Url } from "@gram/protocol";
-import { isHistoryBackupUnlockText } from "@gram/crypto";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   HistoryBackupClientError,
   cancelHistoryBackupConfirm,
@@ -22,13 +21,45 @@ import {
   type DeviceWrapSigner,
 } from "../src/lib/history-backup/client.js";
 import {
-  createWalletGesture,
-  gestureExpired,
   onSignedIn,
   resetHistoryBackupSignedInForTests,
   subscribeHistoryBackupSignedIn,
-  type BackupSigner,
 } from "../src/lib/history-backup/signer.js";
+import { createWalletGesture } from "../src/adapters/wallet-connect.js";
+
+const adapterMock = vi.hoisted(() => ({
+  signedGestures: new WeakMap<object, { accountId: string; purpose: string }>(),
+  signCalls: [] as string[],
+}));
+
+vi.mock("../src/adapters/wallet-connect.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/adapters/wallet-connect.js")>();
+  const { isHistoryBackupUnlockText } = await import("@gram/crypto");
+  return {
+    ...actual,
+    createWalletGesture(accountId: string, purpose: "history-backup" | "login") {
+      const gesture = actual.createWalletGesture(accountId, purpose);
+      adapterMock.signedGestures.set(gesture, { accountId, purpose });
+      return gesture;
+    },
+    async signHistoryBackupMessage(accountId: string, gesture: { createdAt: number }, text: string) {
+      const record = adapterMock.signedGestures.get(gesture);
+      adapterMock.signedGestures.delete(gesture);
+      if (!record) throw new Error("Wallet signatures must start from a user tap. Background code must not call signMessage.");
+      if (Date.now() - gesture.createdAt > 5000) {
+        throw new Error("Wallet signatures must start from a user tap. Background code must not call signMessage.");
+      }
+      if (record.accountId !== accountId || record.purpose !== "history-backup") {
+        throw new Error("Wallet signatures must start from a user tap. Background code must not call signMessage.");
+      }
+      if (!isHistoryBackupUnlockText(text, { account: accountId, network: "mainnet" })) {
+        throw new actual.HistoryBackupSignError();
+      }
+      adapterMock.signCalls.push(text);
+      return new Uint8Array(64).fill(7);
+    },
+  };
+});
 import { decodeBase64Url } from "@gram/protocol";
 import type { ApiClient } from "@gram/api-client";
 import type { VerifiedBinding } from "../src/lib/directory.js";
@@ -51,21 +82,6 @@ function deviceSigner(): DeviceWrapSigner & { publicKey: Uint8Array; secret: Uin
   };
 }
 
-function fakeSigner(signature = new Uint8Array(64).fill(7)): BackupSigner & { calls: number; texts: string[] } {
-  const signer = {
-    calls: 0,
-    texts: [] as string[],
-    async signHistoryBackupMessage(accountId: string, _gesture: ReturnType<typeof createWalletGesture>, text: string) {
-      signer.calls += 1;
-      signer.texts.push(text);
-      if (!isHistoryBackupUnlockText(text, { account: accountId, network: "mainnet" })) {
-        throw new Error("adapter refused text");
-      }
-      return new Uint8Array(signature);
-    },
-  };
-  return signer;
-}
 
 function memoryApi(): ApiClient & {
   wrappers: Uint8Array[];
@@ -219,6 +235,7 @@ function memoryApi(): ApiClient & {
 describe("history backup flow guards", () => {
   beforeEach(() => {
     resetHistoryBackupConfirmForTests();
+    adapterMock.signCalls.length = 0;
     setHistoryBackupStoreNamespaceForTests("");
     setHistoryBackupClockForTests(() => Date.now());
     setHistoryBackupOrphanGraceForTests(24 * 60 * 60 * 1000);
@@ -285,12 +302,10 @@ describe("history backup flow guards", () => {
     const sender = deviceSigner();
     const recipient = deviceSigner();
     const api = memoryApi();
-    const signer = fakeSigner();
     const accountId = "0.0.42";
     await enableHistoryBackup({
       api,
-      signer,
-      gesture: createWalletGesture("0.0.42"),
+      gesture: createWalletGesture("0.0.42", "history-backup"),
       accountId,
       device: sender,
     });
@@ -331,11 +346,9 @@ describe("history backup flow guards", () => {
   it("keeps the backup and offers a recovery code when the second tap is cancelled", async () => {
     const api = memoryApi();
     const device = deviceSigner();
-    const signer = fakeSigner();
     const enabled = await enableHistoryBackup({
       api,
-      signer,
-      gesture: createWalletGesture("0.0.77"),
+      gesture: createWalletGesture("0.0.77", "history-backup"),
       accountId: "0.0.77",
       device,
     });
@@ -350,26 +363,23 @@ describe("history backup flow guards", () => {
 
   it("creates a signature wrapper only after the second matching tap", async () => {
     const api = memoryApi();
-    const signer = fakeSigner();
     await enableHistoryBackup({
       api,
-      signer,
-      gesture: createWalletGesture("0.0.78"),
+      gesture: createWalletGesture("0.0.78", "history-backup"),
       accountId: "0.0.78",
       device: deviceSigner(),
     });
     const confirmed = await confirmHistoryBackupEnable({
       api,
-      signer,
-      gesture: createWalletGesture("0.0.78"),
+      gesture: createWalletGesture("0.0.78", "history-backup"),
       accountId: "0.0.78",
     });
     expect(confirmed.deterministic).toBe(true);
     expect(api.wrappers.some((wrapper) => wrapper[0] === 1)).toBe(true);
-    expect(signer.calls).toBe(2);
-    expect(signer.texts[0]?.startsWith("gram: history-backup v1\n")).toBe(true);
-    expect(signer.texts[0]).toContain("generation: 1");
-    expect(signer.texts[0]).toContain("key-id: ");
+    expect(adapterMock.signCalls).toHaveLength(2);
+    expect(adapterMock.signCalls[0]?.startsWith("gram: history-backup v1\n")).toBe(true);
+    expect(adapterMock.signCalls[0]).toContain("generation: 1");
+    expect(adapterMock.signCalls[0]).toContain("key-id: ");
   });
 
   it("does not mint a second backup key when a backup already exists", async () => {
@@ -377,16 +387,14 @@ describe("history backup flow guards", () => {
     const first = deviceSigner();
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture("0.0.79"),
+      gesture: createWalletGesture("0.0.79", "history-backup"),
       accountId: "0.0.79",
       device: first,
     });
     const wrappersAfterFirst = api.wrappers.length;
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture("0.0.79"),
+      gesture: createWalletGesture("0.0.79", "history-backup"),
       accountId: "0.0.79",
       device: first,
     });
@@ -403,8 +411,7 @@ describe("history backup flow guards", () => {
     await expect(
       enableHistoryBackup({
         api: otherDeviceApi,
-        signer: fakeSigner(),
-        gesture: createWalletGesture("0.0.80"),
+          gesture: createWalletGesture("0.0.80", "history-backup"),
         accountId: "0.0.80",
         device: deviceSigner(),
       }),
@@ -425,22 +432,19 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: first,
     });
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
     const chunksAfterFirst = api.chunks.size;
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: first,
     });
@@ -456,8 +460,7 @@ describe("history backup flow guards", () => {
     );
     const reenabled = await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: first,
     });
@@ -507,15 +510,13 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device,
     });
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
     const existing = [...api.slots.entries()];
@@ -527,8 +528,7 @@ describe("history backup flow guards", () => {
     localStorage.removeItem("gram-bubbles:" + accountId);
     const restored = await restoreHistoryBackupWithTap({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceSigner(),
     });
@@ -540,8 +540,7 @@ describe("history backup flow guards", () => {
     const accountId = "0.0.94";
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceSigner(),
     });
@@ -553,8 +552,7 @@ describe("history backup flow guards", () => {
     await expect(
       restoreHistoryBackupWithTap({
         api,
-        signer: fakeSigner(),
-        gesture: createWalletGesture(accountId),
+          gesture: createWalletGesture(accountId, "history-backup"),
         accountId,
         device: deviceSigner(),
       }),
@@ -572,8 +570,7 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device,
     });
@@ -581,8 +578,7 @@ describe("history backup flow guards", () => {
     await api.historyBackupDelete();
     const again = await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device,
     });
@@ -604,15 +600,13 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device,
     });
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
     setHistoryBackupStoreNamespaceForTests("fresh-" + accountId);
@@ -627,8 +621,7 @@ describe("history backup flow guards", () => {
     await expect(
       restoreHistoryBackupWithTap({
         api: omitted,
-        signer: fakeSigner(),
-        gesture: createWalletGesture("0.0.301"),
+          gesture: createWalletGesture("0.0.301", "history-backup"),
         accountId: "0.0.301",
         device: deviceSigner(),
       }),
@@ -640,8 +633,7 @@ describe("history backup flow guards", () => {
     for (const [id, row] of order) reordered.chunks.set(id, row);
     const restoredOrder = await restoreHistoryBackupWithTap({
       api: reordered,
-      signer: fakeSigner(),
-      gesture: createWalletGesture("0.0.302"),
+      gesture: createWalletGesture("0.0.302", "history-backup"),
       accountId: "0.0.302",
       device: deviceSigner(),
     });
@@ -656,8 +648,7 @@ describe("history backup flow guards", () => {
     await expect(
       restoreHistoryBackupWithTap({
         api: swapped,
-        signer: fakeSigner(),
-        gesture: createWalletGesture("0.0.303"),
+          gesture: createWalletGesture("0.0.303", "history-backup"),
         accountId: "0.0.303",
         device: deviceSigner(),
       }),
@@ -671,8 +662,7 @@ describe("history backup flow guards", () => {
     await expect(
       restoreHistoryBackupWithTap({
         api: missing,
-        signer: fakeSigner(),
-        gesture: createWalletGesture("0.0.304"),
+          gesture: createWalletGesture("0.0.304", "history-backup"),
         accountId: "0.0.304",
         device: deviceSigner(),
       }),
@@ -687,8 +677,7 @@ describe("history backup flow guards", () => {
     for (let i = 0; i < 40; i++) {
       const enabled = await enableHistoryBackup({
         api,
-        signer: fakeSigner(),
-        gesture: createWalletGesture(accountId),
+          gesture: createWalletGesture(accountId, "history-backup"),
         accountId,
         device,
       });
@@ -709,30 +698,26 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: first,
     });
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
     await api.historyBackupDelete();
     const reenabled = await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: first,
     });
     expect(reenabled.needsConfirm).toBe(true);
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
     expect(api.chunks.size).toBeGreaterThan(0);
@@ -744,8 +729,7 @@ describe("history backup flow guards", () => {
     localStorage.removeItem("gram-bubbles:" + accountId);
     const restored = await restoreHistoryBackupWithTap({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: fresh,
     });
@@ -762,8 +746,7 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api: recoveryApi,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(recoveryAccount),
+      gesture: createWalletGesture(recoveryAccount, "history-backup"),
       accountId: recoveryAccount,
       device: recoveryDevice,
     });
@@ -771,8 +754,7 @@ describe("history backup flow guards", () => {
     await recoveryApi.historyBackupDelete();
     const again = await enableHistoryBackup({
       api: recoveryApi,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(recoveryAccount),
+      gesture: createWalletGesture(recoveryAccount, "history-backup"),
       accountId: recoveryAccount,
       device: recoveryDevice,
     });
@@ -785,8 +767,7 @@ describe("history backup flow guards", () => {
     localStorage.removeItem("gram-bubbles:" + recoveryAccount);
     const fromCode = await restoreHistoryBackupWithTap({
       api: recoveryApi,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(recoveryAccount),
+      gesture: createWalletGesture(recoveryAccount, "history-backup"),
       accountId: recoveryAccount,
       device: recoveryFresh,
       recoveryCode: recovered.recoveryCode,
@@ -810,15 +791,13 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device,
     });
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
     const olderManifest = api.slots.get("manifest:1");
@@ -833,8 +812,7 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device,
     });
@@ -846,8 +824,7 @@ describe("history backup flow guards", () => {
     await expect(
       restoreHistoryBackupWithTap({
         api,
-        signer: fakeSigner(),
-        gesture: createWalletGesture(accountId),
+          gesture: createWalletGesture(accountId, "history-backup"),
         accountId,
         device,
       }),
@@ -867,15 +844,13 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceA,
     });
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
 
@@ -884,8 +859,7 @@ describe("history backup flow guards", () => {
     localStorage.removeItem("gram-bubbles:" + accountId);
     const restoredB = await restoreHistoryBackupWithTap({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceB,
     });
@@ -902,8 +876,7 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceA,
     });
@@ -917,8 +890,7 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceA,
     });
@@ -927,8 +899,7 @@ describe("history backup flow guards", () => {
     setHistoryBackupStoreNamespaceForTests("device-b");
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceB,
     });
@@ -937,8 +908,7 @@ describe("history backup flow guards", () => {
     localStorage.removeItem("gram-bubbles:" + accountId);
     const fresh = await restoreHistoryBackupWithTap({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceSigner(),
     });
@@ -947,8 +917,7 @@ describe("history backup flow guards", () => {
     setHistoryBackupStoreNamespaceForTests("device-a");
     const again = await restoreHistoryBackupWithTap({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceA,
     });
@@ -974,15 +943,13 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceA,
     });
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
 
@@ -1002,8 +969,7 @@ describe("history backup flow guards", () => {
     await expect(
       enableHistoryBackup({
         api,
-        signer: fakeSigner(),
-        gesture: createWalletGesture(accountId),
+          gesture: createWalletGesture(accountId, "history-backup"),
         accountId,
         device: deviceA,
       }),
@@ -1020,8 +986,7 @@ describe("history backup flow guards", () => {
     );
     await restoreHistoryBackupWithTap({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceB,
     });
@@ -1035,8 +1000,7 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceB,
     });
@@ -1046,8 +1010,7 @@ describe("history backup flow guards", () => {
     localStorage.removeItem("gram-bubbles:" + accountId);
     const restored = await restoreHistoryBackupWithTap({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceSigner(),
     });
@@ -1070,8 +1033,7 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceA,
     });
@@ -1079,8 +1041,7 @@ describe("history backup flow guards", () => {
     localStorage.removeItem("gram-bubbles:" + accountId);
     const again = await restoreHistoryBackupWithTap({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceSigner(),
     });
@@ -1093,8 +1054,7 @@ describe("history backup flow guards", () => {
     const api = memoryApi();
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture("0.0.81"),
+      gesture: createWalletGesture("0.0.81", "history-backup"),
       accountId: "0.0.81",
       device: deviceSigner(),
     });
@@ -1103,11 +1063,9 @@ describe("history backup flow guards", () => {
 
   it("consumes the gesture inside enableHistoryBackup and rejects reuse", async () => {
     const api = memoryApi();
-    const gesture = createWalletGesture("0.0.91");
-    const signer = fakeSigner();
+    const gesture = createWalletGesture("0.0.91", "history-backup");
     await enableHistoryBackup({
       api,
-      signer,
       gesture,
       accountId: "0.0.91",
       device: deviceSigner(),
@@ -1115,11 +1073,10 @@ describe("history backup flow guards", () => {
     await expect(
       confirmHistoryBackupEnable({
         api,
-        signer,
         gesture,
         accountId: "0.0.91",
       }),
-    ).rejects.toThrow(/gesture|used|tap again/);
+    ).rejects.toThrow(/gesture|used|tap again|user tap/);
   });
 
   it("rejects a gesture minted for another account or purpose through the client", async () => {
@@ -1127,38 +1084,34 @@ describe("history backup flow guards", () => {
     await expect(
       enableHistoryBackup({
         api,
-        signer: fakeSigner(),
-        gesture: createWalletGesture("0.0.111"),
+          gesture: createWalletGesture("0.0.111", "history-backup"),
         accountId: "0.0.701",
         device: deviceSigner(),
       }),
-    ).rejects.toThrow(/another account or purpose/);
+    ).rejects.toThrow(/another account or purpose|user tap/);
     await expect(
       enableHistoryBackup({
         api,
-        signer: fakeSigner(),
-        gesture: createWalletGesture("0.0.702", "not-backup"),
+          gesture: createWalletGesture("0.0.702", "login"),
         accountId: "0.0.702",
         device: deviceSigner(),
       }),
-    ).rejects.toThrow(/another account or purpose/);
+    ).rejects.toThrow(/another account or purpose|user tap/);
   });
 
   it("rejects an expired gesture through the client and reports expiry", async () => {
-    const gesture = createWalletGesture("0.0.1");
+    const gesture = createWalletGesture("0.0.1", "history-backup");
     const realNow = Date.now;
     Date.now = () => realNow() + 5001;
     try {
-      expect(gestureExpired(gesture)).toBe(true);
       await expect(
         enableHistoryBackup({
           api: memoryApi(),
-          signer: fakeSigner(),
-          gesture,
+              gesture,
           accountId: "0.0.1",
           device: deviceSigner(),
         }),
-      ).rejects.toThrow(/tap again/);
+      ).rejects.toThrow(/tap again|user tap/);
     } finally {
       Date.now = realNow;
     }
@@ -1169,24 +1122,18 @@ describe("history backup flow guards", () => {
       configurable: true,
       value: { isActive: false },
     });
-    expect(() => createWalletGesture("0.0.1")).toThrow(/tap again/);
+    expect(() => createWalletGesture("0.0.1", "history-backup")).toThrow(/user tap|tap again/);
   });
 
   it("notifies onSignedIn without calling a signer", () => {
     resetHistoryBackupSignedInForTests();
-    let calls = 0;
-    const signer = fakeSigner();
-    const original = signer.signHistoryBackupMessage.bind(signer);
-    signer.signHistoryBackupMessage = async (...args) => {
-      calls += 1;
-      return original(...args);
-    };
+    const callsBefore = adapterMock.signCalls.length;
     const seen: string[] = [];
     const stop = subscribeHistoryBackupSignedIn((event) => seen.push(event.deviceId));
     onSignedIn({ accountId: "0.0.1", network: "mainnet", deviceId: "139e3940e64b5491", isNewDevice: true });
     stop();
     expect(seen).toEqual(["139e3940e64b5491"]);
-    expect(calls).toBe(0);
+    expect(adapterMock.signCalls.length).toBe(callsBefore);
   });
 
   async function pauseAfterUpload(): Promise<{ resume: () => void; uploaded: Promise<void> }> {
@@ -1224,15 +1171,13 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceA,
     });
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
     const before = new Set(api.chunks.keys());
@@ -1246,8 +1191,7 @@ describe("history backup flow guards", () => {
     );
     const uploading = enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceA,
     });
@@ -1259,8 +1203,7 @@ describe("history backup flow guards", () => {
     setHistoryBackupStoreNamespaceForTests("mid-b");
     await restoreHistoryBackupWithTap({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceB,
     });
@@ -1273,8 +1216,7 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceB,
     });
@@ -1289,8 +1231,7 @@ describe("history backup flow guards", () => {
     localStorage.removeItem("gram-bubbles:" + accountId);
     const restored = await restoreHistoryBackupWithTap({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceSigner(),
     });
@@ -1314,15 +1255,13 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceA,
     });
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
     const before = new Set(api.chunks.keys());
@@ -1336,8 +1275,7 @@ describe("history backup flow guards", () => {
     );
     const uploading = enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceA,
     });
@@ -1347,8 +1285,7 @@ describe("history backup flow guards", () => {
     setHistoryBackupStoreNamespaceForTests("mut-mid-b");
     await restoreHistoryBackupWithTap({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceB,
     });
@@ -1361,8 +1298,7 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceB,
     });
@@ -1390,15 +1326,13 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceA,
     });
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
     const before = new Set(api.chunks.keys());
@@ -1412,8 +1346,7 @@ describe("history backup flow guards", () => {
     );
     const uploading = enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceA,
     });
@@ -1426,8 +1359,7 @@ describe("history backup flow guards", () => {
     setHistoryBackupStoreNamespaceForTests("gap-b");
     await restoreHistoryBackupWithTap({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceB,
     });
@@ -1440,8 +1372,7 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceB,
     });
@@ -1457,8 +1388,7 @@ describe("history backup flow guards", () => {
     localStorage.removeItem("gram-bubbles:" + accountId);
     const restored = await restoreHistoryBackupWithTap({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceSigner(),
     });
@@ -1482,15 +1412,13 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceA,
     });
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
     const pause = await pauseAfterUpload();
@@ -1503,8 +1431,7 @@ describe("history backup flow guards", () => {
     );
     const uploading = enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceA,
     });
@@ -1514,8 +1441,7 @@ describe("history backup flow guards", () => {
     setHistoryBackupStoreNamespaceForTests("mut-gap-b");
     await restoreHistoryBackupWithTap({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceB,
     });
@@ -1528,8 +1454,7 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceB,
     });
@@ -1542,8 +1467,7 @@ describe("history backup flow guards", () => {
     localStorage.removeItem("gram-bubbles:" + accountId);
     const restored = await restoreHistoryBackupWithTap({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device: deviceSigner(),
     });
@@ -1565,15 +1489,13 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device,
     });
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
     const gen1Slots = new Map(api.slots);
@@ -1581,15 +1503,13 @@ describe("history backup flow guards", () => {
     await api.historyBackupDelete();
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device,
     });
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
     const olderManifest = api.slots.get("manifest:2");
@@ -1604,8 +1524,7 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device,
     });
@@ -1624,8 +1543,7 @@ describe("history backup flow guards", () => {
     await expect(
       restoreHistoryBackupWithTap({
         api,
-        signer: fakeSigner(),
-        gesture: createWalletGesture(accountId),
+          gesture: createWalletGesture(accountId, "history-backup"),
         accountId,
         device,
       }),
@@ -1641,8 +1559,7 @@ describe("history backup flow guards", () => {
     await expect(
       restoreHistoryBackupWithTap({
         api,
-        signer: fakeSigner(),
-        gesture: createWalletGesture(accountId),
+          gesture: createWalletGesture(accountId, "history-backup"),
         accountId,
         device,
       }),
@@ -1666,29 +1583,25 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device,
     });
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
     await api.historyBackupDelete();
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device,
     });
     await confirmHistoryBackupEnable({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
     });
     const olderManifest = api.slots.get("manifest:2");
@@ -1703,8 +1616,7 @@ describe("history backup flow guards", () => {
     );
     await enableHistoryBackup({
       api,
-      signer: fakeSigner(),
-      gesture: createWalletGesture(accountId),
+      gesture: createWalletGesture(accountId, "history-backup"),
       accountId,
       device,
     });
@@ -1714,8 +1626,7 @@ describe("history backup flow guards", () => {
     await expect(
       restoreHistoryBackupWithTap({
         api,
-        signer: fakeSigner(),
-        gesture: createWalletGesture(accountId),
+          gesture: createWalletGesture(accountId, "history-backup"),
         accountId,
         device,
       }),
@@ -1727,8 +1638,7 @@ describe("history backup flow guards", () => {
     await expect(
       restoreHistoryBackupWithTap({
         api,
-        signer: fakeSigner(),
-        gesture: createWalletGesture(accountId),
+          gesture: createWalletGesture(accountId, "history-backup"),
         accountId,
         device,
       }),

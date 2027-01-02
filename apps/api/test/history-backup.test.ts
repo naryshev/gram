@@ -831,6 +831,26 @@ describe("history backup API", () => {
     expect(listed.json().wrappers).toHaveLength(1);
   });
 
+  it("rejects commit unless the pending reservation is locked at the current generation", async () => {
+    const alice = await token("0.0.8290");
+    setHistoryBackupTestHooks({
+      afterPutObject: async (key) => {
+        await ctx.sql`DELETE FROM history_backup_objects WHERE object_key = ${key}`;
+      },
+    });
+    const put = await putChunk(alice, new TextEncoder().encode("missing-reservation"));
+    expect(put.statusCode).toBe(409);
+    const wrapper = await (async () => {
+      setHistoryBackupTestHooks({
+        afterPutObject: async (key) => {
+          await ctx.sql`DELETE FROM history_backup_objects WHERE object_key = ${key}`;
+        },
+      });
+      return putWrapper(alice, new TextEncoder().encode("missing-wrapper-reservation"));
+    })();
+    expect(wrapper.statusCode).toBe(409);
+  });
+
   it("rejects a commit when only the account generation changed", async () => {
     const alice = await token("0.0.8255");
     setHistoryBackupTestHooks({

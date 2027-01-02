@@ -691,7 +691,6 @@ export interface ChatService {
   restoreHistoryBackup?(
     gesture?: import("./history-backup/signer.js").BackupGesture,
   ): Promise<Record<string, ChatBubble[]>>;
-  historyBackupSigner?: import("./history-backup/signer.js").BackupSigner;
 }
 
 interface ThreadState {
@@ -9933,15 +9932,12 @@ export function createChatService(
         if (deleteServerCopy) await explicitApiClient(api).historyBackupDelete();
         return;
       }
-      const signer = this.historyBackupSigner;
-      if (!signer) throw new Error("Backup signing is not available until Chain exposes signHistoryBackupMessage.");
       if (!gesture) throw new Error("Backup signing needs a tap gesture.");
       if (!storedDevice) throw new Error(MISSING_API_NOTICE);
       const { decodeBase64Url } = await import("@gram/protocol");
       const { signDeviceAuth, signingKeyHex } = await import("./device-keys.js");
       return backup.enableHistoryBackup({
         api: explicitApiClient(api),
-        signer,
         gesture,
         accountId: current.accountId,
         device: {
@@ -9961,12 +9957,9 @@ export function createChatService(
       const current = requireSession();
       const api = apiSession;
       if (!api) throw new Error(MISSING_API_NOTICE);
-      const signer = this.historyBackupSigner;
-      if (!signer) throw new Error("Backup signing is not available until Chain exposes signHistoryBackupMessage.");
       const backup = await import("./history-backup/client.js");
       return backup.confirmHistoryBackupEnable({
         api: explicitApiClient(api),
-        signer,
         gesture,
         accountId: current.accountId,
       });
@@ -10017,11 +10010,8 @@ export function createChatService(
           "Open Gram on another linked device, or tap again to restore with the wallet.",
         );
       }
-      const signer = this.historyBackupSigner;
-      if (!signer) throw new Error("Backup signing is not available until Chain exposes signHistoryBackupMessage.");
       return silent.restoreHistoryBackupWithTap({
         api: explicitApiClient(api),
-        signer,
         gesture,
         accountId: current.accountId,
         device,

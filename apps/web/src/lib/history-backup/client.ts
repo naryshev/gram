@@ -32,14 +32,12 @@ import { indexedDbKeyStore, type DeviceKeyStore } from "../keystore-idb.js";
 import type { ChatBubble } from "../chat-service.js";
 import type { VerifiedBinding } from "../directory.js";
 import {
-  HISTORY_BACKUP_GESTURE_PURPOSE,
   HistoryBackupSignError,
-  backupUnlockText,
-  consumeBackupGesture,
-  gestureExpired,
-  type BackupGesture,
-  type BackupSigner,
-} from "./signer.js";
+  signHistoryBackupMessage,
+} from "../../adapters/wallet-connect.js";
+import { backupUnlockText } from "./signer.js";
+
+type BackupGesture = { readonly createdAt: number };
 
 const ENABLED_KEY = "gram-history-backup-enabled";
 const BUBBLE_KEY = "gram-bubbles";
@@ -691,18 +689,18 @@ async function currentGeneration(api: ApiClient, accountId: string): Promise<num
 }
 
 async function signBackupMessage(
-  signer: BackupSigner,
   accountId: string,
   gesture: BackupGesture,
   generation: number,
   keyId: string,
 ): Promise<Uint8Array> {
-  if (gestureExpired(gesture)) {
-    throw new HistoryBackupSignError("tap again");
-  }
-  consumeBackupGesture(gesture, accountId, HISTORY_BACKUP_GESTURE_PURPOSE);
   const text = backupUnlockText(accountId, generation, keyId);
-  return signer.signHistoryBackupMessage(accountId, gesture, text);
+  try {
+    return await signHistoryBackupMessage(accountId, gesture, text);
+  } catch (cause) {
+    if (cause instanceof HistoryBackupSignError) throw cause;
+    throw cause;
+  }
 }
 
 function kekFromSignature(signature: Uint8Array, accountId: string, generation: number, keyId: string): Uint8Array {
@@ -727,7 +725,6 @@ async function recoverExistingKey(input: {
   api: ApiClient;
   accountId: string;
   device: DeviceWrapSigner;
-  signer?: BackupSigner;
   gesture?: BackupGesture;
 }): Promise<{ key: Uint8Array; keyId: Uint8Array } | null> {
   const cached = await loadCachedKey(input.accountId);
@@ -735,13 +732,13 @@ async function recoverExistingKey(input: {
   if (cached && cachedId) return { key: cached, keyId: cachedId };
   const handed = await tryDeviceHandoff(input.api, input.accountId, input.device);
   if (handed) return handed;
-  if (!input.signer || !input.gesture) return null;
+  if (!input.gesture) return null;
   const generation = await currentGeneration(input.api, input.accountId);
   const blobs = await listWrapperBytes(input.api);
   const keyIdBytes = [...blobs].reverse().find((blob) => blob.byteLength >= 17)?.subarray(1, 17);
   if (!keyIdBytes) return null;
   const keyIdHex = hexOf(keyIdBytes);
-  const signature = await signBackupMessage(input.signer, input.accountId, input.gesture, generation, keyIdHex);
+  const signature = await signBackupMessage(input.accountId, input.gesture, generation, keyIdHex);
   const kek = kekFromSignature(signature, input.accountId, generation, keyIdHex);
   for (const blob of blobs) {
     if (blob[0] !== 1) continue;
@@ -812,7 +809,6 @@ async function writeSignatureWrapper(
 
 export async function enableHistoryBackup(input: {
   api: ApiClient;
-  signer: BackupSigner;
   gesture: BackupGesture;
   accountId: string;
   device: DeviceWrapSigner;
@@ -843,7 +839,6 @@ export async function enableHistoryBackup(input: {
   let firstSignature: Uint8Array | null = null;
   if (firstEnable) {
     firstSignature = await signBackupMessage(
-      input.signer,
       input.accountId,
       input.gesture,
       generation,
@@ -890,7 +885,6 @@ export async function enableHistoryBackup(input: {
 
 export async function confirmHistoryBackupEnable(input: {
   api: ApiClient;
-  signer: BackupSigner;
   gesture: BackupGesture;
   accountId: string;
 }): Promise<{ recoveryCode: string | null; deterministic: boolean }> {
@@ -900,7 +894,6 @@ export async function confirmHistoryBackupEnable(input: {
   }
   try {
     const second = await signBackupMessage(
-      input.signer,
       input.accountId,
       input.gesture,
       pending.generation,
@@ -1028,7 +1021,6 @@ export async function trySilentHistoryBackupRestore(input: {
 
 export async function restoreHistoryBackupWithTap(input: {
   api: ApiClient;
-  signer: BackupSigner;
   gesture: BackupGesture;
   accountId: string;
   device: DeviceWrapSigner;
@@ -1038,7 +1030,6 @@ export async function restoreHistoryBackupWithTap(input: {
     api: input.api,
     accountId: input.accountId,
     device: input.device,
-    signer: input.signer,
     gesture: input.gesture,
   });
   let key = recovered?.key ?? null;

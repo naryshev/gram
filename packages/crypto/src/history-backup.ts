@@ -1,14 +1,10 @@
+import { HISTORY_BACKUP_HEADER } from "@gram/protocol";
 import { hkdf } from "@noble/hashes/hkdf.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
 /** Domain tag shown in the wallet prompt and bound into HKDF info. */
 export const HISTORY_BACKUP_APP_TAG = "gram/history-backup/v1";
-/**
- * First line of the wallet backup message. The adapter accepts only this header.
- * TODO: import HISTORY_BACKUP_HEADER from the shared package (probably @gram/protocol)
- * once #107 merges with that export.
- */
-export const HISTORY_BACKUP_HEADER = "gram: history-backup v1";
+export { HISTORY_BACKUP_HEADER };
 /** @deprecated Use HISTORY_BACKUP_HEADER. */
 export const HISTORY_BACKUP_MESSAGE_HEADER = HISTORY_BACKUP_HEADER;
 export const HISTORY_BACKUP_MAX_MESSAGE_BYTES = 4096;

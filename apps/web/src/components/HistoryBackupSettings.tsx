@@ -1,7 +1,10 @@
 import { useEffect, useState } from "react";
-import { openHashPackApp } from "../adapters/wallet-connect.js";
+import {
+  HistoryBackupSignError,
+  createWalletGesture,
+  openHashPackApp,
+} from "../adapters/wallet-connect.js";
 import { abandonHistoryBackupConfirm } from "../lib/history-backup/client.js";
-import { createWalletGesture } from "../lib/history-backup/signer.js";
 import { GramIcon } from "./GramIcons.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { useSession } from "../state/session.js";
@@ -58,7 +61,7 @@ export function HistoryBackupSettings() {
                 setConfirmOff(true);
                 return;
               }
-              const gesture = createWalletGesture(session.accountId);
+              const gesture = createWalletGesture(session.accountId, "history-backup");
               if (!lastBackupAt) openHashPackApp(session.accountId);
               setBusy(true);
               setError("");
@@ -77,7 +80,11 @@ export function HistoryBackupSettings() {
                 })
                 .catch((cause: unknown) => {
                   const message = cause instanceof Error ? cause.message : "Could not turn backup on.";
-                  setError(/tap again/i.test(message) ? "tap again" : message);
+                  setError(
+                    cause instanceof HistoryBackupSignError || /tap again|user tap|gesture/i.test(message)
+                      ? "tap again"
+                      : message,
+                  );
                 })
                 .finally(() => setBusy(false));
             }}
@@ -143,7 +150,7 @@ export function HistoryBackupSettings() {
             className="ios-row ios-row-button"
             disabled={busy}
             onClick={() => {
-              const gesture = createWalletGesture(session.accountId);
+              const gesture = createWalletGesture(session.accountId, "history-backup");
               openHashPackApp(session.accountId);
               setBusy(true);
               setError("");
@@ -158,7 +165,11 @@ export function HistoryBackupSettings() {
                 })
                 .catch((cause: unknown) => {
                   const message = cause instanceof Error ? cause.message : "Could not restore chat history.";
-                  setError(/tap again/i.test(message) ? "tap again" : message);
+                  setError(
+                    cause instanceof HistoryBackupSignError || /tap again|user tap|gesture/i.test(message)
+                      ? "tap again"
+                      : message,
+                  );
                 })
                 .finally(() => setBusy(false));
             }}
@@ -177,7 +188,7 @@ export function HistoryBackupSettings() {
             type="button"
             className="ios-row ios-row-button"
             onClick={() => {
-              const gesture = createWalletGesture(session.accountId);
+              const gesture = createWalletGesture(session.accountId, "history-backup");
               openHashPackApp(session.accountId);
               setBusy(true);
               void runtime.chat
@@ -188,7 +199,11 @@ export function HistoryBackupSettings() {
                 })
                 .catch((cause: unknown) => {
                   const message = cause instanceof Error ? cause.message : "Could not confirm backup.";
-                  setError(/tap again/i.test(message) ? "tap again" : message);
+                  setError(
+                    cause instanceof HistoryBackupSignError || /tap again|user tap|gesture/i.test(message)
+                      ? "tap again"
+                      : message,
+                  );
                 })
                 .finally(() => setBusy(false));
             }}
