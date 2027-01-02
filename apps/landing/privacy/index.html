@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Privacy Policy — Gram</title>
-<meta name="description" content="How Gram handles encrypted messages, Hedera wallet identity, and local browser storage.">
+<meta name="description" content="How Gram handles messages, Hedera wallet identity, and local browser storage.">
 <meta name="theme-color" content="#2b1238">
 <link rel="canonical" href="https://usegram.app/privacy">
 <link rel="icon" type="image/svg+xml" href="/favicon-v2.svg">
@@ -16,11 +16,11 @@
 <meta property="og:site_name" content="Gram">
 <meta property="og:url" content="https://usegram.app/privacy">
 <meta property="og:title" content="Privacy Policy — Gram">
-<meta property="og:description" content="How Gram handles encrypted messages, Hedera wallet identity, and local browser storage.">
+<meta property="og:description" content="How Gram handles messages, Hedera wallet identity, and local browser storage.">
 <meta property="og:image" content="https://usegram.app/og-image-v2.png">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Privacy Policy — Gram">
-<meta name="twitter:description" content="How Gram handles encrypted messages, Hedera wallet identity, and local browser storage.">
+<meta name="twitter:description" content="How Gram handles messages, Hedera wallet identity, and local browser storage.">
 <meta name="twitter:image" content="https://usegram.app/og-image-v2.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -68,27 +68,34 @@ footer a:hover{text-decoration:underline}
 <article class="card">
 <h1>Privacy Policy</h1>
 <p class="meta">Last updated: December 28, 2026</p>
-<p>Gram (<strong>usegram.app</strong> and <strong>app.usegram.app</strong>) is a wallet-to-wallet messenger for native Hedera mainnet accounts (<strong>0.0.x</strong>). Privacy is built into the protocol rather than bolted on with trackers.</p>
+<p>Gram (<strong>usegram.app</strong> and <strong>app.usegram.app</strong>) is a wallet-to-wallet messenger for native Hedera mainnet accounts (<strong>0.0.x</strong>). This page explains what information Gram uses and where it is stored.</p>
 
-<h2>1. End-to-End Encrypted Messaging</h2>
-<p>Direct messages, group chats, and file attachments are encrypted on your device using Messaging Layer Security (MLS) and XChaCha20-Poly1305 before leaving your browser. Gram’s zero-fee relay servers handle encrypted ciphertext and cannot read your message contents or attachment plaintexts.</p>
+<h2>1. Wallet Sign-In, Messaging, and Payments</h2>
+<p>You sign in with your Hedera wallet through WalletConnect/Reown by signing a message that authorizes a device. Gram does not ask for an email address or phone number to sign in. Gram is non-custodial: it never holds or asks for your wallet keys, recovery phrase, or funds. HBAR payments are signed and approved in your own wallet.</p>
+<p>Direct messages, group chats, and file attachments are processed using Messaging Layer Security (MLS) on your device before Gram’s relay handles them. Local message history is kept in your browser. This design has not been independently audited; see the beta notice below.</p>
 
 <h2>2. No Cookies, Ads, or Third-Party Trackers</h2>
-<p>Gram does not set advertising cookies, cross-site tracking pixels, or third-party behavioral analytics. Your wallet keys and recovery phrase never touch Gram—you connect through WalletConnect/Reown and approve actions directly inside your own Hedera wallet.</p>
+<p>Gram does not set advertising cookies, cross-site tracking pixels, or third-party behavioral analytics.</p>
 
 <h2>3. Data Processed to Deliver Messages</h2>
 <ul>
-  <li><strong>Public Hedera account IDs (0.0.x):</strong> Used as your chat address and for signed device directory bindings.</li>
-  <li><strong>Encrypted relay data:</strong> Encrypted message envelopes, MLS key packages, and encrypted attachment blobs stored temporarily for delivery.</li>
-  <li><strong>Device session metadata:</strong> Ed25519 device public keys, optional device labels you choose, and short-lived authentication tokens needed to route messages to your active devices.</li>
-  <li><strong>Local browser storage:</strong> Non-extractable AES-256-GCM wrapping keys, MLS state, and your local message history are stored in your browser’s IndexedDB and localStorage. You can erase them at any time via <strong>Settings → Clear local Gram data</strong>.</li>
+  <li><strong>Public Hedera account IDs (0.0.x):</strong> Used as your chat address and for signed records linking your devices to your wallet.</li>
+  <li><strong>Device and session data:</strong> Device public keys, optional device labels, device linking and revocation records, and authentication data used to sign devices in and deliver messages to them.</li>
+  <li><strong>Messages and attachments:</strong> Gram’s relay stores and caches MLS data used to deliver direct messages, group messages, and community messages; key packages used to add devices to conversations; and attachments, including each attachment’s size and uploading account.</li>
+  <li><strong>Conversations and communities:</strong> Which accounts belong to which conversations, groups, and communities, their roles and invites, and community and group names and images.</li>
+  <li><strong>Requests and directory data:</strong> Friend requests, including any introductory note you add to one, which is stored as readable text, and pending message request records. Gram also keeps a wallet directory with information such as handles, avatars, and public Hedera balance and NFT data.</li>
+  <li><strong>Settings and activity:</strong> Chat list and read status, delivery and read receipts, account settings such as read receipts and typing indicators, rate-limit counts, and push notification subscriptions if you turn on notifications.</li>
+  <li><strong>Connection data:</strong> Connecting to Gram’s servers exposes your IP address to the relay operator, as with any website.</li>
+  <li><strong>Local browser storage:</strong> Device keys, MLS state, settings, and your local message history are stored in your browser’s IndexedDB and localStorage. You can remove this data by clearing this site’s data in your browser. Clearing local browser data does not remove data held by Gram’s relay or recorded on Hedera.</li>
 </ul>
 
 <h2>4. Public Hedera Mainnet &amp; Third-Party Services</h2>
-<p>Hedera mainnet is a public ledger. When you look up a wallet or approve an HBAR transfer in your wallet, account IDs, balances, and transfer receipts are public on Hedera and queried via the Hedera Mirror Node. Optional display-only wallet profile names and avatars may be fetched from public providers such as HashPack. Wallet pairing uses WalletConnect / Reown relay infrastructure.</p>
+<p>Hedera mainnet is a public ledger. Gram publishes message data to Hedera Consensus Service topics, along with a public directory linking Gram accounts to their device public keys. This history remains on the public ledger, and clearing your chats in Gram does not delete it. Timing and size information can still be observed.</p>
+<p>When you look up a wallet or approve an HBAR transfer in your wallet, account IDs, balances, and transfer records are public on Hedera and queried via the Hedera Mirror Node. Optional display-only wallet profile names and avatars may be fetched from public providers such as HashPack. Wallet pairing uses WalletConnect / Reown relay infrastructure. If you turn on push notifications, your browser’s push provider delivers a notification signal. Fonts on this website are loaded from Google Fonts.</p>
+<p>If you choose to contact Gram through X, for example to request early access to the Gram API, that message is handled by X under X’s own policies.</p>
 
 <h2>5. Beta Notice</h2>
-<p>Gram is currently in beta and has not undergone an external third-party security audit. Do not use it for sensitive or regulated information.</p>
+<p>Gram is currently in beta and has not been independently audited. Do not use it for sensitive or regulated information.</p>
 
 <div class="actions">
   <a class="btn" href="https://app.usegram.app">Open Gram</a>
