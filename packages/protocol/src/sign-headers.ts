@@ -2,10 +2,21 @@
 export const HISTORY_BACKUP_HEADER = "gram: history-backup v1";
 export const HISTORY_BACKUP_PREFIX = "gram: history-backup v1\n";
 
+/** Embedded app-session grant. Wallet signs the text; a device signs the domain prefix plus the text. */
+export const APP_SESSION_HEADER = "gram: app session v1";
+export const APP_SESSION_PREFIX = "gram: app session v1\n";
+
+/** User-signed app-session revocation. */
+export const APP_SESSION_REVOKE_HEADER = "gram: revoke app session v1";
+export const APP_SESSION_REVOKE_PREFIX = "gram: revoke app session v1\n";
+
+/** Server-signed app-session revocation statement. Not a wallet-sign text. */
+export const APP_SESSION_SERVICE_REVOKE_HEADER = "gram: service revoke app session v1";
+export const APP_SESSION_SERVICE_REVOKE_PREFIX = "gram: service revoke app session v1\n";
+
 /**
  * Known wallet-sign headers. App and business headers live here so every other
  * domain signer can refuse them, and those signers can refuse the others.
- * App-session header constants stay in their own modules.
  */
 export const WALLET_SIGN_KNOWN_HEADERS = [
   "gram: sign in and link device",
@@ -14,6 +25,8 @@ export const WALLET_SIGN_KNOWN_HEADERS = [
   "gram: manage devices v: 1",
   "Gram: reset this device",
   HISTORY_BACKUP_HEADER,
+  APP_SESSION_HEADER,
+  APP_SESSION_REVOKE_HEADER,
   "gram: register app v1",
   "gram/app/admin/v1",
   "gram/app/manage/v1",

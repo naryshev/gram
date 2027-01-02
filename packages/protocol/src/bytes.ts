@@ -102,18 +102,17 @@ export function isBindingAscii(s: string): boolean {
 const INT64_MAX = 9223372036854775807n;
 
 /**
- * `shard.realm.num`, no leading zeros, each component a signed int64.
- * Length is checked before `BigInt` so a huge digit string is rejected
- * without being converted. int64 max is 19 digits.
+ * Mainnet entity id `0.0.N`. Shard and realm must be 0. `N` has no leading
+ * zeros and fits in a signed int64. Length is checked before `BigInt`.
  */
 export function isHederaId(s: string): boolean {
   const parts = s.split(".");
   if (parts.length !== 3) return false;
-  return parts.every((part) => {
-    if (part.length === 0 || part.length > 19) return false;
-    if (!/^(0|[1-9][0-9]*)$/.test(part)) return false;
-    return BigInt(part) <= INT64_MAX;
-  });
+  if (parts[0] !== "0" || parts[1] !== "0") return false;
+  const num = parts[2] ?? "";
+  if (num.length === 0 || num.length > 19) return false;
+  if (!/^(0|[1-9][0-9]*)$/.test(num)) return false;
+  return BigInt(num) <= INT64_MAX;
 }
 
 const TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$/;

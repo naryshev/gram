@@ -72,7 +72,7 @@ export interface WalletConnectLifecycle {
   signAppManage(
     accountId: string,
     text: string,
-    options: { gesture: { readonly createdAt: number }; signal?: AbortSignal; mutation?: AppManageMutation },
+    options: { gesture: { readonly createdAt: number }; signal?: AbortSignal; mutation: AppManageMutation },
   ): Promise<{ signatureMapB64url: string }>;
   signAppKeysRevokeAll(
     accountId: string,

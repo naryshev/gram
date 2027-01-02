@@ -57,7 +57,6 @@ const DEVICE_ID = /^[0-9a-f]{16}$/;
 const SIGNING_KEY = /^[0-9a-f]{64}$/;
 const KEY_ID = /^[0-9a-f]{32}$/;
 const MS_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{3})Z$/;
-const SEC_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})Z$/;
 const B64_32 = /^[A-Za-z0-9_-]{43}$/;
 
 export interface AppRegistrationFields {
@@ -147,8 +146,9 @@ function field(line: string | undefined, name: string): string | null {
   return value.length === 0 ? null : value;
 }
 
-function parseUtcMs(value: string, millis: boolean): number | null {
-  const match = (millis ? MS_TIMESTAMP : SEC_TIMESTAMP).exec(value);
+/** Strict ISO UTC with exactly three millisecond digits. Second-precision stamps are rejected. */
+function parseUtcMs(value: string): number | null {
+  const match = MS_TIMESTAMP.exec(value);
   if (!match) return null;
   const year = Number(match[1]);
   const month = Number(match[2]);
@@ -156,7 +156,7 @@ function parseUtcMs(value: string, millis: boolean): number | null {
   const hour = Number(match[4]);
   const minute = Number(match[5]);
   const second = Number(match[6]);
-  const milli = millis ? Number(match[7]) : 0;
+  const milli = Number(match[7]);
   const ms = Date.UTC(year, month - 1, day, hour, minute, second, milli);
   const date = new Date(ms);
   if (
@@ -170,8 +170,7 @@ function parseUtcMs(value: string, millis: boolean): number | null {
   ) {
     return null;
   }
-  const iso = date.toISOString();
-  return (millis ? iso : iso.replace(/\.\d{3}Z$/, "Z")) === value ? ms : null;
+  return date.toISOString() === value ? ms : null;
 }
 
 export function isAppId(value: string): boolean {
@@ -201,7 +200,23 @@ function isServer(value: string): boolean {
 }
 
 function isName(value: string): boolean {
-  return value.length >= 1 && value.length <= 60 && NAME.test(value);
+  if (value.length < 1 || value.length > 60 || !NAME.test(value)) return false;
+  if (value.includes(": ")) return false;
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return false;
+  }
+  return true;
+}
+
+const BINDING_MAX_LIFETIME_MS = 180 * 24 * 60 * 60 * 1000;
+
+/** Binding expiry must still be in the future and at most 180 days from now. */
+function bindingExpiryIsAllowed(bindingExpiresAt: string): boolean {
+  const bindingMs = parseUtcMs(bindingExpiresAt);
+  if (bindingMs === null) return false;
+  const now = Date.now();
+  return bindingMs > now && bindingMs <= now + BINDING_MAX_LIFETIME_MS;
 }
 
 function isB64Hash(value: string): boolean {
@@ -362,7 +377,7 @@ export function buildAppRegistrationText(input: AppRegistrationFields): string {
     !isName(input.name) ||
     domains === null ||
     !isAppNonce(input.nonce) ||
-    parseUtcMs(input.expiresAt, true) === null
+    parseUtcMs(input.expiresAt) === null
   ) {
     throw new Error("app registration text is not canonical");
   }
@@ -404,7 +419,7 @@ export function parseAppRegistrationText(text: string): AppRegistrationFields | 
     !isName(name) ||
     domains === null ||
     !isAppNonce(nonce) ||
-    parseUtcMs(expiresAt, true) === null
+    parseUtcMs(expiresAt) === null
   ) {
     return null;
   }
@@ -416,7 +431,7 @@ export function buildAppAdminText(input: Omit<AppAdminFields, "capabilitiesCsv">
   if (!isAdminAction(input.action) || !isServer(input.server) || !isAppId(input.appId) || !isAppRevision(input.revision)) {
     throw new Error("app admin text is not canonical");
   }
-  if (!isAppNonce(input.nonce) || parseUtcMs(input.expiresAt, true) === null) {
+  if (!isAppNonce(input.nonce) || parseUtcMs(input.expiresAt) === null) {
     throw new Error("app admin text is not canonical");
   }
   const capabilitiesCsv = formatCapabilitiesCsv(input.action, input.capabilities);
@@ -450,7 +465,7 @@ export function parseAppAdminText(text: string): AppAdminFields | null {
   if (!isAppRevision(revision) || String(revision) !== revisionText) return null;
   if (capabilitiesCsv === undefined) return null;
   const capabilities = parseCapabilitiesCsv(action, capabilitiesCsv);
-  if (capabilities === null || !nonce || !isAppNonce(nonce) || !expiresAt || parseUtcMs(expiresAt, true) === null) {
+  if (capabilities === null || !nonce || !isAppNonce(nonce) || !expiresAt || parseUtcMs(expiresAt) === null) {
     return null;
   }
   return { server, action, appId, revision, capabilities, capabilitiesCsv, nonce, expiresAt };
@@ -464,7 +479,7 @@ export function buildAppManageText(input: AppManageFields): string {
     !isAppRevision(input.revision) ||
     !isB64Hash(input.requestHash) ||
     !isAppNonce(input.nonce) ||
-    parseUtcMs(input.expiresAt, true) === null
+    parseUtcMs(input.expiresAt) === null
   ) {
     throw new Error("app manage text is not canonical");
   }
@@ -497,7 +512,7 @@ export function parseAppManageText(text: string): AppManageFields | null {
   const revision = Number(revisionText);
   if (!isAppRevision(revision) || String(revision) !== revisionText) return null;
   if (!requestHash || !isB64Hash(requestHash) || !nonce || !isAppNonce(nonce)) return null;
-  if (!expiresAt || parseUtcMs(expiresAt, true) === null) return null;
+  if (!expiresAt || parseUtcMs(expiresAt) === null) return null;
   return { server, appId, action, revision, requestHash, nonce, expiresAt };
 }
 
@@ -507,7 +522,7 @@ export function buildAppKeysRevokeAllText(input: AppKeysRevokeAllFields): string
     !isAppId(input.appId) ||
     !isHederaId(input.ownerAccount) ||
     !isAppNonce(input.nonce) ||
-    parseUtcMs(input.expiresAt, true) === null
+    parseUtcMs(input.expiresAt) === null
   ) {
     throw new Error("app keys revoke-all text is not canonical");
   }
@@ -533,7 +548,7 @@ export function parseAppKeysRevokeAllText(text: string): AppKeysRevokeAllFields 
   if (!server || !isServer(server) || !appId || !isAppId(appId) || !ownerAccount || !isHederaId(ownerAccount)) {
     return null;
   }
-  if (!nonce || !isAppNonce(nonce) || !expiresAt || parseUtcMs(expiresAt, true) === null) return null;
+  if (!nonce || !isAppNonce(nonce) || !expiresAt || parseUtcMs(expiresAt) === null) return null;
   return { server, appId, ownerAccount, nonce, expiresAt };
 }
 
@@ -558,8 +573,8 @@ export function buildBusinessDeviceRegistrationText(input: BusinessDeviceRegistr
     !isHederaId(input.inboxTopic) ||
     !isHederaId(input.dirTopic) ||
     !isAppNonce(input.nonce) ||
-    parseUtcMs(input.expiresAt, false) === null ||
-    parseUtcMs(input.bindingExpiresAt, false) === null
+    parseUtcMs(input.expiresAt) === null ||
+    !bindingExpiryIsAllowed(input.bindingExpiresAt)
   ) {
     throw new Error("business device registration text is not canonical");
   }
@@ -669,7 +684,7 @@ export function buildBusinessDevicesRevokeAllText(input: BusinessDevicesRevokeAl
     !isHederaId(input.ownerAccount) ||
     !isB64Hash(input.devicesHash) ||
     !isAppNonce(input.nonce) ||
-    (parseUtcMs(input.expiresAt, true) === null && parseUtcMs(input.expiresAt, false) === null)
+    parseUtcMs(input.expiresAt) === null
   ) {
     throw new Error("business devices revoke-all text is not canonical");
   }
@@ -697,9 +712,7 @@ export function parseBusinessDevicesRevokeAllText(text: string): BusinessDevices
     return null;
   }
   if (!devicesHash || !isB64Hash(devicesHash) || !nonce || !isAppNonce(nonce)) return null;
-  // A3 says every expiresAt carries milliseconds; §3 leaves the business stamp on the notify Time form.
-  // Accept either canonical form so a later vector can decide without a second parser.
-  if (!expiresAt || (parseUtcMs(expiresAt, true) === null && parseUtcMs(expiresAt, false) === null)) return null;
+  if (!expiresAt || parseUtcMs(expiresAt) === null) return null;
   return { server, appId, ownerAccount, devicesHash, nonce, expiresAt };
 }
 

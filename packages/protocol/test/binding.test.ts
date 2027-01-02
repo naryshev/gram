@@ -127,11 +127,13 @@ describe("binding text", () => {
   it("round-trips 1k generated bindings and rejects a flipped device-id nibble", () => {
     const hedera = fc
       .tuple(
-        fc.integer({ min: 0, max: 4 }),
-        fc.integer({ min: 0, max: 4 }),
+        fc.constant(0),
+        fc.constant(0),
         fc.integer({ min: 0, max: 1_000_000 }),
       )
       .map(([shard, realm, num]) => `${shard}.${realm}.${num}`);
+    expect(() => buildBindingText(input({ dirTopic: "0.1.0" }))).toThrow(ProtocolError);
+    expect(() => buildBindingText(input({ account: "1.0.1" }))).toThrow(ProtocolError);
     fc.assert(
       fc.property(
         fc.record({
