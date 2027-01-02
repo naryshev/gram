@@ -692,4 +692,110 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     await bob2.pollInbox();
     expect(await bob2.loadThread(ALICE)).toEqual([]);
   });
+
+  it("skips a spoofed server-supplied KeyPackage and still adds the other verified devices", async () => {
+    await import("../src/polyfills.js");
+    const { PrivateKey } = await import("@hiero-ledger/sdk");
+    const { ALICE, BOB, v1 } = await makeHarness();
+    const charlieKey = PrivateKey.generateED25519();
+    const CHARLIE = "0.0.10284152";
+    const aliceKey = PrivateKey.generateED25519();
+    const bobKey = PrivateKey.generateED25519();
+    const keys: Record<string, string> = {
+      [ALICE]: aliceKey.publicKey.toStringRaw(),
+      [BOB]: bobKey.publicKey.toStringRaw(),
+      [CHARLIE]: charlieKey.publicKey.toStringRaw(),
+    };
+    const mirror3: MirrorClient = {
+      async getAccount(accountId) {
+        const keyHex = keys[accountId];
+        if (!keyHex) return null;
+        return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex };
+      },
+      async getMessages() {
+        return [];
+      },
+      async getTransaction() {
+        return null;
+      },
+    };
+    const makeW = (accountId: string, key: typeof aliceKey) =>
+      createMemorySession({
+        accountId,
+        async signMessage(message: string) {
+          const sig = key.sign(
+            new TextEncoder().encode(`\x19Hedera Signed Message:\n${message.length}${message}`),
+          );
+          return { signatureMapB64url: encodeBase64Url(sig) };
+        },
+        async executeTransaction() {
+          return { transactionId: `${accountId}@1700000000.000000001` };
+        },
+      });
+    const wAlice = makeW(ALICE, aliceKey);
+    const wBob = makeW(BOB, bobKey);
+    const wCharlie = makeW(CHARLIE, charlieKey);
+
+    let poisonBob2DeviceId: string | null = null;
+    let charlieKpBlob: string | null = null;
+    let poisonedClaimCount = 0;
+
+    const poisonFetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      if (req.method === "POST" && url.pathname === "/v1/keypackages/claim" && poisonBob2DeviceId && charlieKpBlob) {
+        const body = (await req.clone().json().catch(() => ({}))) as { account?: string; deviceId?: string };
+        if (body.account === BOB && body.deviceId === poisonBob2DeviceId) {
+          poisonedClaimCount += 1;
+          return new Response(
+            JSON.stringify({ account: BOB, deviceId: poisonBob2DeviceId, keyPackage: charlieKpBlob, lastResort: true }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+      }
+      return v1.fetch(req);
+    };
+
+    const aliceChat = createChatService(mirror3, "0.0.77", storeFactory(), undefined, {
+      ...apiChatOptions(v1),
+      fetch: poisonFetch,
+    });
+    const bob1 = createChatService(mirror3, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    const charlieChat = createChatService(mirror3, "0.0.77", storeFactory(), undefined, {
+      ...apiChatOptions(v1),
+      fetch: async (input, init) => {
+        const req = new Request(input, init);
+        if (req.method === "PUT" && new URL(req.url).pathname === "/v1/keypackages") {
+          const body = (await req.clone().json().catch(() => ({}))) as { packages?: string[] };
+          if (body.packages?.[0]) charlieKpBlob = body.packages[0];
+        }
+        return v1.fetch(req);
+      },
+    });
+
+    await aliceChat.ensureReady(wAlice, { explicitDeviceLink: true });
+    await bob1.ensureReady(wBob, { explicitDeviceLink: true });
+    await charlieChat.ensureReady(wCharlie, { explicitDeviceLink: true });
+    await aliceChat.lookupWallet(CHARLIE);
+
+    localStorage.clear();
+    sessionStorage.clear();
+    const bob2 = createChatService(mirror3, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    await bob2.ensureReady(wBob, { explicitDeviceLink: true });
+    poisonBob2DeviceId = (await bob2.listDevices()).at(-1)!.deviceId;
+
+    await aliceChat.openPeer(BOB);
+    expect(poisonedClaimCount).toBeGreaterThan(0);
+    await aliceChat.sendText(BOB, "hello remaining devices");
+
+    await bob2.pollInbox();
+    expect(await bob2.loadThread(ALICE)).toEqual([]);
+
+    await charlieChat.pollInbox();
+    expect(await charlieChat.loadThread(ALICE)).toEqual([]);
+    expect(await charlieChat.loadThread(BOB)).toEqual([]);
+
+    await bob1.pollInbox();
+    expect((await bob1.loadThread(ALICE)).some((m) => m.text === "hello remaining devices")).toBe(true);
+  });
 });

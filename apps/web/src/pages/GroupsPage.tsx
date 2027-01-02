@@ -33,7 +33,6 @@ export function GroupsPage() {
   const session = useSession((state) => state.session);
   const groupSettings = useSession((state) => state.groupSettings);
   const sessionGroups = useSession((state) => state.groups);
-  const threadActivity = useSession((state) => state.threadActivity);
   const [name, setName] = useState("");
   const [memberDraft, setMemberDraft] = useState("");
   const [message, setMessage] = useState("");
@@ -172,8 +171,7 @@ export function GroupsPage() {
             aria-label="Group messages"
           >
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>
-            {runtime.chat.hasUndecryptableMessages?.(threadKey) ||
-            (visibleBubbles.length === 0 && (threadActivity[threadKey]?.messageCount ?? 0) > 0) ? (
+            {runtime.chat.hasUndecryptableMessages?.(threadKey) ? (
               <p className="encrypt-pill undecryptable-notice" role="status">
                 Messages from before this device was linked can&apos;t be shown
               </p>
