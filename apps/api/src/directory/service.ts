@@ -20,6 +20,7 @@ import {
 import { ed25519 } from "@noble/curves/ed25519.js";
 import type { Database } from "../db/client.js";
 import { accounts, devicePrepares, devices, keyPackages } from "../db/schema.js";
+import { notifyDeliveries, notifyDeviceKeys } from "../db/schema.js";
 import { HttpError } from "../errors.js";
 import { deviceIdFromPk } from "../auth/crypto.js";
 import { revokeDeviceTokens } from "../auth/service.js";
@@ -589,6 +590,12 @@ export async function revokeDevice(
     await txDb
       .delete(keyPackages)
       .where(and(eq(keyPackages.account, parsed.account), eq(keyPackages.deviceId, parsed.deviceId)));
+    await txDb
+      .delete(notifyDeviceKeys)
+      .where(and(eq(notifyDeviceKeys.account, parsed.account), eq(notifyDeviceKeys.deviceId, parsed.deviceId)));
+    await txDb
+      .delete(notifyDeliveries)
+      .where(and(eq(notifyDeliveries.recipientAccount, parsed.account), eq(notifyDeliveries.deviceId, parsed.deviceId)));
     return submitted.lastSeq;
   });
   runtime.hub.disconnectDevice(parsed.account, parsed.deviceId);
