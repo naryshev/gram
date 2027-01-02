@@ -4891,6 +4891,16 @@ export function createChatService(
       const after = cursors[inbox] ?? 0;
       const messages = await readTopic(inbox, after, interactive);
       if (stale()) return [];
+      // A 2-member MLS Welcome is indistinguishable from a DM until the server
+      // conversation list identifies the topic as a group. Sync before joining so
+      // invitees are not dropped onto an existing DM (or classified as one).
+      if (
+        apiSession &&
+        messages.some((message) => decodeEnvelope(message.payload)?.kind === EnvelopeKind.MLS_WELCOME)
+      ) {
+        await syncServerGroups(epoch, current.accountId, apiSession, interactive);
+        if (stale()) return [];
+      }
       const opened: AccountId[] = [];
       let cursor = after;
       for (const message of messages) {
@@ -4928,44 +4938,47 @@ export function createChatService(
             if (!peer) continue;
             const prev = threads.get(peer);
             // Never allow a Welcome to hijack an existing DM to a different topic.
-            if (prev && isRemoteTopicId(prev.topicId) && prev.topicId !== topicId) {
+            // A different topic is a group invite, not a replacement DM Welcome.
+            const dmOnDifferentTopic = Boolean(
+              prev && isRemoteTopicId(prev.topicId) && prev.topicId !== topicId,
+            );
+            if (!dmOnDifferentTopic) {
+              if (prev?.mls) {
+                if (sameGroupId(prev.mls, state)) {
+                  if (prev.mls.groupContext.epoch >= state.groupContext.epoch) continue;
+                } else if (peer === current.accountId || hasActivePeerLeaf(prev.mls, peer)) {
+                  // Never replace a working DM group while the peer still has an active leaf in it.
+                  continue;
+                }
+              }
+              const thread = {
+                topicId,
+                mls: state,
+                cursor: prev?.mls ? prev.cursor : 0,
+                startedAt: prev?.startedAt ?? message.consensusTimestamp,
+              };
+              const starts = readAccountJson<Record<string, string>>(
+                THREAD_START_KEY,
+                current.accountId,
+                {},
+              );
+              if (!starts[topicId]) {
+                starts[topicId] = thread.startedAt;
+                writeAccountJson(THREAD_START_KEY, current.accountId, starts);
+              }
+              threads.set(peer, thread);
+              await persistThread(peer, thread);
+              if (stale()) return opened;
+              const stored = readAccountJson<Record<string, string>>(
+                THREAD_KEY,
+                current.accountId,
+                {},
+              );
+              stored[peer] = topicId;
+              writeAccountJson(THREAD_KEY, current.accountId, stored);
+              opened.push(peer);
               continue;
             }
-            if (prev?.mls) {
-              if (sameGroupId(prev.mls, state)) {
-                if (prev.mls.groupContext.epoch >= state.groupContext.epoch) continue;
-              } else if (peer === current.accountId || hasActivePeerLeaf(prev.mls, peer)) {
-                // Never replace a working DM group while the peer still has an active leaf in it.
-                continue;
-              }
-            }
-            const thread = {
-              topicId,
-              mls: state,
-              cursor: prev?.mls ? prev.cursor : 0,
-              startedAt: prev?.startedAt ?? message.consensusTimestamp,
-            };
-            const starts = readAccountJson<Record<string, string>>(
-              THREAD_START_KEY,
-              current.accountId,
-              {},
-            );
-            if (!starts[topicId]) {
-              starts[topicId] = thread.startedAt;
-              writeAccountJson(THREAD_START_KEY, current.accountId, starts);
-            }
-            threads.set(peer, thread);
-            await persistThread(peer, thread);
-            if (stale()) return opened;
-            const stored = readAccountJson<Record<string, string>>(
-              THREAD_KEY,
-              current.accountId,
-              {},
-            );
-            stored[peer] = topicId;
-            writeAccountJson(THREAD_KEY, current.accountId, stored);
-            opened.push(peer);
-            continue;
           }
           const welcomeName = `Group with ${others.join(", ")}`;
           // The server sync (GET /v1/conversations) may already have added this group
