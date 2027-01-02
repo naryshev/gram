@@ -13,3 +13,11 @@ DROP INDEX IF EXISTS history_backup_wrappers_id_uidx;
 
 CREATE INDEX IF NOT EXISTS history_backup_wrappers_id_idx
   ON history_backup_wrappers (account, wrapper_id);
+
+-- Chunk ids referenced by the current manifest. GC cannot delete an appended chunk.
+CREATE TABLE IF NOT EXISTS history_backup_manifest_refs (
+  account TEXT NOT NULL REFERENCES accounts (account),
+  generation INTEGER NOT NULL,
+  chunk_id TEXT NOT NULL,
+  PRIMARY KEY (account, generation, chunk_id)
+);
