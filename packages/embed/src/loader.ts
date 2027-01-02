@@ -44,9 +44,6 @@ type Runtime = {
   allowOverride: boolean;
 };
 
-const LOCAL_GRAM = /^http:\/\/(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}$/;
-const PREVIEW_GRAM = /^https:\/\/[a-z0-9-]+\.vercel\.app$/;
-
 const QUEUE_MAX = 8;
 const OPEN_LIMIT = 10;
 const OPEN_WINDOW_MS = 60_000;
@@ -59,11 +56,14 @@ function widgetSrc(origin: string, app: string): string {
 }
 
 export function isAllowedGramOrigin(value: string): boolean {
-  return value === EMBED_APP_ORIGIN || PREVIEW_GRAM.test(value) || LOCAL_GRAM.test(value);
+  if (!__GRAM_DEV__) return false;
+  const local = /^http:\/\/(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}$/;
+  const preview = /^https:\/\/[a-z0-9-]+\.vercel\.app$/;
+  return value === EMBED_APP_ORIGIN || preview.test(value) || local.test(value);
 }
 
 function resolveOrigin(runtime: Runtime, override: string | undefined): string {
-  if (!runtime.allowOverride) return runtime.origin;
+  if (!__GRAM_DEV__ || !runtime.allowOverride) return runtime.origin;
   const candidate =
     override ||
     (typeof globalThis !== "undefined"
@@ -82,7 +82,7 @@ export function createMount(runtime: Runtime) {
     if (!el || typeof opts?.app !== "string" || !isEmbedDappId(opts.app)) {
       throw new GramEmbedError("BAD_APP");
     }
-    const origin = resolveOrigin(runtime, opts.gramOrigin);
+    const origin = resolveOrigin(runtime, __GRAM_DEV__ ? opts.gramOrigin : undefined);
     const iframe = document.createElement("iframe");
     iframe.src = widgetSrc(origin, opts.app);
     iframe.setAttribute("sandbox", SANDBOX);

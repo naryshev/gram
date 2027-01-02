@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GramEmbedError, mount, resetEmbedMountForTests } from "../src/dev.js";
+import { GramEmbedError, isAllowedGramOrigin, mount, resetEmbedMountForTests } from "../src/dev.js";
+
+const dist = join(dirname(fileURLToPath(import.meta.url)), "../dist");
 
 const APP = "dapp_0123456789abcdef0123456789abcdef";
 const ORIGIN = "http://127.0.0.1:5199";
@@ -145,5 +150,31 @@ describe("@gram/embed loader", () => {
     expect(iframeOf(el).src).toBe(`https://app.usegram.app/embed/chat?app=${APP}&v=1`);
     embed.destroy();
     delete (globalThis as typeof globalThis & { GRAM_EMBED_ORIGIN?: string }).GRAM_EMBED_ORIGIN;
+  });
+
+  it("accepts only the production, preview, and local Gram origins", () => {
+    expect(isAllowedGramOrigin("https://app.usegram.app")).toBe(true);
+    expect(isAllowedGramOrigin("https://gram-preview.vercel.app")).toBe(true);
+    expect(isAllowedGramOrigin("http://127.0.0.1:5199")).toBe(true);
+    expect(isAllowedGramOrigin("http://localhost:5173")).toBe(true);
+    expect(isAllowedGramOrigin("https://evil.test")).toBe(false);
+    expect(isAllowedGramOrigin("https://app.usegram.app.evil.test")).toBe(false);
+    expect(isAllowedGramOrigin("http://localhost")).toBe(false);
+    expect(isAllowedGramOrigin("https://localhost:5173")).toBe(false);
+    expect(isAllowedGramOrigin("http://127.0.0.1")).toBe(false);
+    expect(isAllowedGramOrigin("https://gram-preview.vercel.app.evil.test")).toBe(false);
+    expect(isAllowedGramOrigin("https://vercel.app")).toBe(false);
+    expect(isAllowedGramOrigin("")).toBe(false);
+  });
+
+  it("strips dev override strings from the production bundles", () => {
+    for (const file of ["index.js", "embed.iife.js"]) {
+      const source = readFileSync(join(dist, file), "utf8");
+      expect(source, file).not.toContain("GRAM_EMBED_ORIGIN");
+      expect(source, file).not.toContain("gramOrigin");
+      expect(source, file).not.toContain("localhost");
+      expect(source, file).not.toContain("127.0.0.1");
+      expect(source, file).not.toContain("vercel.app");
+    }
   });
 });
