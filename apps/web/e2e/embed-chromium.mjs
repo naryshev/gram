@@ -149,7 +149,7 @@ async function waitEnabled(frame, name) {
   );
 }
 
-const browser = await chromium.launch({ headless: false });
+const browser = await chromium.launch({ headless: true });
 try {
   {
     const page = await browser.newPage();
