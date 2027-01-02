@@ -23,6 +23,70 @@ import type { MirrorAccount, MirrorFetcher } from "./mirror.js";
 import { MirrorHttpError } from "./mirror.js";
 
 const NFT_LOOKUP_LIMIT = 20;
+
+const HBAR_SUFFIX_RE = /\.(?:hbar|\u210f|\u0127)$/i;
+
+export function normalizeHandle(raw: string): string {
+  return raw.normalize("NFC").trim().toLowerCase().normalize("NFC");
+}
+
+/** Exact handle first, followed by equivalent suffixed forms. Bare and suffixed names are distinct. */
+export function handleLookupCandidates(raw: string): string[] {
+  const exact = normalizeHandle(raw);
+  if (exact.length === 0) return [];
+  const out = new Set<string>([exact]);
+  if (HBAR_SUFFIX_RE.test(exact)) {
+    const stem = exact.replace(HBAR_SUFFIX_RE, "");
+    if (stem.length > 0) {
+      out.add(`${stem}.hbar`);
+      out.add(`${stem}.\u210f`);
+      out.add(`${stem}.\u0127`);
+    }
+  }
+  return [...out];
+}
+
+interface HandleRow extends Record<string, unknown> {
+  account: string;
+  handle: string | null;
+  avatar_url: string | null;
+  hbar_balance_tinybar: string | null;
+  nft_token_ids: string[] | null;
+  is_contract: boolean;
+  last_active_at: Date | string | null;
+  indexed_at: Date | string;
+}
+
+const storedHandle = sql`normalize(lower(normalize(w.handle, NFC)), NFC)`;
+
+async function preferredHandleMatches(db: Database, handle: string): Promise<HandleRow[]> {
+  const candidates = handleLookupCandidates(handle);
+  if (candidates.length === 0) return [];
+  const rows = [...await db.execute<HandleRow>(sql`
+    SELECT w.account, w.handle, w.avatar_url, w.hbar_balance_tinybar, w.nft_token_ids,
+           w.is_contract, w.last_active_at, w.indexed_at
+    FROM wallet_directory w
+    WHERE ${storedHandle} IN (${sql.join(candidates.map((candidate) => sql`${candidate}`), sql`, `)})
+  `)];
+  const exact = rows.filter((row) => row.handle !== null && normalizeHandle(row.handle) === candidates[0]);
+  return exact.length > 0 ? exact : rows;
+}
+
+function searchLikePatterns(q: string): string[] {
+  const trimmed = normalizeHandle(q);
+  if (trimmed.length === 0) return [];
+  const patterns = new Set<string>([`%${escapeLikePattern(trimmed)}%`]);
+  if (HBAR_SUFFIX_RE.test(trimmed)) {
+    const stem = trimmed.replace(HBAR_SUFFIX_RE, "");
+    if (stem.length > 0) {
+      patterns.add(`%${escapeLikePattern(stem)}.hbar%`);
+      patterns.add(`%${escapeLikePattern(stem)}.\u210f%`);
+      patterns.add(`%${escapeLikePattern(stem)}.\u0127%`);
+    }
+  }
+  return [...patterns];
+}
+
 const EVM_ADDRESS = /^0x[0-9a-fA-F]+$/;
 
 export interface WalletDirectoryRow {
@@ -147,11 +211,16 @@ export async function enrichAndUpsertAccount(
   account: MirrorAccount,
   signal?: AbortSignal,
 ): Promise<WalletDirectoryRow> {
-  const nfts = account.deleted || account.isContract
-    ? []
-    : await mirror.getAccountNfts(account.account, NFT_LOOKUP_LIMIT, signal);
+  const skipEnrich = account.deleted || account.isContract;
+  const [nfts, profile] = await Promise.all([
+    skipEnrich ? Promise.resolve([]) : mirror.getAccountNfts(account.account, NFT_LOOKUP_LIMIT, signal),
+    skipEnrich || !mirror.getProfile
+      ? Promise.resolve(null)
+      : mirror.getProfile(account.account, signal).catch(() => null),
+  ]);
   return upsertWalletDirectory(db, {
     account: account.account,
+    ...(profile ? { handle: profile.handle || null, avatarUrl: profile.avatarUrl || null } : {}),
     hbarBalanceTinybar: account.balanceTinybar,
     nftTokenIds: nfts.map((nft) => nft.tokenId),
     isContract: account.isContract,
@@ -192,9 +261,11 @@ export async function listExploreWallets(
   const limit = query.limit;
   const filter: ExploreWalletFilter = query.filter;
   const cursor = query.cursor ? decodeWalletCursor(query.cursor) : null;
-  const q = query.q?.trim() ?? "";
+  const q = normalizeHandle(query.q ?? "");
   const accountPrefix = /^0\.0\.[0-9]+$/.test(q) ? q : null;
-  const like = !accountPrefix && q.length > 0 ? `%${escapeLikePattern(q)}%` : null;
+  const likePatterns = accountPrefix ? [] : searchLikePatterns(q);
+  const preferred = q && !accountPrefix && !isAccountId(q) ? await preferredHandleMatches(db, q) : [];
+  if (preferred.length > 1) return { items: [], nextCursor: null };
 
   const rows = await db.execute<WalletListRow>(sql`
     SELECT
@@ -215,7 +286,7 @@ export async function listExploreWallets(
       ) AS on_gram
     FROM wallet_directory w
     WHERE w.is_contract = false
-      ${accountPrefix ? sql`AND w.account LIKE ${accountPrefix + "%"}` : like ? sql`AND (w.account ILIKE ${like} ESCAPE ${"\\"} OR w.handle ILIKE ${like} ESCAPE ${"\\"})` : sql``}
+      ${preferred.length === 1 ? sql`AND w.account = ${preferred[0]!.account}` : (accountPrefix ? sql`AND w.account LIKE ${accountPrefix + "%"}` : likePatterns.length > 0 ? sql`AND (${sql.join(likePatterns.map((p) => sql`w.account ILIKE ${p} ESCAPE ${"\\"} OR ${storedHandle} ILIKE ${p} ESCAPE ${"\\"}`), sql` OR `)})` : sql``)}
       ${filter === "on_gram" ? sql`AND EXISTS (
         SELECT 1 FROM devices d
         WHERE d.account = w.account AND d.status = 'active'
@@ -284,23 +355,8 @@ async function loadCachedHandle(
   db: Database,
   handle: string,
 ): Promise<WalletDirectoryRow | null> {
-  const rows = await db.execute<{
-    account: string;
-    handle: string | null;
-    avatar_url: string | null;
-    hbar_balance_tinybar: string | null;
-    nft_token_ids: string[] | null;
-    is_contract: boolean;
-    last_active_at: Date | string | null;
-    indexed_at: Date | string;
-  } & Record<string, unknown>>(sql`
-    SELECT account, handle, avatar_url, hbar_balance_tinybar, nft_token_ids,
-           is_contract, last_active_at, indexed_at
-    FROM wallet_directory
-    WHERE lower(handle) = lower(${handle})
-    ORDER BY indexed_at DESC
-    LIMIT 1
-  `);
+  const rows = await preferredHandleMatches(db, handle);
+  if (rows.length !== 1) return null;
   const row = [...rows][0];
   if (!row) return null;
   return {
@@ -322,6 +378,9 @@ async function refreshFromMirror(
 ): Promise<WalletDirectoryRow> {
   // Overlap account and NFT fetches to cut cold profile lookup from 2 sequential RTTs to 1.
   const accountPromise = mirror.getAccount(account);
+  const profilePromise = mirror.getProfile
+    ? mirror.getProfile(account).catch(() => null)
+    : Promise.resolve(null);
   const nftsPromise = mirror.getAccountNfts(account, NFT_LOOKUP_LIMIT).then(
     (nfts) => ({ ok: true as const, nfts }),
     (error: unknown) => ({ ok: false as const, error }),
@@ -359,8 +418,10 @@ async function refreshFromMirror(
     }
     throw nftsResult.error;
   }
+  const profile = await profilePromise;
   return upsertWalletDirectory(db, {
     account: live.account,
+    ...(profile ? { handle: profile.handle || null, avatarUrl: profile.avatarUrl || null } : {}),
     hbarBalanceTinybar: live.balanceTinybar,
     nftTokenIds: nftsResult.nfts.map((nft) => nft.tokenId),
     isContract: live.isContract,

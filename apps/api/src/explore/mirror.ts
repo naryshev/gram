@@ -32,6 +32,64 @@ export class MirrorHttpError extends Error {
   }
 }
 
+
+export interface WalletProfileData {
+  handle: string | null;
+  avatarUrl: string | null;
+}
+
+const HASHPACK_PROFILE_URL = "https://api.hashpack.app/user-profile/get";
+const IPFS_HTTPS_GATEWAY = "https://ipfs.io/ipfs/";
+const PROFILE_TIMEOUT_MS = 2_500;
+
+const UNSAFE_HANDLE_CHARS = /[\p{Cc}\p{Cf}\p{Cs}\p{Default_Ignorable_Code_Point}\u2028\u2029]/u;
+
+function cleanHandle(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  if (UNSAFE_HANDLE_CHARS.test(value)) return null;
+  const normalized = value.normalize("NFC").trim();
+  if (normalized.length === 0 || normalized.length > 128) return null;
+  if (UNSAFE_HANDLE_CHARS.test(normalized)) return null;
+  return normalized;
+}
+
+function normalizeHttpsAvatar(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > 512) return null;
+  if (trimmed.startsWith("ipfs://")) {
+    const cid = trimmed.slice("ipfs://".length).replace(/^ipfs\//, "");
+    if (!/^[A-Za-z0-9]{1,128}$/.test(cid)) return null;
+    return `${IPFS_HTTPS_GATEWAY}${cid}`;
+  }
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "https:") return null;
+    url.username = "";
+    url.password = "";
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+export function parseHashPackProfilePayload(payload: unknown): WalletProfileData | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const record = payload as Record<string, unknown>;
+  const username = record.username;
+  const picture = record.profilePicture;
+  const handle =
+    username && typeof username === "object"
+      ? cleanHandle((username as Record<string, unknown>).name)
+      : cleanHandle(username);
+  const avatarUrl =
+    picture && typeof picture === "object"
+      ? normalizeHttpsAvatar((picture as Record<string, unknown>).thumbUrl)
+      : normalizeHttpsAvatar(picture);
+  // A successful response with no username is authoritative and clears the stored one.
+  return { handle, avatarUrl };
+}
+
 export interface MirrorFetcher {
   getAccount(account: string, signal?: AbortSignal): Promise<MirrorAccount | null>;
   getAccountNfts(account: string, limit: number, signal?: AbortSignal): Promise<MirrorNft[]>;
@@ -43,6 +101,7 @@ export interface MirrorFetcher {
     options: { limit: number },
     signal?: AbortSignal,
   ): Promise<MirrorTransaction[]>;
+  getProfile?(account: string, signal?: AbortSignal): Promise<WalletProfileData | null>;
 }
 
 interface MirrorAccountJson {
@@ -208,6 +267,23 @@ export class HttpMirrorFetcher implements MirrorFetcher {
         accounts: [...accounts],
       };
     });
+  }
+
+  async getProfile(account: string, signal?: AbortSignal): Promise<WalletProfileData | null> {
+    if (!isAccountId(account)) return null;
+    try {
+      const response = await this.fetchImpl(HASHPACK_PROFILE_URL, {
+        method: "POST",
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify({ accountId: account, network: "mainnet" }),
+        redirect: "error",
+        signal: combineSignals(signal, Math.min(this.timeoutMs, PROFILE_TIMEOUT_MS)),
+      });
+      if (!response.ok) return null;
+      return parseHashPackProfilePayload(await response.json());
+    } catch {
+      return null;
+    }
   }
 
   private async getJson<T>(path: string, signal?: AbortSignal): Promise<T | null> {
