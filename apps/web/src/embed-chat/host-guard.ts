@@ -8,10 +8,8 @@ import {
   type WidgetEvent,
 } from "@gram/protocol";
 
-export type EmbedOriginsLookup = {
-  dappId: string;
-  origins: string[];
-};
+/** Empty until §6 locks verified HashPack origins. Unknown nested wrappers stay inert. */
+export const EMBED_NESTED_ORIGINS: readonly string[] = [];
 
 export type HostGuard = {
   inert: boolean;
@@ -22,12 +20,34 @@ export type HostGuard = {
   setConsented(value: boolean): void;
 };
 
-function ancestorOrigin(win: Window): string | null {
+function ancestorEntries(win: Window): string[] | null {
   const ancestors = (win.location as Location & { ancestorOrigins?: DOMStringList }).ancestorOrigins;
-  if (!ancestors || ancestors.length === 0) return null;
-  const first = ancestors[0];
-  if (!first || first === "null") return null;
-  return first;
+  if (!ancestors) return null;
+  const entries: string[] = [];
+  for (let i = 0; i < ancestors.length; i++) entries.push(ancestors[i] ?? "");
+  return entries;
+}
+
+export function ancestorChainAllows(
+  win: Window,
+  pinnedHost: string,
+  nestedOrigins: readonly string[] = EMBED_NESTED_ORIGINS,
+): boolean {
+  const ancestors = ancestorEntries(win);
+  if (ancestors) {
+    if (ancestors.length === 0) return false;
+    for (const entry of ancestors) {
+      if (!entry || entry === "null") return false;
+      if (entry !== pinnedHost && !nestedOrigins.includes(entry)) return false;
+    }
+    return ancestors[0] === pinnedHost;
+  }
+  try {
+    if (!win.document.referrer) return false;
+    return new URL(win.document.referrer).origin === pinnedHost;
+  } catch {
+    return false;
+  }
 }
 
 export function parseEmbedChatQuery(search: string): string | null {
@@ -77,12 +97,22 @@ export async function fetchEmbedOrigins(
   }
 }
 
+export function openEmbedPopup(url: string, win: Window = window): Window | null {
+  try {
+    return win.open(url, "_blank", "noopener,noreferrer");
+  } catch {
+    return null;
+  }
+}
+
 export function createHostGuard(input: {
   win: Window;
   origins: string[];
+  nestedOrigins?: readonly string[];
   log?: (code: "APP_NOT_APPROVED" | "ORIGIN_NOT_ALLOWED" | "BAD_MESSAGE") => void;
 }): HostGuard {
   const log = input.log ?? ((code) => console.info(code));
+  const nested = input.nestedOrigins ?? EMBED_NESTED_ORIGINS;
   let inert = input.origins.length === 0;
   let consented = false;
   let hostOrigin: string | null = null;
@@ -108,6 +138,7 @@ export function createHostGuard(input: {
     },
     handle(event: MessageEvent): HostMessage | null {
       if (inert) return null;
+      if (event.source === input.win.opener) return null;
       if (event.source !== input.win.parent) {
         goInert("ORIGIN_NOT_ALLOWED");
         return null;
@@ -123,8 +154,7 @@ export function createHostGuard(input: {
           goInert("ORIGIN_NOT_ALLOWED");
           return null;
         }
-        const ancestor = ancestorOrigin(input.win);
-        if (ancestor && ancestor !== event.origin) {
+        if (!ancestorChainAllows(input.win, event.origin, nested)) {
           goInert("ORIGIN_NOT_ALLOWED");
           return null;
         }
@@ -132,6 +162,10 @@ export function createHostGuard(input: {
         return parsed;
       }
       if (event.origin !== hostOrigin) {
+        goInert("ORIGIN_NOT_ALLOWED");
+        return null;
+      }
+      if (!ancestorChainAllows(input.win, hostOrigin, nested)) {
         goInert("ORIGIN_NOT_ALLOWED");
         return null;
       }

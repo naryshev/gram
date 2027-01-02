@@ -8,7 +8,7 @@ export const EMBED_CHAT_PATHS = new Set([
 export const FRAME_ANCESTORS_NONE = "frame-ancestors 'none'";
 export const DEFAULT_EMBED_ORIGINS_API = "https://gram-api-production.up.railway.app";
 
-const DAPP_ID = /^[a-z0-9][a-z0-9-]{2,62}$/;
+const DAPP_ID = /^dapp_[0-9a-f]{32}$/;
 
 export type EmbedOriginsResponse = {
   dappId: string;

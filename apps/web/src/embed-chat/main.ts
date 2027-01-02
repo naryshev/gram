@@ -1,9 +1,20 @@
+import { unverifiedContextLabel } from "@gram/protocol";
 import { gramApiUrl } from "../lib/config.js";
 import { createHostGuard, fetchEmbedOrigins, parseEmbedChatQuery } from "./host-guard.js";
 
 const PRODUCTION_API = "https://gram-api-production.up.railway.app";
 const OPEN_LIMIT = 10;
 const OPEN_WINDOW_MS = 60_000;
+
+function renderContext(dappId: string, title: string): void {
+  let node = document.getElementById("embed-context");
+  if (!node) {
+    node = document.createElement("p");
+    node.id = "embed-context";
+    document.body.appendChild(node);
+  }
+  node.textContent = unverifiedContextLabel(dappId, title);
+}
 
 async function boot(): Promise<void> {
   const dappId = parseEmbedChatQuery(window.location.search);
@@ -35,6 +46,7 @@ async function boot(): Promise<void> {
       }
       openAt.push(now);
       openedPeer = message.peer;
+      if (message.context) renderContext(dappId, message.context.title);
     }
     if (!document.documentElement.dataset.ready) {
       document.documentElement.dataset.ready = "1";
