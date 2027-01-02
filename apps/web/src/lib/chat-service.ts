@@ -4876,7 +4876,7 @@ export function createChatService(
   }
 
   function activeDeviceLeafCount(state: ClientState): number {
-    return state.ratchetTree.filter((node) => node?.nodeType === "leaf").length;
+    return state.ratchetTree.filter((node, index) => index % 2 === 0 && node !== undefined).length;
   }
 
   async function pollInboxInternal(interactive: boolean, options?: { skipPendingDms?: boolean }): Promise<AccountId[]> {
@@ -4931,19 +4931,21 @@ export function createChatService(
                 : (others[0] ?? peerAccountFromState(state, current.accountId));
             if (!peer) continue;
             const prev = threads.get(peer);
+            const isSoloSelfUpgrade =
+              peer === current.accountId &&
+              Boolean(prev?.mls) &&
+              activeDeviceLeafCount(prev!.mls!) <= 1 &&
+              activeDeviceLeafCount(state) > 1;
             // Never allow a Welcome to hijack an existing DM to a different topic.
-            if (prev && isRemoteTopicId(prev.topicId) && prev.topicId !== topicId) {
+            if (prev && isRemoteTopicId(prev.topicId) && prev.topicId !== topicId && !isSoloSelfUpgrade) {
               continue;
             }
             if (prev?.mls) {
               if (sameGroupId(prev.mls, state)) {
                 if (prev.mls.groupContext.epoch >= state.groupContext.epoch) continue;
-              } else if (peer === current.accountId) {
-                const prevLeaves = activeDeviceLeafCount(prev.mls);
-                const nextLeaves = activeDeviceLeafCount(state);
+              } else if (isSoloSelfUpgrade) {
                 // Allow a verified multi-device self-chat Welcome to replace a local solo 1-leaf stub.
-                if (prevLeaves > 1 || nextLeaves <= prevLeaves) continue;
-              } else if (hasActivePeerLeaf(prev.mls, peer)) {
+              } else if (peer === current.accountId || hasActivePeerLeaf(prev.mls, peer)) {
                 // Never replace a working DM group while the peer still has an active leaf in it.
                 continue;
               }
@@ -4951,7 +4953,7 @@ export function createChatService(
             const thread = {
               topicId,
               mls: state,
-              cursor: prev?.mls ? prev.cursor : 0,
+              cursor: prev?.mls && prev.topicId === topicId ? prev.cursor : 0,
               startedAt: prev?.startedAt ?? message.consensusTimestamp,
             };
             const starts = readAccountJson<Record<string, string>>(
