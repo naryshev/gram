@@ -286,16 +286,10 @@ export const deviceRoutes: FastifyPluginAsync<{
     }
   }
 
-  function setDirectoryCacheHeaders(
-    reply: { header(name: string, value: string): unknown },
-    authenticated: boolean,
-  ): void {
-    reply.header(
-      "cache-control",
-      authenticated
-        ? "private, max-age=15, stale-while-revalidate=30"
-        : "public, max-age=15, stale-while-revalidate=30",
-    );
+  function setDirectoryCacheHeaders(reply: { header(name: string, value: string): unknown }): void {
+    // Clients use these reads to decide whether a device is registered and to start realtime.
+    // A cached pre-registration snapshot prevents the reloaded client from connecting.
+    reply.header("cache-control", "private, no-store");
     reply.header("vary", "Authorization");
   }
 
@@ -310,7 +304,7 @@ export const deviceRoutes: FastifyPluginAsync<{
     },
     async (request, reply) => {
       hitDirectoryReadLimit(request.device?.account, request.ip);
-      setDirectoryCacheHeaders(reply, Boolean(request.device));
+      setDirectoryCacheHeaders(reply);
       return directoryForAccount(opts.db, opts.runtime, request.params.account, request.device?.account);
     },
   );
@@ -326,7 +320,7 @@ export const deviceRoutes: FastifyPluginAsync<{
     },
     async (request, reply) => {
       hitDirectoryReadLimit(request.device?.account, request.ip);
-      setDirectoryCacheHeaders(reply, Boolean(request.device));
+      setDirectoryCacheHeaders(reply);
       const accounts = request.query.accounts.split(",").map((item) => item.trim());
       if (accounts.length === 0 || accounts.length > DIRECTORY_BATCH_MAX) {
         throw new HttpError(400, ErrorCode.INVALID_REQUEST, "accounts batch must contain 1 to 50 ids");
