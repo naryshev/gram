@@ -85,7 +85,30 @@ describe("app admin text", () => {
     );
   });
 
-  it("rejects empty approve capabilities, unsorted csv, setSenderClass, and whitespace", () => {
+  it("normalizes unsorted and duplicate builder capabilities and ignores them on reject", () => {
+    const unsorted = buildAppAdminText({
+      server: SERVER,
+      action: "approve",
+      appId: APP_ID,
+      revision: 1,
+      capabilities: ["notify", "embed", "notify"],
+      nonce: NONCE,
+      expiresAt: EXPIRES_MS,
+    });
+    expect(unsorted).toBe(adminText("approve"));
+    const rejected = buildAppAdminText({
+      server: SERVER,
+      action: "reject",
+      appId: APP_ID,
+      revision: 1,
+      capabilities: ["context", "notify"],
+      nonce: NONCE,
+      expiresAt: EXPIRES_MS,
+    });
+    expect(parseAppAdminText(rejected)?.capabilitiesCsv).toBe("");
+  });
+
+  it("rejects empty approve capabilities, unsorted csv, duplicate csv, setSenderClass, and whitespace", () => {
     expect(() =>
       buildAppAdminText({
         server: SERVER,
@@ -99,6 +122,7 @@ describe("app admin text", () => {
     ).toThrow(/capabilitiesCsv/);
     const text = adminText("approve");
     expect(parseAppAdminText(text.replace("embed,notify", "notify,embed"))).toBeNull();
+    expect(parseAppAdminText(text.replace("embed,notify", "embed,notify,embed"))).toBeNull();
     expect(parseAppAdminText(text.replace("embed,notify", "embed, notify"))).toBeNull();
     expect(parseAppAdminText(text.replace('"approve"', '"setSenderClass"'))).toBeNull();
     expect(parseAppAdminText(text.replace("[", "[ "))).toBeNull();
@@ -122,7 +146,8 @@ describe("app manage and key revoke-all texts", () => {
     expect(text).toBe(
       JSON.stringify([APP_MANAGE_HEADER, SERVER, "hedera:mainnet", APP_ID, "issue_key", "2", requestHash, NONCE, EXPIRES_MS]),
     );
-    expect(() => appManageRequestHash({ action: "issue_key", scopes: ["usage:read", "notify:send"] })).toThrow(/canonical/);
+    expect(appManageRequestHash({ action: "issue_key", scopes: ["usage:read", "notify:send", "usage:read"] })).toBe(requestHash);
+    expect(appManageRequestHash({ action: "issue_key", scopes: ["usage:read", "notify:send"] })).toBe(requestHash);
   });
 
   it("accepts the revoke-all array and rejects a missing domain", () => {
@@ -249,26 +274,17 @@ describe("backend golden vectors", () => {
   });
 
   it("byte-compares each admin vector from the fixture input and round-trips the parser", () => {
-    const mismatches: string[] = [];
     for (const row of fixture.admin) {
-      try {
-        const text = buildAppAdminText({
-          server: fixture.domain,
-          action: row.input.action,
-          appId: row.input.appId,
-          revision: row.input.revision,
-          capabilities: row.input.capabilities as never,
-          nonce: row.input.nonce,
-          expiresAt: row.input.expiresAt,
-        });
-        if (text !== row.text) {
-          mismatches.push(`${row.input.action} text: expected ${row.text} got ${text}`);
-        }
-      } catch (error) {
-        mismatches.push(
-          `${row.input.action} builder input capabilities=${JSON.stringify(row.input.capabilities)}: expected text ${row.text} got ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
+      const text = buildAppAdminText({
+        server: fixture.domain,
+        action: row.input.action,
+        appId: row.input.appId,
+        revision: row.input.revision,
+        capabilities: row.input.capabilities as never,
+        nonce: row.input.nonce,
+        expiresAt: row.input.expiresAt,
+      });
+      expect(text, row.input.action).toBe(row.text);
       const parsed = parseAppAdminText(row.text);
       expect(parsed, row.input.action).not.toBeNull();
       expect(
@@ -283,19 +299,11 @@ describe("backend golden vectors", () => {
         }),
       ).toBe(row.text);
     }
-    expect(mismatches).toEqual([]);
   });
 
   it("byte-compares the manage vector, including the issue_key request hash", () => {
     expect(JSON.stringify(["scopes", [...fixture.manage.input.scopes].sort()])).toBe(fixture.manage.requestHashInput);
-    let requestHash: string;
-    try {
-      requestHash = appManageRequestHash({ action: "issue_key", scopes: fixture.manage.input.scopes });
-    } catch (error) {
-      expect.fail(
-        `issue_key scopes=${JSON.stringify(fixture.manage.input.scopes)}: expected requestHash ${fixture.manage.requestHash} got ${error instanceof Error ? error.message : String(error)}`,
-      );
-    }
+    const requestHash = appManageRequestHash({ action: "issue_key", scopes: fixture.manage.input.scopes });
     expect(requestHash).toBe(fixture.manage.requestHash);
     const text = buildAppManageText({
       server: fixture.domain,

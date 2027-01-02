@@ -218,6 +218,11 @@ function sortedUnique(values: readonly string[]): string[] | null {
   return sorted;
 }
 
+/** Builder-side normalization. Parsers still require the text itself to be sorted and unique. */
+function normalizeSortedUnique(values: readonly string[]): string[] {
+  return [...new Set(values)].sort();
+}
+
 function parseDomains(value: string): string[] | null {
   const domains = value.split(",");
   if (domains.length < 1 || domains.length > 5) return null;
@@ -243,13 +248,10 @@ function isManageAction(value: string): value is AppManageAction {
 
 /** Sorted capabilities joined by ",". Empty only for reject and suspend. */
 export function formatCapabilitiesCsv(action: AppAdminAction, capabilities: readonly string[]): string {
-  if (action !== "approve") {
-    if (capabilities.length !== 0) throw new Error("capabilitiesCsv must be empty unless action is approve");
-    return "";
-  }
-  const sorted = sortedUnique(capabilities);
-  if (!sorted || !sorted.every(isCapability)) {
-    throw new Error("approve capabilitiesCsv must be a non-empty sorted unique list");
+  if (action !== "approve") return "";
+  const sorted = normalizeSortedUnique(capabilities);
+  if (sorted.length === 0 || !sorted.every(isCapability)) {
+    throw new Error("approve capabilitiesCsv must be a non-empty capability list");
   }
   return sorted.join(",");
 }
@@ -297,15 +299,15 @@ export function appManageRequestHash(mutation: AppManageMutation): string {
       return hashCanonical(["embedOrigins", origins]);
     }
     case "update_capabilities": {
-      const capabilities = sortedUnique(mutation.capabilities);
-      if (!capabilities || !capabilities.every(isCapability)) {
+      const capabilities = normalizeSortedUnique(mutation.capabilities);
+      if (capabilities.length === 0 || !capabilities.every(isCapability)) {
         throw new Error("update_capabilities mutation is not canonical");
       }
       return hashCanonical(["capabilities", capabilities]);
     }
     case "issue_key": {
-      const scopes = sortedUnique(mutation.scopes);
-      if (!scopes || scopes.length > 4 || !scopes.every(isScope)) {
+      const scopes = normalizeSortedUnique(mutation.scopes);
+      if (scopes.length === 0 || scopes.length > 4 || !scopes.every(isScope)) {
         throw new Error("issue_key mutation is not canonical");
       }
       return hashCanonical(["scopes", scopes]);

@@ -243,6 +243,11 @@ describe("app typed signers", () => {
     })).rejects.toThrow(/requestHash|mutation/i);
     await expect(signBusinessDeviceRegistration("0.0.9999", businessRegistrationText(), { gesture: createWalletGesture("0.0.9999", "business-device-registration") })).rejects.toThrow(/account/i);
     expect(h.signCalls).toHaveLength(before);
+    await signAppManage("0.0.1234", manageText(), {
+      gesture: createWalletGesture("0.0.1234", "app-manage"),
+      mutation: { action: "issue_key", scopes: ["notify:send", "notify:send"] },
+    });
+    expect(h.signCalls.at(-1)?.message).toBe(manageText());
   });
 
   it("requires a matching single-use gesture and honors AbortSignal", async () => {
