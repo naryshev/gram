@@ -25,6 +25,7 @@ import { createAuthGuards } from "../auth/middleware.js";
 import { HttpError } from "../errors.js";
 import { rateLimiter } from "../rate-limit.js";
 import {
+  directoriesForAccounts,
   directoryForAccount,
   listOwnDevices,
   prepareDevice,
@@ -60,6 +61,9 @@ const DirectoryBatchBodySchema = z
   })
   .strict();
 
+export const PREPARE_RATE_LIMIT_PER_ACCOUNT = 20;
+export const PREPARE_RATE_LIMIT_PER_IP = 30;
+
 export const deviceRoutes: FastifyPluginAsync<{
   db: Database;
   jwtSecret: string;
@@ -77,7 +81,8 @@ export const deviceRoutes: FastifyPluginAsync<{
       },
     },
     async (request) => {
-      rateLimiter.hit(`prepare:${request.ip}`, 5, 60 * 60 * 1000);
+      rateLimiter.hit(`prepare:acct:${request.body.account}`, PREPARE_RATE_LIMIT_PER_ACCOUNT, 60 * 60 * 1000);
+      rateLimiter.hit(`prepare:ip:${request.ip}`, PREPARE_RATE_LIMIT_PER_IP, 60 * 60 * 1000);
       return prepareDevice(
         opts.db,
         opts.runtime,
@@ -272,6 +277,28 @@ export const deviceRoutes: FastifyPluginAsync<{
     },
   );
 
+  function hitDirectoryReadLimit(account: string | undefined, ip: string): void {
+    if (account) {
+      rateLimiter.hit(`directory-read:acct:${account}`, 600, 60_000);
+      rateLimiter.hit(`directory-read:auth-ip:${ip}`, 1200, 60_000);
+    } else {
+      rateLimiter.hit(`directory-read:${ip}`, 120, 60_000);
+    }
+  }
+
+  function setDirectoryCacheHeaders(
+    reply: { header(name: string, value: string): unknown },
+    authenticated: boolean,
+  ): void {
+    reply.header(
+      "cache-control",
+      authenticated
+        ? "private, max-age=15, stale-while-revalidate=30"
+        : "public, max-age=15, stale-while-revalidate=30",
+    );
+    reply.header("vary", "Authorization");
+  }
+
   typed.get(
     "/v1/directory/:account",
     {
@@ -281,8 +308,11 @@ export const deviceRoutes: FastifyPluginAsync<{
         response: { 200: DirectoryResponseSchema, 400: ErrorBodySchema },
       },
     },
-    async (request) =>
-      directoryForAccount(opts.db, opts.runtime, request.params.account, request.device?.account),
+    async (request, reply) => {
+      hitDirectoryReadLimit(request.device?.account, request.ip);
+      setDirectoryCacheHeaders(reply, Boolean(request.device));
+      return directoryForAccount(opts.db, opts.runtime, request.params.account, request.device?.account);
+    },
   );
 
   typed.get(
@@ -294,8 +324,9 @@ export const deviceRoutes: FastifyPluginAsync<{
         response: { 200: DirectoryBatchResponseSchema },
       },
     },
-    async (request) => {
-      rateLimiter.hit(`directory-read:${request.ip}`, 120, 60_000);
+    async (request, reply) => {
+      hitDirectoryReadLimit(request.device?.account, request.ip);
+      setDirectoryCacheHeaders(reply, Boolean(request.device));
       const accounts = request.query.accounts.split(",").map((item) => item.trim());
       if (accounts.length === 0 || accounts.length > DIRECTORY_BATCH_MAX) {
         throw new HttpError(400, ErrorCode.INVALID_REQUEST, "accounts batch must contain 1 to 50 ids");
@@ -305,18 +336,12 @@ export const deviceRoutes: FastifyPluginAsync<{
           throw new HttpError(400, ErrorCode.INVALID_ACCOUNT, "account must be 0.0.<num>");
         }
       }
-      const results = [];
-      for (const account of accounts) {
-        results.push({
-          account,
-          directory: await directoryForAccount(
-            opts.db,
-            opts.runtime,
-            account,
-            request.device?.account,
-          ),
-        });
-      }
+      const results = await directoriesForAccounts(
+        opts.db,
+        opts.runtime,
+        accounts,
+        request.device?.account,
+      );
       return { results };
     },
   );
@@ -325,25 +350,19 @@ export const deviceRoutes: FastifyPluginAsync<{
     "/v1/directory/batch",
     { preHandler: guards.optionalAccess },
     async (request) => {
-      rateLimiter.hit(`directory-read:${request.ip}`, 120, 60_000);
+      hitDirectoryReadLimit(request.device?.account, request.ip);
       const body = DirectoryBatchBodySchema.parse(request.body);
       for (const account of body.accounts) {
         if (!isAccountId(account)) {
           throw new HttpError(400, ErrorCode.INVALID_ACCOUNT, "account must be 0.0.<num>");
         }
       }
-      const results = [];
-      for (const account of body.accounts) {
-        results.push({
-          account,
-          directory: await directoryForAccount(
-            opts.db,
-            opts.runtime,
-            account,
-            request.device?.account,
-          ),
-        });
-      }
+      const results = await directoriesForAccounts(
+        opts.db,
+        opts.runtime,
+        body.accounts,
+        request.device?.account,
+      );
       return { results };
     },
   );
