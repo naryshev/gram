@@ -193,7 +193,8 @@ export async function listExploreWallets(
   const filter: ExploreWalletFilter = query.filter;
   const cursor = query.cursor ? decodeWalletCursor(query.cursor) : null;
   const q = query.q?.trim() ?? "";
-  const like = q.length > 0 ? `%${escapeLikePattern(q)}%` : null;
+  const accountPrefix = /^0\.0\.[0-9]+$/.test(q) ? q : null;
+  const like = !accountPrefix && q.length > 0 ? `%${escapeLikePattern(q)}%` : null;
 
   const rows = await db.execute<WalletListRow>(sql`
     SELECT
@@ -214,7 +215,7 @@ export async function listExploreWallets(
       ) AS on_gram
     FROM wallet_directory w
     WHERE w.is_contract = false
-      ${like ? sql`AND (w.account ILIKE ${like} ESCAPE ${"\\"} OR w.handle ILIKE ${like} ESCAPE ${"\\"})` : sql``}
+      ${accountPrefix ? sql`AND w.account LIKE ${accountPrefix + "%"}` : like ? sql`AND (w.account ILIKE ${like} ESCAPE ${"\\"} OR w.handle ILIKE ${like} ESCAPE ${"\\"})` : sql``}
       ${filter === "on_gram" ? sql`AND EXISTS (
         SELECT 1 FROM devices d
         WHERE d.account = w.account AND d.status = 'active'
@@ -319,9 +320,15 @@ async function refreshFromMirror(
   mirror: MirrorFetcher,
   account: string,
 ): Promise<WalletDirectoryRow> {
+  // Overlap account and NFT fetches to cut cold profile lookup from 2 sequential RTTs to 1.
+  const accountPromise = mirror.getAccount(account);
+  const nftsPromise = mirror.getAccountNfts(account, NFT_LOOKUP_LIMIT).then(
+    (nfts) => ({ ok: true as const, nfts }),
+    (error: unknown) => ({ ok: false as const, error }),
+  );
   let live: MirrorAccount | null;
   try {
-    live = await mirror.getAccount(account);
+    live = await accountPromise;
   } catch (error) {
     if (error instanceof MirrorHttpError) {
       throw new HttpError(502, ErrorCode.INVALID_REQUEST, "mirror node lookup failed");
@@ -345,14 +352,20 @@ async function refreshFromMirror(
     });
     throw new HttpError(404, ErrorCode.NOT_FOUND, "wallet not found");
   }
-  try {
-    return await enrichAndUpsertAccount(db, mirror, live);
-  } catch (error) {
-    if (error instanceof MirrorHttpError) {
+  const nftsResult = await nftsPromise;
+  if (!nftsResult.ok) {
+    if (nftsResult.error instanceof MirrorHttpError) {
       throw new HttpError(502, ErrorCode.INVALID_REQUEST, "mirror node lookup failed");
     }
-    throw error;
+    throw nftsResult.error;
   }
+  return upsertWalletDirectory(db, {
+    account: live.account,
+    hbarBalanceTinybar: live.balanceTinybar,
+    nftTokenIds: nftsResult.nfts.map((nft) => nft.tokenId),
+    isContract: live.isContract,
+    lastActiveAt: live.lastActiveAt,
+  });
 }
 
 export async function lookupExploreWallet(
@@ -388,11 +401,19 @@ export async function lookupExploreWallet(
   if (!isAccountId(account)) {
     throw new HttpError(404, ErrorCode.NOT_FOUND, "wallet not found");
   }
-  const refreshed = await refreshFromMirror(db, mirror, account);
-  if (refreshed.isContract) {
-    throw new HttpError(404, ErrorCode.NOT_FOUND, "wallet not found");
+  try {
+    const refreshed = await refreshFromMirror(db, mirror, account);
+    if (refreshed.isContract) {
+      throw new HttpError(404, ErrorCode.NOT_FOUND, "wallet not found");
+    }
+    return { wallet: toExploreWallet(refreshed, await accountOnGram(db, refreshed.account)) };
+  } catch (error) {
+    // Serve stale cached profile instead of 502 when Mirror Node is temporarily unavailable.
+    if (cached && !cached.isContract && error instanceof HttpError && error.status === 502) {
+      return { wallet: toExploreWallet(cached, await accountOnGram(db, cached.account)) };
+    }
+    throw error;
   }
-  return { wallet: toExploreWallet(refreshed, await accountOnGram(db, refreshed.account)) };
 }
 
 interface ServerListRow extends Record<string, unknown> {

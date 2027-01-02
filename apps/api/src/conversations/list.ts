@@ -96,12 +96,10 @@ export async function listConversations(
         )
       : Promise.resolve([]),
     db.execute(sql`
-      SELECT topic_id,
-             count(*)::int AS message_count,
-             (ARRAY_AGG(consensus_ts ORDER BY sequence DESC))[1] AS consensus_ts
-      FROM hcs_cache
-      WHERE topic_id IN (${sql.join(topicIds.map((id) => sql`${id}`), sql`, `)})
-      GROUP BY topic_id
+      SELECT t.topic_id,
+             (SELECT count(*)::int FROM hcs_cache h WHERE h.topic_id = t.topic_id) AS message_count,
+             (SELECT h.consensus_ts FROM hcs_cache h WHERE h.topic_id = t.topic_id ORDER BY h.sequence DESC LIMIT 1) AS consensus_ts
+      FROM (VALUES ${sql.join(topicIds.map((id) => sql`(${id})`), sql`, `)}) AS t(topic_id)
     `),
     channelIds.length > 0
       ? db
@@ -129,7 +127,7 @@ export async function listConversations(
     pendingByConversation.set(row.conversationId, list);
   }
 
-  type LatestRow = { topic_id: string; message_count: number | string; consensus_ts: string };
+  type LatestRow = { topic_id: string; message_count: number | string; consensus_ts: string | null };
   const activityByTopic = new Map<string, { count: number; latest: Date | null }>();
   const latestResult: unknown = latestRows;
   const latestList: LatestRow[] = Array.isArray(latestResult)
@@ -137,7 +135,7 @@ export async function listConversations(
     : ((latestResult as { rows?: LatestRow[] }).rows ?? []);
   for (const row of latestList) {
     const count = Number(row.message_count ?? 0);
-    const date = consensusTimestampToDate(row.consensus_ts);
+    const date = row.consensus_ts ? consensusTimestampToDate(row.consensus_ts) : null;
     activityByTopic.set(row.topic_id, {
       count: Number.isFinite(count) && count > 0 ? count : 0,
       latest: date,
