@@ -5,6 +5,9 @@ import {
   type WsTypingClientMessage,
 } from "@gram/api-client";
 
+/** Relay cap per WS subscribe frame (#138). */
+export const MAX_WS_SUB_TOPICS = 200;
+
 export interface TopicSync {
   start(topics: string[]): void;
   update(topics: string[]): void;
@@ -26,6 +29,12 @@ export function createTopicSync(options: {
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let cleanupLifecycle: (() => void) | null = null;
+
+  function sendSubscriptions(target: WebSocket, list: readonly string[]): void {
+    for (let i = 0; i < list.length; i += MAX_WS_SUB_TOPICS) {
+      target.send(JSON.stringify({ sub: list.slice(i, i + MAX_WS_SUB_TOPICS) }));
+    }
+  }
 
   function clearTimer(): void {
     if (timer) {
@@ -69,7 +78,7 @@ export function createTopicSync(options: {
       next.addEventListener("open", () => {
         if (stopped || socket !== next || gen !== generation) return;
         attempt = 0;
-        if (topics.length > 0) next.send(JSON.stringify({ sub: topics }));
+        if (topics.length > 0) sendSubscriptions(next, topics);
         options.onOpen?.();
       });
       next.addEventListener("message", (event) => {
@@ -137,7 +146,7 @@ export function createTopicSync(options: {
     update(nextTopics) {
       topics = [...new Set(nextTopics)];
       if (socket && socket.readyState === Socket?.OPEN && topics.length > 0) {
-        socket.send(JSON.stringify({ sub: topics }));
+        sendSubscriptions(socket, topics);
       }
     },
     send(message) {
