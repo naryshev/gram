@@ -1,3 +1,4 @@
+import "../styles/thread-polish.css";
 import { Fragment, useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useThreadScroll } from "../hooks/useThreadScroll.js";
 import { ThreadLog } from "../components/ThreadLog.js";
@@ -45,7 +46,11 @@ function MegaphoneIcon() {
   return (
     <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false">
       <path
-        fill="currentColor"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
         d="M18.5 4.2a.8.8 0 0 1 1.3.6v12.4a.8.8 0 0 1-1.3.6L13 14.5H7.2l1.4 4.2a.9.9 0 0 1-.9 1.2H6.4a.9.9 0 0 1-.9-.6L3.9 14.5H3.5A1.5 1.5 0 0 1 2 13V9a1.5 1.5 0 0 1 1.5-1.5H13l5.5-3.3Z"
       />
     </svg>

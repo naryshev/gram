@@ -1,3 +1,4 @@
+import "../styles/thread-polish.css";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { parseAccountId } from "../lib/account.js";
@@ -5,6 +6,7 @@ import { useShell } from "../state/shell.js";
 import { VerifiedMark } from "./VerifiedMark.js";
 import { useMobileThreadBack } from "./MobileThreadContext.js";
 import { TypingIndicator } from "./TypingIndicator.js";
+import { GramIcon } from "./GramIcons.js";
 
 export function ThreadHeader({
   avatar,
@@ -73,9 +75,7 @@ export function ThreadHeader({
             mobileThreadBack?.(event);
           }}
         >
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-            <path fill="currentColor" d="M14.7 6.3 9 12l5.7 5.7-1.4 1.4L6.2 12l7.1-7.1 1.4 1.4Z" />
-          </svg>
+          <GramIcon name="back" size={18} />
         </Link>
       ) : null}
       <div className="thread-header-id">
@@ -144,12 +144,7 @@ export function ThreadHeader({
                 });
               }}
             >
-              <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-                <path
-                  fill="currentColor"
-                  d="M10.5 4a6.5 6.5 0 1 1 0 13 6.5 6.5 0 0 1 0-13Zm0 2a4.5 4.5 0 1 0 0 9 4.5 4.5 0 0 0 0-9Zm8.2 12.3-3.2-3.2 1.4-1.4 3.2 3.2-1.4 1.4Z"
-                />
-              </svg>
+              <GramIcon name="search" size={18} />
             </button>
             {showInspector ? (
               <button
@@ -160,12 +155,7 @@ export function ThreadHeader({
                 aria-controls="conversation-inspector"
                 onClick={() => toggleInspector()}
               >
-                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
-                  <path
-                    fill="currentColor"
-                    d="M11 7h2v2h-2V7Zm0 4h2v6h-2v-6Zm1-9a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z"
-                  />
-                </svg>
+                <GramIcon name="info" size={18} />
               </button>
             ) : null}
           </>
