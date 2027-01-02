@@ -11,6 +11,7 @@ import { useMobileThreadBack } from "../components/MobileThreadContext.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useSplashRelease } from "../state/splash-release.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
+import { AppThreadBanner } from "../components/AppConsent.js";
 import {
   isGroupAdmin,
   isValidGroupAvatarDataUrl,
@@ -238,6 +239,7 @@ export function ServersPage() {
             typingThreadKey={activeThreadKey}
             backTo={`/servers/${community.id}`}
           />
+          {activeThreadKey ? <AppThreadBanner threadKey={activeThreadKey} /> : null}
           <ThreadLog
             logRef={threadScroll.logRef}
             showScrollDown={threadScroll.showScrollDown}

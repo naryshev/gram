@@ -1,3 +1,5 @@
+import { AppRequestsSection, AppViaLabel } from "./AppConsent.js";
+import { isAppRequest, useAppConsentState } from "../lib/app-consent-store.js";
 import { deletedPlaceholderCopy } from "../lib/message-ux.js";
 import { NavLink, useLocation, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
@@ -474,6 +476,7 @@ function DmRow({
             <span className="thread-row-title">
               <b>{handle}</b>
               <GramVerifiedMark accountId={accountId} />
+              <AppViaLabel threadKey={accountId} />
               {muted ? <MutedIcon /> : null}
             </span>
             {stamp ? <time className="thread-row-stamp">{formatThreadStamp(stamp)}</time> : null}
@@ -499,6 +502,10 @@ function DmRow({
 
 export function ConversationSidebar() {
   const runtime = useRuntime();
+  const appConsent = useAppConsentState();
+  const appRequestKeys = new Set(
+    appConsent.contextEnabled ? Object.keys(appConsent.threads).filter((key) => isAppRequest(appConsent.threads[key])) : [],
+  );
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
   // Re-render unread badges when the per-account notification settings change.
@@ -591,6 +598,7 @@ export function ConversationSidebar() {
 
   const visibleGroups = groups.filter((group) => {
     const key = groupThreadKey(group.id);
+    if (appRequestKeys.has(key)) return false;
     if (isThreadDeleted(session.accountId, key, threadPrefs)) return false;
     const display = resolveGroupDisplay(group, groupSettings[group.id]);
     const { preview } = previewFor(key, session.accountId, threads, threadActivity, Boolean(runtime.chat.hasUndecryptableMessages?.(key)));
@@ -600,6 +608,7 @@ export function ConversationSidebar() {
   });
 
   const visibleDms = dmIds.filter((id) => {
+    if (appRequestKeys.has(id)) return false;
     if (isThreadDeleted(session.accountId, id, threadPrefs)) return false;
     const { preview } = previewFor(id, session.accountId, threads, threadActivity, Boolean(runtime.chat.hasUndecryptableMessages?.(id)));
     const handle = formatHandle(viewProfile(id, profiles[id] ?? null).displayName);
@@ -615,7 +624,8 @@ export function ConversationSidebar() {
     return (
       <div className="sidebar-scroll">
         <nav className="conversation-list chats-card" aria-label="Message requests">
-          {incomingRequests.length === 0 ? (
+          <AppRequestsSection />
+          {incomingRequests.length === 0 && appRequestKeys.size === 0 ? (
             <p className="note">No pending message requests.</p>
           ) : (
             incomingRequests.map((req) => (
@@ -630,6 +640,7 @@ export function ConversationSidebar() {
   return (
     <div className="sidebar-scroll">
       <nav className="conversation-list chats-card" aria-label="Conversations">
+        <AppRequestsSection />
         {filter === "all" && incomingRequests.length > 0 ? (
           <section className="pending-requests-section" aria-label="Message requests">
             <button
@@ -818,6 +829,7 @@ export function ConversationSidebar() {
                   <span className="thread-row-top">
                     <span className="thread-row-title">
                       <b>{display.name}</b>
+                      <AppViaLabel threadKey={key} />
                       {muted ? <MutedIcon /> : null}
                     </span>
                     {stamp ? (

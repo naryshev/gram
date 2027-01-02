@@ -1,3 +1,4 @@
+import { useAppConsentSync } from "./AppConsent.js";
 import { Link, useLocation, useNavigate } from "react-router";
 import { forwardRef, type ReactNode, type RefObject } from "react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -562,6 +563,7 @@ const MobileTabBar = forwardRef<
 
 export function AppShell({ children }: { children: ReactNode }) {
   const runtime = useRuntime();
+  useAppConsentSync();
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
   const threadPrefs = useSession((state) => state.threadPrefs);

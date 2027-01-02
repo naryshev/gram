@@ -15,6 +15,7 @@ import { useMessageActions } from "../hooks/useMessageActions.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useSplashRelease } from "../state/splash-release.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
+import { AppThreadBanner } from "../components/AppConsent.js";
 import { GroupInvitePanel } from "../components/GroupInvitePanel.js";
 import { GroupShareSheet } from "../components/GroupShareSheet.js";
 import { GramIcon } from "../components/GramIcons.js";
@@ -160,6 +161,7 @@ export function GroupsPage() {
               ) : null
             }
           />
+          <AppThreadBanner threadKey={threadKey} />
           <ThreadLog
             logRef={threadScroll.logRef}
             showScrollDown={threadScroll.showScrollDown}

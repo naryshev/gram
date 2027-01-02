@@ -7412,3 +7412,43 @@ dialog.framed-confirm-dialog::backdrop {
 .device-reset-confirm p {
   margin: 0 0 8px;
 }
+
+.app-thread-banner {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--border, #e5e5e5);
+  font-size: 13px;
+}
+.app-thread-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.app-via,
+.app-via-label {
+  font-weight: 600;
+}
+.app-context-source {
+  opacity: 0.75;
+  margin-left: 6px;
+}
+.app-link-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.app-link-url {
+  overflow-wrap: anywhere;
+}
+.business-label {
+  align-self: flex-start;
+  margin: 4px 12px 0;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  font-size: 12px;
+}

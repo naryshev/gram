@@ -16,6 +16,7 @@ import { useMessageActions } from "../hooks/useMessageActions.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useSplashRelease } from "../state/splash-release.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
+import { AppThreadBanner, BusinessLabel } from "../components/AppConsent.js";
 import { useMobileThreadBack } from "../components/MobileThreadContext.js";
 import { PaymentBubble } from "../components/PaymentBubble.js";
 import { PaymentResendDialog } from "../components/PaymentResendDialog.js";
@@ -603,6 +604,8 @@ export function ChatsPage() {
             selectionMode={msgActions.selectionMode}
             onExitSelection={msgActions.exitSelection}
           />
+          {peerId && !selfChat ? <BusinessLabel accountId={peerId} /> : null}
+          {peerId ? <AppThreadBanner threadKey={peerId} /> : null}
           {retryError ? (
             <p className="hint err" role="alert" data-testid="payment-retry-error">
               {retryError}
