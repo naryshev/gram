@@ -96,34 +96,81 @@ export async function checkProdDevOrigins(repoRoot) {
   return result("dev-origins-prod", "#127", "PASS", "production parseDevOrigins returns []");
 }
 
-export async function checkCspFailClosed(state) {
+export async function checkCspDevOrigin(state) {
   const web = state.WEB_URL.replace(/\/$/, "");
+  const host = state.HOST_URL.replace(/\/$/, "");
   const chat = await fetchText(embedChatUrl(web));
   const ancestors = frameAncestors(chat.headers.get("content-security-policy") || "");
   const xfo = chat.headers.get("x-frame-options");
   if (chat.status !== 200 || !ancestors) {
+    return result("csp-dev-origin", "#127", "FAIL", `/embed/chat missing CSP frame-ancestors (status=${chat.status})`);
+  }
+  if (!ancestors.split(/\s+/).includes(host)) {
     return result(
-      "csp-fail-closed",
+      "csp-dev-origin",
       "#127",
       "FAIL",
-      `/embed/chat missing CSP frame-ancestors (status=${chat.status})`,
+      `v1.0.3 registry 404 with GRAM_EMBED_DEV_ORIGINS must include ${host}, got ${ancestors}`,
     );
   }
-  // Registry route is absent on this stack, so contract §2 fail-closed is frame-ancestors 'none'.
-  if (ancestors !== "frame-ancestors 'none'") {
-    return result(
-      "csp-fail-closed",
-      "#127",
-      "FAIL",
-      `registry 404/missing must yield frame-ancestors 'none', got ${ancestors}`,
-    );
+  if (String(xfo || "").toUpperCase() === "DENY") {
+    return result("csp-dev-origin", "#127", "FAIL", `dev-origin /embed/chat still sent X-Frame-Options: ${xfo}`);
   }
-  return result(
-    "csp-fail-closed",
-    "#127",
-    "PASS",
-    `registry missing/404: ${ancestors}; XFO=${xfo || "unset"}`,
-  );
+  return result("csp-dev-origin", "#127", "PASS", `registry 404: ${ancestors}; XFO=${xfo || "unset"}`);
+}
+
+export async function checkCspNoneWithoutDev(repoRoot) {
+  const src = join(repoRoot, "apps/embed-chat-csp.ts");
+  if (!existsSync(src)) {
+    return result("csp-none-no-dev", "#127", "BLOCKED", "apps/embed-chat-csp.ts missing");
+  }
+  const mod = await import(pathToFileURL(src).href);
+  const url = new URL(`https://app.usegram.app/embed/chat?app=${VERIFY_APP_ID}&v=1`);
+  const cases = [
+    {
+      name: "404",
+      fetchImpl: async () => new Response("missing", { status: 404 }),
+    },
+    {
+      name: "error",
+      fetchImpl: async () => {
+        throw new Error("offline");
+      },
+    },
+    {
+      name: "empty",
+      fetchImpl: async () =>
+        Response.json({
+          dappId: VERIFY_APP_ID,
+          status: "approved",
+          origins: [],
+          updatedAt: "2027-01-02T00:00:00Z",
+        }),
+    },
+  ];
+  for (const item of cases) {
+    const got = await mod.resolveEmbedFrameAncestors({
+      url,
+      enabled: true,
+      apiBase: "https://api.example",
+      fetchImpl: item.fetchImpl,
+      devOrigins: [],
+    });
+    if (got !== "frame-ancestors 'none'") {
+      return result("csp-none-no-dev", "#127", "FAIL", `${item.name} without dev origins returned ${got}`);
+    }
+  }
+  const withDev = await mod.resolveEmbedFrameAncestors({
+    url,
+    enabled: true,
+    apiBase: "https://api.example",
+    fetchImpl: async () => new Response("missing", { status: 404 }),
+    devOrigins: ["http://127.0.0.1:5190"],
+  });
+  if (withDev !== "frame-ancestors http://127.0.0.1:5190") {
+    return result("csp-none-no-dev", "#127", "FAIL", `404 with dev origins returned ${withDev}`);
+  }
+  return result("csp-none-no-dev", "#127", "PASS", "404/error/empty without dev origins yield frame-ancestors 'none'");
 }
 
 export async function checkUnregisteredFrame(browser, state) {
@@ -310,6 +357,96 @@ export async function checkTargetOrigin(browser, state) {
   });
 }
 
+async function waitForReady(page, timeoutMs = 8000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const ready = await page.evaluate(() =>
+      (window.__gramHostMessages || []).some((row) => row.data && row.data.type === "ready"),
+    );
+    if (ready) return true;
+    await page.waitForTimeout(200);
+  }
+  return false;
+}
+
+export async function checkPostPinBadMessage(browser, state) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto(state.HOST_URL, { waitUntil: "domcontentloaded" });
+  if (!(await waitForReady(page))) {
+    await context.close();
+    return result("post-pin-bad", "#127", "BLOCKED", "widget never posted ready, so post-pin BAD_MESSAGE is not drivable");
+  }
+  const seen = await page.evaluate(async () => {
+    const iframe = document.querySelector("iframe");
+    const gramOrigin = window.__GRAM_VERIFY_HOST__.gramOrigin;
+    const before = (window.__gramHostMessages || []).length;
+    iframe.contentWindow.postMessage({ gram: "embed", v: 1, type: "nope" }, gramOrigin);
+    iframe.contentWindow.postMessage(
+      { gram: "embed", v: 1, type: "open", peer: "0.0.1", pad: "x".repeat(2100) },
+      gramOrigin,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    return (window.__gramHostMessages || []).slice(before).map((row) => row.data);
+  });
+  await context.close();
+  const codes = seen.filter((data) => data && data.type === "error").map((data) => data.code);
+  if (!codes.includes("BAD_MESSAGE")) {
+    return result("post-pin-bad", "#127", "FAIL", `pinned host bad/oversize messages produced ${JSON.stringify(seen)}`);
+  }
+  return result("post-pin-bad", "#127", "PASS", "pinned host bad schema and >2 KB got error{BAD_MESSAGE}");
+}
+
+export async function checkPostPinPeerAndRate(browser, state) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto(state.HOST_URL, { waitUntil: "domcontentloaded" });
+  if (!(await waitForReady(page))) {
+    await context.close();
+    return result("post-pin-rate", "#127", "BLOCKED", "widget never posted ready");
+  }
+  const outcome = await page.evaluate(async () => {
+    const iframe = document.querySelector("iframe");
+    const gramOrigin = window.__GRAM_VERIFY_HOST__.gramOrigin;
+    const before = (window.__gramHostMessages || []).length;
+    for (let i = 0; i < 11; i++) {
+      iframe.contentWindow.postMessage({ gram: "embed", v: 1, type: "open", peer: "0.0.910002" }, gramOrigin);
+    }
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    const widget = (window.__gramHostMessages || []).slice(before).map((row) => row.data);
+    let peerInvalid = null;
+    if (window.__gramEmbed && typeof window.__gramEmbed.open === "function") {
+      const codes = [];
+      const off = window.__gramEmbed.on("error", (event) => codes.push(event.code));
+      window.__gramEmbed.open({ peer: "not-a-peer" });
+      off();
+      peerInvalid = codes;
+    }
+    return { widget, peerInvalid };
+  });
+  await context.close();
+  const rate = (outcome.widget || []).some((data) => data && data.type === "error" && data.code === "RATE_LIMITED");
+  const peer = Array.isArray(outcome.peerInvalid) && outcome.peerInvalid.includes("PEER_INVALID");
+  if (!rate || !peer) {
+    return result(
+      "post-pin-rate",
+      "#127",
+      "FAIL",
+      `RATE_LIMITED=${rate} PEER_INVALID=${peer} widget=${JSON.stringify(outcome.widget)} loader=${JSON.stringify(outcome.peerInvalid)}`,
+    );
+  }
+  return result("post-pin-rate", "#127", "PASS", "widget 11th open RATE_LIMITED; loader bad peer PEER_INVALID");
+}
+
+export async function checkRegistryRemoval(browser, state) {
+  return result(
+    "registry-removal",
+    "#127",
+    "BLOCKED",
+    "registry route is absent and cannot be flipped after pin; widget refetch is 60s. Guard unit test covers refreshOrigins drop.",
+  );
+}
+
 export async function checkOpenRateLimit(browser, state) {
   return withHostPage(browser, state.HOST_URL, async (page) => {
     const codes = await page.evaluate(async (app) => {
@@ -348,9 +485,13 @@ export async function runLiveChecks({ repoRoot, state, browser }) {
   checks.push(await checkDappIdRegex(repoRoot));
   checks.push(await checkParserDrops(repoRoot));
   checks.push(await checkProdDevOrigins(repoRoot));
-  checks.push(await checkCspFailClosed(state));
+  checks.push(await checkCspDevOrigin(state));
+  checks.push(await checkCspNoneWithoutDev(repoRoot));
   checks.push(await checkUnregisteredFrame(browser, state));
   checks.push(await checkDemoHostFrame(browser, state));
+  checks.push(await checkPostPinBadMessage(browser, state));
+  checks.push(await checkPostPinPeerAndRate(browser, state));
+  checks.push(await checkRegistryRemoval(browser, state));
   if (existsSync(join(repoRoot, "packages/embed/dist/dev.js"))) {
     checks.push(await checkDevLoader(browser, state));
     checks.push(await checkProdLoaderIgnoresOverride(browser, state));

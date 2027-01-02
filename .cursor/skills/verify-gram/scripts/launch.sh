@@ -123,6 +123,7 @@ curl -fsS "http://127.0.0.1:${API_PORT}/v1/verify/status" >/dev/null
   VITE_GRAM_VERIFY=1 \
   VITE_GRAM_EMBED_DEV_ORIGINS="http://127.0.0.1:${HOST_PORT}" \
   GRAM_EMBED_DEV_ORIGINS="http://127.0.0.1:${HOST_PORT}" \
+  GRAM_EMBED_ORIGINS_API="http://127.0.0.1:${API_PORT}" \
   MESSAGING_APPS_ENABLED="${MESSAGING_APPS_ENABLED:-1}" \
   pnpm --filter @gram/web exec vite --host 127.0.0.1 --port "$WEB_PORT" --strictPort
 ) >"$RUN_ROOT/logs/web.log" 2>&1 &
