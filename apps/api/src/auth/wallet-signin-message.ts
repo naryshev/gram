@@ -5,7 +5,7 @@ export const WALLET_SIGNIN_VERSION_LINE = "v: 2";
 export const WALLET_SIGNIN_DISCLAIMER =
   "Signing this message signs you in to Gram and links the device key above to your account. It does not move funds or authorize any transaction.";
 export const WALLET_SIGNIN_REVOKE_DISCLAIMER =
-  "Signing this message also revokes the previous device named above.";
+  "Signing this message signs you in to Gram, links the device key above to your account, and revokes the previous device named above. It does not move funds or authorize any transaction.";
 export const WALLET_SIGNIN_AUTH_TTL_MS = 300_000;
 export const WALLET_SIGNIN_BINDING_LIFETIME_MS = 180 * 24 * 60 * 60 * 1000;
 export const DEVICE_LOGIN_PROOF_PREFIX = "gram/login-device/v2\n";
@@ -93,9 +93,8 @@ export function buildWalletSigninMessage(f: WalletSigninMessageFields): string {
     "expires-at: " + f.expiresAt,
     "nonce: " + f.nonce,
     "",
-    WALLET_SIGNIN_DISCLAIMER,
+    revoking ? WALLET_SIGNIN_REVOKE_DISCLAIMER : WALLET_SIGNIN_DISCLAIMER,
   ];
-  if (revoking) lines.push(WALLET_SIGNIN_REVOKE_DISCLAIMER);
   const text = lines.join("\n");
   // HashPack computes the Hedera prefix length from message.length (UTF-16 units).
   // Require printable ASCII + LF so the byte length equals the character length.
@@ -120,10 +119,9 @@ function field(line: string | undefined, name: string): string | null {
 export function parseWalletSigninMessage(text: string): WalletSigninMessageFields | null {
   if (typeof text !== "string" || text.endsWith("\n") || !isPrintableAsciiWithLf(text)) return null;
   const lines = text.split("\n");
-  if (lines.length !== 17 && lines.length !== 18) return null;
+  if (lines.length !== 17) return null;
   if (lines[0] !== WALLET_SIGNIN_HEADER || lines[1] !== WALLET_SIGNIN_VERSION_LINE) return null;
-  if (lines[15] !== "" || lines[16] !== WALLET_SIGNIN_DISCLAIMER) return null;
-  if (lines.length === 18 && lines[17] !== WALLET_SIGNIN_REVOKE_DISCLAIMER) return null;
+  if (lines[15] !== "") return null;
 
   const domain = field(lines[2], "domain");
   const network = field(lines[3], "network");
@@ -153,9 +151,9 @@ export function parseWalletSigninMessage(text: string): WalletSigninMessageField
   let revokeDeviceId: string | null = null;
   let revokeDeviceSigningKeyHex: string | null = null;
   if (revokeId === "none" || revokeKey === "none") {
-    if (revokeId !== "none" || revokeKey !== "none" || lines.length !== 17) return null;
+    if (revokeId !== "none" || revokeKey !== "none" || lines[16] !== WALLET_SIGNIN_DISCLAIMER) return null;
   } else {
-    if (lines.length !== 18) return null;
+    if (lines[16] !== WALLET_SIGNIN_REVOKE_DISCLAIMER) return null;
     if (!derivedIdMatches(revokeId, revokeKey) || revokeId === deviceId) return null;
     revokeDeviceId = revokeId;
     revokeDeviceSigningKeyHex = revokeKey;

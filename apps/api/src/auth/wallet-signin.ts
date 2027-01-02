@@ -2,6 +2,7 @@ import { and, asc, eq, sql } from "drizzle-orm";
 import { ErrorCode } from "@gram/api-client";
 import {
   EnvelopeKind,
+  parseBindingText,
   MAX_DEVICES_PER_ACCOUNT,
   decodeBase64Url,
   encodeBase64Url,
@@ -47,8 +48,21 @@ export class DeviceCapError extends HttpError {
   }
 }
 
-function failed(): HttpError {
-  return new HttpError(401, ErrorCode.UNAUTHORIZED, "wallet sign-in failed");
+/** Uniform 401 for the client; the reason is for the server log only. */
+class WalletSigninFailure extends HttpError {
+  constructor(readonly reason: string) {
+    super(401, ErrorCode.UNAUTHORIZED, "wallet sign-in failed");
+  }
+}
+
+function failed(reason: string): HttpError {
+  return new WalletSigninFailure(reason);
+}
+
+const BINDING_REFRESH_WINDOW_MS = 30 * 24 * 60 * 60 * 1000;
+
+export function walletSigninFailureReason(error: unknown): string | null {
+  return error instanceof WalletSigninFailure ? error.reason : null;
 }
 
 function nonceHash(nonce: string): string {
@@ -259,39 +273,45 @@ export async function verifyWalletSignin(
   domain: string,
   input: WalletSigninVerifyInput,
 ) {
-  if (!/^[0-9a-f]{32}$/.test(input.nonce)) throw failed();
+  if (!/^[0-9a-f]{32}$/.test(input.nonce)) throw failed("invalid_nonce_format");
   const rows = await db
     .select()
     .from(walletSigninChallenges)
     .where(eq(walletSigninChallenges.nonceHash, nonceHash(input.nonce)))
     .limit(1);
   const challenge = rows[0];
-  if (!challenge || challenge.nonce !== input.nonce) throw failed();
-  if (challenge.expiresAt.getTime() <= Date.now()) throw failed();
+  if (!challenge || challenge.nonce !== input.nonce) throw failed("unknown_nonce");
+  if (challenge.expiresAt.getTime() <= Date.now()) throw failed("challenge_expired");
+  if (challenge.account !== input.account) throw failed("account_mismatch");
+  if (challenge.devicePk !== input.devicePubKey) throw failed("device_key_mismatch");
+  if (challenge.installationId !== input.installationId) throw failed("installation_mismatch");
+  if (challenge.domain !== domain || (input.domain !== undefined && input.domain !== challenge.domain)) {
+    throw failed("domain_mismatch");
+  }
   if (
-    challenge.account !== input.account ||
-    challenge.devicePk !== input.devicePubKey ||
-    challenge.installationId !== input.installationId ||
-    challenge.domain !== domain ||
-    (input.domain !== undefined && input.domain !== challenge.domain) ||
-    (input.network !== undefined && input.network !== challenge.network) ||
-    (input.expiresAt !== undefined && input.expiresAt !== isoSeconds(challenge.expiresAt))
+    challenge.network !== WALLET_SIGNIN_NETWORK ||
+    (input.network !== undefined && input.network !== challenge.network)
   ) {
-    throw failed();
+    throw failed("network_mismatch");
+  }
+  if (input.expiresAt !== undefined && input.expiresAt !== isoSeconds(challenge.expiresAt)) {
+    throw failed("expiry_mismatch");
   }
   const fields = parseWalletSigninMessage(challenge.message);
-  if (!fields || fields.nonce !== challenge.nonce || fields.account !== challenge.account) throw failed();
+  if (!fields || fields.nonce !== challenge.nonce || fields.account !== challenge.account) {
+    throw failed("invalid_stored_message");
+  }
 
   const { key, keyType } = await accountKeyOrThrow(runtime, challenge.account);
   if (input.signatureType !== undefined) {
     const mapped = input.signatureType === "ecdsa_secp256k1" ? "ecdsa" : "ed25519";
-    if (mapped !== keyType) throw failed();
+    if (mapped !== keyType) throw failed("signature_type_mismatch");
   }
   // Verify only the stored bytes.
   if (!verifyWalletSigninSignature({ text: challenge.message, signatureB64url: input.signature, key })) {
-    throw failed();
+    throw failed("invalid_wallet_signature");
   }
-  if (!verifyDeviceProof(challenge.devicePk, challenge.message, input.deviceSignature)) throw failed();
+  if (!verifyDeviceProof(challenge.devicePk, challenge.message, input.deviceSignature)) throw failed("invalid_device_proof");
   const signatureHash = hashToken(input.signature);
 
   const outcome = await db.transaction(async (tx) => {
@@ -309,17 +329,17 @@ export async function verifyWalletSignin(
       session_jti: string | null;
       expires_at: Date | string;
     }>)[0];
-    if (!state) throw failed();
-    if (new Date(state.expires_at).getTime() <= Date.now()) throw failed();
+    if (!state) throw failed("unknown_nonce");
+    if (new Date(state.expires_at).getTime() <= Date.now()) throw failed("challenge_expired");
 
     if (state.consumed_at !== null) {
-      if (state.signature_hash !== signatureHash || !state.result_device_id) throw failed();
+      if (state.signature_hash !== signatureHash || !state.result_device_id) throw failed("nonce_replayed_with_different_signature");
       const device = await txDb
         .select()
         .from(devices)
         .where(and(eq(devices.account, challenge.account), eq(devices.deviceId, state.result_device_id)))
         .limit(1);
-      if (!device[0] || device[0].status !== "active") throw failed();
+      if (!device[0] || device[0].status !== "active") throw failed("replay_device_inactive");
       if (state.session_jti) {
         await txDb
           .update(refreshTokens)
@@ -370,12 +390,23 @@ export async function verifyWalletSignin(
     let replaced = false;
 
     if (sameActive) {
-      // Same active device signing in again: keep its inbox. Upgrade the stored binding to v2
-      // only when the stored binding is older than this one.
-      const storedIssued = sameActive.linkedAt?.getTime() ?? 0;
-      const upgrade =
-        sameActive.bindingVersion !== "binding-v2" || storedIssued < challenge.issuedAt.getTime();
-      if (upgrade && sameActive.bindingVersion !== "binding-v2") {
+      // Same active device signing in again: keep its inbox. Upgrade v1, or refresh v2 only
+      // when it expires within 30 days, and only with a later expiry for the same device.
+      const storedV2 = sameActive.bindingText ? parseWalletSigninMessage(sameActive.bindingText) : null;
+      const storedV1 = sameActive.bindingText ? parseBindingText(sameActive.bindingText) : null;
+      const storedExpiry = Date.parse(
+        storedV2?.expiresAt ?? storedV1?.expiresAt ?? sameActive.expiresAt?.toISOString() ?? "",
+      );
+      const isV2 = sameActive.bindingVersion === "binding-v2" || storedV2 !== null;
+      const isV1 = !isV2 && sameActive.bindingVersion === null;
+      const refresh =
+        (isV1 || (isV2 && now.getTime() >= storedExpiry - BINDING_REFRESH_WINDOW_MS)) &&
+        Date.parse(fields.expiresAt) > storedExpiry &&
+        fields.inboxTopic === sameActive.inboxTopic &&
+        fields.deviceId === sameActive.deviceId &&
+        fields.deviceSigningKeyHex === signingKeyHex(sameActive.devicePk) &&
+        fields.revokeDeviceId === null;
+      if (refresh) {
         const submitted = await runtime.relay.submit(
           runtime.directoryTopic,
           envelopeBytes(EnvelopeKind.KEY_BINDING, { v: 1, kt: keyType, text: challenge.message, sig: input.signature }),

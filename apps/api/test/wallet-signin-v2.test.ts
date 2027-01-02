@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
-import { encodeBase64Url } from "@gram/protocol";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { buildBindingText, encodeBase64Url } from "@gram/protocol";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { devices } from "../src/db/schema.js";
 import { and, eq } from "drizzle-orm";
 import {
@@ -13,6 +13,7 @@ import {
   isPrintableAsciiWithLf,
   parseWalletSigninMessage,
 } from "../src/auth/wallet-signin-message.js";
+import { buildServer } from "../src/server.js";
 import { generateAccountKey, generateDevice, setupApi, signWalletText } from "./helpers.js";
 
 type Challenge = {
@@ -236,7 +237,7 @@ describe("wallet sign-in v2", () => {
     const third = await start(account, INSTALL, { revokeDeviceId: first.ch.deviceId });
     expect(third.res.statusCode, third.res.body).toBe(200);
     expect(third.ch.message).toContain("revoke-device-id: " + first.ch.deviceId);
-    expect(third.ch.message.endsWith("Signing this message also revokes the previous device named above.")).toBe(true);
+    expect(third.ch.message.split("\n").slice(16)).toEqual([WALLET_SIGNIN_REVOKE_DISCLAIMER]);
     const thirdOk = await verify(signed(account, third.device, third.ch, wallet));
     expect(thirdOk.statusCode, thirdOk.body).toBe(200);
     expect(thirdOk.json().replaced).toBe(true);
@@ -354,7 +355,261 @@ describe("wallet sign-in v2", () => {
       expect(isPrintableAsciiWithLf(message)).toBe(true);
       expect(Buffer.byteLength(message, "utf8")).toBe(message.length);
     }
-    expect(second.ch.message.split("\n")).toHaveLength(18);
+    expect(second.ch.message.split("\n")).toHaveLength(17);
+  });
+
+  it("uses one disclaimer matching the revoke state and excludes labels and installation ids", async () => {
+    const account = "0.0.7013";
+    const wallet = generateAccountKey();
+    ctx.fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
+    const first = await start(account);
+    expect((await verify(signed(account, first.device, first.ch, wallet))).statusCode).toBe(200);
+    await ctx.db.update(devices).set({ label: "User Label One", deviceLabel: "User Label Two" }).where(eq(devices.account, account));
+
+    const plain = await start(account);
+    const revoke = await start(account, INSTALL, { revokeDeviceId: first.ch.deviceId });
+    expect(plain.res.statusCode, plain.res.body).toBe(200);
+    expect(revoke.res.statusCode, revoke.res.body).toBe(200);
+
+    const a = plain.ch.message.split("\n");
+    const b = revoke.ch.message.split("\n");
+    expect(a).toHaveLength(17);
+    expect(b).toHaveLength(17);
+    expect(a.slice(9, 11)).toEqual(["revoke-device-id: none", "revoke-device-signing-key-ed25519: none"]);
+    expect(a[16]).toBe("Signing this message signs you in to Gram and links the device key above to your account. It does not move funds or authorize any transaction.");
+    expect(b.slice(9, 11)).toEqual([
+      "revoke-device-id: " + first.ch.deviceId,
+      "revoke-device-signing-key-ed25519: " + Buffer.from(first.device.publicKey).toString("hex"),
+    ]);
+    expect(b[16]).toBe("Signing this message signs you in to Gram, links the device key above to your account, and revokes the previous device named above. It does not move funds or authorize any transaction.");
+    expect(b.slice(0, 15).map((l) => l.split(": ")[0])).toEqual([
+      "gram", "v", "domain", "network", "account", "device-id", "device-signing-key-ed25519",
+      "inbox-topic", "dir-topic", "revoke-device-id", "revoke-device-signing-key-ed25519",
+      "issued-at", "auth-expires-at", "expires-at", "nonce",
+    ]);
+    for (const message of [plain.ch.message, revoke.ch.message]) {
+      expect(parseWalletSigninMessage(message)).not.toBeNull();
+      expect(message).not.toContain("User Label");
+      expect(message).not.toContain(INSTALL);
+    }
+    const swappedA = [...a];
+    swappedA[16] = WALLET_SIGNIN_REVOKE_DISCLAIMER;
+    const swappedB = [...b];
+    swappedB[16] = WALLET_SIGNIN_DISCLAIMER;
+    expect(parseWalletSigninMessage(swappedA.join("\n"))).toBeNull();
+    expect(parseWalletSigninMessage(swappedB.join("\n"))).toBeNull();
+    expect(parseWalletSigninMessage(revoke.ch.message + "\n" + WALLET_SIGNIN_REVOKE_DISCLAIMER)).toBeNull();
+  });
+
+  describe("same device re-signing", () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const row = async (account: string) => (await ctx.db.select().from(devices).where(and(eq(devices.account, account), eq(devices.status, "active")))).sort((x, y) => x.deviceId.localeCompare(y.deviceId));
+
+    async function initial(account: string, legacy = false) {
+      const wallet = generateAccountKey();
+      ctx.fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
+      const device = generateDevice();
+      if (legacy) {
+        const prepared = await ctx.app.inject({ method: "POST", url: "/v1/devices/prepare", payload: { account, devicePk: device.devicePk }, remoteAddress: "10.7.1.1" });
+        expect(prepared.statusCode, prepared.body).toBe(200);
+        const template = (prepared.json() as { template: string }).template;
+        const registered = await ctx.app.inject({
+          method: "POST", url: "/v1/devices/register",
+          payload: { text: template, sig: signWalletText(wallet.secretKey, template), keyType: "ed25519" },
+        });
+        expect(registered.statusCode, registered.body).toBe(200);
+      } else {
+        const res = await challenge({ account, devicePubKey: device.devicePk, installationId: INSTALL });
+        const ok = await verify(signed(account, device, res.json() as Challenge, wallet));
+        expect(ok.statusCode, ok.body).toBe(200);
+      }
+      const get = async () => (await ctx.db.select().from(devices).where(and(eq(devices.account, account), eq(devices.deviceId, device.deviceId))))[0]!;
+      const again = async (extra: Record<string, unknown> = {}) => {
+        const res = await challenge({ account, devicePubKey: device.devicePk, installationId: INSTALL, ...extra });
+        expect(res.statusCode, res.body).toBe(200);
+        return res.json() as Challenge;
+      };
+      const finish = async (ch: Challenge) => {
+        const ok = await verify(signed(account, device, ch, wallet));
+        expect(ok.statusCode, ok.body).toBe(200);
+        return ok;
+      };
+      return { wallet, device, get, again, finish };
+    }
+
+    // Move the existing signed binding's validity window.
+    async function ageBinding(ctxAccount: string, walletSecret: Uint8Array, days: number) {
+      const list = await row(ctxAccount);
+      const current = list[0]!;
+      const expiresAt = new Date(Math.floor((Date.now() + days * DAY) / 1000) * 1000);
+      const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
+      const lines = current.bindingText!.split("\n");
+      const issued = new Date(expiresAt.getTime() - 180 * DAY);
+      const text = lines.map((l) => {
+        if (l.startsWith("issued-at: ")) return "issued-at: " + iso(issued);
+        if (l.startsWith("auth-expires-at: ")) return "auth-expires-at: " + iso(new Date(issued.getTime() + 300_000));
+        if (l.startsWith("expires-at: ")) return "expires-at: " + iso(expiresAt);
+        return l;
+      }).join("\n");
+      await ctx.db.update(devices)
+        .set({ bindingText: text, bindingSig: signWalletText(walletSecret, text), expiresAt })
+        .where(and(eq(devices.account, ctxAccount), eq(devices.deviceId, current.deviceId)));
+    }
+
+    it("upgrades a v1 binding only to a later expiry", async () => {
+      const account = "0.0.7014";
+      const s = await initial(account, true);
+      const before = await s.get();
+      expect(before.bindingVersion).toBeNull();
+
+      // Same second or equal expiry must not replace.
+      const equal = await s.again();
+      const equalExpiry = new Date(parseWalletSigninMessage(equal.message)!.expiresAt);
+      await ctx.db.update(devices).set({
+        bindingText: buildBindingText({
+          network: "mainnet",
+          account,
+          deviceId: s.device.deviceId,
+          deviceSigningKeyHex: Buffer.from(s.device.publicKey).toString("hex"),
+          inboxTopic: before.inboxTopic!,
+          dirTopic: before.dirTopic!,
+          issuedAt: before.linkedAt!.toISOString().replace(/\.\d{3}Z$/, "Z"),
+          expiresAt: equalExpiry.toISOString().replace(/\.\d{3}Z$/, "Z"),
+          nonce: "cd".repeat(16),
+        }),
+        expiresAt: equalExpiry,
+      }).where(and(eq(devices.account, account), eq(devices.deviceId, s.device.deviceId)));
+      const equalBefore = await s.get();
+      await s.finish(equal);
+      expect((await s.get()).bindingText).toBe(equalBefore.bindingText);
+
+      await ageBinding(account, s.wallet.secretKey, 100);
+      const next = await s.again();
+      const ok = await s.finish(next);
+      expect(ok.json().replaced).toBe(false);
+      const after = await s.get();
+      expect(after.bindingVersion).toBe("binding-v2");
+      expect(after.bindingText).toBe(next.message);
+      expect(after.inboxTopic).toBe(before.inboxTopic);
+      expect(after.linkedSeq!).toBeGreaterThan(before.linkedSeq!);
+    });
+
+    it("keeps v2 outside the refresh window and refreshes v2 within 30 days of expiry", async () => {
+      const account = "0.0.7015";
+      const s = await initial(account);
+      await ageBinding(account, s.wallet.secretKey, 31);
+      const keep = await s.get();
+      const submit = vi.spyOn(ctx.runtime.relay, "submit");
+      try {
+        await s.finish(await s.again());
+        expect((await s.get()).bindingText).toBe(keep.bindingText);
+        expect((await s.get()).bindingSig).toBe(keep.bindingSig);
+        expect(submit).not.toHaveBeenCalled();
+      } finally {
+        submit.mockRestore();
+      }
+
+      await ageBinding(account, s.wallet.secretKey, 29);
+      const older = await s.again();
+      const next = await s.again();
+      await s.finish(next);
+      const refreshed = await s.get();
+      expect(refreshed.bindingText).toBe(next.message);
+      expect(refreshed.bindingVersion).toBe("binding-v2");
+      expect(refreshed.inboxTopic).toBe(keep.inboxTopic);
+      expect(refreshed.devicePk).toBe(keep.devicePk);
+
+      await s.finish(older);
+      expect((await s.get()).bindingText).toBe(next.message);
+    });
+
+    it("keeps the existing v2 binding when the new message revokes another device or the device mismatches", async () => {
+      const account = "0.0.7016";
+      const s = await initial(account);
+      const other = await start(account);
+      await verify(signed(account, other.device, other.ch, s.wallet));
+      const current = await s.get();
+      const expiresAt = new Date(Date.now() + 10 * DAY);
+      const fields = parseWalletSigninMessage(current.bindingText!)!;
+      const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, "Z");
+      const exp = new Date(Math.floor(expiresAt.getTime() / 1000) * 1000);
+      const issued = new Date(exp.getTime() - 180 * DAY);
+      const aged = buildWalletSigninMessage({ ...fields, issuedAt: iso(issued), authExpiresAt: iso(new Date(issued.getTime() + 300_000)), expiresAt: iso(exp) });
+      await ctx.db.update(devices).set({ bindingText: aged, expiresAt: exp })
+        .where(and(eq(devices.account, account), eq(devices.deviceId, s.device.deviceId)));
+
+      const withRevoke = await s.again({ revokeDeviceId: other.ch.deviceId });
+      const ok = await s.finish(withRevoke);
+      expect(ok.json().replaced).toBe(true);
+      expect((await s.get()).bindingText).toBe(aged);
+
+      // A signed message for a different inbox does not overwrite the stored binding.
+      const mismatch = await s.again();
+      await ctx.db.update(devices).set({ inboxTopic: "0.0.999999" })
+        .where(and(eq(devices.account, account), eq(devices.deviceId, s.device.deviceId)));
+      await s.finish(mismatch);
+      const after = await s.get();
+      expect(after.bindingText).toBe(aged);
+      expect(after.inboxTopic).toBe("0.0.999999");
+    });
+
+    it("does not let legacy registration downgrade a v2 binding", async () => {
+      const account = "0.0.7017";
+      const wallet = generateAccountKey();
+      ctx.fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
+      const device = generateDevice();
+      const prepared = await ctx.app.inject({ method: "POST", url: "/v1/devices/prepare", payload: { account, devicePk: device.devicePk }, remoteAddress: "10.7.1.2" });
+      expect(prepared.statusCode, prepared.body).toBe(200);
+      const template = (prepared.json() as { template: string }).template;
+      const res = await challenge({ account, devicePubKey: device.devicePk, installationId: INSTALL });
+      const ch = res.json() as Challenge;
+      expect((await verify(signed(account, device, ch, wallet))).statusCode).toBe(200);
+      const registered = await ctx.app.inject({
+        method: "POST", url: "/v1/devices/register",
+        payload: { text: template, sig: signWalletText(wallet.secretKey, template), keyType: "ed25519" },
+      });
+      expect(registered.statusCode, registered.body).toBe(200);
+      const after = (await ctx.db.select().from(devices).where(eq(devices.account, account)))[0]!;
+      expect(after.bindingText).toBe(ch.message);
+      expect(after.bindingVersion).toBe("binding-v2");
+    });
+  });
+
+  it("returns a uniform 401 and logs the failure reason without secrets", async () => {
+    const account = "0.0.7018";
+    const wallet = generateAccountKey();
+    ctx.fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
+    const s = await start(account);
+    const body = signed(account, s.device, s.ch, wallet);
+    const app = await buildServer(ctx.config, ctx.db, ctx.runtime);
+    const logs: unknown[] = [];
+    app.addHook("onRequest", async (request) => {
+      vi.spyOn(request.log, "info").mockImplementation(((...args: unknown[]) => {
+        logs.push(args);
+      }) as typeof request.log.info);
+    });
+    try {
+      await app.ready();
+      const call = (payload: Record<string, unknown>) =>
+        app.inject({ method: "POST", url: "/v1/auth/wallet/verify", payload, remoteAddress: "10.6.1.1" });
+      const bad = await call({ ...body, installationId: "install-different-01" });
+      const unknown = await call({ ...body, nonce: "e".repeat(32) });
+      const badSig = await call({ ...body, signature: signWalletText(generateAccountKey().secretKey, s.ch.message) });
+      for (const r of [bad, unknown, badSig]) {
+        expect(r.statusCode).toBe(401);
+        expect(r.json()).toEqual({ error: { code: "UNAUTHORIZED", message: "wallet sign-in failed" } });
+      }
+    } finally {
+      await app.close();
+    }
+    const failures = logs.filter((l) => Array.isArray(l) && l[1] === "wallet sign-in failed") as unknown[][];
+    expect(failures.map((l) => (l[0] as { reason: string }).reason)).toEqual([
+      "installation_mismatch", "unknown_nonce", "invalid_wallet_signature",
+    ]);
+    const serialized = JSON.stringify(failures);
+    for (const secret of [s.ch.nonce, body.signature, body.deviceSignature, INSTALL]) {
+      expect(serialized).not.toContain(secret);
+    }
   });
 
   it("rejects non-canonical v2 messages", () => {
@@ -384,6 +639,25 @@ describe("wallet sign-in v2", () => {
     expect(parseWalletSigninMessage(text.replace("v: 2", "v: 3"))).toBeNull();
     expect(parseWalletSigninMessage(text.replace("domain: app.usegram.app", "domain: app.usegram.app\ndomain: app.usegram.app"))).toBeNull();
     expect(parseWalletSigninMessage(text.replace("It does not", "It does not\u2014"))).toBeNull();
+    const lines = text.split("\n");
+    const mutate = (fn: (l: string[]) => void) => {
+      const copy = [...lines];
+      fn(copy);
+      return parseWalletSigninMessage(copy.join("\n"));
+    };
+    expect(mutate((l) => { [l[2], l[4]] = [l[4]!, l[2]!]; })).toBeNull();
+    expect(mutate((l) => { l[4] = "domain: app.usegram.app"; })).toBeNull();
+    expect(mutate((l) => { l[1] = lines[2]!; })).toBeNull();
+    expect(mutate((l) => { l[6] = "device-label: phone"; })).toBeNull();
+    expect(mutate((l) => { l.splice(15, 0, "unknown: value"); })).toBeNull();
+    expect(mutate((l) => { l.splice(5, 1); })).toBeNull();
+    expect(mutate((l) => { l[15] = "unknown"; })).toBeNull();
+    expect(mutate((l) => { l[2] = "domain:  app.usegram.app"; })).toBeNull();
+    for (const ch of ["\u201c", "\u2014", "\u{1F600}", "\r", "\t"]) {
+      expect(parseWalletSigninMessage(text.replace("app.usegram.app", "app.usegram.app" + ch))).toBeNull();
+      expect(parseWalletSigninMessage(text + ch)).toBeNull();
+    }
+    expect(parseWalletSigninMessage(lines.join("\r\n"))).toBeNull();
   });
 });
 

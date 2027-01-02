@@ -346,6 +346,13 @@ export async function registerDevice(
       .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, parsed.deviceId)))
       .limit(1);
     if (existing[0]?.status === "active" && existing[0].linkedSeq && existing[0].linkedConsensusTs) {
+      if (existing[0].bindingVersion === "binding-v2") {
+        return {
+          sequence: existing[0].linkedSeq,
+          consensusTimestamp: existing[0].linkedConsensusTs,
+          ...(existing[0].inboxTopic ? { inboxTopic: existing[0].inboxTopic } : {}),
+        };
+      }
       const existingIssued = existing[0].bindingText
         ? Date.parse(parseBindingText(existing[0].bindingText)?.issuedAt ?? "")
         : Number.NaN;

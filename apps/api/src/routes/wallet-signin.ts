@@ -15,6 +15,7 @@ import { rateLimiter } from "../rate-limit.js";
 import {
   createWalletSigninChallenge,
   verifyWalletSignin,
+  walletSigninFailureReason,
 } from "../auth/wallet-signin.js";
 
 export const walletSigninRoutes: FastifyPluginAsync<{
@@ -60,13 +61,19 @@ export const walletSigninRoutes: FastifyPluginAsync<{
       requireEnabled();
       rateLimiter.hit("wallet-signin-verify-ip:" + request.ip, 20, 60_000);
       rateLimiter.hit("wallet-signin-verify-account:" + request.body.account, 20, 60_000);
-      return verifyWalletSignin(
-        opts.db,
-        opts.runtime,
-        opts.jwtSecret,
-        opts.config.walletSigninDomain,
-        request.body,
-      );
+      try {
+        return await verifyWalletSignin(
+          opts.db,
+          opts.runtime,
+          opts.jwtSecret,
+          opts.config.walletSigninDomain,
+          request.body,
+        );
+      } catch (error) {
+        const reason = walletSigninFailureReason(error);
+        if (reason !== null) request.log.info({ reason }, "wallet sign-in failed");
+        throw error;
+      }
     },
   );
 };
