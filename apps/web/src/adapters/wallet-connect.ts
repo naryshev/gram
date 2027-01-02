@@ -108,6 +108,27 @@ let sessionEventsBound = false;
 type PreparedPairing = { uri: string; approval: () => Promise<unknown>; topic?: string };
 let preparedConnect: PreparedPairing | null = null;
 let preparingConnect: Promise<void> | null = null;
+const pairingReadyListeners = new Set<() => void>();
+
+function notifyPairingReady(): void {
+  for (const listener of pairingReadyListeners) listener();
+}
+
+/** Mobile Connect needs a prepared wc: URI before the tap can open HashPack. */
+export function connectNeedsPreparedUri(): boolean {
+  return isMobileBrowser() && !isFramedWallet();
+}
+
+export function isConnectPairingReady(): boolean {
+  return Boolean(preparedConnect?.uri?.startsWith("wc:"));
+}
+
+export function subscribeConnectPairingReady(listener: () => void): () => void {
+  pairingReadyListeners.add(listener);
+  return () => {
+    pairingReadyListeners.delete(listener);
+  };
+}
 type InFlightSign = {
   accountId: string;
   message: string;
@@ -868,8 +889,6 @@ export function describeSignFailure(cause: unknown): Error {
   return cause instanceof Error ? cause : new Error(message || "Wallet signing failed");
 }
 
-export const SIGNER_RESTORE_WAIT_MS = 4_000;
-
 function signerMatchesAccount(
   connector: ConnectorHandle,
   signer: ConnectorHandle["signers"][number],
@@ -932,15 +951,9 @@ function currentSigningEpoch(accountId: string): number {
   return signingEpoch.get(accountId) ?? 0;
 }
 
-async function waitForSigner(
-  connector: ConnectorHandle,
-  accountId?: string,
-  budgetMs = SIGNER_RESTORE_WAIT_MS,
-): Promise<void> {
-  const deadline = Date.now() + budgetMs;
-  while (!findMatchingSigner(connector, accountId) && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
+/** DAppConnector.init() loads saved signers before it resolves. Read them once. */
+function readSignerAfterInit(connector: ConnectorHandle, accountId?: string): void {
+  findMatchingSigner(connector, accountId);
 }
 
 /**
@@ -1322,7 +1335,7 @@ async function requestHederaSignature(
     try {
       await nudgeRelayTransport(connector);
       await pruneDeadSessions(connector, accountId);
-      await waitForSigner(connector, accountId);
+      readSignerAfterInit(connector, accountId);
       if (!findMatchingSigner(connector, accountId)) {
         throw new Error(WALLET_SESSION_NOT_READY_MESSAGE);
       }
@@ -1559,7 +1572,7 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
       try {
         await nudgeRelayTransport(connector);
         await pruneDeadSessions(connector, accountId);
-        await waitForSigner(connector, accountId);
+        readSignerAfterInit(connector, accountId);
         if (!findMatchingSigner(connector, accountId)) {
           throw new WalletNotRespondingError();
         }
@@ -1883,7 +1896,7 @@ async function restoreMainnetSession(connector: ConnectorHandle): Promise<Hedera
   const restored = existingSession(connector);
   if (restored) return restored;
   if (storedMainnetSessions(connector).length === 0) return null;
-  await waitForSigner(connector);
+  readSignerAfterInit(connector);
   keepMainnetSigners(connector);
   return existingSession(connector);
 }
@@ -1933,6 +1946,9 @@ async function connectFresh(
   if (isMobileBrowser()) {
     if (!preparedConnect) prepareConnectPairing();
     if (!preparedConnect && preparingConnect) await preparingConnect;
+    // The Connect button stays disabled until this URI exists, so the tap can
+    // open HashPack synchronously. Do not fall through to a 120s modal wait.
+    if (!preparedConnect) throw new Error("The pairing link is not ready yet. Try again.");
   }
   const desktopExtension = !isMobileBrowser() ? await findDesktopHashPackExtension(connector) : undefined;
   const approval = preparedConnect && isMobileBrowser()
@@ -2017,7 +2033,7 @@ async function findDesktopHashPackExtension(
   const match = () =>
     connector.extensions?.find((extension) => {
       if (extension.available === false || extension.availableInIframe) return false;
-      return extension.id === HASHPACK_EXTENSION_ID || /hashpack/i.test(extension.id);
+      return extension.id === HASHPACK_EXTENSION_ID;
     });
   const immediate = match();
   if (immediate) return immediate;
@@ -2055,6 +2071,7 @@ export function prepareConnectPairing(): void {
       if (!uri) return;
       Promise.resolve().then(approval).catch(() => undefined);
       preparedConnect = { uri, approval, topic: created.topic };
+      notifyPairingReady();
       if (created.topic) writePendingPairingTopic(created.topic);
       else {
         const topic = /(?:^|[?&]|wc:)([0-9a-f]{64})/i.exec(uri)?.[1];
@@ -2064,6 +2081,7 @@ export function prepareConnectPairing(): void {
       // Fall back to pairing on tap.
     } finally {
       preparingConnect = null;
+      notifyPairingReady();
     }
   })();
 }

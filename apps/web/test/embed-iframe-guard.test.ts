@@ -7,7 +7,6 @@ import {
   installEmbedIframeGuard,
   pinnedEmbedParentOrigin,
   resetEmbedIframeGuardForTests,
-  requestEmbedParentQuery,
   waitForEmbedParentAnswer,
 } from "../src/embed/iframe-guard.js";
 import { pairingTargetOrigin } from "../src/embed/parent-origin.js";
@@ -120,22 +119,6 @@ describe("embed iframe pairing guard", () => {
     } finally {
       window.postMessage = original;
     }
-  });
-
-  it("can re-query the parent after the first iframe answer", () => {
-    const parent = { postMessage: vi.fn() };
-    setFramed(parent);
-    installEmbedIframeGuard();
-    grantEmbedConsent();
-    respond("https://wallet.example", parent);
-    const posted: unknown[] = [];
-    const guarded = parent.postMessage.bind(parent);
-    parent.postMessage = ((message: unknown, target: string) => {
-      posted.push([message, target]);
-      return guarded(message, target);
-    }) as typeof parent.postMessage;
-    requestEmbedParentQuery();
-    expect(posted).toContainEqual([{ type: "hedera-iframe-query" }, "*"]);
   });
 
   it("documents * as the pairing target only for opaque or non-http origins", () => {

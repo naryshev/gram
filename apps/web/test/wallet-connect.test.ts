@@ -763,25 +763,7 @@ describe("device-link retry: signer restore, relay reconnect, visibility", () =>
     return restored!;
   }
 
-  it("waits for a slowly restored signer instead of failing with 'not ready'", async () => {
-    const session = await restoredSession();
-    const inst = h.instances.at(-1) as { signers: unknown[]; signMessage: () => Promise<unknown> };
-    const saved = inst.signers;
-    inst.signers = [];
-    let calls = 0;
-    inst.signMessage = async () => {
-      calls += 1;
-      return { signatureMap: "AQID" };
-    };
-    setTimeout(() => {
-      inst.signers = saved;
-    }, 300);
-    await expect(signTestBinding(session)).resolves.toMatchObject({ signatureMapB64url: "AQID" });
-    expect(calls).toBe(1);
-  });
-
-  it("still reports 'not ready' when no signer ever appears, without sending a request", async () => {
-    const { SIGNER_RESTORE_WAIT_MS } = await import("../src/adapters/wallet-connect.js");
+  it("reports 'not ready' immediately when init left no signer, without polling", async () => {
     const session = await restoredSession();
     const inst = h.instances.at(-1) as { signers: unknown[] };
     inst.signers = [];
@@ -792,9 +774,9 @@ describe("device-link retry: signer restore, relay reconnect, visibility", () =>
     };
     const started = Date.now();
     await expect(signTestBinding(session)).rejects.toThrow(/not ready/);
-    expect(Date.now() - started).toBeGreaterThanOrEqual(SIGNER_RESTORE_WAIT_MS - 50);
+    expect(Date.now() - started).toBeLessThan(500);
     expect(calls).toBe(0);
-  }, 10_000);
+  });
 
   it("keeps a pending signature alive across hide/show and a relay disconnect then reconnect", async () => {
     const session = await restoredSession();

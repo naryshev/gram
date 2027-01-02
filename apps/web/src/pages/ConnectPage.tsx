@@ -2,7 +2,12 @@ import { confirmIfFramed } from "../components/FramedConfirm.js";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { connectWallet } from "../adapters/chain-wallet.js";
-import { prepareConnectPairing } from "../adapters/wallet-connect.js";
+import {
+  connectNeedsPreparedUri,
+  isConnectPairingReady,
+  prepareConnectPairing,
+  subscribeConnectPairingReady,
+} from "../adapters/wallet-connect.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { DEVICE_LIMIT_NOTICE, MISSING_API_NOTICE, MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
 import {
@@ -22,13 +27,20 @@ export function ConnectPage() {
   const reset = useSession((state) => state.reset);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [pairingReady, setPairingReady] = useState(() => !connectNeedsPreparedUri() || isConnectPairingReady());
   const configured = Boolean(runtime.projectId);
 
   useEffect(() => {
     prepareConnectPairing();
+    const syncPairing = () => setPairingReady(!connectNeedsPreparedUri() || isConnectPairingReady());
+    syncPairing();
+    const unsubscribe = subscribeConnectPairingReady(syncPairing);
     const clear = () => setError("");
     window.addEventListener(MANUAL_REFRESH_EVENT, clear);
-    return () => window.removeEventListener(MANUAL_REFRESH_EVENT, clear);
+    return () => {
+      unsubscribe();
+      window.removeEventListener(MANUAL_REFRESH_EVENT, clear);
+    };
   }, []);
 
   async function connect() {
@@ -94,9 +106,16 @@ export function ConnectPage() {
         </p>
       ) : null}
       <div className="hero-actions">
-        <button className="btn" type="button" disabled={pending || !configured} onClick={() => void connect()}>
-          Connect wallet
+        <button
+          className="btn"
+          type="button"
+          disabled={pending || !configured || !pairingReady}
+          aria-busy={!pairingReady || undefined}
+          onClick={() => void connect()}
+        >
+          {pairingReady ? "Connect wallet" : "Preparing wallet link"}
         </button>
+        {!pairingReady ? <span className="community-spinner" role="status" aria-label="Preparing wallet link" /> : null}
         {session ? (
           <button className="ghost" type="button" onClick={() => {
             void (async () => {

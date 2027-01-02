@@ -290,7 +290,7 @@ describe("WalletConnect lifecycle outcomes", () => {
     expect(h.deletedSessions).toEqual([]);
   });
 
-  it("does not restore a testnet or expired session, and does not prompt", async () => {
+  it("does not restore a testnet session", async () => {
     h.restoreSessionsOnInit = true;
     h.sessions = [
       {
@@ -298,6 +298,16 @@ describe("WalletConnect lifecycle outcomes", () => {
         expiry: Math.floor(Date.now() / 1000) + 3600,
         namespaces: { hedera: { accounts: ["hedera:testnet:0.0.1234"] } },
       },
+    ];
+    const restored = await createWalletConnectConnector("project").restore();
+    expect(restored).toBeNull();
+    expect(h.openModalCalls).toBe(0);
+    expect(h.signCalls).toEqual([]);
+  });
+
+  it("does not restore an expired mainnet session", async () => {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [
       {
         topic: "expired",
         expiry: Math.floor(Date.now() / 1000) - 10,
@@ -306,6 +316,22 @@ describe("WalletConnect lifecycle outcomes", () => {
     ];
     const restored = await createWalletConnectConnector("project").restore();
     expect(restored).toBeNull();
+    expect(h.openModalCalls).toBe(0);
+    expect(h.signCalls).toEqual([]);
+  });
+
+  it("does not restore a session whose signer account does not match the session", async () => {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [
+      {
+        topic: "other-account",
+        expiry: Math.floor(Date.now() / 1000) + 3600,
+        namespaces: { hedera: { accounts: ["hedera:mainnet:0.0.9999"] } },
+      },
+    ];
+    h.extraSigners = [{ topic: "other-account", account: "0.0.1234" }];
+    const restored = await createWalletConnectConnector("project").restore();
+    expect(restored?.accountId).not.toBe("0.0.1234");
     expect(h.openModalCalls).toBe(0);
     expect(h.signCalls).toEqual([]);
   });
@@ -329,18 +355,19 @@ describe("WalletConnect lifecycle outcomes", () => {
     expect(h.openModalCalls).toBe(0);
   });
 
-  it("waits for a delayed mainnet signer on reload instead of returning signed out", async () => {
+  it("restores the mainnet signer that init loaded, without polling", async () => {
     h.restoreSessionsOnInit = true;
-    h.delaySignersMs = 250;
     h.sessions = [
       {
-        topic: "late-signer",
+        topic: "ready-signer",
         expiry: Math.floor(Date.now() / 1000) + 3600,
         namespaces: { hedera: { accounts: ["hedera:mainnet:0.0.1234"] } },
       },
     ];
+    const started = Date.now();
     const restored = await createWalletConnectConnector("project").restore();
     expect(restored?.accountId).toBe("0.0.1234");
+    expect(Date.now() - started).toBeLessThan(500);
     expect(h.openModalCalls).toBe(0);
     expect(h.signCalls).toEqual([]);
   });
@@ -699,6 +726,21 @@ describe("WalletConnect review follow-ups", () => {
     const session = await createWalletConnectConnector("project").connect();
     expect(session.accountId).toBe("0.0.1234");
     expect(h.connectExtensionCalls).toBe(1);
+  });
+
+  it("falls back to the modal when an extension id only contains hashpack", async () => {
+    h.hashpackDesktop = false;
+    const connector = createWalletConnectConnector("project");
+    const pending = connector.connect();
+    await vi.waitFor(() => expect(h.instances.length).toBeGreaterThan(0));
+    const inst = h.instances.at(-1) as {
+      extensions: Array<{ id: string; available?: boolean; availableInIframe?: boolean }>;
+    };
+    inst.extensions = [{ id: "evil-hashpack-clone", available: true, availableInIframe: false }];
+    const session = await pending;
+    expect(session.accountId).toBe("0.0.1234");
+    expect(h.connectExtensionCalls).toBe(0);
+    expect(h.openModalCalls).toBe(1);
   });
 
   it("waits for a prepared pairing URI on mobile instead of opening HashPack with no URI", async () => {
