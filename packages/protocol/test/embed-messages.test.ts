@@ -95,6 +95,20 @@ describe("parseWidgetEvent", () => {
     expect(
       parseWidgetEvent({ gram: "embed", v: 1, type: "state", signedIn: true, unread: 1, text: "hi" }),
     ).toBeNull();
+    expect(
+      parseWidgetEvent({
+        gram: "embed",
+        v: 1,
+        type: "threadOpened",
+        peer: "0.0.9",
+        conversationId: "topic-1",
+      }),
+    ).toBeNull();
+  });
+
+  it("enforces the 2 KB cap on widget events", () => {
+    const over = { gram: "embed", v: 1, type: "error", code: "INTERNAL", pad: "x".repeat(2100) };
+    expect(parseWidgetEvent(over)).toBeNull();
   });
 
   it("hides origin and app errors from the host and gates pre-consent events", () => {

@@ -5,7 +5,7 @@ export const EMBED_VERSION = 1;
 export const EMBED_MAX_BYTES = 2048;
 export const EMBED_APP_ORIGIN = "https://app.usegram.app";
 
-export const EMBED_DAPP_ID = /^[a-z0-9][a-z0-9-]{2,62}$/;
+export const EMBED_DAPP_ID = /^dapp_[0-9a-f]{32}$/;
 export const EMBED_PEER = /^0\.0\.[1-9][0-9]{0,15}$/;
 export const EMBED_CONTEXT_KIND = /^[a-z][a-z0-9_-]{0,31}$/;
 
@@ -65,6 +65,20 @@ export function isEmbedDappId(value: string): boolean {
 
 export function isEmbedPeer(value: string): boolean {
   return EMBED_PEER.test(value);
+}
+
+export function stripControlChars(text: string): string {
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0x20 && code !== 0x7f) out += text[i];
+  }
+  return out;
+}
+
+export function unverifiedContextLabel(appName: string, title: string): string {
+  const name = stripControlChars(appName).slice(0, 80) || "app";
+  return `From ${name}, unverified: ${stripControlChars(title)}`;
 }
 
 export function isPrintableAscii(text: string, min: number, max: number): boolean {

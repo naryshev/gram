@@ -111,6 +111,8 @@ export {
   isEmbedDappId,
   isEmbedPeer,
   isPrintableAscii,
+  stripControlChars,
+  unverifiedContextLabel,
   embedMessageBytes,
   parseHostMessage,
   parseWidgetEvent,

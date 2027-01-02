@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { GramEmbedError, mount, resetEmbedMountForTests } from "../src/dev.js";
 
-const APP = "hashpop";
+const APP = "dapp_0123456789abcdef0123456789abcdef";
 const ORIGIN = "https://widget.test";
 
 function hostEl(): HTMLElement {
