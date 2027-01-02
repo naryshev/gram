@@ -905,6 +905,7 @@ export function createChatService(
   const apiUrl = options.apiUrl === undefined ? gramApiUrl() : options.apiUrl;
   const baseFetch = options.fetch ?? fetch;
   let chatStateRetryAfterAt = 0;
+  let forcedDirectoryFetchDepth = 0;
   const fetchImpl: typeof fetch = async (input, init) => {
     const id = installationId();
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
@@ -921,11 +922,16 @@ export function createChatService(
     ) {
       throw new ApiError(401, "UNAUTHORIZED", "access token is invalid", null);
     }
+    const isForcedDirectory =
+      forcedDirectoryFetchDepth > 0 && path.startsWith("/v1/directory");
+    const nextInit: RequestInit | undefined = isForcedDirectory
+      ? { ...init, cache: "no-store" }
+      : init;
     let response: Response;
-    if (!id) response = await retryTransientFetch(input, init);
+    if (!id) response = await retryTransientFetch(input, nextInit);
     else {
       headers.set(INSTALLATION_HEADER, id);
-      response = await retryTransientFetch(input, { ...init, headers });
+      response = await retryTransientFetch(input, { ...nextInit, headers });
     }
     if (
       response.status === 429 &&
@@ -2834,6 +2840,8 @@ export function createChatService(
     deviceLabels.clear();
     keyPackageMissUntil.clear();
     directoryFreshAt.clear();
+    directoryInvalidationSeq += 1;
+    directoryInvalidatedAt.clear();
     directorySyncInFlight = null;
   }
 
@@ -3229,7 +3237,14 @@ export function createChatService(
 
   const DIRECTORY_FRESH_TTL_MS = 15_000;
   const directoryFreshAt = new Map<string, number>();
-  let directorySyncInFlight: { accounts: ReadonlySet<string>; force: boolean; promise: Promise<void> } | null = null;
+  let directoryInvalidationSeq = 0;
+  const directoryInvalidatedAt = new Map<string, number>();
+  let directorySyncInFlight: {
+    accounts: ReadonlySet<string>;
+    force: boolean;
+    startedSeq: number;
+    promise: Promise<void>;
+  } | null = null;
 
   function directorySyncAccounts(): string[] {
     const accounts = new Set<string>(watchedAccounts);
@@ -3255,28 +3270,35 @@ export function createChatService(
         ? allAccounts
         : allAccounts.filter((acc) => now - (directoryFreshAt.get(acc) ?? 0) >= DIRECTORY_FRESH_TTL_MS);
       if (targetAccounts.length === 0) return;
+      const inFlight = directorySyncInFlight;
       if (
-        !force &&
-        directorySyncInFlight &&
-        targetAccounts.every((acc) => directorySyncInFlight!.accounts.has(acc))
+        inFlight &&
+        (!force || inFlight.force) &&
+        targetAccounts.every(
+          (acc) =>
+            inFlight.accounts.has(acc) &&
+            (directoryInvalidatedAt.get(acc) ?? 0) <= inFlight.startedSeq,
+        )
       ) {
-        return directorySyncInFlight.promise;
+        return inFlight.promise;
       }
+      const startedSeq = directoryInvalidationSeq;
       const targetSet = new Set(targetAccounts);
-      const promise = syncDirectoryInternal(targetAccounts, epoch, accountId).finally(() => {
+      const promise = syncDirectoryInternal(targetAccounts, epoch, accountId, force, startedSeq).finally(() => {
         if (directorySyncInFlight?.promise === promise) directorySyncInFlight = null;
       });
-      directorySyncInFlight = { accounts: targetSet, force, promise };
+      directorySyncInFlight = { accounts: targetSet, force, startedSeq, promise };
       return promise;
     }
     if (!force && directorySyncInFlight) {
       return directorySyncInFlight.promise;
     }
+    const startedSeq = directoryInvalidationSeq;
     const targetSet = new Set(allAccounts);
-    const promise = syncDirectoryInternal(allAccounts, epoch, accountId).finally(() => {
+    const promise = syncDirectoryInternal(allAccounts, epoch, accountId, force, startedSeq).finally(() => {
       if (directorySyncInFlight?.promise === promise) directorySyncInFlight = null;
     });
-    directorySyncInFlight = { accounts: targetSet, force, promise };
+    directorySyncInFlight = { accounts: targetSet, force, startedSeq, promise };
     return promise;
   }
 
@@ -3284,6 +3306,8 @@ export function createChatService(
     targetAccounts: readonly string[],
     epoch: number,
     accountId: string,
+    force: boolean,
+    startedSeq: number,
   ): Promise<void> {
     if (!engine) return;
     const stale = () => Boolean(accountId) && isStale(epoch, accountId);
@@ -3291,25 +3315,40 @@ export function createChatService(
       if (targetAccounts.length === 0) return;
       if (targetAccounts.length === 1) {
         const account = targetAccounts[0]!;
-        const snapshot = await apiSession.client.directoryGet(account);
+        if (force) forcedDirectoryFetchDepth += 1;
+        let snapshot;
+        try {
+          snapshot = await apiSession.client.directoryGet(account);
+        } finally {
+          if (force) forcedDirectoryFetchDepth -= 1;
+        }
         if (stale()) return;
         await ingestDirectory(account, snapshot);
-        if (!stale()) directoryFreshAt.set(account, Date.now());
+        if (!stale() && (directoryInvalidatedAt.get(account) ?? 0) <= startedSeq) {
+          directoryFreshAt.set(account, Date.now());
+        }
         return;
       }
       for (let i = 0; i < targetAccounts.length; i += 50) {
         if (stale()) return;
         const chunk = targetAccounts.slice(i, i + 50);
-        const batch = await apiSession.client.directoryBatch(chunk);
+        if (force) forcedDirectoryFetchDepth += 1;
+        let batch;
+        try {
+          batch = await apiSession.client.directoryBatch(chunk);
+        } finally {
+          if (force) forcedDirectoryFetchDepth -= 1;
+        }
         if (stale()) return;
         const syncedAt = Date.now();
         for (const row of batch.results) {
           if (stale()) return;
           await ingestDirectory(row.account, row.directory);
-          if (!stale()) directoryFreshAt.set(row.account, syncedAt);
+          if (!stale() && (directoryInvalidatedAt.get(row.account) ?? 0) <= startedSeq) {
+            directoryFreshAt.set(row.account, syncedAt);
+          }
         }
-      }
-      return;
+      }      return;
     }
     if (!activeDirectoryTopic) return;
     const messages = await mirror.getMessages(activeDirectoryTopic, {
@@ -4255,6 +4294,8 @@ export function createChatService(
         }
         if (event?.type === "dir") {
           directoryFreshAt.delete(event.account);
+          directoryInvalidationSeq += 1;
+          directoryInvalidatedAt.set(event.account, directoryInvalidationSeq);
         }
         notifyRealtime();
       },
@@ -4955,7 +4996,7 @@ export function createChatService(
       const epoch = lifecycle;
       const stale = () => isStale(epoch, current.accountId);
       if (apiSession && !apiSession.tokens?.access && deviceBindRequired) return [];
-      await syncDirectory();
+      await syncDirectory(true);
       if (stale()) return [];
       const inbox =
         inboxTopic ?? localStorage.getItem(accountStorageKey(INBOX_KEY, current.accountId));
@@ -4975,7 +5016,7 @@ export function createChatService(
             for (const account of accountsFromWelcomeBody(envelope.body)) {
               watchedAccounts.add(account);
             }
-            await syncDirectory();
+            await syncDirectory(true);
             if (stale()) return opened;
           }
           const state = await mls.joinWelcome(
@@ -5262,7 +5303,7 @@ export function createChatService(
       await restoreMlsIfMissing(peer);
       const thread = threads.get(peer);
       if (!thread?.mls) return;
-      await syncDirectory();
+      await syncDirectory(true);
       if (isStale(epoch, accountId)) return;
       assertLocalDeviceActive();
       await syncThreadDevices(peer, false);
@@ -5438,7 +5479,7 @@ export function createChatService(
       if (existing?.mls) return { topicId: existing.topicId, status: "Thread ready." };
       if (!apiSession) return { topicId: null, status: MISSING_API_NOTICE };
       watchedAccounts.add(parsed.accountId);
-      await syncDirectory();
+      await syncDirectory(true);
       const peerActive = activeBindingsForAccount(bindings, revoked, parsed.accountId);
       if (peerActive.length === 0) {
         return {
@@ -6286,7 +6327,7 @@ export function createChatService(
       }
       return;
     }
-    await syncDirectory();
+    await syncDirectory(true);
     assertLocalDeviceActive();
     await syncThreadDevices(peer, true);
     const mls = requireEngine();
@@ -7888,7 +7929,7 @@ export function createChatService(
         thread = threads.get(peer);
       }
       if (!thread?.mls) throw new Error("Open the thread after both wallets are ready.");
-      await syncDirectory();
+      await syncDirectory(true);
       assertLocalDeviceActive();
       await syncThreadDevices(peer, true);
       const mls = requireEngine();
@@ -7974,7 +8015,7 @@ export function createChatService(
       const thread = threads.get(threadKey);
       let controlTs: string | undefined;
       if (thread?.mls) {
-        await syncDirectory();
+        await syncDirectory(true);
         assertLocalDeviceActive();
         await syncThreadDevices(threadKey, true);
         const mls = requireEngine();
@@ -8051,7 +8092,7 @@ export function createChatService(
       const deletedAt = new Date().toISOString();
       const thread = threads.get(threadKey);
       if (thread?.mls) {
-        await syncDirectory();
+        await syncDirectory(true);
         assertLocalDeviceActive();
         await syncThreadDevices(threadKey, true);
         const mls = requireEngine();
@@ -8342,7 +8383,7 @@ export function createChatService(
         apiSession.clear();
       }
       resetDirectoryState();
-      await syncDirectory();
+      await syncDirectory(true);
     },
 
     async loadReceipts(conversationId) {
@@ -8530,7 +8571,7 @@ export function createChatService(
       const parsed = parseMemberAccounts(members, current.accountId);
       if (!parsed.ok) throw new Error(parsed.message);
       for (const member of parsed.members) watchedAccounts.add(member);
-      await syncDirectory();
+      await syncDirectory(true);
       if (stale()) throw changed();
       const peers = await collectPeerDevices(parsed.members, true);
       if (stale()) throw changed();
@@ -8767,7 +8808,7 @@ export function createChatService(
 
       // Keep the encrypted photo notice behavior on the group topic for live members when MLS is ready.
       if (!thread?.mls) return;
-      await syncDirectory();
+      await syncDirectory(true);
       if (stale()) throw new Error("Your Gram session changed while saving the group photo.");
       assertLocalDeviceActive();
       await syncThreadDevices(`group:${group.id}`, true);
@@ -8859,7 +8900,7 @@ export function createChatService(
         thread = threads.get(`group:${groupId}`);
       }
       if (!thread?.mls) throw new Error("Open the group after both wallets are ready.");
-      await syncDirectory();
+      await syncDirectory(true);
       assertLocalDeviceActive();
       await syncThreadDevices(`group:${groupId}`, true);
       const mls = requireEngine();
@@ -8899,7 +8940,7 @@ export function createChatService(
       const threadKey = target.kind === "dm" ? target.peer : `group:${target.groupId}`;
       const thread = threads.get(threadKey);
       if (!thread?.mls) throw new Error("Open the conversation before sending an attachment.");
-      await syncDirectory();
+      await syncDirectory(true);
       assertLocalDeviceActive();
       const bytes = new Uint8Array(await file.arrayBuffer());
       const encrypted = encryptAttachmentBytes(bytes);
@@ -8922,7 +8963,7 @@ export function createChatService(
         mime: file.type || "application/octet-stream",
         name: file.name,
       });
-      await syncDirectory();
+      await syncDirectory(true);
       await syncThreadDevices(threadKey, true);
       const mls = requireEngine();
       const previous = thread.mls;
@@ -10134,7 +10175,7 @@ export function createChatService(
       await ensureVerifiedMemberBinding(parsedMember.accountId);
       if (stale()) throw new Error("Your Gram session changed while adding members.");
     }
-    await syncDirectory();
+    await syncDirectory(true);
     if (stale()) throw new Error("Your Gram session changed while adding members.");
     const peers = await collectPeerDevices(adding, true, allowPending);
     if (stale()) throw new Error("Your Gram session changed while adding members.");
