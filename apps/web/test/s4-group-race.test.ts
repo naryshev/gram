@@ -32,7 +32,7 @@ describe("S4 group membership race", { timeout: 60000 }, () => {
     topic = g.topicId!;
     await on(bob1, () => bob1.chat.refreshAll()); await on(bob1, () => bob1.chat.pollInbox());
     await on(bob1, () => bob1.chat.pollInbox());
-    const bg = bob1.chat.listGroups().find((x: any) => x.topicId === topic)!;
+    const bg = bob1.chat.listGroups().find((x) => x.topicId === topic)!;
     await linkNew(bob2, h.wallets[BOB]!);
 
     // Bob1's device-add commit is ordered first, while Alice's admin add is already built.
@@ -71,9 +71,9 @@ describe("S4 group membership race", { timeout: 60000 }, () => {
     await on(carol, () => carol.chat.pollInbox());
     const a = texts(await on(alice, () => alice.chat.loadThread(`group:${g.id}`)));
     const b1 = texts(await on(bob1, () => bob1.chat.loadThread(`group:${bg.id}`)));
-    const bgs2 = bob2.chat.listGroups().find((x: any) => x.topicId === topic);
+    const bgs2 = bob2.chat.listGroups().find((x) => x.topicId === topic);
     const b2 = bgs2 ? texts(await on(bob2, () => bob2.chat.loadThread(`group:${bgs2.id}`))) : [];
-    const cg = carol.chat.listGroups().find((x: any) => x.topicId === topic);
+    const cg = carol.chat.listGroups().find((x) => x.topicId === topic);
     const c = cg ? texts(await on(carol, () => carol.chat.loadThread(`group:${cg.id}`))) : [];
     console.log("S4>", JSON.stringify({ a, b1, b2, c }));
     expect(b1).toContain("after");

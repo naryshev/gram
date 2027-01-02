@@ -1,7 +1,7 @@
 // S4 probe harness: multi-device MLS join edge cases on PR #114.
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, vi } from "vitest";
 import { memoryKeyStore, type KeyStore } from "@gram/crypto";
-import { encodeBase64Url, decodeBase64Url, decodeEnvelope, EnvelopeKind } from "@gram/protocol";
+import { encodeBase64Url, decodeBase64Url, decodeEnvelope } from "@gram/protocol";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { createChatService } from "../src/lib/chat-service.js";
 import type { MirrorClient } from "../src/lib/mirror.js";
@@ -114,7 +114,7 @@ export async function linkNew(d: Dev, wallet: ReturnType<typeof createMemorySess
 
 export const texts = (ms: Array<{ text?: string }>) => ms.map((m) => m.text);
 
-export function kindOf(body: any): number | null {
+export function kindOf(body: { envelope?: string } | null | undefined): number | null {
   const bytes = body?.envelope ? decodeBase64Url(body.envelope) : null;
   const env = bytes ? decodeEnvelope(bytes) : null;
   return env?.kind ?? null;
