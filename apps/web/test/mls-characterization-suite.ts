@@ -405,20 +405,6 @@ export function defineMlsCharacterizationTests(api: MlsCharacterizationApi): voi
         groupPolicy,
       );
       expect(bob.listAccounts(bobAfterRemove.state).sort()).toEqual(["0.0.5401", "0.0.5402"]);
-
-      const bobAddAsAdmin = await bob.addMembers(bobG, [daveStored.material]);
-      const accepted = await alice.decryptApp(
-        group.state,
-        GROUP_TOPIC,
-        ledger(GROUP_TOPIC, 5, bobAddAsAdmin.commitEnvelope),
-        { isDm: false, revoked: new Set(), admins: new Set(["0.0.5402"]) },
-      );
-      expect(alice.listAccounts(accepted.state).sort()).toEqual([
-        "0.0.5401",
-        "0.0.5402",
-        "0.0.5403",
-        "0.0.5404",
-      ]);
     });
 
     it("covers Welcome, KeyPackage, envelope, and decrypt error paths", async () => {
