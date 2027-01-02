@@ -25,7 +25,6 @@ import {
   DEVICE_CONTEXT_KEY_DOMAIN,
   DEVICE_RESET_HEADER,
   EMBED_SESSIONS_ENABLED,
-  EMBED_SESSIONS_PEER_ADD_ENABLED,
   HISTORY_BACKUP_HEADER,
   MANAGE_DEVICES_HEADER,
   SESSION_CONTEXT_KEY_DOMAIN,
@@ -176,9 +175,8 @@ function parsersReject(text: string): void {
 }
 
 describe("app session flags and headers", () => {
-  it("defaults both flags off and exports the signed-off headers", () => {
+  it("defaults the embed-sessions flag off and exports the signed-off headers", () => {
     expect(EMBED_SESSIONS_ENABLED).toBe(false);
-    expect(EMBED_SESSIONS_PEER_ADD_ENABLED).toBe(false);
     expect(APP_SESSION_HEADER).toBe("gram: app session v1");
     expect(APP_SESSION_PREFIX).toBe("gram: app session v1\n");
     expect(APP_SESSION_REVOKE_HEADER).toBe("gram: revoke app session v1");

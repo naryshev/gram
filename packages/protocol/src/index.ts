@@ -112,7 +112,7 @@ export {
   type ManageDevicesListFields,
   type DeviceResetFields,
 } from "./device-manage-text.js";
-export { EMBED_SESSIONS_ENABLED, EMBED_SESSIONS_PEER_ADD_ENABLED } from "./app-session-flags.js";
+export { EMBED_SESSIONS_ENABLED } from "./app-session-flags.js";
 export {
   APP_ID,
   SESSION_ID,
