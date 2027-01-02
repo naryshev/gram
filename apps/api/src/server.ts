@@ -1,3 +1,7 @@
+import { appRegistryRoutes } from "./apps/routes.js";
+import { AppReverifyWorker } from "./apps/registry-service.js";
+import type { DomainProofFetch } from "./apps/crypto.js";
+import { secureDomainProofFetch } from "./apps/domain-fetch.js";
 import Fastify, { type FastifyServerOptions } from "fastify";
 import cors, { type FastifyCorsOptions } from "@fastify/cors";
 import swagger from "@fastify/swagger";
@@ -176,7 +180,12 @@ const redactPaths = [
   "*.authorization",
 ];
 
-export async function buildServer(config: ApiConfig, db: Database, runtime?: ApiRuntime) {
+export async function buildServer(
+  config: ApiConfig,
+  db: Database,
+  runtime?: ApiRuntime,
+  options?: { domainProofFetch?: DomainProofFetch },
+) {
   const fastifyOptions: FastifyServerOptions = {
     // Pass the configured value through unchanged. Fastify 5 treats a numeric
     // hop count as fail-closed; do not wrap it in a custom hop callback.
@@ -247,7 +256,9 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
     reply.header("Referrer-Policy", "no-referrer");
     reply.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
     if (request.url.startsWith("/v1/")) {
-      reply.header("Cache-Control", "private, no-store");
+      if (!reply.getHeader("cache-control")) {
+        reply.header("Cache-Control", "private, no-store");
+      }
       reply.header("Vary", appendVaryHeader(reply.getHeader("vary"), "Authorization"));
     }
     return payload;
@@ -338,6 +349,8 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
     return sendError(reply, 500, "INTERNAL", "internal error");
   });
 
+  app.setNotFoundHandler((_request, reply) => sendError(reply, 404, ErrorCode.NOT_FOUND, "not found"));
+
   app.get("/healthz", async () => ({ ok: true }));
 
   if (config.openApiEnabled) {
@@ -385,6 +398,21 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
     await app.register(verifyRoutes, { runtime: resolved });
   }
 
+  app.get("/v1/capabilities", async () => ({ messagingApps: config.messagingAppsEnabled }));
+
+  let reverifyWorker: AppReverifyWorker | null = null;
+  if (config.messagingAppsEnabled) {
+    await app.register(appRegistryRoutes, {
+      db,
+      jwtSecret: config.jwtSecret,
+      runtime: resolved,
+      config,
+      domainProofFetch: options?.domainProofFetch,
+    });
+    reverifyWorker = new AppReverifyWorker(db, resolved, options?.domainProofFetch ?? secureDomainProofFetch);
+    reverifyWorker.start();
+  }
+
   const cleanupWorker = new EphemeralCleanupWorker(db, config.cleanupIntervalMs);
   cleanupWorker.start();
 
@@ -394,6 +422,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
 
   app.addHook("onClose", async () => {
     cleanupWorker.stop();
+    await reverifyWorker?.close();
     await resolved.indexer.stop();
     await resolved.relay.close();
   });
