@@ -5,8 +5,13 @@ import {
   APP_SESSION_DEVICE_SIGNATURE_BYTES,
   APP_SESSION_DOMAIN,
   APP_SESSION_GRANT_EXTENSION_TYPE,
+  APP_SESSION_GRANT_TIME_SKEW_NS,
+  APP_SESSION_GRANTOR_DEVICE,
+  APP_SESSION_GRANTOR_WALLET,
   APP_SESSION_GROUP_EXTENSION_TYPE,
   APP_SESSION_HEADER,
+  APP_SESSION_LEAF_MAX_BYTES,
+  APP_SESSION_LEAF_MAX_GRANTS,
   APP_SESSION_MAX_TTL_MS,
   APP_SESSION_POP_BYTES,
   APP_SESSION_POP_DOMAIN,
@@ -30,10 +35,13 @@ import {
   type AppSessionServiceRevokeFields,
   ProtocolError,
   appSessionDeviceSigningBytes,
+  appSessionGrantIssuedAtWithinSkew,
+  appSessionLeafRenewalAppends,
   appSessionPopBytes,
   appSessionRenewalPreservesGrant,
   appSessionRevokeDeviceSigningBytes,
   appSessionStarRevocationCovers,
+  appSessionTimeWithinSkew,
   buildAppSessionGrantText,
   buildAppSessionRevokeText,
   buildAppSessionServiceRevokeText,
@@ -183,6 +191,10 @@ describe("app session flags and headers", () => {
     expect(SESSION_CONTEXT_KEY_DOMAIN).toBe("gram/context/session-key/v1");
     expect(APP_SESSION_GRANT_EXTENSION_TYPE).toBe(0xff02);
     expect(APP_SESSION_GROUP_EXTENSION_TYPE).toBe(0xff03);
+    expect(APP_SESSION_LEAF_MAX_GRANTS).toBe(4);
+    expect(APP_SESSION_LEAF_MAX_BYTES).toBe(16 * 1024);
+    expect(APP_SESSION_GRANTOR_WALLET).toBe(0);
+    expect(APP_SESSION_GRANTOR_DEVICE).toBe(1);
     expect(APP_SESSION_MAX_TTL_MS).toBe(30 * 24 * 60 * 60 * 1000);
     expect(APP_SESSION_DEFAULT_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000);
   });
@@ -424,6 +436,9 @@ describe("renewal preservation and star revocation bound", () => {
         renewalInput({ sessionSigningKeyHex: OTHER_SIGNING_KEY, sessionId: otherId }),
       ),
     ).toBe(false);
+    expect(
+      appSessionRenewalPreservesGrant(original, renewalInput({ sessionId: "0000000000000000" })),
+    ).toBe(false);
   });
 
   it("covers a renewed session with a later star revocation using first-issued-at", () => {
@@ -518,9 +533,142 @@ describe("leaf grant extension codec", () => {
     expect(decoded?.grants[0]?.grantText).toBe(grantText);
     expect(decoded?.grants[0]?.signature).toEqual(dummySig());
     expect(decoded?.grants[0]?.pop).toEqual(dummyPop());
+    expect(decoded?.grants[0]?.grantorKind).toBe(APP_SESSION_GRANTOR_DEVICE);
+    expect(encoded[2 + 2 + grantText.length]).toBe(APP_SESSION_GRANTOR_DEVICE);
     expect(encodeAppSessionLeafExtension({
       grants: [{ grantText, signature: dummySig(), pop: dummyPop() }],
     })).toEqual(encoded);
+  });
+
+  it("accepts 4 grants and rejects a fifth", () => {
+    const grants = [
+      {
+        grantText: buildAppSessionGrantText(
+          grantInput({
+            firstIssuedAt: "2027-01-01T00:00:00Z",
+            issuedAt: "2027-01-01T00:00:00Z",
+            expiresAt: "2027-01-08T00:00:00Z",
+          }),
+        ),
+        signature: dummySig(80),
+        pop: dummyPop(),
+      },
+      {
+        grantText: buildAppSessionGrantText(
+          renewalInput({
+            firstIssuedAt: "2027-01-01T00:00:00Z",
+            issuedAt: "2027-01-08T00:00:00Z",
+            expiresAt: "2027-01-15T00:00:00Z",
+            nonce: "11".repeat(16),
+          }),
+        ),
+        signature: dummySig(80),
+        pop: dummyPop(),
+      },
+      {
+        grantText: buildAppSessionGrantText(
+          renewalInput({
+            firstIssuedAt: "2027-01-01T00:00:00Z",
+            issuedAt: "2027-01-15T00:00:00Z",
+            expiresAt: "2027-01-22T00:00:00Z",
+            nonce: "22".repeat(16),
+          }),
+        ),
+        signature: dummySig(80),
+        pop: dummyPop(),
+      },
+      {
+        grantText: buildAppSessionGrantText(
+          renewalInput({
+            firstIssuedAt: "2027-01-01T00:00:00Z",
+            issuedAt: "2027-01-22T00:00:00Z",
+            expiresAt: "2027-01-29T00:00:00Z",
+            nonce: "33".repeat(16),
+          }),
+        ),
+        signature: dummySig(80),
+        pop: dummyPop(),
+      },
+    ];
+    const encoded = encodeAppSessionLeafExtension({ grants });
+    expect(decodeAppSessionLeafExtension(encoded)?.grants).toHaveLength(4);
+    expect(encoded[1]).toBe(4);
+    const fifth = {
+      grantText: buildAppSessionGrantText(
+        renewalInput({
+          firstIssuedAt: "2027-01-01T00:00:00Z",
+          issuedAt: "2027-01-29T00:00:00Z",
+          expiresAt: "2027-01-31T00:00:00Z",
+          nonce: "44".repeat(16),
+        }),
+      ),
+      signature: dummySig(80),
+      pop: dummyPop(),
+    };
+    expect(() => encodeAppSessionLeafExtension({ grants: [...grants, fifth] })).toThrow(ProtocolError);
+    const tooMany = encoded.slice();
+    tooMany[1] = 5;
+    expect(decodeAppSessionLeafExtension(tooMany)).toBeNull();
+  });
+
+  it("accepts a 16 KiB extension and rejects 16 KiB plus one byte", () => {
+    const grantText = buildAppSessionGrantText(grantInput());
+    const base = encodeAppSessionLeafExtension({
+      grants: [{ grantText, signature: dummySig(80), pop: dummyPop() }],
+    });
+    const pad = APP_SESSION_LEAF_MAX_BYTES - base.length;
+    const exact = encodeAppSessionLeafExtension({
+      grants: [{ grantText, signature: dummySig(80 + pad), pop: dummyPop() }],
+    });
+    expect(exact.length).toBe(APP_SESSION_LEAF_MAX_BYTES);
+    expect(decodeAppSessionLeafExtension(exact)?.grants).toHaveLength(1);
+    expect(() =>
+      encodeAppSessionLeafExtension({
+        grants: [{ grantText, signature: dummySig(81 + pad), pop: dummyPop() }],
+      }),
+    ).toThrow(ProtocolError);
+    const over = new Uint8Array(APP_SESSION_LEAF_MAX_BYTES + 1);
+    over.set(exact);
+    expect(decodeAppSessionLeafExtension(over)).toBeNull();
+  });
+
+  it("rejects a grantorKind that does not match the grant text", () => {
+    const grantText = buildAppSessionGrantText(grantInput());
+    const encoded = encodeAppSessionLeafExtension({
+      grants: [{ grantText, signature: dummySig(80), pop: dummyPop() }],
+    });
+    const kindOffset = 2 + 2 + grantText.length;
+    expect(encoded[kindOffset]).toBe(APP_SESSION_GRANTOR_WALLET);
+    const mismatched = encoded.slice();
+    mismatched[kindOffset] = APP_SESSION_GRANTOR_DEVICE;
+    expect(decodeAppSessionLeafExtension(mismatched)).toBeNull();
+  });
+
+  it("accepts a renewal that appends one grant and rejects a dropped original", () => {
+    const original = {
+      grantText: buildAppSessionGrantText(grantInput()),
+      signature: dummySig(80),
+      pop: dummyPop(),
+    };
+    const renewal = {
+      grantText: buildAppSessionGrantText(renewalInput()),
+      signature: dummySig(80),
+      pop: dummyPop(),
+    };
+    const first = encodeAppSessionLeafExtension({ grants: [original] });
+    const renewed = encodeAppSessionLeafExtension({ grants: [original, renewal] });
+    expect(appSessionLeafRenewalAppends(first, renewed)).toBe(true);
+    expect(appSessionLeafRenewalAppends(renewed, first)).toBe(false);
+    const replaced = encodeAppSessionLeafExtension({
+      grants: [
+        {
+          grantText: buildAppSessionGrantText(grantInput({ nonce: "99".repeat(16) })),
+          signature: dummySig(80),
+          pop: dummyPop(),
+        },
+      ],
+    });
+    expect(appSessionLeafRenewalAppends(first, replaced)).toBe(false);
   });
 
   it("rejects trailing bytes, truncated input, and a bad version", () => {
@@ -563,6 +711,19 @@ describe("leaf grant extension codec", () => {
         { extensionType: APP_SESSION_GRANT_EXTENSION_TYPE, extensionData: trailing },
       ]),
     ).toBeNull();
+  });
+
+  it("allows issued-at exactly 5 min after validation and rejects one nanosecond later", () => {
+    const validation = "1798826400.000000000";
+    expect(appSessionGrantIssuedAtWithinSkew("2027-01-01T18:05:00Z", validation)).toBe(true);
+    expect(appSessionGrantIssuedAtWithinSkew("2027-01-01T18:05:01Z", validation)).toBe(false);
+    const validationNs = 1798826400n * 1_000_000_000n;
+    expect(appSessionTimeWithinSkew(validationNs + APP_SESSION_GRANT_TIME_SKEW_NS, validationNs)).toBe(
+      true,
+    );
+    expect(
+      appSessionTimeWithinSkew(validationNs + APP_SESSION_GRANT_TIME_SKEW_NS + 1n, validationNs),
+    ).toBe(false);
   });
 
   it("rejects a leaf whose renewal changes origin or first-issued-at", () => {

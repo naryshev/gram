@@ -25,6 +25,11 @@ export const DEVICE_CONTEXT_KEY_DOMAIN = "gram/context/device-key/v1";
 export const APP_SESSION_SCOPE = "chat:app-threads";
 export const APP_SESSION_MAX_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 export const APP_SESSION_DEFAULT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** G4 / G14: grant `issued-at` may be at most this far after the stored validation time. */
+export const APP_SESSION_GRANT_TIME_SKEW_MS = 5 * 60 * 1000;
+export const APP_SESSION_GRANT_TIME_SKEW_NS = 5n * 60n * 1_000_000_000n;
+
+const HCS_TIMESTAMP = /^(\d+)\.(\d{1,9})$/;
 
 const VERSION_LINE = "v: 1";
 const GRANT_DISCLAIMER =
@@ -554,37 +559,71 @@ export function sessionContextKeySigningBytes(input: SessionContextKeySigningInp
 }
 
 /**
- * Renewal must keep first-issued-at, account, app, origin, and session key.
- * Also requires the same session-id and network, `purpose: renew`, and a later expiry.
+ * Renewal must keep first-issued-at, account, app-id, origin, session-id,
+ * session-signing-key, and network of the original `purpose: new` grant.
+ * Also requires `purpose: renew` and a later expiry.
  */
 export function appSessionRenewalPreservesGrant(
-  previous: AppSessionGrantFields,
+  original: AppSessionGrantFields,
   renewal: AppSessionGrantFields,
 ): boolean {
   if (renewal.purpose !== "renew") return false;
-  if (previous.purpose !== "new" && previous.purpose !== "renew") return false;
-  if (renewal.firstIssuedAt !== previous.firstIssuedAt) return false;
-  if (renewal.account !== previous.account) return false;
-  if (renewal.appId !== previous.appId) return false;
-  if (renewal.origin !== previous.origin) return false;
-  if (renewal.sessionSigningKeyHex !== previous.sessionSigningKeyHex) return false;
-  if (renewal.sessionId !== previous.sessionId) return false;
-  if (renewal.network !== previous.network) return false;
-  const previousExpires = parseTimestampMs(previous.expiresAt);
+  if (original.purpose !== "new") return false;
+  if (renewal.firstIssuedAt !== original.firstIssuedAt) return false;
+  if (renewal.account !== original.account) return false;
+  if (renewal.appId !== original.appId) return false;
+  if (renewal.origin !== original.origin) return false;
+  if (renewal.sessionSigningKeyHex !== original.sessionSigningKeyHex) return false;
+  if (renewal.sessionId !== original.sessionId) return false;
+  if (renewal.network !== original.network) return false;
+  const originalExpires = parseTimestampMs(original.expiresAt);
   const renewalExpires = parseTimestampMs(renewal.expiresAt);
-  const previousIssued = parseTimestampMs(previous.issuedAt);
+  const originalIssued = parseTimestampMs(original.issuedAt);
   const renewalIssued = parseTimestampMs(renewal.issuedAt);
   if (
-    previousExpires === null ||
+    originalExpires === null ||
     renewalExpires === null ||
-    previousIssued === null ||
+    originalIssued === null ||
     renewalIssued === null
   ) {
     return false;
   }
-  if (renewalIssued < previousIssued) return false;
-  if (renewalExpires <= previousExpires) return false;
-  return grantError(previous) === null && grantError(renewal) === null;
+  if (renewalIssued <= originalIssued) return false;
+  if (renewalExpires <= originalExpires) return false;
+  return grantError(original) === null && grantError(renewal) === null;
+}
+
+/** Full-precision HCS consensus timestamp `seconds.nanoseconds`. */
+export function parseHcsConsensusTimestampNs(timestamp: string): bigint | null {
+  if (typeof timestamp !== "string") return null;
+  const match = HCS_TIMESTAMP.exec(timestamp);
+  if (!match?.[1] || match[2] === undefined) return null;
+  const seconds = BigInt(match[1]);
+  const nanos = BigInt(match[2].padEnd(9, "0"));
+  if (nanos >= 1_000_000_000n) return null;
+  return seconds * 1_000_000_000n + nanos;
+}
+
+/**
+ * G4: reject a grant whose `issued-at` is later than `validationTimestamp` plus 5 min.
+ * Exactly 5 min is allowed. `issued-at` is the start of that UTC second.
+ */
+export function appSessionGrantIssuedAtWithinSkew(
+  issuedAt: string,
+  validationTimestamp: string,
+): boolean {
+  const issuedMs = parseTimestampMs(issuedAt);
+  const validationNs = parseHcsConsensusTimestampNs(validationTimestamp);
+  if (issuedMs === null || validationNs === null) return false;
+  const issuedNs = BigInt(issuedMs) * 1_000_000n;
+  return issuedNs <= validationNs + APP_SESSION_GRANT_TIME_SKEW_NS;
+}
+
+/** Nanosecond form of the same 5 min bound, for the G14 exact and +1 ns cases. */
+export function appSessionTimeWithinSkew(eventNs: bigint, validationNs: bigint): boolean {
+  if (typeof eventNs !== "bigint" || typeof validationNs !== "bigint") return false;
+  if (eventNs < 0n || validationNs < 0n) return false;
+  return eventNs <= validationNs + APP_SESSION_GRANT_TIME_SKEW_NS;
 }
 
 /**
