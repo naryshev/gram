@@ -559,8 +559,8 @@ export function ServersPage() {
       return {
         preview:
           act.messageCount === 1
-            ? "Encrypted message"
-            : `${act.messageCount} encrypted messages`,
+            ? "1 message"
+            : `${act.messageCount} messages`,
         stamp: formatShortTime(act.lastMessageAt),
       };
     }

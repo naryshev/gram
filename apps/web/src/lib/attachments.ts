@@ -12,7 +12,7 @@ export const MAX_ATTACHMENT_PLAINTEXT = MAX_BLOB_ATTACHMENT - ATTACHMENT_TAG_BYT
 
 export const ATTACHMENT_EMPTY_MESSAGE = "Choose a file that is larger than 0 bytes.";
 export const ATTACHMENT_OVERSIZE_MESSAGE =
-  "Attachments must be 8 MB or smaller. This file is over the encrypted attachment cap.";
+  "Attachments must be 8 MB or smaller. This file is over the attachment size limit.";
 
 export type AttachDesc = Extract<AppMessage, { t: "attach" }>;
 
@@ -55,7 +55,7 @@ export function verifyAttachmentCiphertext(
   desc: Pick<AttachDesc, "size" | "ct_sha256">,
 ): void {
   if (desc.size <= 0 || ciphertext.byteLength !== desc.size) {
-    throw new Error("Attachment ciphertext length does not match the encrypted descriptor.");
+    throw new Error("Attachment length does not match its descriptor.");
   }
   if (ciphertext.byteLength > MAX_BLOB_ATTACHMENT) {
     throw new Error(ATTACHMENT_OVERSIZE_MESSAGE);
@@ -66,14 +66,14 @@ export function verifyAttachmentCiphertext(
   }
   const actual = sha256(ciphertext);
   if (actual.byteLength !== expected.byteLength) {
-    throw new Error("Attachment ciphertext hash does not match.");
+    throw new Error("Attachment hash does not match.");
   }
   let diff = 0;
   for (let i = 0; i < actual.byteLength; i++) {
     diff |= (actual[i] ?? 0) ^ (expected[i] ?? 0);
   }
   if (diff !== 0) {
-    throw new Error("Attachment ciphertext hash does not match.");
+    throw new Error("Attachment hash does not match.");
   }
 }
 

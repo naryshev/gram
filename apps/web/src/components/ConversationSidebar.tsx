@@ -112,8 +112,8 @@ function previewFor(
       return {
         preview:
           activity.messageCount === 1
-            ? "Encrypted message"
-            : `${activity.messageCount} encrypted messages`,
+            ? "1 message"
+            : `${activity.messageCount} messages`,
         stamp: activity.lastMessageAt ?? "",
       };
     }

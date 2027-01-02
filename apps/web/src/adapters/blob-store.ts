@@ -44,7 +44,7 @@ export function createMemoryBlobStore(): BlobStore {
     configured: true,
     async uploadAttachment(ciphertext, _sha256, onProgress) {
       if (ciphertext.byteLength <= 0 || ciphertext.byteLength > MAX_BLOB_ATTACHMENT) {
-        throw new Error("Attachment ciphertext is outside the 8 MB blob cap.");
+        throw new Error("Attachment is outside the 8 MB blob cap.");
       }
       const blobId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
       blobs.set(blobId, new Uint8Array(ciphertext));
@@ -106,7 +106,7 @@ export function createApiBlobStore(
     configured: true,
     async uploadAttachment(ciphertext, sha256, onProgress) {
       if (ciphertext.byteLength <= 0 || ciphertext.byteLength > MAX_BLOB_ATTACHMENT) {
-        throw new Error("Attachment ciphertext is outside the 8 MB blob cap.");
+        throw new Error("Attachment is outside the 8 MB blob cap.");
       }
       const presign = await api.blobsPresignUpload({
         size: ciphertext.byteLength,
@@ -146,7 +146,7 @@ export function createHttpBlobStore(endpoint: string, fetchImpl: typeof fetch = 
     configured: true,
     async uploadAttachment(ciphertext, sha256, onProgress) {
       if (ciphertext.byteLength <= 0 || ciphertext.byteLength > MAX_BLOB_ATTACHMENT) {
-        throw new Error("Attachment ciphertext is outside the 8 MB blob cap.");
+        throw new Error("Attachment is outside the 8 MB blob cap.");
       }
       const presign = await fetchImpl(`${origin}/v1/blobs`, {
         method: "POST",

@@ -15,7 +15,7 @@ export function TermsPage() {
 
       <article className="static-page-card" aria-labelledby="terms-heading">
         <h1 id="terms-heading">Terms &amp; Conditions</h1>
-        <p className="static-page-meta">Last updated: December 28, 2026</p>
+        <p className="static-page-meta">Last updated: January 1, 2027</p>
         <p>
           By accessing or using Gram at <strong>usegram.app</strong> or{" "}
           <strong>app.usegram.app</strong>, you agree to these Terms &amp; Conditions.
@@ -23,14 +23,16 @@ export function TermsPage() {
 
         <h2>1. Beta &amp; Unaudited Software</h2>
         <p>
-          Gram is provided in beta and is unaudited. Do not use it for sensitive, confidential, or
-          mission-critical information.
+          Gram is provided in beta and has not been independently audited. Do not use it for sensitive, confidential, or
+          mission-critical information. Gram does not use advertising pixels or third-party
+          analytics.
         </p>
 
         <h2>2. Non-Custodial Wallet Use</h2>
         <p>
-          Gram never takes custody of your funds, private keys, or recovery phrase. Every wallet
-          connection and HBAR transfer requires your explicit approval inside your Hedera wallet.
+          You sign in with your Hedera wallet. Gram is non-custodial: it never takes custody of
+          your funds, wallet private keys, or recovery phrase. Every wallet connection and HBAR
+          transfer requires your explicit approval inside your Hedera wallet.
         </p>
 
         <h2>3. Finality of Hedera Mainnet Transfers</h2>

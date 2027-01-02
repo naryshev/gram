@@ -131,7 +131,7 @@ describe("Pending DMs & Message button everywhere", () => {
     const rawA = localStorage.getItem(pendingDmStorageKey("0.0.1111"))!;
     localStorage.setItem(pendingDmStorageKey("0.0.3333"), rawA);
     // Fail closed: undecryptable data is reported as locked and left untouched.
-    await expect(loadPendingDmQueue("0.0.3333")).rejects.toThrow(/could not be decrypted/);
+    await expect(loadPendingDmQueue("0.0.3333")).rejects.toThrow(/could not be opened/);
     expect(localStorage.getItem(pendingDmStorageKey("0.0.3333"))).toBe(rawA);
 
     const queueA = await loadPendingDmQueue("0.0.1111");

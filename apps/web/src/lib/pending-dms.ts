@@ -151,7 +151,7 @@ function readRawEnvelope(accountId: AccountId): RawEnvelopeRead {
 export class PendingDmQueueLockedError extends Error {
   readonly accountId: AccountId;
   constructor(accountId: AccountId) {
-    super("Queued messages could not be decrypted on this device.");
+    super("Queued messages could not be opened on this device.");
     this.name = "PendingDmQueueLockedError";
     this.accountId = accountId;
   }

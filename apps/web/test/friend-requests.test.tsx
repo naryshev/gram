@@ -293,7 +293,7 @@ describe("Friend & Message Requests UI", () => {
     const pane = await screen.findByRole("region", { name: "Pending message request" });
     expect(within(pane).getByText("Hey Daniel, want to test Gram?")).toBeInTheDocument();
     expect(
-      within(pane).getByText("Accept this request to start an end-to-end encrypted chat"),
+      within(pane).getByText("Accept this request to start a chat"),
     ).toBeInTheDocument();
     expect(screen.queryByLabelText("Message")).not.toBeInTheDocument();
 

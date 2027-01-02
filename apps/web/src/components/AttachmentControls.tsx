@@ -38,7 +38,7 @@ export function AttachmentBubble({
       link.download = attachment.name;
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      setStatus("Downloaded and decrypted.");
+      setStatus("Downloaded.");
     } catch (cause) {
       setError(true);
       setStatus(cause instanceof Error ? cause.message : "Attachment download failed.");
@@ -49,7 +49,7 @@ export function AttachmentBubble({
     <div className={`bubble attach${mine ? " me" : ""}`}>
       <strong>{desc.name}</strong>
       <small>
-        {desc.mime} · {desc.size} bytes encrypted
+        {desc.mime} · {desc.size} bytes
       </small>
       <button className="ghost" type="button" onClick={() => void download(desc)}>
         Download

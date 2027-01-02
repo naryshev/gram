@@ -235,7 +235,7 @@ describe("message time groups", () => {
     const log = await screen.findByRole("log", { name: "Messages" });
     await within(log).findByText("third message");
     expect(within(log).getAllByTestId("message-time-separator")).toHaveLength(2);
-    expect(within(log).getByText("Messages are end-to-end encrypted")).toBeInTheDocument();
+    expect(within(log).getByText("Beta — unaudited")).toBeInTheDocument();
     expect(screen.getByTestId("message-edited-label").textContent).toBe("Edited");
     expect(screen.getByLabelText("Pending delivery")).toBeInTheDocument();
     for (const node of log.querySelectorAll(".message-row")) {

@@ -171,7 +171,7 @@ export function GroupsPage() {
             tabIndex={0}
             aria-label="Group messages"
           >
-            <p className="encrypt-pill">Messages are end-to-end encrypted</p>
+            <p className="encrypt-pill">Beta — unaudited</p>
             {runtime.chat.hasUndecryptableMessages?.(threadKey) ||
             (visibleBubbles.length === 0 && (threadActivity[threadKey]?.messageCount ?? 0) > 0) ? (
               <p className="encrypt-pill undecryptable-notice" role="status">

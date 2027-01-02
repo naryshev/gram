@@ -320,7 +320,7 @@ describe("invite landing and device UI", () => {
     const { runtime } = runtimeWithInvite();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/chats/0.0.5678", runtime);
-    const input = await screen.findByLabelText("Attach encrypted file");
+    const input = await screen.findByLabelText("Attach file");
     const file = new File([new Uint8Array(MAX_OVERSIZE_SAFE)], "note.txt", { type: "text/plain" });
     await userUpload(input, file);
     expect(await screen.findByRole("alert")).toHaveTextContent(MISSING_BLOB_STORE_NOTICE);
@@ -345,7 +345,7 @@ describe("invite landing and device UI", () => {
     const { runtime } = runtimeWithInvite();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/chats/0.0.5678", runtime);
-    const input = await screen.findByLabelText("Attach encrypted file");
+    const input = await screen.findByLabelText("Attach file");
     const file = new File([new Uint8Array(8 * 1024 * 1024 + 1)], "big.bin");
     await userUpload(input, file);
     expect(await screen.findByRole("alert")).toHaveTextContent(/8 MB/);

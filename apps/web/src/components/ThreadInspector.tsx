@@ -478,7 +478,7 @@ export function ThreadInspector() {
       return;
     }
     try {
-      setPreviewStatus("Decrypting preview…");
+      setPreviewStatus("Loading preview…");
       const bytes = await runtime.chat.downloadAttachment(attachment);
       const blob = new Blob(
         [bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer],
