@@ -251,9 +251,9 @@ textarea {
 }
 
 .filter-pill[aria-pressed="true"] {
-  background: var(--cta);
+  background: var(--btn);
   color: var(--btnt);
-  border-color: var(--cta);
+  border-color: var(--btn);
 }
 
 .sidebar-scroll {
@@ -542,7 +542,7 @@ textarea {
 }
 
 .switch[aria-checked="true"] {
-  background: var(--cta);
+  background: var(--btn);
 }
 
 .switch[aria-checked="true"]::after {
@@ -822,7 +822,7 @@ textarea {
 
 .btn {
   border: 0;
-  background: var(--cta);
+  background: var(--btn);
   color: var(--btnt);
 }
 
@@ -1328,7 +1328,7 @@ textarea {
 }
 
 .composer-send {
-  background: var(--cta);
+  background: var(--btn);
   color: var(--btnt);
 }
 
@@ -1829,7 +1829,7 @@ textarea {
     width: 56px;
     height: 56px;
     border-radius: 50%;
-    background: var(--cta);
+    background: var(--btn);
     color: var(--btnt);
     text-decoration: none;
     box-shadow: var(--shadow-md);
@@ -2023,7 +2023,7 @@ textarea {
   z-index: 100;
   padding: 10px 16px;
   border-radius: 999px;
-  background: var(--cta);
+  background: var(--btn);
   color: var(--btnt);
   font:
     700 14px Figtree,
@@ -2168,7 +2168,7 @@ textarea {
 }
 
 .btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--cta) 88%, var(--ink));
+  background: var(--btn-hover);
   box-shadow: var(--shadow-sm);
   transform: translateY(-1px);
 }
@@ -2193,8 +2193,8 @@ textarea {
 }
 
 .filter-pill[aria-pressed="true"]:hover {
-  background: color-mix(in srgb, var(--cta) 88%, var(--ink));
-  border-color: var(--cta);
+  background: var(--btn-hover);
+  border-color: var(--btn);
 }
 
 .filter-pill:active {
@@ -2255,7 +2255,7 @@ textarea {
 }
 
 .composer-send:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--cta) 88%, var(--ink));
+  background: var(--btn-hover);
   box-shadow: var(--shadow-sm);
   transform: translateY(-1px) scale(1.03);
 }
@@ -4255,7 +4255,7 @@ select {
     width: 48px;
     height: 48px;
     border-radius: 50%;
-    background: var(--cta);
+    background: var(--btn);
     color: var(--btnt);
     text-decoration: none;
     box-shadow: var(--shadow-md);
@@ -5647,7 +5647,7 @@ select {
 }
 
 .edit-bar-save {
-  background: var(--cta);
+  background: var(--btn);
   color: var(--btnt, #ffffff);
 }
 
@@ -6577,7 +6577,7 @@ html:has(.device-link-retry-cap) .connect-device-cap-error {
     width: 48px;
     height: 48px;
     border-radius: 50%;
-    background: var(--cta);
+    background: var(--btn);
     color: var(--btnt);
     text-decoration: none;
     box-shadow: var(--shadow-md);

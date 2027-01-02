@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { FramedConfirmHost, confirmIfFramed } from "../src/components/FramedConfirm.js";
+import { FramedConfirmHost, confirmIfFramed, isEmbeddedWindow } from "../src/components/FramedConfirm.js";
 
 const originalTop = Object.getOwnPropertyDescriptor(window, "top");
 
@@ -93,5 +93,49 @@ describe("framed confirm dialog", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     await expect(decision).resolves.toBe(false);
+  });
+});
+
+describe("framed confirm is independent of the parent origin", () => {
+  function setParentOrigin(origin: string | null) {
+    Object.defineProperty(window, "top", {
+      configurable: true,
+      get: () => ({}) as Window,
+    });
+    Object.defineProperty(window.location, "ancestorOrigins", {
+      configurable: true,
+      value: origin === null ? ["null"] : [origin],
+    });
+  }
+
+  it("asks when the parent is an arbitrary https origin", async () => {
+    setParentOrigin("https://dapp.example");
+    expect(isEmbeddedWindow()).toBe(true);
+    render(<FramedConfirmHost />);
+    const decision = open("Delete this chat?");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+    await expect(decision).resolves.toBe(true);
+  });
+
+  it("asks when the parent origin is opaque or null", async () => {
+    setParentOrigin(null);
+    expect(isEmbeddedWindow()).toBe(true);
+    render(<FramedConfirmHost />);
+    open("Delete this chat?");
+    expect(screen.getByRole("dialog")).toBeTruthy();
+  });
+
+  it("treats a thrown top access as framed", () => {
+    Object.defineProperty(window, "top", {
+      configurable: true,
+      get: () => {
+        throw new DOMException("blocked", "SecurityError");
+      },
+    });
+    expect(isEmbeddedWindow()).toBe(true);
   });
 });
