@@ -19,6 +19,7 @@ function compareTimestamp(left: string, right: string): number {
  */
 export class LiveDirectory extends MemoryDirectory {
   private readonly stamps: Array<{ seq: number; consensusTimestamp: string }> = [];
+  private readonly missedAccounts = new Set<string>();
 
   note(seq: number, consensusTimestamp: string): void {
     this.stamps.push({ seq, consensusTimestamp });
@@ -30,5 +31,19 @@ export class LiveDirectory extends MemoryDirectory {
       if (compareTimestamp(event.consensusTimestamp, consensusTimestamp) <= 0) seq = Math.max(seq, event.seq);
     }
     return seq;
+  }
+
+  override async activeDevices(account: string, asOf: number) {
+    const active = await super.activeDevices(account, asOf);
+    if (active.length === 0) {
+      this.missedAccounts.add(account);
+    }
+    return active;
+  }
+
+  drainMissedAccounts(): string[] {
+    const out = [...this.missedAccounts];
+    this.missedAccounts.clear();
+    return out;
   }
 }

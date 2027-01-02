@@ -667,6 +667,10 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     await bob1.ensureReady(wBob, { explicitDeviceLink: true });
     await charlieChat.ensureReady(wCharlie, { explicitDeviceLink: true });
 
+    // Put Charlie in Alice's verified directory so MLS authService would accept Charlie's KeyPackage
+    // if the deviceSigningKeyHex comparison were bypassed.
+    await aliceChat.lookupWallet(CHARLIE);
+
     const opened = await aliceChat.openPeer(BOB);
     dmTopicId = opened.topicId;
     await aliceChat.sendText(BOB, "dm msg 1");
@@ -1167,22 +1171,31 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
 
     // Capture Dave's pre-revocation directory snapshot to serve as a stale response to Charlie.
     let serveStaleDirToCharlie = false;
+    let staleResponsesRemaining = 0;
     let cachedStaleDaveDir: unknown = null;
+    let staleDirectoryHits = 0;
 
     const charlieFetch: typeof fetch = async (input, init) => {
       const req = new Request(input, init);
       const url = new URL(req.url);
-      if (serveStaleDirToCharlie && cachedStaleDaveDir) {
+      const shouldServeStale = (serveStaleDirToCharlie || staleResponsesRemaining > 0) && cachedStaleDaveDir;
+      if (shouldServeStale) {
         if (url.pathname === `/v1/directory/${DAVE}`) {
+          staleDirectoryHits += 1;
+          if (!serveStaleDirToCharlie && staleResponsesRemaining > 0) staleResponsesRemaining -= 1;
           return new Response(JSON.stringify(cachedStaleDaveDir), {
             status: 200,
             headers: { "content-type": "application/json" },
           });
         }
-        if (url.pathname === "/v1/directory/batch") {
+        if (url.pathname === "/v1/directory" || url.pathname === "/v1/directory/batch") {
           const res = await v1.fetch(req);
           if (res.ok) {
             const body = (await res.json()) as { results: Array<{ account: string; directory: unknown }> };
+            if (body.results.some((r) => r.account === DAVE)) {
+              staleDirectoryHits += 1;
+              if (!serveStaleDirToCharlie && staleResponsesRemaining > 0) staleResponsesRemaining -= 1;
+            }
             return new Response(
               JSON.stringify({
                 results: body.results.map((r) =>
@@ -1231,17 +1244,531 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     await aliceChat.pollInbox();
     await aliceChat.sendText(`group:${aliceGroup.id}`, "after-dave-revoke");
 
-    // Charlie loads while API serves a momentarily stale directory without Dave's revocation.
+    // Charlie loads across 2 consecutive stale reloads while API serves a stale directory without Dave's revocation.
     serveStaleDirToCharlie = true;
-    await charlieChat.loadThread(`group:${charlieGroup.id}`);
+    const stale1 = (await charlieChat.loadThread(`group:${charlieGroup.id}`)).map((m) => m.text);
+    const stale2 = (await charlieChat.loadThread(`group:${charlieGroup.id}`)).map((m) => m.text);
+    expect(staleDirectoryHits).toBeGreaterThanOrEqual(2);
+    expect(stale1).not.toContain("after-dave-revoke");
+    expect(stale2).not.toContain("after-dave-revoke");
 
-    // API directory catches up; Bob sends a later message; Charlie must converge and decrypt both!
+    // API directory is still stale on reload 3's initial syncDirectory(), then heals for decryptWithRevocationRefresh's
+    // forced syncDirectory(true) — proving the in-loop reload is what recovers Charlie (kills skip-directory-reload)!
     serveStaleDirToCharlie = false;
+    staleResponsesRemaining = 1;
     await bobChat.loadThread(`group:${group.id}`);
     await bobChat.sendText(`group:${group.id}`, "much-later-message");
 
     const charlieLater = (await charlieChat.loadThread(`group:${charlieGroup.id}`)).map((m) => m.text);
     expect(charlieLater).toContain("after-dave-revoke");
     expect(charlieLater).toContain("much-later-message");
+  });
+
+  it("P114-F1: rejects non-admin 0xff01 GroupContextExtensions mutation, owner change, and admin removing owner", async () => {
+    const { createMlsEngine, MlsPolicyError, frameWelcomeForTopic } = await import("../src/lib/mls-chat.js");
+    const {
+      generateDevice,
+      loadSuite,
+      createSpikeContext,
+      takeDeviceSecret,
+      POLICY_EXTENSION_TYPE,
+      mlsContext,
+      authServiceFor,
+      addProposals,
+      exportedRatchetTree,
+    } = await import("@gram/crypto");
+    const { decodeEnvelope, encodeEnvelope, EnvelopeKind } = await import("@gram/protocol");
+    const { createGroup, createCommit, encode, mlsMessageEncoder, defaultProposalTypes, makeCustomExtension } = await import("ts-mls");
+
+    const ALICE = "0.0.10857167";
+    const BOB = "0.0.9690555";
+    const CHARLIE = "0.0.10284152";
+    const DAVE = "0.0.10284153";
+
+    const suite = await loadSuite();
+    const tmpCtx = createSpikeContext(suite);
+    const aMat = await generateDevice(tmpCtx, "mainnet", ALICE);
+    const bMat = await generateDevice(tmpCtx, "mainnet", BOB);
+    const cMat = await generateDevice(tmpCtx, "mainnet", CHARLIE);
+    const dMat = await generateDevice(tmpCtx, "mainnet", DAVE);
+
+    const aEng = await createMlsEngine({ suite, material: aMat, privatePackage: takeDeviceSecret(aMat).privatePackage });
+    const bEng = await createMlsEngine({ suite, material: bMat, privatePackage: takeDeviceSecret(bMat).privatePackage });
+    const cEng = await createMlsEngine({ suite, material: cMat, privatePackage: takeDeviceSecret(cMat).privatePackage });
+    const dEng = await createMlsEngine({ suite, material: dMat, privatePackage: takeDeviceSecret(dMat).privatePackage });
+
+    for (const dir of [aEng.directory, bEng.directory, cEng.directory, dEng.directory]) {
+      for (const m of [aMat, bMat, cMat, dMat]) {
+        const seq = dir.bind({
+          network: "mainnet",
+          account: m.account,
+          deviceId: m.deviceId,
+          signaturePublicKey: m.publicPackage.leafNode.signaturePublicKey,
+        });
+        dir.note(seq, "1700000000.000000001");
+      }
+    }
+
+    // Create a group whose 0xff01 policy has owner=ALICE and admins=[ALICE, DAVE] (BOB & CHARLIE are non-admins).
+    const initialPolicyExt = makeCustomExtension({
+      extensionType: POLICY_EXTENSION_TYPE,
+      extensionData: new TextEncoder().encode(
+        JSON.stringify({ v: 1, network: "mainnet", owner: ALICE, admins: [ALICE, DAVE] }),
+      ),
+    });
+    const asOf = aEng.directory.head();
+    let aState = await createGroup({
+      context: {
+        cipherSuite: aEng.ctx.cipherSuite,
+        authService: authServiceFor(aEng.ctx, asOf, { network: "mainnet" }),
+      },
+      groupId: crypto.getRandomValues(new Uint8Array(32)),
+      keyPackage: aMat.publicPackage,
+      privateKeyPackage: takeDeviceSecret(aMat).privatePackage,
+      extensions: [initialPolicyExt],
+    });
+    const adds = await addProposals(aEng.ctx, aState, [bMat.publicPackage, cMat.publicPackage, dMat.publicPackage], asOf);
+    const created = await createCommit({
+      context: mlsContext(aEng.ctx, aState, asOf),
+      state: aState,
+      extraProposals: adds,
+      ratchetTreeExtension: false,
+    });
+    aState = created.newState;
+    const tree = await exportedRatchetTree(aEng.ctx, aState);
+    const wEnv = decodeEnvelope(
+      frameWelcomeForTopic("0.0.99201", encode(mlsMessageEncoder, created.welcome!), tree),
+    )!;
+    const bState = await bEng.joinWelcome(wEnv.body, bEng.directory.head());
+    const cState = await cEng.joinWelcome(wEnv.body, cEng.directory.head());
+    const dState = await dEng.joinWelcome(wEnv.body, dEng.directory.head());
+
+    // (a) Non-admin Bob tries to overwrite 0xff01 via group_context_extensions (proposalType 7) -> REJECTED!
+    const bobGce = await createCommit({
+      context: mlsContext(bEng.ctx, bState, bEng.directory.head()),
+      state: bState,
+      extraProposals: [
+        {
+          proposalType: defaultProposalTypes.group_context_extensions,
+          groupContextExtensions: {
+            extensions: [
+              makeCustomExtension({
+                extensionType: POLICY_EXTENSION_TYPE,
+                extensionData: new TextEncoder().encode(
+                  JSON.stringify({ v: 1, network: "mainnet", owner: BOB, admins: [BOB] }),
+                ),
+              }),
+            ],
+          },
+        },
+      ],
+      ratchetTreeExtension: false,
+    });
+    const bobGceEnv = encodeEnvelope({
+      ver: 1,
+      kind: EnvelopeKind.MLS_COMMIT,
+      offchain: false,
+      body: encode(mlsMessageEncoder, bobGce.commit),
+    });
+    await expect(
+      cEng.decryptApp(
+        cState,
+        "0.0.99201",
+        { topicId: "0.0.99201", firstSeq: 2, lastSeq: 2, consensusTimestamp: "1700000002.000000001", payload: bobGceEnv },
+        { isDm: false, revoked: new Set() },
+      ),
+    ).rejects.toThrow(MlsPolicyError);
+
+    // (b) Admin Dave tries to mutate 0xff01 to change owner or drop ALICE -> REJECTED!
+    const daveGce = await createCommit({
+      context: mlsContext(dEng.ctx, dState, dEng.directory.head()),
+      state: dState,
+      extraProposals: [
+        {
+          proposalType: defaultProposalTypes.group_context_extensions,
+          groupContextExtensions: {
+            extensions: [
+              makeCustomExtension({
+                extensionType: POLICY_EXTENSION_TYPE,
+                extensionData: new TextEncoder().encode(
+                  JSON.stringify({ v: 1, network: "mainnet", owner: DAVE, admins: [DAVE] }),
+                ),
+              }),
+            ],
+          },
+        },
+      ],
+      ratchetTreeExtension: false,
+    });
+    const daveGceEnv = encodeEnvelope({
+      ver: 1,
+      kind: EnvelopeKind.MLS_COMMIT,
+      offchain: false,
+      body: encode(mlsMessageEncoder, daveGce.commit),
+    });
+    await expect(
+      cEng.decryptApp(
+        cState,
+        "0.0.99201",
+        { topicId: "0.0.99201", firstSeq: 3, lastSeq: 3, consensusTimestamp: "1700000003.000000001", payload: daveGceEnv },
+        { isDm: false, revoked: new Set() },
+      ),
+    ).rejects.toThrow(MlsPolicyError);
+
+    // (c) Admin Dave tries to kick owner ALICE directly -> REJECTED (kills allow-owner-removal mutation)!
+    const daveKickOwner = await dEng.removeAccounts(dState, [ALICE]);
+    await expect(
+      cEng.decryptApp(
+        cState,
+        "0.0.99201",
+        { topicId: "0.0.99201", firstSeq: 4, lastSeq: 4, consensusTimestamp: "1700000004.000000001", payload: daveKickOwner.commitEnvelope },
+        { isDm: false, revoked: new Set() },
+      ),
+    ).rejects.toThrow(MlsPolicyError);
+  });
+
+  it("P114-F2: relay lag exceeding backoff persists pendingCommit, fails closed, and converges without fork on retry", async () => {
+    const { ALICE, BOB, v1, mirror, aliceWallet, bobWallet } = await makeHarness();
+
+    let dmTopicId: string | null = null;
+    let lagAllAliceGets = false;
+
+    const aliceFetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      if (lagAllAliceGets && req.method === "GET" && dmTopicId && url.pathname === `/v1/topics/${dmTopicId}/messages`) {
+        return new Response(JSON.stringify({ messages: [] }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return v1.fetch(req);
+    };
+
+    const aliceChat = createChatService(mirror, "0.0.77", storeFactory(), undefined, {
+      ...apiChatOptions(v1),
+      fetch: aliceFetch,
+    });
+    const bob1 = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+
+    await aliceChat.ensureReady(aliceWallet, { explicitDeviceLink: true });
+    await bob1.ensureReady(bobWallet, { explicitDeviceLink: true });
+
+    const opened = await aliceChat.openPeer(BOB);
+    dmTopicId = opened.topicId!;
+    await aliceChat.sendText(BOB, "seed");
+    await bob1.pollInbox();
+    await bob1.loadThread(ALICE);
+
+    // Link Bob device 2 and revoke Bob device 1 so Alice posts a sync commit.
+    localStorage.clear();
+    sessionStorage.clear();
+    const bob2 = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    await bob2.ensureReady(bobWallet, { explicitDeviceLink: true });
+
+    // Lag ALL GETs for Alice past the entire backoff loop (>3.5s) -> must fail closed and persist pendingCommit.
+    // (Also kills drop-lastseq mutation alone: without !observedPosted, send 1 would not throw!)
+    lagAllAliceGets = true;
+    await expect(aliceChat.sendText(BOB, "fail-closed-under-long-lag")).rejects.toThrow(/confirm commit ordering/i);
+
+    // While still lagging, a second send must ALSO fail closed (never send on unresolved pendingCommit).
+    await expect(aliceChat.sendText(BOB, "still-lagging")).rejects.toThrow(/previous group update|confirm commit ordering/i);
+
+    // Lag clears: Alice's retry adopts pendingCommit and sends cleanly; Bob1 & Bob2 converge without fork!
+    lagAllAliceGets = false;
+    await aliceChat.sendText(BOB, "secret-retry-after-lag");
+    await bob1.loadThread(ALICE);
+    await bob1.sendText(ALICE, "bob1-after-lag");
+    await bob2.pollInbox();
+
+    const aSeen = (await aliceChat.loadThread(BOB)).map((m) => m.text);
+    const b1Seen = (await bob1.loadThread(ALICE)).map((m) => m.text);
+    const b2Seen = (await bob2.loadThread(ALICE)).map((m) => m.text);
+
+    expect(aSeen).toContain("bob1-after-lag");
+    expect(b1Seen).toContain("secret-retry-after-lag");
+    expect(b2Seen).toContain("secret-retry-after-lag");
+    expect(b2Seen).toContain("bob1-after-lag");
+  }, 15_000);
+
+  it("P114-F3: transient sequence gap defers cursor advancement instead of permanently skipping a missing commit", async () => {
+    const { decodeEnvelope, decodeBase64Url, EnvelopeKind } = await import("@gram/protocol");
+    const { ALICE, BOB, v1, mirror, aliceWallet, bobWallet } = await makeHarness();
+
+    let dmTopicId: string | null = null;
+    let dropCommitOnce = false;
+    let droppedSeq: number | null = null;
+
+    const bob1Fetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      const res = await v1.fetch(req);
+      if (dropCommitOnce && req.method === "GET" && dmTopicId && url.pathname === `/v1/topics/${dmTopicId}/messages` && res.ok) {
+        const data = (await res.json()) as { messages: Array<{ firstSeq: number; lastSeq: number; payload: string }> };
+        const commitMsg = data.messages.find((m) => {
+          const bytes = decodeBase64Url(m.payload);
+          const env = bytes ? decodeEnvelope(bytes) : null;
+          return env?.kind === EnvelopeKind.MLS_COMMIT;
+        });
+        if (commitMsg) {
+          droppedSeq = commitMsg.lastSeq;
+          dropCommitOnce = false;
+          return new Response(
+            JSON.stringify({ messages: data.messages.filter((m) => m.lastSeq !== commitMsg.lastSeq) }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+      }
+      return res;
+    };
+
+    const aliceChat = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    const bob1 = createChatService(mirror, "0.0.77", storeFactory(), undefined, {
+      ...apiChatOptions(v1),
+      fetch: bob1Fetch,
+    });
+
+    await aliceChat.ensureReady(aliceWallet, { explicitDeviceLink: true });
+    await bob1.ensureReady(bobWallet, { explicitDeviceLink: true });
+
+    const opened = await aliceChat.openPeer(BOB);
+    dmTopicId = opened.topicId!;
+    await aliceChat.sendText(BOB, "seed-before-gap");
+    await bob1.pollInbox();
+    expect((await bob1.loadThread(ALICE)).map((m) => m.text)).toContain("seed-before-gap");
+
+    // Link Bob2 so Alice posts an MLS_COMMIT (seq N) + MLS_APP (seq N+1).
+    localStorage.clear();
+    sessionStorage.clear();
+    const bob2 = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    await bob2.ensureReady(bobWallet, { explicitDeviceLink: true });
+
+    await aliceChat.sendText(BOB, "after-gap-1");
+
+    // Omit the MLS_COMMIT once on Bob1's read (returning only seq N+1 MLS_APP).
+    dropCommitOnce = true;
+    const try1 = (await bob1.loadThread(ALICE)).map((m) => m.text);
+    expect(droppedSeq).not.toBeNull();
+    expect(try1).not.toContain("after-gap-1");
+
+    // Gap heals: Bob1 must apply seq N and decrypt both messages!
+    await aliceChat.sendText(BOB, "after-gap-healed");
+    const try2 = (await bob1.loadThread(ALICE)).map((m) => m.text);
+    expect(try2).toContain("after-gap-1");
+    expect(try2).toContain("after-gap-healed");
+  });
+
+  it("P114-F5: receiver without new member directory binding refreshes directory on admin-add and emits member-added notice", async () => {
+    await import("../src/polyfills.js");
+    const { PrivateKey } = await import("@hiero-ledger/sdk");
+    const { ALICE, BOB, v1 } = await makeHarness();
+    const CHARLIE = "0.0.10284152";
+    const DAVE = "0.0.10284153";
+    const aliceKey = PrivateKey.generateED25519();
+    const bobKey = PrivateKey.generateED25519();
+    const charlieKey = PrivateKey.generateED25519();
+    const daveKey = PrivateKey.generateED25519();
+    const keys: Record<string, string> = {
+      [ALICE]: aliceKey.publicKey.toStringRaw(),
+      [BOB]: bobKey.publicKey.toStringRaw(),
+      [CHARLIE]: charlieKey.publicKey.toStringRaw(),
+      [DAVE]: daveKey.publicKey.toStringRaw(),
+    };
+    const mirror3: MirrorClient = {
+      async getAccount(accountId) {
+        const keyHex = keys[accountId];
+        if (!keyHex) return null;
+        return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex };
+      },
+      async getMessages() {
+        return [];
+      },
+      async getTransaction() {
+        return null;
+      },
+    };
+    const makeW = (accountId: string, key: typeof aliceKey) =>
+      createMemorySession({
+        accountId,
+        async signMessage(message: string) {
+          const sig = key.sign(
+            new TextEncoder().encode(`\x19Hedera Signed Message:\n${message.length}${message}`),
+          );
+          return { signatureMapB64url: encodeBase64Url(sig) };
+        },
+        async executeTransaction() {
+          return { transactionId: `${accountId}@1700000000.000000001` };
+        },
+      });
+
+    const aliceChat = createChatService(mirror3, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    const bobChat = createChatService(mirror3, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    const charlieChat = createChatService(mirror3, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    const daveChat = createChatService(mirror3, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+
+    await aliceChat.ensureReady(makeW(ALICE, aliceKey), { explicitDeviceLink: true });
+    await bobChat.ensureReady(makeW(BOB, bobKey), { explicitDeviceLink: true });
+    await charlieChat.ensureReady(makeW(CHARLIE, charlieKey), { explicitDeviceLink: true });
+
+    const group = await aliceChat.createGroup("P114-F5 Group", [BOB, CHARLIE]);
+    await charlieChat.pollInbox();
+    const charlieGroup = charlieChat.listGroups().find((g) => g.topicId === group.topicId)!;
+    await charlieChat.loadThread(`group:${charlieGroup.id}`);
+
+    // Dave links AFTER Charlie has already loaded the group (Charlie has NEVER seen Dave's directory binding).
+    await daveChat.ensureReady(makeW(DAVE, daveKey), { explicitDeviceLink: true });
+
+    // Real owner Alice adds Dave and sends a message.
+    await aliceChat.addGroupMembers(group.id, [DAVE]);
+    await aliceChat.sendText(`group:${group.id}`, "welcome-dave");
+
+    // Charlie loads without manually looking up Dave -> must refresh directory, accept commit, emit notice, and decrypt!
+    const charlieMsgs = await charlieChat.loadThread(`group:${charlieGroup.id}`);
+    expect(charlieMsgs.map((m) => m.text)).toContain("welcome-dave");
+    expect(
+      charlieMsgs.some((m) => m.systemEvent?.kind === "group-member-added" && m.text?.includes(DAVE)),
+    ).toBe(true);
+  });
+
+  it("kills restore-owner-union mutation: spoofed server group.owner cannot authorize kicking a non-admin member", async () => {
+    await import("../src/polyfills.js");
+    const { PrivateKey } = await import("@hiero-ledger/sdk");
+    const { ALICE, BOB, v1 } = await makeHarness();
+    const CHARLIE = "0.0.10284152";
+    const DAVE = "0.0.10284153";
+    const aliceKey = PrivateKey.generateED25519();
+    const bobKey = PrivateKey.generateED25519();
+    const charlieKey = PrivateKey.generateED25519();
+    const daveKey = PrivateKey.generateED25519();
+    const keys: Record<string, string> = {
+      [ALICE]: aliceKey.publicKey.toStringRaw(),
+      [BOB]: bobKey.publicKey.toStringRaw(),
+      [CHARLIE]: charlieKey.publicKey.toStringRaw(),
+      [DAVE]: daveKey.publicKey.toStringRaw(),
+    };
+    const mirror4: MirrorClient = {
+      async getAccount(accountId) {
+        const keyHex = keys[accountId];
+        if (!keyHex) return null;
+        return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex };
+      },
+      async getMessages() {
+        return [];
+      },
+      async getTransaction() {
+        return null;
+      },
+    };
+    const makeW = (accountId: string, key: typeof aliceKey) =>
+      createMemorySession({
+        accountId,
+        async signMessage(message: string) {
+          const sig = key.sign(
+            new TextEncoder().encode(`\x19Hedera Signed Message:\n${message.length}${message}`),
+          );
+          return { signatureMapB64url: encodeBase64Url(sig) };
+        },
+        async executeTransaction() {
+          return { transactionId: `${accountId}@1700000000.000000001` };
+        },
+      });
+
+    let bobAuthHeader: string | null = null;
+    // Spoof /v1/conversations for Charlie so Charlie's local group.owner is set to BOB (reordered members[0])!
+    const charlieSpoofFetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      const res = await v1.fetch(req);
+      if (req.method === "GET" && url.pathname === "/v1/conversations" && res.ok) {
+        const data = (await res.json()) as { conversations: Array<{ members?: string[]; role?: string; kind?: string }> };
+        return new Response(
+          JSON.stringify({
+            ...data,
+            conversations: data.conversations.map((c) =>
+              c.kind === "group"
+                ? { ...c, members: [BOB, ALICE, CHARLIE, DAVE], role: "member" }
+                : c,
+            ),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return res;
+    };
+
+    const bobStore = storeFactory();
+    const bobChat = createChatService(mirror4, "0.0.77", bobStore, undefined, {
+      ...apiChatOptions(v1),
+      fetch: async (input, init) => {
+        const req = new Request(input, init);
+        const auth = req.headers.get("authorization");
+        if (auth) bobAuthHeader = auth;
+        return v1.fetch(req);
+      },
+    });
+    const aliceChat = createChatService(mirror4, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    const charlieStore = storeFactory();
+    const charlieReg = createChatService(mirror4, "0.0.77", charlieStore, undefined, apiChatOptions(v1));
+    const daveChat = createChatService(mirror4, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+
+    await aliceChat.ensureReady(makeW(ALICE, aliceKey), { explicitDeviceLink: true });
+    await bobChat.ensureReady(makeW(BOB, bobKey), { explicitDeviceLink: true });
+    await charlieReg.ensureReady(makeW(CHARLIE, charlieKey), { explicitDeviceLink: true });
+    await daveChat.ensureReady(makeW(DAVE, daveKey), { explicitDeviceLink: true });
+
+    // Alice creates group; then Charlie's fresh client session runs syncServerGroups with spoofed
+    // /v1/conversations BEFORE pollInbox, setting Charlie's local group.owner = BOB!
+    const group = await aliceChat.createGroup("Spoof Owner Group", [BOB, CHARLIE, DAVE]);
+    await bobChat.pollInbox();
+    const charlieChat = createChatService(mirror4, "0.0.77", charlieStore, undefined, {
+      ...apiChatOptions(v1),
+      fetch: charlieSpoofFetch,
+    });
+    await charlieChat.ensureReady(makeW(CHARLIE, charlieKey), { explicitDeviceLink: true });
+    // Now Charlie's group.owner is BOB (from spoofed /v1/conversations), while MLS 0xff01 owner is ALICE.
+    const charlieGroup = charlieChat.listGroups().find((g) => g.topicId === group.topicId)!;
+    expect(charlieGroup.owner).toBe(BOB);
+    await charlieChat.pollInbox();
+    await charlieChat.loadThread(`group:${charlieGroup.id}`);
+
+    // Bob constructs a raw MLS commit kicking non-admin DAVE using Bob's persisted MLS state & device key!
+    const { importWrappedState } = await import("@gram/crypto");
+    const { loadDevice } = await import("../src/lib/device-keys.js");
+    const { createMlsEngine } = await import("../src/lib/mls-chat.js");
+    const bobDevice = (await loadDevice(bobStore(`${BOB}:device`), BOB))!;
+    const bobMlsState = await importWrappedState(bobStore(`${BOB}:${group.topicId}`));
+    const bobEng = await createMlsEngine(bobDevice);
+    // Bind Alice, Bob, Charlie, Dave into bobEng.directory so Bob can build the commit + app message.
+    const rawDirRes = await v1.fetch(`https://api.test/v1/directory?accounts=${ALICE},${BOB},${CHARLIE},${DAVE}`);
+    const rawDir = (await rawDirRes.json()) as { results: Array<{ account: string; directory: { devices: Array<{ deviceId: string; binding: { text: string }; hcs: { consensusTimestamp: string } }> } }> };
+    const { parseBindingText } = await import("@gram/protocol");
+    for (const row of rawDir.results) {
+      for (const dev of row.directory.devices) {
+        const parsed = parseBindingText(dev.binding.text);
+        if (!parsed) continue;
+        const rawKey = Uint8Array.from(parsed.deviceSigningKeyHex.match(/../g)!.map((h) => parseInt(h, 16)));
+        const seq = bobEng.directory.bind({ network: "mainnet", account: row.account, deviceId: dev.deviceId, signaturePublicKey: rawKey });
+        bobEng.directory.note(seq, dev.hcs.consensusTimestamp);
+      }
+    }
+    const kicked = await bobEng.removeAccounts(bobMlsState, [DAVE]);
+    const enc = await bobEng.encryptBytes(
+      kicked.state,
+      new TextEncoder().encode(JSON.stringify({ v: 1, t: "text", body: "bob-kicked-dave-via-spoofed-owner" })),
+    );
+    await v1.fetch(`https://api.test/v1/topics/${group.topicId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: bobAuthHeader! },
+      body: JSON.stringify({ envelope: encodeBase64Url(kicked.commitEnvelope) }),
+    });
+    await v1.fetch(`https://api.test/v1/topics/${group.topicId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: bobAuthHeader! },
+      body: JSON.stringify({ envelope: encodeBase64Url(enc.envelope) }),
+    });
+
+    // Charlie MUST reject Bob's commit (ignoring spoofed group.owner = BOB) and NOT decrypt Bob's post-kick message!
+    const charlieMsgs = (await charlieChat.loadThread(`group:${charlieGroup.id}`)).map((m) => m.text);
+    expect(charlieMsgs).not.toContain("bob-kicked-dave-via-spoofed-owner");
   });
 });

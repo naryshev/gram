@@ -63,7 +63,10 @@ export interface CommitPolicy {
   revoked: Set<string>;
 }
 
-export type MlsPolicyErrorCode = "UNAUTHORIZED_ADD" | "MISSING_REVOCATION";
+export type MlsPolicyErrorCode =
+  | "UNAUTHORIZED_ADD"
+  | "MISSING_REVOCATION"
+  | "POLICY_EXTENSION_VIOLATION";
 
 export class MlsPolicyError extends Error {
   readonly code: MlsPolicyErrorCode;
@@ -403,7 +406,11 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
         return { state, plaintext: null, sender: null };
       }
       const before = state;
-      const result = await process({ ctx, state, topicId, message });
+      const processCtx =
+        envelope.kind === EnvelopeKind.MLS_COMMIT
+          ? { cipherSuite: ctx.cipherSuite, directory: ctx.directory }
+          : ctx;
+      const result = await process({ ctx: processCtx, state, topicId, message });
       const next = "newState" in result && result.newState ? result.newState : state;
       const sender = senderAccount(before, result.senderLeafIndex);
       let membershipChange: MlsMembershipChange | undefined;
@@ -489,16 +496,39 @@ export function leafIndicesForDevices(state: ClientState, targets: Set<string>):
   return indices;
 }
 
-export function policyAdminsFromState(state: ClientState): Set<string> {
+interface ParsedPolicyExtension {
+  count: number;
+  raw: Uint8Array | null;
+  owner: string | null;
+  admins: Set<string>;
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function parsePolicyExtension(state: ClientState): ParsedPolicyExtension {
+  let count = 0;
+  let raw: Uint8Array | null = null;
+  let owner: string | null = null;
   const admins = new Set<string>();
   for (const ext of state.groupContext.extensions) {
     if (ext.extensionType !== POLICY_EXTENSION_TYPE) continue;
+    count += 1;
+    if (count === 1) raw = ext.extensionData;
     try {
       const parsed = JSON.parse(new TextDecoder().decode(ext.extensionData)) as {
         owner?: unknown;
         admins?: unknown;
       };
-      if (typeof parsed.owner === "string") admins.add(parsed.owner);
+      if (typeof parsed.owner === "string") {
+        if (owner === null) owner = parsed.owner;
+        admins.add(parsed.owner);
+      }
       if (Array.isArray(parsed.admins)) {
         for (const admin of parsed.admins) {
           if (typeof admin === "string") admins.add(admin);
@@ -508,7 +538,74 @@ export function policyAdminsFromState(state: ClientState): Set<string> {
       // Ignore malformed policy extension.
     }
   }
-  return admins;
+  return { count, raw, owner, admins };
+}
+
+export function policyAdminsFromState(state: ClientState): Set<string> {
+  return parsePolicyExtension(state).admins;
+}
+
+function assertPolicyExtensionUnchangedOrAuthorized(
+  before: ClientState,
+  next: ClientState,
+  sender: string | null,
+  isDm: boolean,
+): void {
+  const prev = parsePolicyExtension(before);
+  const curr = parsePolicyExtension(next);
+
+  // Reject injecting a policy extension onto a group that had none.
+  if (prev.count === 0) {
+    if (curr.count > 0) {
+      throw new MlsPolicyError(
+        "Commit tried to inject a policy extension.",
+        "POLICY_EXTENSION_VIOLATION",
+      );
+    }
+    return;
+  }
+
+  // Reject stripping or duplicating the policy extension.
+  if (curr.count !== 1 || !curr.raw || !prev.raw) {
+    throw new MlsPolicyError(
+      "Commit tried to strip or duplicate the group policy extension.",
+      "POLICY_EXTENSION_VIOLATION",
+    );
+  }
+
+  if (bytesEqual(prev.raw, curr.raw)) return;
+
+  // Any mutation of 0xff01 requires a non-DM group and a sender who is already an admin in BEFORE.
+  if (isDm || !sender || !prev.admins.has(sender)) {
+    throw new MlsPolicyError(
+      "Non-admin commit tried to modify the group policy extension.",
+      "POLICY_EXTENSION_VIOLATION",
+    );
+  }
+
+  // Owner is strictly immutable and can never be dropped from admins.
+  if (curr.owner !== prev.owner) {
+    throw new MlsPolicyError(
+      "Commit tried to change the immutable group owner.",
+      "POLICY_EXTENSION_VIOLATION",
+    );
+  }
+  if (prev.owner && !curr.admins.has(prev.owner)) {
+    throw new MlsPolicyError(
+      "Commit tried to drop the group owner from admins.",
+      "POLICY_EXTENSION_VIOLATION",
+    );
+  }
+
+  // Existing admins cannot be demoted by another member (protects owners/admins from kick-after-demote).
+  for (const admin of prev.admins) {
+    if (!curr.admins.has(admin) && admin !== sender) {
+      throw new MlsPolicyError(
+        `Commit tried to demote admin ${admin}.`,
+        "POLICY_EXTENSION_VIOLATION",
+      );
+    }
+  }
 }
 
 function assertCommitPolicy(
@@ -517,6 +614,9 @@ function assertCommitPolicy(
   sender: string | null,
   policy: CommitPolicy,
 ): void {
+  // 0. Validate 0xff01 policy extension before trusting any membership change.
+  assertPolicyExtensionUnchangedOrAuthorized(before, next, sender, policy.isDm);
+
   const beforeDevices = devicesInState(before);
   const nextDevices = devicesInState(next);
   const beforeAccounts = new Set(accountsFromState(before));
