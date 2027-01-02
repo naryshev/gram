@@ -10004,9 +10004,14 @@ export function createChatService(
         device,
       });
       if (restored) return this.cachedThreadBubbles();
+      if (!gesture) {
+        throw new silent.HistoryBackupClientError(
+          "needs-tap",
+          "Open Gram on another linked device, or tap again to restore with the wallet.",
+        );
+      }
       const signer = this.historyBackupSigner;
       if (!signer) throw new Error("Backup signing is not available until Chain exposes signHistoryBackupMessage.");
-      if (!gesture) throw new Error("Backup signing needs a tap gesture.");
       return silent.restoreHistoryBackupWithTap({
         api: explicitApiClient(api),
         signer,

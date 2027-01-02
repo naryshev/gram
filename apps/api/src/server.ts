@@ -27,7 +27,6 @@ import { readReceiptsRoutes } from "./routes/read-receipts.js";
 import { typingIndicatorsRoutes } from "./routes/typing-indicators.js";
 import { chatStateRoutes } from "./routes/chat-state.js";
 import { historyBackupRoutes } from "./routes/history-backup.js";
-import { sweepHistoryBackupDeletes } from "./history-backup/service.js";
 import { inviteRoutes } from "./routes/invites.js";
 import { keyPackageRoutes } from "./routes/keypackages.js";
 import { topicRoutes } from "./routes/topics.js";
@@ -390,9 +389,6 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
 
   const cleanupWorker = new EphemeralCleanupWorker(db, config.cleanupIntervalMs, resolved.blobs);
   cleanupWorker.start();
-  void sweepHistoryBackupDeletes(db, resolved.blobs).catch((cause) => {
-    console.error("history backup startup sweep failed", cause);
-  });
 
   if (config.exploreIndexerEnabled) {
     resolved.indexer.start();

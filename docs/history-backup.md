@@ -14,12 +14,14 @@ Login signs a server nonce that the server sees. That signature is never backup 
 
 HashPack prefixes every `hedera_signMessage` with `"\x19Hedera Signed Message:\n" + len`. That prefix separates message signatures from transaction signatures. It does not separate Gram login, device binding, revoke, and backup messages from each other.
 
-Gram owns the backup text. `buildHistoryBackupUnlockText` in `@gram/crypto` is the single builder. The first line is exactly `gram: history-backup v1`. Then the account and network lines, then the disclaimer:
+Gram owns the backup text. `buildHistoryBackupUnlockText` in `@gram/crypto` is the single builder. The first line is exactly `gram: history-backup v1`. Then the account, network, generation, and key-id lines, then the disclaimer:
 
 ```text
 gram: history-backup v1
 account: 0.0.9690555
 network: mainnet
+generation: 1
+key-id: 11111111111111111111111111111111
 
 Signing this message unlocks your encrypted Gram chat history backup.
 It does not move funds or authorize any transaction.
@@ -50,7 +52,9 @@ Re-enable reuses the existing `K` from cache or device handoff. If a backup alre
 
 ## UX cost
 
-The determinism check needs two HashPack approvals: the first tap, then an explicit "Tap again to confirm" step. This is an open decision for Daniel.
+Two HashPack approvals happen only once, when backup is first enabled: the first tap, then `Tap again to confirm`. Re-enable does not ask for another wallet signature.
+
+Restore and adding another device use device handoff by default and need zero wallet prompts. A wallet signature is used only when the user taps Restore and no other device can hand off `K`. That path asks for one signature.
 
 ## API
 
@@ -79,7 +83,7 @@ Stored fields beyond size, created_at, and seq:
 - `totalBytes`, `chunkCount`, `wrapperCount`, `updatedAt`: quota and ETag.
 - wrap-key `deviceId`, `wrapPk`, `wrapSig`, `keyId`: the signed handoff record. The server stores the signature opaquely and does not verify it. The sender verifies it against the directory binding.
 
-List ETags are a hash of the listed ids. PUT and DELETE take a per-account advisory lock. The pending sweep row is written before the S3 object.
+List ETags are a hash of the listed ids. PUT, DELETE, wrap-key publish, and sweep take a per-account advisory lock. Quota is reserved before the S3 put. An in-flight upload writes a `pending` sweep row with `not_before = now + 15 minutes`. Sweep skips live keys and unexpired pending keys. A rejected commit leaves a tombstone queue row. Sweep runs once at boot from the cleanup worker. After 8 failed deletes the row stops retrying. Chunk AEAD binds a stable per-chunk index stored in the ciphertext header and AAD, plus `keyId` and `generation`. Restore reads that header index and does not use the server seq. Concurrent uploads and re-enable keep encrypt and decrypt in agreement because the index travels with the blob. A restored device reuses the existing `keyId` and `K`. The client rejects a server generation lower than the last generation it has seen. A device that has never seen this account still trusts the first generation the server reports.
 
 ## Login hook
 
@@ -108,8 +112,9 @@ A malicious dApp can ask for the same backup signature. The `gram: history-backu
 - The server cannot choose the wrap public key. Handoff seals `K` only after the recipient device signature verifies against the directory binding.
 - The wrap secret and `K` are wrapped under non-extractable IndexedDB keys.
 - Device wraps bind version, account, recipient device id, and key id.
-- Re-enable reuses `K` and does not orphan existing chunks.
+- Re-enable reuses `K` and `keyId` and uploads only new local history.
+- Chunk decrypt uses the index stored in the blob, not the server seq.
 - A signature unwraps `K` only for the exact backup message bytes.
 - Cancelling the second tap leaves device handoff in place and offers a recovery code. It does not create a signature wrapper.
-- The two-approval enable cost is an open product decision for Daniel.
+- Two HashPack approvals are required only on first enable. Restore defaults to device handoff with zero prompts.
 - XSS can read IndexedDB backup state, same class as local chat history.

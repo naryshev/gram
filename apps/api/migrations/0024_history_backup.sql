@@ -33,6 +33,9 @@ CREATE TABLE IF NOT EXISTS history_backup_chunks (
 CREATE UNIQUE INDEX IF NOT EXISTS history_backup_chunks_epoch_seq_uidx
   ON history_backup_chunks (account, key_id, seq);
 
+CREATE INDEX IF NOT EXISTS history_backup_chunks_object_key_idx
+  ON history_backup_chunks (object_key);
+
 CREATE TABLE IF NOT EXISTS history_backup_wrappers (
   account TEXT NOT NULL REFERENCES accounts(account),
   wrapper_id TEXT NOT NULL,
@@ -44,6 +47,9 @@ CREATE TABLE IF NOT EXISTS history_backup_wrappers (
   CONSTRAINT history_backup_wrappers_seq CHECK (seq >= 1),
   CONSTRAINT history_backup_wrappers_size CHECK (size >= 1 AND size <= 1048576)
 );
+
+CREATE INDEX IF NOT EXISTS history_backup_wrappers_object_key_idx
+  ON history_backup_wrappers (object_key);
 
 CREATE TABLE IF NOT EXISTS history_backup_wrap_keys (
   account TEXT NOT NULL REFERENCES accounts(account),
@@ -60,8 +66,18 @@ CREATE TABLE IF NOT EXISTS history_backup_wrap_keys (
 CREATE TABLE IF NOT EXISTS history_backup_pending_deletes (
   object_key TEXT PRIMARY KEY,
   account TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'tombstone',
+  not_before TIMESTAMPTZ NOT NULL DEFAULT now(),
+  size INTEGER NOT NULL DEFAULT 0,
+  kind TEXT NOT NULL DEFAULT 'chunk',
   attempts INTEGER NOT NULL DEFAULT 0,
   next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  CONSTRAINT history_backup_pending_deletes_attempts CHECK (attempts >= 0)
+  CONSTRAINT history_backup_pending_deletes_attempts CHECK (attempts >= 0),
+  CONSTRAINT history_backup_pending_deletes_state CHECK (state IN ('pending', 'tombstone')),
+  CONSTRAINT history_backup_pending_deletes_kind CHECK (kind IN ('chunk', 'wrapper')),
+  CONSTRAINT history_backup_pending_deletes_size CHECK (size >= 0)
 );
+
+CREATE INDEX IF NOT EXISTS history_backup_pending_deletes_account_idx
+  ON history_backup_pending_deletes (account);

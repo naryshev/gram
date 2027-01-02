@@ -22,6 +22,12 @@ import {
   wrapHistoryBackupDek,
 } from "../src/history-backup.js";
 
+const KEY_ID = "11".repeat(16);
+
+function unlock(account: string, generation = 1) {
+  return buildHistoryBackupUnlockText({ account, network: "mainnet", generation, keyId: KEY_ID });
+}
+
 const GOLDEN = {
   account: "0.0.9690555",
   network: "mainnet" as const,
@@ -40,7 +46,7 @@ function fromHex(value: string): Uint8Array {
 
 describe("history backup unlock text", () => {
   it("starts with the history-backup header and keeps the disclaimer", () => {
-    const text = buildHistoryBackupUnlockText({ account: GOLDEN.account, network: "mainnet" });
+    const text = unlock(GOLDEN.account);
     expect(text.startsWith(`${HISTORY_BACKUP_HEADER}\n`)).toBe(true);
     expect(text.split("\n")[0]).toBe("gram: history-backup v1");
     expect(text).toContain("account: 0.0.9690555");
@@ -52,7 +58,7 @@ describe("history backup unlock text", () => {
   });
 
   it("does not share a prefix with login, binding, or revoke messages", () => {
-    const backup = buildHistoryBackupUnlockText({ account: "0.0.9690555", network: "mainnet" });
+    const backup = unlock("0.0.9690555");
     const login = "gram: sign in and link device\nv: 2\nnetwork: mainnet\naccount: 0.0.9690555";
     const binding = buildBindingText({
       network: "mainnet",
@@ -90,13 +96,13 @@ describe("history backup unlock text", () => {
     expect(isHistoryBackupUnlockText("gram: history-backup v1\naccount: 0.0.1\0")).toBe(false);
     expect(isHistoryBackupUnlockText(`gram: history-backup v1\n${"a".repeat(HISTORY_BACKUP_MAX_MESSAGE_BYTES)}`)).toBe(false);
     expect(
-      buildHistoryBackupUnlockText({ account: "0.0.1", network: "mainnet" }).startsWith("gram/history-backup/v1"),
+      unlock("0.0.1").startsWith("gram/history-backup/v1"),
     ).toBe(false);
   });
 });
 
 describe("backup key derivation", () => {
-  const message = () => buildHistoryBackupUnlockText({ account: GOLDEN.account, network: "mainnet" });
+  const message = () => unlock(GOLDEN.account);
 
   it("is stable for the same signature and message", () => {
     const input = {
@@ -119,7 +125,7 @@ describe("backup key derivation", () => {
       signature: fromHex(GOLDEN.signature),
       account: "0.0.1",
       network: GOLDEN.network,
-      message: buildHistoryBackupUnlockText({ account: "0.0.1", network: "mainnet" }),
+      message: unlock("0.0.1"),
     });
     expect(hex(a)).not.toBe(hex(b));
   });
@@ -169,6 +175,13 @@ describe("chunk encrypt/decrypt", () => {
       ciphertext,
     });
     expect(opened.messages[0]?.text).toBe("hello");
+    const withoutCallerIndex = await decryptHistoryBackupChunk({
+      backupKey: dek,
+      account: GOLDEN.account,
+      conversationId: "0.0.42",
+      ciphertext,
+    });
+    expect(withoutCallerIndex.messages[0]?.text).toBe("hello");
   });
 
   it("rejects a wrong key, a reordered chunk index, and a tampered byte", async () => {
@@ -231,7 +244,7 @@ describe("chunk encrypt/decrypt", () => {
       signature,
       account: GOLDEN.account,
       network: GOLDEN.network,
-      message: buildHistoryBackupUnlockText({ account: GOLDEN.account, network: "mainnet" }),
+      message: unlock(GOLDEN.account),
     });
     const key = generateHistoryBackupDek();
     const wrapped = await wrapHistoryBackupDek(kek, key, GOLDEN.account, "signature");
@@ -240,7 +253,7 @@ describe("chunk encrypt/decrypt", () => {
       signature: other.byteLength >= 64 ? other : signature,
       account: GOLDEN.account,
       network: GOLDEN.network,
-      message: buildHistoryBackupUnlockText({ account: GOLDEN.account, network: "mainnet" }),
+      message: unlock(GOLDEN.account),
     });
     await expect(unwrapHistoryBackupDek(wrong, wrapped, GOLDEN.account, "signature")).rejects.toBeInstanceOf(
       HistoryBackupError,
@@ -267,7 +280,7 @@ describe("chunk encrypt/decrypt", () => {
       signature: fromHex(GOLDEN.signature),
       account: GOLDEN.account,
       network: GOLDEN.network,
-      message: buildHistoryBackupUnlockText({ account: GOLDEN.account, network: "mainnet" }),
+      message: unlock(GOLDEN.account),
     });
     const dek = generateHistoryBackupDek();
     const wrapped = await wrapHistoryBackupDek(kek, dek, GOLDEN.account, "ed25519-kek");

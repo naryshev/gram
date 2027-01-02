@@ -11,7 +11,12 @@ describe("ECDSA history-backup signing", () => {
     const key = PrivateKey.fromStringECDSA(
       "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
     );
-    const text = buildHistoryBackupUnlockText({ account: "0.0.10857167", network: "mainnet" });
+    const text = buildHistoryBackupUnlockText({
+      account: "0.0.10857167",
+      network: "mainnet",
+      generation: 1,
+      keyId: "11".repeat(16),
+    });
     const message = prefixed(text);
     const first = key.sign(message);
     const second = key.sign(message);
@@ -24,7 +29,12 @@ describe("ECDSA history-backup signing", () => {
     const key = PrivateKey.fromStringED25519(
       "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
     );
-    const text = buildHistoryBackupUnlockText({ account: "0.0.9690555", network: "mainnet" });
+    const text = buildHistoryBackupUnlockText({
+      account: "0.0.9690555",
+      network: "mainnet",
+      generation: 1,
+      keyId: "11".repeat(16),
+    });
     const message = prefixed(text);
     const first = key.sign(message);
     const second = key.sign(message);

@@ -4,6 +4,7 @@ import {
   buildHistoryBackupWrapKeyText,
   createHistoryBackupKeyCheck,
   decryptHistoryBackupChunk,
+  historyBackupChunkIndex,
   deriveHistoryBackupKek,
   deriveHistoryBackupRecoveryKek,
   encryptHistoryBackupChunk,
@@ -20,6 +21,7 @@ import {
 import type { ApiClient } from "@gram/api-client";
 import { decodeBase64Url, encodeBase64Url } from "@gram/protocol";
 import { ed25519 } from "@noble/curves/ed25519.js";
+import { isSmallOrderEd25519Key } from "../curve-fallback.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { x25519 } from "@noble/curves/ed25519.js";
 import { hkdf } from "@noble/hashes/hkdf.js";
@@ -28,8 +30,10 @@ import { indexedDbKeyStore, type DeviceKeyStore } from "../keystore-idb.js";
 import type { ChatBubble } from "../chat-service.js";
 import type { VerifiedBinding } from "../directory.js";
 import {
+  HISTORY_BACKUP_GESTURE_PURPOSE,
   HistoryBackupSignError,
   backupUnlockText,
+  consumeBackupGesture,
   gestureExpired,
   type BackupGesture,
   type BackupSigner,
@@ -40,6 +44,8 @@ const BUBBLE_KEY = "gram-bubbles";
 const SELF_BUBBLE_KEY = "gram-self-bubbles";
 const LEGACY_WRAP_SECRET_KEY = "gram-history-backup-wrap-secret";
 const WRAP_VERSION = 1;
+const UPLOADED_KEY = "gram-history-backup-uploaded";
+const GENERATION_KEY = "gram-history-backup-generation";
 
 export class HistoryBackupClientError extends Error {
   readonly code: "needs-tap" | "needs-confirm" | "needs-recovery" | "needs-device" | "wrong-key" | "backup-exists";
@@ -61,6 +67,7 @@ type PendingConfirm = {
   firstSignature: Uint8Array;
   key: Uint8Array;
   keyId: Uint8Array;
+  generation: number;
 };
 
 let pendingConfirm: PendingConfirm | null = null;
@@ -97,16 +104,26 @@ export function readHistoryBackupEnabled(accountId: string): boolean {
 }
 
 const memoryStores = new Map<string, DeviceKeyStore>();
+let testStoreNamespace = "";
+
+export function setHistoryBackupStoreNamespaceForTests(namespace: string): void {
+  testStoreNamespace = namespace;
+}
+
+function storeId(accountId: string): string {
+  return testStoreNamespace ? `${accountId}:${testStoreNamespace}` : accountId;
+}
 
 function keyStore(accountId: string) {
+  const id = storeId(accountId);
   if (typeof indexedDB === "undefined") {
-    const existing = memoryStores.get(accountId);
+    const existing = memoryStores.get(id);
     if (existing) return existing;
     const created = memoryKeyStore();
-    memoryStores.set(accountId, created);
+    memoryStores.set(id, created);
     return created;
   }
-  return indexedDbKeyStore(`${accountId}:history-backup`);
+  return indexedDbKeyStore(`${id}:history-backup`);
 }
 
 async function wrappingKey(accountId: string, slot: string): Promise<CryptoKey> {
@@ -276,7 +293,15 @@ export function verifyWrapKeyBinding(input: {
     wrapPk: input.wrapPk,
     keyId: input.keyId,
   });
-  const ok = ed25519.verify(signature, new TextEncoder().encode(text), publicKey);
+  if (isSmallOrderEd25519Key(publicKey)) {
+    throw new HistoryBackupClientError("needs-device", "wrap key is not signed by the verified device key");
+  }
+  let ok = false;
+  try {
+    ok = ed25519.verify(signature, new TextEncoder().encode(text), publicKey, { zip215: false });
+  } catch {
+    ok = false;
+  }
   if (!ok) {
     throw new HistoryBackupClientError("needs-device", "wrap key is not signed by the verified device key");
   }
@@ -328,25 +353,39 @@ async function publishWrapKey(
   await api.historyBackupPutWrapKey({ wrapPk, wrapSig, keyId: keyIdHex });
 }
 
+async function keyIdFromServer(api: ApiClient): Promise<Uint8Array | null> {
+  for (const blob of await listWrapperBytes(api)) {
+    if (blob.byteLength >= 17) return blob.subarray(1, 17);
+  }
+  const listed = await api.historyBackupListChunks();
+  const hex = listed.chunks[0]?.keyId;
+  return hex ? hexToBytes(hex) : null;
+}
+
+async function resolveKeyId(api: ApiClient, accountId: string): Promise<Uint8Array> {
+  return (await loadKeyId(accountId)) ?? (await keyIdFromServer(api)) ?? generateHistoryBackupKeyId();
+}
+
 async function tryDeviceHandoff(
   api: ApiClient,
   accountId: string,
   device: DeviceWrapSigner,
-): Promise<Uint8Array | null> {
-  const keyId = (await loadKeyId(accountId)) ?? generateHistoryBackupKeyId();
+): Promise<{ key: Uint8Array; keyId: Uint8Array } | null> {
+  const keyId = await resolveKeyId(api, accountId);
   await publishWrapKey(api, accountId, device, keyId);
   const secret = await wrapSecret(accountId);
   try {
     for (const blob of await listWrapperBytes(api)) {
       if (blob[0] !== 2) continue;
       try {
-        return await openFromDevice({
+        const opened = await openFromDevice({
           secret,
           wrapped: blob.subarray(17),
           account: accountId,
           recipientDeviceId: device.deviceId,
           keyId: blob.subarray(1, 17),
         });
+        return { key: opened, keyId: blob.subarray(1, 17) };
       } catch {
         // Try the next wrapper.
       }
@@ -357,21 +396,46 @@ async function tryDeviceHandoff(
   }
 }
 
+function lastSeenGeneration(accountId: string): number | null {
+  const raw = localStorage.getItem(`${GENERATION_KEY}:${accountId}`);
+  if (!raw) return null;
+  const value = Number(raw);
+  return Number.isInteger(value) && value >= 1 ? value : null;
+}
+
+function rememberGeneration(accountId: string, generation: number): void {
+  const last = lastSeenGeneration(accountId);
+  if (last !== null && generation < last) {
+    throw new HistoryBackupClientError("wrong-key", "backup generation rolled back");
+  }
+  localStorage.setItem(`${GENERATION_KEY}:${accountId}`, String(Math.max(last ?? 0, generation)));
+}
+
+async function currentGeneration(api: ApiClient, accountId: string): Promise<number> {
+  const meta = await api.historyBackupGet();
+  const generation = meta.generation ?? 1;
+  rememberGeneration(accountId, generation);
+  return generation;
+}
+
 async function signBackupMessage(
   signer: BackupSigner,
   accountId: string,
   gesture: BackupGesture,
+  generation: number,
+  keyId: string,
 ): Promise<Uint8Array> {
   if (gestureExpired(gesture)) {
     throw new HistoryBackupSignError("tap again");
   }
-  const text = backupUnlockText(accountId);
+  consumeBackupGesture(gesture, accountId, HISTORY_BACKUP_GESTURE_PURPOSE);
+  const text = backupUnlockText(accountId, generation, keyId);
   return signer.signHistoryBackupMessage(accountId, gesture, text);
 }
 
-function kekFromSignature(signature: Uint8Array, accountId: string): Uint8Array {
-  const message = buildHistoryBackupUnlockText({ account: accountId, network: "mainnet" });
-  assertHistoryBackupUnlockText(message, { account: accountId, network: "mainnet" });
+function kekFromSignature(signature: Uint8Array, accountId: string, generation: number, keyId: string): Uint8Array {
+  const message = buildHistoryBackupUnlockText({ account: accountId, network: "mainnet", generation, keyId });
+  assertHistoryBackupUnlockText(message, { account: accountId, network: "mainnet", generation, keyId });
   return deriveHistoryBackupKek({
     signature,
     account: accountId,
@@ -393,34 +457,59 @@ async function recoverExistingKey(input: {
   device: DeviceWrapSigner;
   signer?: BackupSigner;
   gesture?: BackupGesture;
-}): Promise<Uint8Array | null> {
+}): Promise<{ key: Uint8Array; keyId: Uint8Array } | null> {
   const cached = await loadCachedKey(input.accountId);
-  if (cached) return cached;
+  const cachedId = await loadKeyId(input.accountId);
+  if (cached && cachedId) return { key: cached, keyId: cachedId };
   const handed = await tryDeviceHandoff(input.api, input.accountId, input.device);
   if (handed) return handed;
   if (!input.signer || !input.gesture) return null;
-  const signature = await signBackupMessage(input.signer, input.accountId, input.gesture);
-  const kek = kekFromSignature(signature, input.accountId);
-  for (const blob of await listWrapperBytes(input.api)) {
+  const generation = await currentGeneration(input.api, input.accountId);
+  const blobs = await listWrapperBytes(input.api);
+  const keyIdBytes = [...blobs].reverse().find((blob) => blob.byteLength >= 17)?.subarray(1, 17);
+  if (!keyIdBytes) return null;
+  const keyIdHex = hexOf(keyIdBytes);
+  const signature = await signBackupMessage(input.signer, input.accountId, input.gesture, generation, keyIdHex);
+  const kek = kekFromSignature(signature, input.accountId, generation, keyIdHex);
+  for (const blob of blobs) {
     if (blob[0] !== 1) continue;
     const body = blob.subarray(17);
     const wrappedLen = ((body[0] ?? 0) << 8) | (body[1] ?? 0);
     try {
-      const opened = await unwrapHistoryBackupDek(kek, body.subarray(2, 2 + wrappedLen), input.accountId, "signature");
-      await verifyHistoryBackupKeyCheck(opened, input.accountId, body.subarray(2 + wrappedLen));
-      return opened;
+      const opened = await unwrapHistoryBackupDek(
+        kek,
+        body.subarray(2, 2 + wrappedLen),
+        input.accountId,
+        "signature",
+        generation,
+        hexOf(blob.subarray(1, 17)),
+      );
+      await verifyHistoryBackupKeyCheck(
+        opened,
+        input.accountId,
+        body.subarray(2 + wrappedLen),
+        generation,
+        hexOf(blob.subarray(1, 17)),
+      );
+      return { key: opened, keyId: blob.subarray(1, 17) };
     } catch {
-      return null;
+      continue;
     }
   }
   return null;
 }
 
-async function writeRecoveryWrapper(api: ApiClient, accountId: string, key: Uint8Array, keyId: Uint8Array): Promise<string> {
+async function writeRecoveryWrapper(
+  api: ApiClient,
+  accountId: string,
+  key: Uint8Array,
+  keyId: Uint8Array,
+  generation: number,
+): Promise<string> {
   const code = generateHistoryBackupRecoveryCode();
   const salt = generateHistoryBackupRecoveryCode();
   const kek = deriveHistoryBackupRecoveryKek({ code, salt, account: accountId });
-  const wrapped = await wrapHistoryBackupDek(kek, key, accountId, "recovery");
+  const wrapped = await wrapHistoryBackupDek(kek, key, accountId, "recovery", generation, hexOf(keyId));
   const body = new Uint8Array(salt.byteLength + wrapped.byteLength);
   body.set(salt, 0);
   body.set(wrapped, salt.byteLength);
@@ -434,10 +523,11 @@ async function writeSignatureWrapper(
   key: Uint8Array,
   keyId: Uint8Array,
   signature: Uint8Array,
+  generation: number,
 ): Promise<void> {
-  const kek = kekFromSignature(signature, accountId);
-  const wrapped = await wrapHistoryBackupDek(kek, key, accountId, "signature");
-  const check = await createHistoryBackupKeyCheck(key, accountId);
+  const kek = kekFromSignature(signature, accountId, generation, hexOf(keyId));
+  const wrapped = await wrapHistoryBackupDek(kek, key, accountId, "signature", generation, hexOf(keyId));
+  const check = await createHistoryBackupKeyCheck(key, accountId, generation, hexOf(keyId));
   const body = new Uint8Array(2 + wrapped.byteLength + check.byteLength);
   body[0] = wrapped.byteLength >> 8;
   body[1] = wrapped.byteLength & 0xff;
@@ -454,47 +544,72 @@ export async function enableHistoryBackup(input: {
   device: DeviceWrapSigner;
 }): Promise<{ recoveryCode: string | null; needsConfirm: boolean; deterministic: boolean }> {
   localStorage.setItem(`${ENABLED_KEY}:${input.accountId}`, "1");
+  clearPendingConfirm();
   const exists = await backupExists(input.api);
-  let key = await recoverExistingKey({
+  const recovered = await recoverExistingKey({
     api: input.api,
     accountId: input.accountId,
     device: input.device,
   });
-  let keyId = (await loadKeyId(input.accountId)) ?? null;
+  let key = recovered?.key ?? null;
+  let keyId = recovered?.keyId ?? (await loadKeyId(input.accountId)) ?? (exists ? await keyIdFromServer(input.api) : null);
   if (!key && exists) {
     throw new HistoryBackupClientError(
       "backup-exists",
       "A backup already exists. Restore it from another device, the wallet signature, or the recovery code.",
     );
   }
+  const firstEnable = !exists;
   if (!key) {
     key = generateHistoryBackupDek();
     keyId = generateHistoryBackupKeyId();
   }
   if (!keyId) keyId = generateHistoryBackupKeyId();
-  await cacheKey(input.accountId, key, keyId);
-  await publishWrapKey(input.api, input.accountId, input.device, keyId);
-  const secret = await wrapSecret(input.accountId);
-  const selfWrap = await sealToDevice({
-    recipientPk: x25519.getPublicKey(secret),
-    key,
-    account: input.accountId,
-    recipientDeviceId: input.device.deviceId,
-    keyId,
-  });
-  secret.fill(0);
-  await putWrapper(input.api, encodeWrapper(2, keyId, selfWrap));
-  await input.api.historyBackupPut({ enabled: true });
-  await uploadLocalHistory(input.api, input.accountId, key);
-  const firstSignature = await signBackupMessage(input.signer, input.accountId, input.gesture);
-  pendingConfirm = {
-    accountId: input.accountId,
-    firstSignature,
-    key: new Uint8Array(key),
-    keyId: new Uint8Array(keyId),
-  };
-  key.fill(0);
-  return { recoveryCode: null, needsConfirm: true, deterministic: false };
+  const generation = await currentGeneration(input.api, input.accountId);
+  let firstSignature: Uint8Array | null = null;
+  if (firstEnable) {
+    firstSignature = await signBackupMessage(
+      input.signer,
+      input.accountId,
+      input.gesture,
+      generation,
+      hexOf(keyId),
+    );
+  }
+  try {
+    await cacheKey(input.accountId, key, keyId);
+    await input.api.historyBackupPut({ enabled: true });
+    await publishWrapKey(input.api, input.accountId, input.device, keyId);
+    const secret = await wrapSecret(input.accountId);
+    const selfWrap = await sealToDevice({
+      recipientPk: x25519.getPublicKey(secret),
+      key,
+      account: input.accountId,
+      recipientDeviceId: input.device.deviceId,
+      keyId,
+    });
+    secret.fill(0);
+    await putWrapper(input.api, encodeWrapper(2, keyId, selfWrap));
+    await uploadLocalHistory(input.api, input.accountId, key, generation);
+    if (!firstEnable || !firstSignature) {
+      key.fill(0);
+      return { recoveryCode: null, needsConfirm: false, deterministic: true };
+    }
+    pendingConfirm = {
+      accountId: input.accountId,
+      firstSignature,
+      key: new Uint8Array(key),
+      keyId: new Uint8Array(keyId),
+      generation,
+    };
+    key.fill(0);
+    return { recoveryCode: null, needsConfirm: true, deterministic: false };
+  } catch (cause) {
+    firstSignature?.fill(0);
+    key.fill(0);
+    clearPendingConfirm();
+    throw cause;
+  }
 }
 
 export async function confirmHistoryBackupEnable(input: {
@@ -507,18 +622,38 @@ export async function confirmHistoryBackupEnable(input: {
   if (!pending || pending.accountId !== input.accountId) {
     throw new HistoryBackupClientError("needs-confirm", "Tap again to confirm the backup signature.");
   }
-  const second = await signBackupMessage(input.signer, input.accountId, input.gesture);
-  const matched = signaturesMatch(pending.firstSignature, second);
-  let recoveryCode: string | null = null;
-  if (matched) {
-    await writeSignatureWrapper(input.api, input.accountId, pending.key, pending.keyId, pending.firstSignature);
-  } else {
-    recoveryCode = await writeRecoveryWrapper(input.api, input.accountId, pending.key, pending.keyId);
+  try {
+    const second = await signBackupMessage(
+      input.signer,
+      input.accountId,
+      input.gesture,
+      pending.generation,
+      hexOf(pending.keyId),
+    );
+    const matched = signaturesMatch(pending.firstSignature, second);
+    let recoveryCode: string | null = null;
+    if (matched) {
+      await writeSignatureWrapper(
+        input.api,
+        input.accountId,
+        pending.key,
+        pending.keyId,
+        pending.firstSignature,
+        pending.generation,
+      );
+    } else {
+      recoveryCode = await writeRecoveryWrapper(
+        input.api,
+        input.accountId,
+        pending.key,
+        pending.keyId,
+        pending.generation,
+      );
+    }
+    return { recoveryCode, deterministic: matched };
+  } finally {
+    clearPendingConfirm();
   }
-  pending.firstSignature.fill(0);
-  pending.key.fill(0);
-  pendingConfirm = null;
-  return { recoveryCode, deterministic: matched };
 }
 
 export async function cancelHistoryBackupConfirm(input: {
@@ -529,19 +664,34 @@ export async function cancelHistoryBackupConfirm(input: {
   if (!pending || pending.accountId !== input.accountId) {
     throw new HistoryBackupClientError("needs-confirm", "There is no backup confirmation to cancel.");
   }
-  const recoveryCode = await writeRecoveryWrapper(input.api, input.accountId, pending.key, pending.keyId);
-  pending.firstSignature.fill(0);
-  pending.key.fill(0);
-  pendingConfirm = null;
-  return { recoveryCode };
+  try {
+    const recoveryCode = await writeRecoveryWrapper(
+      input.api,
+      input.accountId,
+      pending.key,
+      pending.keyId,
+      pending.generation,
+    );
+    return { recoveryCode };
+  } finally {
+    clearPendingConfirm();
+  }
 }
 
-export function resetHistoryBackupConfirmForTests(): void {
+function clearPendingConfirm(): void {
   if (pendingConfirm) {
     pendingConfirm.firstSignature.fill(0);
     pendingConfirm.key.fill(0);
   }
   pendingConfirm = null;
+}
+
+export function resetHistoryBackupConfirmForTests(): void {
+  clearPendingConfirm();
+}
+
+export function abandonHistoryBackupConfirm(): void {
+  clearPendingConfirm();
 }
 
 export async function handoffHistoryBackupKey(input: {
@@ -589,12 +739,12 @@ export async function trySilentHistoryBackupRestore(input: {
   device: DeviceWrapSigner;
 }): Promise<boolean> {
   if (await hasCachedKey(input.accountId)) return true;
+  await currentGeneration(input.api, input.accountId);
   const handed = await tryDeviceHandoff(input.api, input.accountId, input.device);
   if (!handed) return false;
-  const keyId = (await loadKeyId(input.accountId)) ?? generateHistoryBackupKeyId();
-  await cacheKey(input.accountId, handed, keyId);
-  await downloadHistory(input.api, input.accountId, handed);
-  handed.fill(0);
+  await cacheKey(input.accountId, handed.key, handed.keyId);
+  await downloadHistory(input.api, input.accountId, handed.key);
+  handed.key.fill(0);
   return true;
 }
 
@@ -606,35 +756,49 @@ export async function restoreHistoryBackupWithTap(input: {
   device: DeviceWrapSigner;
   recoveryCode?: string;
 }): Promise<Record<string, ChatBubble[]>> {
-  let key = await recoverExistingKey({
+  const recovered = await recoverExistingKey({
     api: input.api,
     accountId: input.accountId,
     device: input.device,
     signer: input.signer,
     gesture: input.gesture,
   });
+  let key = recovered?.key ?? null;
+  let keyId = recovered?.keyId ?? null;
   if (!key && input.recoveryCode) {
     const code = decodeBase64Url(input.recoveryCode);
     if (!code) throw new HistoryBackupClientError("needs-recovery", "recovery code is not valid");
+    const generation = await currentGeneration(input.api, input.accountId);
     for (const blob of await listWrapperBytes(input.api)) {
       if (blob[0] !== 3) continue;
-      const body = blob.subarray(17);
-      const kek = deriveHistoryBackupRecoveryKek({
-        code,
-        salt: body.subarray(0, 32),
-        account: input.accountId,
-      });
-      key = await unwrapHistoryBackupDek(kek, body.subarray(32), input.accountId, "recovery");
-      break;
+      try {
+        const body = blob.subarray(17);
+        const kek = deriveHistoryBackupRecoveryKek({
+          code,
+          salt: body.subarray(0, 32),
+          account: input.accountId,
+        });
+        key = await unwrapHistoryBackupDek(
+          kek,
+          body.subarray(32),
+          input.accountId,
+          "recovery",
+          generation,
+          hexOf(blob.subarray(1, 17)),
+        );
+        keyId = blob.subarray(1, 17);
+        break;
+      } catch {
+        continue;
+      }
     }
   }
-  if (!key) {
+  if (!key || !keyId) {
     throw new HistoryBackupClientError(
       "needs-tap",
       "Open Gram on another linked device, or enter the recovery code.",
     );
   }
-  const keyId = (await loadKeyId(input.accountId)) ?? generateHistoryBackupKeyId();
   await cacheKey(input.accountId, key, keyId);
   const history = await downloadHistory(input.api, input.accountId, key);
   key.fill(0);
@@ -648,10 +812,44 @@ function readLocalHistory(accountId: string): Record<string, ChatBubble[]> {
   return stored;
 }
 
-async function uploadLocalHistory(api: ApiClient, accountId: string, key: Uint8Array): Promise<void> {
+function conversationFingerprint(conversationId: string, bubbles: ChatBubble[]): string {
+  return encodeBase64Url(
+    sha256(
+      new TextEncoder().encode(
+        JSON.stringify({
+          conversationId,
+          bubbles: bubbles.map((bubble) => [bubble.id, bubble.from, bubble.text, bubble.topicId, bubble.sequence]),
+        }),
+      ),
+    ),
+  );
+}
+
+async function loadNextChunkIndex(accountId: string): Promise<number> {
+  const stored = await keyStore(accountId).get("chunk-index");
+  if (!stored || stored.byteLength !== 4) return 1;
+  return new DataView(stored.buffer, stored.byteOffset, 4).getUint32(0);
+}
+
+async function saveNextChunkIndex(accountId: string, index: number): Promise<void> {
+  const bytes = new Uint8Array(4);
+  new DataView(bytes.buffer).setUint32(0, index);
+  await keyStore(accountId).put("chunk-index", bytes);
+}
+
+async function uploadLocalHistory(
+  api: ApiClient,
+  accountId: string,
+  key: Uint8Array,
+  generation: number,
+): Promise<void> {
   const history = readLocalHistory(accountId);
-  let index = 0;
+  const uploaded = readJson<Record<string, string>>(`${UPLOADED_KEY}:${accountId}`, {});
+  let index = await loadNextChunkIndex(accountId);
+  const keyId = hexOf((await loadKeyId(accountId)) ?? new Uint8Array(16));
   for (const [conversationId, bubbles] of Object.entries(history)) {
+    const fingerprint = conversationFingerprint(conversationId, bubbles);
+    if (uploaded[conversationId] === fingerprint) continue;
     const messages: HistoryBackupMessage[] = bubbles.map((bubble) => ({
       conversationId,
       id: bubble.id,
@@ -662,13 +860,13 @@ async function uploadLocalHistory(api: ApiClient, accountId: string, key: Uint8A
       seq: bubble.sequence,
       text: bubble.text,
     }));
-    const keyId = hexOf((await loadKeyId(accountId)) ?? new Uint8Array(16));
     const ciphertext = await encryptHistoryBackupChunk({
       backupKey: key,
       account: accountId,
       conversationId,
-      chunkIndex: index + 1,
+      chunkIndex: index,
       keyId,
+      generation,
       plaintext: { v: 1, conversationId, messages },
     });
     await api.historyBackupPutChunk({
@@ -676,8 +874,11 @@ async function uploadLocalHistory(api: ApiClient, accountId: string, key: Uint8A
       sha256: encodeBase64Url(sha256(ciphertext)),
       keyId,
     });
+    uploaded[conversationId] = fingerprint;
     index += 1;
   }
+  localStorage.setItem(`${UPLOADED_KEY}:${accountId}`, JSON.stringify(uploaded));
+  await saveNextChunkIndex(accountId, index);
 }
 
 async function downloadHistory(
@@ -685,8 +886,11 @@ async function downloadHistory(
   accountId: string,
   key: Uint8Array,
 ): Promise<Record<string, ChatBubble[]>> {
+  const generation = await currentGeneration(api, accountId);
   const listed = await api.historyBackupListChunks();
   const history = readLocalHistory(accountId);
+  const uploaded = readJson<Record<string, string>>(`${UPLOADED_KEY}:${accountId}`, {});
+  let nextIndex = await loadNextChunkIndex(accountId);
   for (const chunk of listed.chunks) {
     const got = await api.historyBackupGetChunk(chunk.chunkId);
     const bytes = decodeBase64Url(got.ciphertext);
@@ -699,10 +903,11 @@ async function downloadHistory(
         backupKey: key,
         account: accountId,
         conversationId: "*",
-        chunkIndex: chunk.seq,
         keyId: chunk.keyId,
+        generation,
         ciphertext: bytes,
       });
+      nextIndex = Math.max(nextIndex, historyBackupChunkIndex(bytes) + 1);
     } catch (cause) {
       throw new HistoryBackupClientError(
         "wrong-key",
@@ -725,12 +930,18 @@ async function downloadHistory(
       topicId: typeof message.topicId === "string" ? message.topicId : undefined,
       sequence: typeof message.seq === "number" ? message.seq : undefined,
     }));
+    uploaded[opened.conversationId] = conversationFingerprint(
+      opened.conversationId,
+      history[opened.conversationId] ?? [],
+    );
   }
   const self = history[accountId] ?? [];
   const rest = { ...history };
   delete rest[accountId];
   localStorage.setItem(`${BUBBLE_KEY}:${accountId}`, JSON.stringify(rest));
   localStorage.setItem(`${SELF_BUBBLE_KEY}:${accountId}`, JSON.stringify(self));
+  localStorage.setItem(`${UPLOADED_KEY}:${accountId}`, JSON.stringify(uploaded));
+  await saveNextChunkIndex(accountId, nextIndex);
   return history;
 }
 

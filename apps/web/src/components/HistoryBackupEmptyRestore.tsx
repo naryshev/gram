@@ -11,6 +11,7 @@ export function HistoryBackupEmptyRestore({ threadKey }: { threadKey: string }) 
   const session = useSession((state) => state.session);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [needsWalletRestore, setNeedsWalletRestore] = useState(false);
 
   if (!session || !runtime.chat.restoreHistoryBackup) return null;
 
@@ -21,18 +22,22 @@ export function HistoryBackupEmptyRestore({ threadKey }: { threadKey: string }) 
         className="btn"
         disabled={busy}
         onClick={() => {
-          const gesture = createWalletGesture(session.accountId);
-          openHashPackApp(session.accountId);
           setBusy(true);
           setError("");
           void runtime.chat
-            .restoreHistoryBackup?.(gesture)
+            .restoreHistoryBackup?.()
             .then((history) => {
               const rows = history[threadKey] ?? [];
               if (rows.length > 0) mergeThread(threadKey, rows);
+              setNeedsWalletRestore(false);
             })
             .catch((cause: unknown) => {
               const message = cause instanceof Error ? cause.message : "Could not restore chat history.";
+              if (/another linked device|tap again to restore/i.test(message)) {
+                setNeedsWalletRestore(true);
+                setError("");
+                return;
+              }
               setError(/tap again/i.test(message) ? "tap again" : message);
             })
             .finally(() => setBusy(false));
@@ -40,6 +45,33 @@ export function HistoryBackupEmptyRestore({ threadKey }: { threadKey: string }) 
       >
         {busy ? "Restoring…" : "Restore from backup"}
       </button>
+      {needsWalletRestore ? (
+        <button
+          type="button"
+          className="btn"
+          disabled={busy}
+          onClick={() => {
+            const gesture = createWalletGesture(session.accountId);
+            openHashPackApp(session.accountId);
+            setBusy(true);
+            setError("");
+            void runtime.chat
+              .restoreHistoryBackup?.(gesture)
+              .then((history) => {
+                const rows = history[threadKey] ?? [];
+                if (rows.length > 0) mergeThread(threadKey, rows);
+                setNeedsWalletRestore(false);
+              })
+              .catch((cause: unknown) => {
+                const message = cause instanceof Error ? cause.message : "Could not restore chat history.";
+                setError(/tap again/i.test(message) ? "tap again" : message);
+              })
+              .finally(() => setBusy(false));
+          }}
+        >
+          Restore with wallet
+        </button>
+      ) : null}
       {error ? (
         <p className="hint err" role="alert">
           {error}

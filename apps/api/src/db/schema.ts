@@ -519,7 +519,10 @@ export const historyBackupChunks = pgTable(
     objectKey: text("object_key").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [primaryKey({ columns: [table.account, table.chunkId] })],
+  (table) => [
+    primaryKey({ columns: [table.account, table.chunkId] }),
+    index("history_backup_chunks_object_key_idx").on(table.objectKey),
+  ],
 );
 
 export const historyBackupWrappers = pgTable(
@@ -534,7 +537,10 @@ export const historyBackupWrappers = pgTable(
     objectKey: text("object_key").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [primaryKey({ columns: [table.account, table.wrapperId] })],
+  (table) => [
+    primaryKey({ columns: [table.account, table.wrapperId] }),
+    index("history_backup_wrappers_object_key_idx").on(table.objectKey),
+  ],
 );
 
 export const historyBackupWrapKeys = pgTable(
@@ -552,10 +558,18 @@ export const historyBackupWrapKeys = pgTable(
   (table) => [primaryKey({ columns: [table.account, table.deviceId] })],
 );
 
-export const historyBackupPendingDeletes = pgTable("history_backup_pending_deletes", {
-  objectKey: text("object_key").primaryKey(),
-  account: text("account").notNull(),
-  attempts: integer("attempts").notNull().default(0),
-  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const historyBackupPendingDeletes = pgTable(
+  "history_backup_pending_deletes",
+  {
+    objectKey: text("object_key").primaryKey(),
+    account: text("account").notNull(),
+    state: text("state").notNull().default("tombstone"),
+    notBefore: timestamp("not_before", { withTimezone: true }).notNull().defaultNow(),
+    size: integer("size").notNull().default(0),
+    kind: text("kind").notNull().default("chunk"),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("history_backup_pending_deletes_account_idx").on(table.account)],
+);

@@ -64,6 +64,7 @@ export {
   isHistoryBackupUnlockText,
   createHistoryBackupKeyCheck,
   decryptHistoryBackupChunk,
+  historyBackupChunkIndex,
   deriveHistoryBackupKek,
   deriveHistoryBackupRecoveryKek,
   encryptHistoryBackupChunk,

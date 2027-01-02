@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { openHashPackApp } from "../adapters/wallet-connect.js";
+import { abandonHistoryBackupConfirm } from "../lib/history-backup/client.js";
 import { createWalletGesture } from "../lib/history-backup/signer.js";
 import { GramIcon } from "./GramIcons.js";
 import { useRuntime } from "./RuntimeProvider.js";
@@ -17,6 +18,7 @@ export function HistoryBackupSettings() {
   const [recoveryCode, setRecoveryCode] = useState<string | null>(null);
   const [status, setStatus] = useState("");
   const [needsConfirm, setNeedsConfirm] = useState(false);
+  const [needsWalletRestore, setNeedsWalletRestore] = useState(false);
 
   useEffect(() => {
     if (!session || !runtime.chat.historyBackupStatus) return;
@@ -24,6 +26,9 @@ export function HistoryBackupSettings() {
       setEnabled(next.enabled);
       setLastBackupAt(next.lastBackupAt);
     });
+    return () => {
+      abandonHistoryBackupConfirm();
+    };
   }, [runtime.chat, session]);
 
   if (!session) return null;
@@ -52,7 +57,7 @@ export function HistoryBackupSettings() {
                 return;
               }
               const gesture = createWalletGesture(session.accountId);
-              openHashPackApp(session.accountId);
+              if (!lastBackupAt) openHashPackApp(session.accountId);
               setBusy(true);
               setError("");
               void runtime.chat
@@ -93,20 +98,24 @@ export function HistoryBackupSettings() {
           className="ios-row ios-row-button"
           disabled={busy}
           onClick={() => {
-            const gesture = createWalletGesture(session.accountId);
-            openHashPackApp(session.accountId);
             setBusy(true);
             setError("");
             void runtime.chat
-              .restoreHistoryBackup?.(gesture)
+              .restoreHistoryBackup?.()
               .then((history) => {
                 for (const [threadKey, rows] of Object.entries(history)) {
                   if (rows.length > 0) mergeThread(threadKey, rows);
                 }
+                setNeedsWalletRestore(false);
                 setStatus("History restored from backup.");
               })
               .catch((cause: unknown) => {
                 const message = cause instanceof Error ? cause.message : "Could not restore chat history.";
+                if (/another linked device|tap again to restore/i.test(message)) {
+                  setNeedsWalletRestore(true);
+                  setError("");
+                  return;
+                }
                 setError(/tap again/i.test(message) ? "tap again" : message);
               })
               .finally(() => setBusy(false));
@@ -120,6 +129,41 @@ export function HistoryBackupSettings() {
           </span>
         </button>
       </div>
+      {needsWalletRestore ? (
+        <div className="ios-group" style={{ marginTop: 12 }}>
+          <p className="ios-group-footer">No other device is available. Tap to restore with one wallet signature.</p>
+          <button
+            type="button"
+            className="ios-row ios-row-button"
+            disabled={busy}
+            onClick={() => {
+              const gesture = createWalletGesture(session.accountId);
+              openHashPackApp(session.accountId);
+              setBusy(true);
+              setError("");
+              void runtime.chat
+                .restoreHistoryBackup?.(gesture)
+                .then((history) => {
+                  for (const [threadKey, rows] of Object.entries(history)) {
+                    if (rows.length > 0) mergeThread(threadKey, rows);
+                  }
+                  setNeedsWalletRestore(false);
+                  setStatus("History restored from backup.");
+                })
+                .catch((cause: unknown) => {
+                  const message = cause instanceof Error ? cause.message : "Could not restore chat history.";
+                  setError(/tap again/i.test(message) ? "tap again" : message);
+                })
+                .finally(() => setBusy(false));
+            }}
+          >
+            <span className="ios-row-icon ios-tone-blue" aria-hidden="true">
+              <GramIcon name="storage" size={18} />
+            </span>
+            <span className="ios-row-label">Restore with wallet</span>
+          </button>
+        </div>
+      ) : null}
       {needsConfirm ? (
         <div className="ios-group" style={{ marginTop: 12 }}>
           <p className="ios-group-footer">Tap again to confirm. HashPack needs a second approval.</p>

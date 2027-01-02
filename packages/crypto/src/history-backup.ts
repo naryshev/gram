@@ -69,7 +69,7 @@ function isPrintableBackupText(text: string): boolean {
  */
 export function isHistoryBackupUnlockText(
   text: string,
-  expected?: { account: string; network: HistoryBackupNetwork },
+  expected?: { account: string; network: HistoryBackupNetwork; generation?: number; keyId?: string },
 ): boolean {
   if (typeof text !== "string" || !isPrintableBackupText(text)) return false;
   if (new TextEncoder().encode(text).byteLength > HISTORY_BACKUP_MAX_MESSAGE_BYTES) return false;
@@ -82,13 +82,15 @@ export function isHistoryBackupUnlockText(
   if (expected) {
     if (lines[1] !== `account: ${expected.account}`) return false;
     if (lines[2] !== `network: ${expected.network}`) return false;
+    if (expected.generation !== undefined && lines[3] !== `generation: ${expected.generation}`) return false;
+    if (expected.keyId !== undefined && lines[4] !== `key-id: ${expected.keyId}`) return false;
   }
   return true;
 }
 
 export function assertHistoryBackupUnlockText(
   text: string,
-  expected?: { account: string; network: HistoryBackupNetwork },
+  expected?: { account: string; network: HistoryBackupNetwork; generation?: number; keyId?: string },
 ): void {
   if (!isHistoryBackupUnlockText(text, expected)) {
     throw new HistoryBackupError("malformed", "backup unlock text is not the fixed history-backup message");
@@ -103,11 +105,21 @@ export function assertHistoryBackupUnlockText(
 export function buildHistoryBackupUnlockText(input: {
   account: string;
   network: HistoryBackupNetwork;
+  generation: number;
+  keyId: string;
 }): string {
+  if (!Number.isInteger(input.generation) || input.generation < 1) {
+    throw new HistoryBackupError("malformed", "backup generation must be a positive integer");
+  }
+  if (!/^[0-9a-f]{32}$/.test(input.keyId)) {
+    throw new HistoryBackupError("malformed", "backup key id must be 32 hex characters");
+  }
   const text = [
     HISTORY_BACKUP_HEADER,
     `account: ${input.account}`,
     `network: ${input.network}`,
+    `generation: ${input.generation}`,
+    `key-id: ${input.keyId}`,
     "",
     "Signing this message unlocks your encrypted Gram chat history backup.",
     "It does not move funds or authorize any transaction.",
@@ -259,21 +271,21 @@ function u32be(value: number): Uint8Array {
   return out;
 }
 
-function chunkAad(account: string, chunkIndex: number, keyId = ""): Uint8Array {
+function chunkAad(account: string, chunkIndex: number, keyId = "", generation = 1): Uint8Array {
   return concat([
     new Uint8Array([HISTORY_BACKUP_VERSION]),
-    textEncoder.encode(`|${account}|${keyId}|`),
+    textEncoder.encode(`|${account}|${keyId}|${generation}|`),
     u32be(chunkIndex),
     textEncoder.encode(`|${HISTORY_BACKUP_APP_TAG}`),
   ]);
 }
 
-function keyCheckAad(account: string): Uint8Array {
-  return textEncoder.encode(`${HISTORY_BACKUP_APP_TAG}/key-check|${account}`);
+function keyCheckAad(account: string, generation = 1, keyId = ""): Uint8Array {
+  return textEncoder.encode(`${HISTORY_BACKUP_APP_TAG}/key-check|${account}|${generation}|${keyId}`);
 }
 
-function wrapAad(account: string, label: string): Uint8Array {
-  return textEncoder.encode(`${HISTORY_BACKUP_APP_TAG}/wrap|${label}|${account}`);
+function wrapAad(account: string, label: string, generation = 1, keyId = ""): Uint8Array {
+  return textEncoder.encode(`${HISTORY_BACKUP_APP_TAG}/wrap|${label}|${account}|${generation}|${keyId}`);
 }
 
 /** version ‖ nonce[12] ‖ ciphertext. Unique nonce per call. */
@@ -314,16 +326,24 @@ async function open(keyBytes: Uint8Array, sealed: Uint8Array, aad: Uint8Array): 
 export async function createHistoryBackupKeyCheck(
   backupKey: Uint8Array,
   account: string,
+  generation = 1,
+  keyId = "",
 ): Promise<Uint8Array> {
-  return seal(backupKey, textEncoder.encode(HISTORY_BACKUP_KEY_CHECK_PLAINTEXT), keyCheckAad(account));
+  return seal(
+    backupKey,
+    textEncoder.encode(HISTORY_BACKUP_KEY_CHECK_PLAINTEXT),
+    keyCheckAad(account, generation, keyId),
+  );
 }
 
 export async function verifyHistoryBackupKeyCheck(
   backupKey: Uint8Array,
   account: string,
   keyCheck: Uint8Array,
+  generation = 1,
+  keyId = "",
 ): Promise<void> {
-  const plain = await open(backupKey, keyCheck, keyCheckAad(account));
+  const plain = await open(backupKey, keyCheck, keyCheckAad(account, generation, keyId));
   if (textDecoder.decode(plain) !== HISTORY_BACKUP_KEY_CHECK_PLAINTEXT) {
     throw new HistoryBackupError("wrong-key", "backup key check failed");
   }
@@ -334,11 +354,13 @@ export async function wrapHistoryBackupDek(
   dek: Uint8Array,
   account: string,
   label: string,
+  generation = 1,
+  keyId = "",
 ): Promise<Uint8Array> {
   if (dek.byteLength !== 32) {
     throw new HistoryBackupError("malformed", "backup DEK must be 32 bytes");
   }
-  return seal(wrappingKey, dek, wrapAad(account, label));
+  return seal(wrappingKey, dek, wrapAad(account, label, generation, keyId));
 }
 
 export async function unwrapHistoryBackupDek(
@@ -346,8 +368,10 @@ export async function unwrapHistoryBackupDek(
   wrapped: Uint8Array,
   account: string,
   label: string,
+  generation = 1,
+  keyId = "",
 ): Promise<Uint8Array> {
-  const dek = await open(wrappingKey, wrapped, wrapAad(account, label));
+  const dek = await open(wrappingKey, wrapped, wrapAad(account, label, generation, keyId));
   if (dek.byteLength !== 32) {
     throw new HistoryBackupError("malformed", "unwrapped backup DEK has the wrong length");
   }
@@ -377,36 +401,62 @@ export function unpadHistoryBackupPlaintext(padded: Uint8Array): Uint8Array {
   return padded.subarray(4, 4 + length);
 }
 
+function readChunkIndex(sealed: Uint8Array): number {
+  if (sealed.byteLength < 1 + 4 + 12 + 16 || sealed[0] !== HISTORY_BACKUP_VERSION) {
+    throw new HistoryBackupError("malformed", "backup blob has a bad version or length");
+  }
+  return new DataView(sealed.buffer, sealed.byteOffset + 1, 4).getUint32(0);
+}
+
+export function historyBackupChunkIndex(ciphertext: Uint8Array): number {
+  return readChunkIndex(ciphertext);
+}
+
 export async function encryptHistoryBackupChunk(input: {
   backupKey: Uint8Array;
   account: string;
   conversationId: string;
   chunkIndex: number;
   keyId?: string;
+  generation?: number;
   plaintext: HistoryBackupChunkPlaintext;
 }): Promise<Uint8Array> {
   if (input.plaintext.conversationId !== input.conversationId) {
     throw new HistoryBackupError("malformed", "chunk conversation id mismatch");
   }
+  if (!Number.isInteger(input.chunkIndex) || input.chunkIndex < 0 || input.chunkIndex > 0xffffffff) {
+    throw new HistoryBackupError("malformed", "chunk index is out of range");
+  }
   const json = textEncoder.encode(JSON.stringify(input.plaintext));
   const padded = padHistoryBackupPlaintext(json);
-  return seal(input.backupKey, padded, chunkAad(input.account, input.chunkIndex, input.keyId ?? ""));
+  const sealed = await seal(
+    input.backupKey,
+    padded,
+    chunkAad(input.account, input.chunkIndex, input.keyId ?? "", input.generation ?? 1),
+  );
+  return concat([sealed.subarray(0, 1), u32be(input.chunkIndex), sealed.subarray(1)]);
 }
 
 export async function decryptHistoryBackupChunk(input: {
   backupKey: Uint8Array;
   account: string;
   conversationId: string;
-  chunkIndex: number;
+  chunkIndex?: number;
   keyId?: string;
+  generation?: number;
   ciphertext: Uint8Array;
 }): Promise<HistoryBackupChunkPlaintext> {
+  const storedIndex = readChunkIndex(input.ciphertext);
+  if (input.chunkIndex !== undefined && input.chunkIndex !== storedIndex) {
+    throw new HistoryBackupError("tampered", "backup chunk failed authentication");
+  }
+  const sealed = concat([input.ciphertext.subarray(0, 1), input.ciphertext.subarray(5)]);
   let padded: Uint8Array;
   try {
     padded = await open(
       input.backupKey,
-      input.ciphertext,
-      chunkAad(input.account, input.chunkIndex, input.keyId ?? ""),
+      sealed,
+      chunkAad(input.account, storedIndex, input.keyId ?? "", input.generation ?? 1),
     );
   } catch (cause) {
     if (cause instanceof HistoryBackupError) {

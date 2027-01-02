@@ -96,9 +96,9 @@ export interface BackupSigner {
   ): Promise<Uint8Array>;
 }
 
-export function backupUnlockText(accountId: string): string {
-  const text = buildHistoryBackupUnlockText({ account: accountId, network: "mainnet" });
-  assertHistoryBackupUnlockText(text, { account: accountId, network: "mainnet" });
+export function backupUnlockText(accountId: string, generation: number, keyId: string): string {
+  const text = buildHistoryBackupUnlockText({ account: accountId, network: "mainnet", generation, keyId });
+  assertHistoryBackupUnlockText(text, { account: accountId, network: "mainnet", generation, keyId });
   return text;
 }
 

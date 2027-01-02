@@ -15,6 +15,7 @@ export const HistoryBackupMetadataSchema = z
     chunkCount: z.number().int().min(0),
     lastBackupAt: z.string().nullable(),
     updatedAt: z.string(),
+    generation: z.number().int().min(1),
   })
   .strict();
 

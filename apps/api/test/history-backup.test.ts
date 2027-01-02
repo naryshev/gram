@@ -4,12 +4,17 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   HISTORY_BACKUP_MAX_ACCOUNT_BYTES,
   HISTORY_BACKUP_MAX_CHUNK_BYTES,
+  HISTORY_BACKUP_MAX_CHUNKS,
   HISTORY_BACKUP_MAX_WRAPPERS,
 } from "@gram/api-client";
 import { generateDevice, issueAccess, setupApi } from "./helpers.js";
 import { historyBackupAccounts } from "../src/db/schema.js";
 import { eq } from "drizzle-orm";
-import { sweepHistoryBackupDeletes } from "../src/history-backup/service.js";
+import {
+  setHistoryBackupTestHooks,
+  sweepHistoryBackupDeletes,
+} from "../src/history-backup/service.js";
+import { MemoryBlobStore } from "../src/blobs/store.js";
 
 const KEY_ID = "11".repeat(16);
 
@@ -25,9 +30,14 @@ describe("history backup API", () => {
   });
 
   afterEach(async () => {
+    setHistoryBackupTestHooks({});
     await ctx.app.close();
     await ctx.sql.end({ timeout: 5 });
   });
+
+  function blobs(): MemoryBlobStore {
+    return ctx.runtime.blobs as MemoryBlobStore;
+  }
 
   async function token(account: string) {
     const material = generateDevice();
@@ -115,6 +125,22 @@ describe("history backup API", () => {
     expect(distinct.every((row) => row.statusCode === 200)).toBe(true);
     const seqs = distinct.map((row) => row.json().seq);
     expect(new Set(seqs).size).toBe(seqs.length);
+    for (const row of distinct) {
+      const got = await ctx.app.inject({
+        method: "GET",
+        url: "/v1/me/history-backup/chunks/" + row.json().chunkId,
+        headers: { authorization: "Bearer " + alice },
+      });
+      expect(got.statusCode).toBe(200);
+      expect(blobs().objects.has("history-backup/0.0.8211/chunk/" + row.json().chunkId + "/g1")).toBe(true);
+    }
+    const meta = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/history-backup",
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(meta.json().chunkCount).toBe(5);
+    expect(meta.json().totalBytes).toBe(same.byteLength + [1, 2, 3, 4].reduce((sum, n) => sum + ("chunk-" + n).length, 0));
   });
 
   it("caps concurrent wrapper puts", async () => {
@@ -198,53 +224,245 @@ describe("history backup API", () => {
     expect(meta.json().enabled).toBe(false);
   });
 
-  it("retries a failed sweep and skips a key that is live again", async () => {
+  it("retries a failed sweep and stops after the retry limit", async () => {
     const alice = await token("0.0.8216");
     const bytes = new TextEncoder().encode("sweep-me");
     const put = await putChunk(alice, bytes);
     expect(put.statusCode).toBe(200);
-    let fail = true;
-    const original = ctx.runtime.blobs.deleteObject.bind(ctx.runtime.blobs);
-    ctx.runtime.blobs.deleteObject = async (key: string) => {
-      if (fail) throw new Error("s3 down");
-      return original(key);
+    const objectKey = "history-backup/0.0.8216/chunk/" + put.json().chunkId + "/g1";
+    let deletes = 0;
+    ctx.runtime.blobs.deleteObject = async () => {
+      deletes += 1;
+      throw new Error("s3 down");
     };
     await ctx.app.inject({
       method: "DELETE",
       url: "/v1/me/history-backup",
       headers: { authorization: "Bearer " + alice },
     });
-    await new Promise((resolve) => setTimeout(resolve, 50));
     await sweepHistoryBackupDeletes(ctx.db, ctx.runtime.blobs);
     const pending = await ctx.sql`SELECT object_key, attempts FROM history_backup_pending_deletes`;
     expect(pending.length).toBeGreaterThan(0);
-    fail = false;
+    expect(blobs().objects.has(objectKey)).toBe(true);
+    for (let i = 0; i < 10; i++) {
+      await ctx.sql`UPDATE history_backup_pending_deletes SET next_attempt_at = now() - interval '1 second'`;
+      await sweepHistoryBackupDeletes(ctx.db, ctx.runtime.blobs);
+    }
+    const givenUp = await ctx.sql`SELECT attempts FROM history_backup_pending_deletes`;
+    expect(givenUp[0]?.attempts).toBe(8);
+    const afterGiveUp = deletes;
     await ctx.sql`UPDATE history_backup_pending_deletes SET next_attempt_at = now() - interval '1 second'`;
     await sweepHistoryBackupDeletes(ctx.db, ctx.runtime.blobs);
+    expect(deletes).toBe(afterGiveUp);
+  });
+
+  it("keeps an in-flight upload when sweep runs between put and commit", async () => {
+    const alice = await token("0.0.8217");
+    const bytes = new TextEncoder().encode("inflight");
+    setHistoryBackupTestHooks({
+      afterPutObject: async () => {
+        await sweepHistoryBackupDeletes(ctx.db, ctx.runtime.blobs);
+      },
+    });
+    const put = await putChunk(alice, bytes);
+    expect(put.statusCode).toBe(200);
+    const objectKey = "history-backup/0.0.8217/chunk/" + put.json().chunkId + "/g1";
+    expect(blobs().objects.has(objectKey)).toBe(true);
+    const got = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/history-backup/chunks/" + put.json().chunkId,
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(got.statusCode).toBe(200);
+  });
+
+  it("leaves a queue row when sweep runs before put and commit is rejected", async () => {
+    const alice = await token("0.0.8218");
+    const bytes = new TextEncoder().encode("rejected");
+    setHistoryBackupTestHooks({
+      beforePutObject: async () => {
+        await sweepHistoryBackupDeletes(ctx.db, ctx.runtime.blobs);
+      },
+      afterPutObject: async () => {
+        await ctx.app.inject({
+          method: "PUT",
+          url: "/v1/me/history-backup",
+          headers: { authorization: "Bearer " + alice },
+          payload: { enabled: false },
+        });
+      },
+    });
+    const put = await putChunk(alice, bytes);
+    expect(put.statusCode).toBe(409);
+    const pending = await ctx.sql`SELECT object_key, state FROM history_backup_pending_deletes`;
+    expect(pending.length).toBe(1);
+    expect(pending[0]?.state).toBe("tombstone");
+    const objectKey = pending[0]!.object_key as string;
+    expect(blobs().objects.has(objectKey)).toBe(true);
+    await sweepHistoryBackupDeletes(ctx.db, ctx.runtime.blobs);
+    expect(blobs().objects.has(objectKey)).toBe(false);
     const left = await ctx.sql`SELECT object_key FROM history_backup_pending_deletes`;
     expect(left.length).toBe(0);
   });
 
-  it("does not lose a chunk uploaded during delete", async () => {
-    const alice = await token("0.0.8217");
-    await putChunk(alice, new TextEncoder().encode("before"));
-    const deleting = ctx.app.inject({
+  it("restores the object when the same chunk is put again after a sweep", async () => {
+    const alice = await token("0.0.8219");
+    const bytes = new TextEncoder().encode("reput");
+    const first = await putChunk(alice, bytes);
+    expect(first.statusCode).toBe(200);
+    await ctx.app.inject({
       method: "DELETE",
       url: "/v1/me/history-backup",
       headers: { authorization: "Bearer " + alice },
     });
-    const putting = putChunk(alice, new TextEncoder().encode("during"));
-    const [deleted, put] = await Promise.all([deleting, putting]);
-    expect(deleted.statusCode).toBe(204);
-    expect([200, 409]).toContain(put.statusCode);
-    if (put.statusCode === 200) {
-      const got = await ctx.app.inject({
-        method: "GET",
-        url: "/v1/me/history-backup/chunks/" + put.json().chunkId,
+    await sweepHistoryBackupDeletes(ctx.db, ctx.runtime.blobs);
+    expect([...blobs().objects.keys()].some((key) => key.includes("/chunk/"))).toBe(false);
+    const second = await putChunk(alice, bytes);
+    expect(second.statusCode).toBe(200);
+    const objectKey = "history-backup/0.0.8219/chunk/" + second.json().chunkId + "/g2";
+    expect(blobs().objects.has(objectKey)).toBe(true);
+    const got = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/history-backup/chunks/" + second.json().chunkId,
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(got.statusCode).toBe(200);
+  });
+
+  it("rejects a delete that races an upload without losing a committed chunk", async () => {
+    const alice = await token("0.0.8220");
+    await putChunk(alice, new TextEncoder().encode("before"));
+    setHistoryBackupTestHooks({
+      afterPutObject: async (key) => {
+        if (!key.includes("/chunk/")) return;
+        await ctx.app.inject({
+          method: "DELETE",
+          url: "/v1/me/history-backup",
+          headers: { authorization: "Bearer " + alice },
+        });
+      },
+    });
+    const put = await putChunk(alice, new TextEncoder().encode("during"));
+    expect(put.statusCode).toBe(409);
+    const listed = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/history-backup/chunks",
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(listed.json().chunks).toHaveLength(0);
+    await sweepHistoryBackupDeletes(ctx.db, ctx.runtime.blobs);
+    expect([...blobs().objects.keys()].some((key) => key.includes("0.0.8220"))).toBe(false);
+  });
+
+  it("does not sweep a live object even when a delete row is reinserted", async () => {
+    const alice = await token("0.0.8225");
+    const put = await putChunk(alice, new TextEncoder().encode("live-key"));
+    expect(put.statusCode).toBe(200);
+    const objectKey = "history-backup/0.0.8225/chunk/" + put.json().chunkId + "/g1";
+    await ctx.sql`
+      INSERT INTO history_backup_pending_deletes (object_key, account, state, not_before, next_attempt_at)
+      VALUES (${objectKey}, '0.0.8225', 'tombstone', now(), now())
+    `;
+    await sweepHistoryBackupDeletes(ctx.db, ctx.runtime.blobs);
+    expect(blobs().objects.has(objectKey)).toBe(true);
+    const got = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/history-backup/chunks/" + put.json().chunkId,
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(got.statusCode).toBe(200);
+  });
+
+  it("rejects an upload whose generation changed before commit", async () => {
+    const alice = await token("0.0.8226");
+    setHistoryBackupTestHooks({
+      afterPutObject: async () => {
+        await ctx.db
+          .update(historyBackupAccounts)
+          .set({ generation: 2 })
+          .where(eq(historyBackupAccounts.account, "0.0.8226"));
+      },
+    });
+    const put = await putChunk(alice, new TextEncoder().encode("stale-generation"));
+    expect(put.statusCode).toBe(409);
+  });
+
+  it("rejects wrapper uploads while backup is disabled", async () => {
+    const alice = await token("0.0.8227");
+    await ctx.app.inject({
+      method: "PUT",
+      url: "/v1/me/history-backup",
+      headers: { authorization: "Bearer " + alice },
+      payload: { enabled: false },
+    });
+    const bytes = new TextEncoder().encode("disabled-wrapper");
+    const put = await ctx.app.inject({
+      method: "PUT",
+      url: "/v1/me/history-backup/wrappers",
+      headers: { authorization: "Bearer " + alice },
+      payload: { ciphertext: encodeBase64Url(bytes), sha256: digest(bytes) },
+    });
+    expect(put.statusCode).toBe(409);
+  });
+
+  it("counts wrapper bytes against the account quota", async () => {
+    const alice = await token("0.0.8221");
+    await putChunk(alice, new TextEncoder().encode("seed"));
+    await ctx.db
+      .update(historyBackupAccounts)
+      .set({ totalBytes: HISTORY_BACKUP_MAX_ACCOUNT_BYTES - 2 })
+      .where(eq(historyBackupAccounts.account, "0.0.8221"));
+    const bytes = new TextEncoder().encode("wrapper-quota");
+    const put = await ctx.app.inject({
+      method: "PUT",
+      url: "/v1/me/history-backup/wrappers",
+      headers: { authorization: "Bearer " + alice },
+      payload: { ciphertext: encodeBase64Url(bytes), sha256: digest(bytes) },
+    });
+    expect(put.statusCode).toBe(413);
+  });
+
+  it("enforces the 2000 chunk cap", async () => {
+    const alice = await token("0.0.8222");
+    await putChunk(alice, new TextEncoder().encode("seed"));
+    await ctx.db
+      .update(historyBackupAccounts)
+      .set({ chunkCount: HISTORY_BACKUP_MAX_CHUNKS })
+      .where(eq(historyBackupAccounts.account, "0.0.8222"));
+    const over = await putChunk(alice, new TextEncoder().encode("too-many"));
+    expect(over.statusCode).toBe(413);
+  });
+
+  it("sweeps the object after a rejected upload", async () => {
+    const alice = await token("0.0.8223");
+    await ctx.app.inject({
+      method: "PUT",
+      url: "/v1/me/history-backup",
+      headers: { authorization: "Bearer " + alice },
+      payload: { enabled: false },
+    });
+    const put = await putChunk(alice, new TextEncoder().encode("nope"));
+    expect(put.statusCode).toBe(409);
+    expect([...blobs().objects.keys()].some((key) => key.includes("0.0.8223"))).toBe(false);
+  });
+
+  it("counts invalid requests against the rate limiter", async () => {
+    const alice = await token("0.0.8224");
+    let limited = false;
+    for (let i = 0; i < 70; i++) {
+      const bad = await ctx.app.inject({
+        method: "PUT",
+        url: "/v1/me/history-backup/chunks",
         headers: { authorization: "Bearer " + alice },
+        payload: { ciphertext: "!!!", sha256: "nope", keyId: KEY_ID },
       });
-      expect(got.statusCode).toBe(200);
+      if (bad.statusCode === 429) {
+        limited = true;
+        break;
+      }
+      expect(bad.statusCode).toBe(400);
     }
+    expect(limited).toBe(true);
   });
 
   it("deletes only the caller's backup", async () => {
