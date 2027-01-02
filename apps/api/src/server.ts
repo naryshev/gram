@@ -345,6 +345,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   }
 
   const resolved = runtime ?? (await createRuntime(config, db));
+  resolved.walletSigninDomain = config.walletSigninDomain;
 
   await app.register(diagnosticRoutes);
   await app.register(authRoutes, { db, jwtSecret: config.jwtSecret });

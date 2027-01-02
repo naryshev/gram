@@ -1,3 +1,6 @@
+import { and, eq } from "drizzle-orm";
+import { devices } from "../src/db/schema.js";
+import { assertRevocationPolicy } from "../src/directory/revocation-policy.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import {
   EnvelopeKind,
@@ -10,6 +13,7 @@ import {
   encodeKeyBindingBody,
   encodeKeyRevokeBody,
   isoSeconds,
+  parseRevocationAny,
 } from "@gram/protocol";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -374,5 +378,198 @@ describe("v2 binding & revocation parsers across directory endpoints", () => {
       payload: { envelope: wrapWalletRevoke(wallet, v1Rev) },
     });
     expect(rev.statusCode).toBe(200);
+  });
+type RevokeRoute = "revoke" | "revoke-wallet" | "revoke-self" | "directory-submit" | "replace";
+
+  async function routeFixture(route: RevokeRoute) {
+    const account = uniqueAccount();
+    const wallet = generateAccountKey();
+    api().fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
+    const installId = "install-v2-policy-" + seq++;
+    const target = await linkV2Device(account, wallet, installId);
+    const dir = await api().app.inject({ method: "GET", url: "/v1/directory/" + account });
+    const dirTopic = (dir.json() as { devices: Array<{ hcs: { topicId: string } }> }).devices[0]!.hcs.topicId;
+    const next = generateDevice();
+
+    let nonce = "66".repeat(16);
+    let managementText = "";
+    let legacy: Awaited<ReturnType<typeof prepare>> | null = null;
+    if (route === "revoke-wallet") {
+      const ch = await api().app.inject({
+        remoteAddress: nextIp(),
+        method: "POST",
+        url: "/v1/devices/manage/challenge",
+        payload: { account, action: "revoke", deviceId: target.device.deviceId },
+      });
+      expect(ch.statusCode, ch.body).toBe(200);
+      const challenge = ch.json() as { nonce: string; text: string };
+      nonce = challenge.nonce;
+      managementText = challenge.text;
+    }
+    if (route === "replace") legacy = await prepare(account, next, installId);
+
+    const text = (override: { domain?: string; offsetMs?: number; noTarget?: boolean } = {}) => {
+      const issued = Date.now() + (override.offsetMs ?? 0);
+      const original = makeV2Text({
+        account,
+        device: next,
+        inboxTopic: legacy?.inboxTopic ?? target.inboxTopic,
+        dirTopic: legacy?.dirTopic ?? dirTopic,
+        revoke: override.noTarget ? null : target.device,
+        nonce,
+      });
+      return original
+        .split("\n")
+        .map((line) => {
+          if (line.startsWith("domain: ")) return "domain: " + (override.domain ?? "app.usegram.app");
+          if (line.startsWith("expires-at: "))
+            return "expires-at: " + isoSeconds(new Date(issued + WALLET_SIGNIN_BINDING_LIFETIME_MS));
+          if (line.startsWith("issued-at: ")) return "issued-at: " + isoSeconds(new Date(issued));
+          if (line.startsWith("auth-expires-at: "))
+            return "auth-expires-at: " + isoSeconds(new Date(issued + WALLET_SIGNIN_AUTH_TTL_MS));
+          return line;
+        })
+        .join("\n");
+    };
+
+    const send = (envelope: string) => {
+      const common = { remoteAddress: nextIp(), method: "POST" as const };
+      switch (route) {
+        case "revoke":
+          return api().app.inject({ ...common, url: "/v1/devices/revoke", payload: { envelope } });
+        case "revoke-wallet":
+          return api().app.inject({
+            ...common,
+            url: "/v1/devices/revoke-wallet",
+            payload: {
+              account,
+              deviceId: target.device.deviceId,
+              nonce,
+              sig: signWalletText(wallet.secretKey, managementText),
+              keyType: "ed25519",
+              envelope,
+            },
+          });
+        case "revoke-self":
+        case "directory-submit":
+          return api().app.inject({
+            ...common,
+            url: route === "revoke-self" ? "/v1/devices/revoke-self" : "/v1/directory/submit",
+            headers: { authorization: "Bearer " + target.access },
+            payload: { envelope },
+          });
+        case "replace":
+          return api().app.inject({
+            ...common,
+            url: "/v1/devices/register",
+            headers: { "x-gram-installation-id": installId },
+            payload: {
+              text: legacy!.template,
+              sig: signWalletText(wallet.secretKey, legacy!.template),
+              keyType: "ed25519",
+              replaceRevokeEnvelope: envelope,
+            },
+          });
+      }
+    };
+
+    const raw = (message: string, signer: "wallet" | "device" = "wallet") => {
+      const body =
+        signer === "wallet"
+          ? { v: 1, by: "wallet", kt: "ed25519", text: message, sig: signWalletText(wallet.secretKey, message) }
+          : {
+              v: 1,
+              by: "device",
+              signerDeviceId: target.device.deviceId,
+              text: message,
+              sig: encodeBase64Url(
+                ed25519.sign(new TextEncoder().encode("gram/revoke/v1\n" + message), target.device.secretKey),
+              ),
+            };
+      return encodeBase64Url(
+        encodeEnvelope({
+          ver: 1,
+          kind: EnvelopeKind.KEY_REVOKE,
+          offchain: false,
+          body: new TextEncoder().encode(JSON.stringify(body)),
+        }),
+      );
+    };
+
+    const status = async () => {
+      const rows = await api().db
+        .select()
+        .from(devices)
+        .where(and(eq(devices.account, account), eq(devices.deviceId, target.device.deviceId)));
+      return rows[0]?.status;
+    };
+
+    return { wallet, text, send, raw, status };
+  }
+
+  const routes: RevokeRoute[] = ["revoke", "revoke-wallet", "revoke-self", "directory-submit", "replace"];
+
+  it.each(routes)("rejects a foreign-domain v2 revocation on %s", async (route) => {
+    const f = await routeFixture(route);
+    for (const domain of ["evil.example", "app.usegram.app.evil.example"]) {
+      const res = await f.send(wrapWalletRevoke(f.wallet, f.text({ domain })));
+      expect(res.statusCode, res.body).toBe(400);
+      expect(await f.status()).toBe("active");
+    }
+    const valid = await f.send(wrapWalletRevoke(f.wallet, f.text()));
+    expect(valid.statusCode, valid.body).toBe(200);
+    expect(await f.status()).toBe("revoked");
+  });
+
+  it.each(routes)("rejects expired and future-dated v2 revocations on %s", async (route) => {
+    const f = await routeFixture(route);
+    for (const offsetMs of [-2 * 24 * 60 * 60 * 1000, -WALLET_SIGNIN_AUTH_TTL_MS - 1000, 120_000]) {
+      const res = await f.send(wrapWalletRevoke(f.wallet, f.text({ offsetMs })));
+      expect(res.statusCode, res.body).toBe(400);
+      expect(await f.status()).toBe("active");
+    }
+    const valid = await f.send(
+      wrapWalletRevoke(f.wallet, f.text({ offsetMs: route === "revoke" ? 30_000 : -240_000 })),
+    );
+    expect(valid.statusCode, valid.body).toBe(200);
+    expect(await f.status()).toBe("revoked");
+  });
+
+  it.each(routes)("rejects a v2 sign-in message without a revoke target on %s", async (route) => {
+    const f = await routeFixture(route);
+    const res = await f.send(f.raw(f.text({ noTarget: true })));
+    expect([400, 403], res.body).toContain(res.statusCode);
+    if (route !== "revoke-self") expect(res.statusCode, res.body).toBe(400);
+    expect(await f.status()).toBe("active");
+  });
+
+  it.each(routes)("rejects a device-signed v2 revocation on %s", async (route) => {
+    const f = await routeFixture(route);
+    const message = f.text();
+    const res = await f.send(f.raw(message, "device"));
+    expect([400, 403], res.body).toContain(res.statusCode);
+    if (route !== "revoke-self") expect(res.statusCode, res.body).toBe(400);
+    expect(await f.status()).toBe("active");
+
+    expect(() => assertRevocationPolicy(api().runtime, "device", parseRevocationAny(message))).toThrow(
+      expect.objectContaining({ status: 400 }),
+    );
+  });
+
+  it("uses the configured sign-in domain for v2 revocations", async () => {
+    const f = await routeFixture("revoke");
+    const runtime = api().runtime;
+    const previous = runtime.walletSigninDomain;
+    runtime.walletSigninDomain = "custom.usegram.app";
+    try {
+      const defaultDomain = await f.send(wrapWalletRevoke(f.wallet, f.text()));
+      expect(defaultDomain.statusCode, defaultDomain.body).toBe(400);
+      expect(await f.status()).toBe("active");
+      const custom = await f.send(wrapWalletRevoke(f.wallet, f.text({ domain: "custom.usegram.app" })));
+      expect(custom.statusCode, custom.body).toBe(200);
+      expect(await f.status()).toBe("revoked");
+    } finally {
+      runtime.walletSigninDomain = previous;
+    }
   });
 });

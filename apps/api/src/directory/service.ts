@@ -23,6 +23,7 @@ import type { Database } from "../db/client.js";
 import { accounts, devicePrepares, devices, keyPackages } from "../db/schema.js";
 import { HttpError } from "../errors.js";
 import { deviceIdFromPk } from "../auth/crypto.js";
+import { assertRevocationPolicy } from "./revocation-policy.js";
 import { revokeDeviceTokens } from "../auth/service.js";
 import { persistSubmit } from "../relay/cache.js";
 import type { ApiRuntime } from "../runtime.js";
@@ -277,6 +278,7 @@ async function verifyReplacementRevoke(
   ) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "replaceRevokeEnvelope does not match replaced device");
   }
+  assertRevocationPolicy(runtime, revBody.by, revParsed);
   if (revBody.by === "wallet") {
     if (!verifyWalletSignature({ text: revBody.text, signatureMapB64url: revBody.sig, key: accountKey })) {
       throw new HttpError(401, ErrorCode.UNAUTHORIZED, "wallet signature verification failed");
@@ -540,6 +542,7 @@ export async function revokeDevice(
   if (!body) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "KEY_REVOKE body is invalid");
   const parsed = parseRevocationAny(body.text);
   if (!parsed) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "revocation text is invalid");
+  assertRevocationPolicy(runtime, body.by, parsed);
   if (parsed.network !== "mainnet" || parsed.dirTopic !== runtime.directoryTopic) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "revocation network or dir-topic is invalid");
   }

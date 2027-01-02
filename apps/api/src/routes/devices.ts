@@ -23,6 +23,7 @@ import type { Database } from "../db/client.js";
 import type { ApiRuntime } from "../runtime.js";
 import { createAuthGuards } from "../auth/middleware.js";
 import { HttpError } from "../errors.js";
+import { assertRevocationPolicy } from "../directory/revocation-policy.js";
 import { rateLimiter } from "../rate-limit.js";
 import {
   directoryForAccount,
@@ -228,6 +229,7 @@ export const deviceRoutes: FastifyPluginAsync<{
       const envelope = bytes ? decodeEnvelope(bytes) : null;
       const revokeBody = envelope && envelope.kind === EnvelopeKind.KEY_REVOKE ? decodeKeyRevokeBody(envelope.body) : null;
       const parsed = revokeBody ? parseRevocationAny(revokeBody.text) : null;
+      if (revokeBody) assertRevocationPolicy(opts.runtime, revokeBody.by, parsed);
       if (!parsed || parsed.account !== request.device!.account || parsed.deviceId !== request.device!.deviceId) {
         throw new HttpError(403, ErrorCode.FORBIDDEN, "revoke-self can only revoke this device");
       }

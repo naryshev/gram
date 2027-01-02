@@ -14,6 +14,7 @@ import { HttpError } from "../errors.js";
 import { keyTypeFromMirror, verifyWalletSignature } from "../crypto/wallet.js";
 import type { ApiRuntime } from "../runtime.js";
 import { revokeDevice } from "./service.js";
+import { assertRevocationPolicy } from "./revocation-policy.js";
 
 const CHALLENGE_TTL_MS = 5 * 60 * 1000;
 const DUMMY_KEY_HEX = "0".repeat(64);
@@ -202,6 +203,7 @@ export async function revokeDeviceWithWalletChallenge(
   if (!body || !parsed || body.by !== "wallet") {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "wallet-signed KEY_REVOKE envelope is invalid");
   }
+  assertRevocationPolicy(runtime, body.by, parsed);
   // C2: enforce strict binding between the challenge target and the KEY_REVOKE envelope target.
   if (parsed.account !== input.account || parsed.deviceId !== input.deviceId) {
     throw new HttpError(
