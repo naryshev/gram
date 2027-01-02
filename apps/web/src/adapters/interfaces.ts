@@ -17,11 +17,32 @@ export interface WalletSession {
   disconnect(): Promise<void>;
 }
 
+export type WalletSessionState = "live" | "unknown" | "gone";
+
+export interface WalletSignOptions {
+  signal?: AbortSignal;
+}
+
 export interface WalletConnector {
   connect(): Promise<WalletSession>;
-  /** Drop the current WalletConnect session and start a fresh pairing. */
-  reconnect?(): Promise<WalletSession>;
+  /**
+   * Explicit reconnect for one account. Reuses a live session when it still
+   * exists. Existing callers may omit `accountId`; the active account is used.
+   */
+  reconnect?(accountId?: string): Promise<WalletSession>;
   restore(): Promise<WalletSession | null>;
+  sessionState?(accountId: string): WalletSessionState;
+  disconnect?(accountId: string): Promise<void>;
+  signLoginMessage?(
+    accountId: string,
+    messageString: string,
+    options?: WalletSignOptions,
+  ): Promise<{ signatureMapB64url: string }>;
+  /**
+   * History-backup and other client-only signatures. Call only from a user
+   * gesture; never from background work.
+   */
+  signMessage?(accountId: string, bytes: Uint8Array, options?: WalletSignOptions): Promise<Uint8Array>;
 }
 
 /**

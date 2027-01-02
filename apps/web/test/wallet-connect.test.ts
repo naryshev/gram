@@ -225,7 +225,7 @@ afterEach(() => {
 });
 
 describe("WalletConnect stale pairing cleanup", () => {
-  it("removes stale, inactive, and expired pairings before opening a new pairing, keeping live-session pairings", async () => {
+  it("prunes only expired pairings before a new pairing, and keeps live or pending ones", async () => {
     const now = Math.floor(Date.now() / 1000);
     h.pairings = [
       { topic: "stale-inactive", expiry: now + 200, active: false },
@@ -241,13 +241,13 @@ describe("WalletConnect stale pairing cleanup", () => {
     };
     const session = await createWalletConnectConnector("project").connect();
     expect(session.accountId).toBe("0.0.1234");
-    expect(h.disconnectedPairings.sort()).toEqual(["abandoned-active", "expired", "stale-inactive"]);
-    expect(pairingsAtModalOpen).toEqual(["live-session"]);
+    expect(h.disconnectedPairings.sort()).toEqual(["expired"]);
+    expect(pairingsAtModalOpen.sort()).toEqual(["abandoned-active", "live-session", "stale-inactive"]);
   });
 
   it("falls back to local deletion when the relay disconnect hangs, and still opens the pairing", async () => {
     vi.useFakeTimers();
-    h.pairings = [{ topic: "stuck", expiry: Math.floor(Date.now() / 1000) + 100, active: false }];
+    h.pairings = [{ topic: "stuck", expiry: Math.floor(Date.now() / 1000) - 10, active: false }];
     h.pairingDisconnectHangs = true;
     const pending = createWalletConnectConnector("project").connect();
     await vi.advanceTimersByTimeAsync(2_000);
@@ -841,7 +841,7 @@ describe("device-link retry: signer restore, relay reconnect, visibility", () =>
 });
 
 describe("fresh pairing from Reconnect wallet", () => {
-  it("drops an existing session and opens a new pairing", async () => {
+  it("reuses a live session instead of dropping it for a new pairing", async () => {
     h.restoreSessionsOnInit = true;
     h.sessions = [{ topic: "stale" }];
     const connector = createWalletConnectConnector("project");
@@ -849,8 +849,8 @@ describe("fresh pairing from Reconnect wallet", () => {
     expect(h.openModalCalls).toBe(0);
     const next = await connector.reconnect!();
     expect(next.accountId).toBe(h.account);
-    expect(h.openModalCalls).toBe(1);
-    expect(h.deletedSessions).toContain("stale");
+    expect(h.openModalCalls).toBe(0);
+    expect(h.deletedSessions).not.toContain("stale");
   });
 });
 

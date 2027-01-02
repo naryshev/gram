@@ -1,7 +1,9 @@
+import { decodeSignatureBase64Url } from "@gram/protocol";
 import { parseAccountId } from "../lib/account.js";
 import { MISSING_PROJECT_ID_NOTICE, reownProjectId } from "../lib/config.js";
 import { normalizeWalletSignature } from "../lib/signature.js";
-import type { WalletConnector } from "./interfaces.js";
+import { signaturesFromMap } from "../lib/wallet-verify.js";
+import type { WalletConnector, WalletSessionState, WalletSignOptions } from "./interfaces.js";
 import type { HederaWalletSession } from "./hedera-session.js";
 import { selectConnectionPath } from "../lib/hashpack-frame.js";
 import { guardConnectorIframeAutoConnect, installHashPackLibraryGuard } from "../lib/hashpack-library-guard.js";
@@ -15,6 +17,8 @@ type PairingRecord = {
 type SessionRecord = {
   topic: string;
   pairingTopic?: string;
+  expiry?: number;
+  namespaces?: { hedera?: { accounts?: string[] } };
 };
 
 type RelayerLike = {
@@ -33,6 +37,8 @@ type SignClientLike = {
     relayer?: RelayerLike;
   };
   ping?: (params: { topic: string }) => Promise<void>;
+  extend?: (params: { topic: string }) => Promise<void>;
+  on?: (event: string, listener: (payload: { topic?: string }) => void) => void;
   session?: {
     getAll?: () => SessionRecord[];
     delete?: (topic: string, reason: { code: number; message: string }) => Promise<void>;
@@ -43,7 +49,7 @@ type ConnectorHandle = {
   openModal(pairingTopic?: string, throwErrorOnReject?: boolean): Promise<unknown>;
   connectExtension?(extensionId: string, pairingTopic?: string): Promise<unknown>;
   extensions?: Array<{ id: string; available?: boolean; availableInIframe?: boolean }>;
-  connectURI?(pairingTopic?: string): Promise<{ uri?: string; approval: () => Promise<unknown> }>;
+  connectURI?(pairingTopic?: string): Promise<{ uri?: string; approval: () => Promise<unknown>; topic?: string }>;
   onSessionConnected?(session: unknown): Promise<void>;
   disconnectAll(): Promise<void>;
   walletConnectClient?: SignClientLike;
@@ -51,6 +57,7 @@ type ConnectorHandle = {
   signers: Array<{
     topic?: string;
     getAccountId(): { toString(): string };
+    getLedgerId?: () => { toString(): string };
     signMessage?(params: { message: string }): Promise<{ signatureMap?: string } | string>;
   }>;
   signMessage(params: { signerAccountId: string; message: string }): Promise<{ signatureMap?: string } | string>;
@@ -77,6 +84,37 @@ let inFlightConnect: Promise<HederaWalletSession> | null = null;
 let connectGeneration = 0;
 /** Set by disconnect: the next connect() must pair fresh instead of reusing a leftover session. */
 let forceFreshPairing = false;
+/** Account-scoped signing generation. A late signature from a previous account is rejected. */
+const signingEpoch = new Map<string, number>();
+const goneAccounts = new Set<string>();
+let lastFailedRequestAccount: string | null = null;
+let sessionEventsBound = false;
+type PreparedPairing = { uri: string; approval: () => Promise<unknown>; topic?: string };
+let preparedConnect: PreparedPairing | null = null;
+let preparingConnect: Promise<void> | null = null;
+type InFlightSign = {
+  accountId: string;
+  message: string;
+  epoch: number;
+  promise: Promise<{ signatureMapB64url: string; raw: Uint8Array }>;
+};
+const inFlightSigns = new Map<string, InFlightSign>();
+
+export class WalletConnectInitError extends Error {
+  readonly code = "walletconnect_init_failed";
+  constructor(message = "WalletConnect failed to initialize. Check your connection and tap Connect wallet to try again.") {
+    super(message);
+    this.name = "WalletConnectInitError";
+  }
+}
+
+export const WALLET_SIGN_ACCOUNT_CHANGED_MESSAGE =
+  "The wallet account changed before the signature arrived. Sign again with the current account.";
+export const WALLET_SIGN_NON_ASCII_MESSAGE =
+  "Gram signs ASCII messages only. This request contained a non-ASCII byte.";
+export const SIGN_REQUIRES_USER_GESTURE_MESSAGE =
+  "Wallet signatures must start from a user tap. Background code must not call signMessage.";
+export const PENDING_PAIRING_STORAGE_KEY = "gram-wc-pending-pairing";
 /**
  * Persisted logout marker. WalletConnect keeps sessions in IndexedDB, where deletes are
  * asynchronous, so a reload right after logout could otherwise restore the logged-out
@@ -157,9 +195,13 @@ async function loadConnector(projectId: string): Promise<ConnectorHandle> {
       // DAppConnector.init swallows its own errors; a missing client means init failed.
       activeConnector = connector as unknown as ConnectorHandle;
       if (!(connector as unknown as ConnectorHandle).walletConnectClient) {
-        throw new Error("WalletConnect failed to initialize. Check your connection and tap Connect wallet to try again.");
+        throw new WalletConnectInitError();
       }
-      return connector as unknown as ConnectorHandle;
+      const handle = connector as unknown as ConnectorHandle;
+      keepMainnetSigners(handle);
+      bindSessionLifecycle(handle);
+      extendSessionsNearExpiry(handle);
+      return handle;
     })();
     connectorPromise = pending;
     pending.catch(() => {
@@ -175,6 +217,14 @@ export function resetWalletConnectStateForTests(): void {
   inFlightConnect = null;
   connectGeneration = 0;
   forceFreshPairing = false;
+  signingEpoch.clear();
+  goneAccounts.clear();
+  lastFailedRequestAccount = null;
+  sessionEventsBound = false;
+  preparedConnect = null;
+  preparingConnect = null;
+  inFlightSigns.clear();
+  activeConnector = null;
 }
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined> {
@@ -193,10 +243,122 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T | undefined>
   });
 }
 
+function readPendingPairingTopic(): string | null {
+  try {
+    return sessionStorage.getItem(PENDING_PAIRING_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writePendingPairingTopic(topic: string | null): void {
+  try {
+    if (topic) sessionStorage.setItem(PENDING_PAIRING_STORAGE_KEY, topic);
+    else sessionStorage.removeItem(PENDING_PAIRING_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function pairingExpiryMs(pairing: PairingRecord): number | null {
+  if (!pairing.expiry) return null;
+  return pairing.expiry > 1e12 ? pairing.expiry : pairing.expiry * 1000;
+}
+
+function pairingIsExpired(pairing: PairingRecord, now = Date.now()): boolean {
+  const expiry = pairingExpiryMs(pairing);
+  return expiry !== null && expiry <= now;
+}
+
+function sessionIsExpired(session: { expiry?: number }, now = Date.now()): boolean {
+  return Boolean(session.expiry && session.expiry * 1000 <= now);
+}
+
+function sessionMatchesAccount(session: SessionRecord | PeerSession, accountId: string): boolean {
+  const expected = hip30SignerAccountId(accountId);
+  const accounts = session.namespaces?.hedera?.accounts;
+  if (!accounts || accounts.length === 0) return true;
+  return accounts.some((raw) => raw === expected);
+}
+
+function keepMainnetSigners(connector: ConnectorHandle): void {
+  try {
+    const sessions = (connector.walletConnectClient?.session?.getAll?.() ?? []) as PeerSession[];
+    if (sessions.length === 0) return;
+    const mainnetTopics = new Set(
+      sessions
+        .filter((session) => {
+          const accounts = session.namespaces?.hedera?.accounts ?? [];
+          if (accounts.length === 0) return true;
+          return accounts.some((raw) => {
+            const parsed = parseSignerAccountId(raw);
+            return parsed.ok && raw === hip30SignerAccountId(parsed.accountId);
+          });
+        })
+        .map((session) => session.topic),
+    );
+    const next = (connector.signers ?? []).filter((signer) => {
+      if (signer.topic && !mainnetTopics.has(signer.topic)) return false;
+      const ledger = signer.getLedgerId?.()?.toString?.();
+      if (ledger && ledger !== "mainnet") return false;
+      return true;
+    });
+    if (next.length !== connector.signers.length) connector.signers = next;
+  } catch {
+    // Best-effort: a restore still proceeds with the library's signer list.
+  }
+}
+
+function dropSessionTopic(connector: ConnectorHandle, topic: string): void {
+  try {
+    connector.signers = (connector.signers ?? []).filter((signer) => signer.topic !== topic);
+  } catch {
+    // ignore
+  }
+  const sessions = (connector.walletConnectClient?.session?.getAll?.() ?? []) as PeerSession[];
+  const gone = sessions.find((session) => session.topic === topic);
+  for (const raw of gone?.namespaces?.hedera?.accounts ?? []) {
+    const parsed = parseSignerAccountId(raw);
+    if (parsed.ok) goneAccounts.add(parsed.accountId);
+  }
+}
+
+function bindSessionLifecycle(connector: ConnectorHandle): void {
+  const client = connector.walletConnectClient;
+  if (!client?.on || sessionEventsBound) return;
+  sessionEventsBound = true;
+  const onGone = (payload: { topic?: string }) => {
+    if (!payload?.topic) return;
+    dropSessionTopic(connector, payload.topic);
+  };
+  try {
+    client.on("session_delete", onGone);
+    client.on("session_expire", onGone);
+  } catch {
+    sessionEventsBound = false;
+  }
+}
+
+const SESSION_EXTEND_WITHIN_SEC = 24 * 60 * 60;
+
+function extendSessionsNearExpiry(connector: ConnectorHandle): void {
+  const client = connector.walletConnectClient;
+  if (!client?.extend) return;
+  const nowSec = Math.floor(Date.now() / 1000);
+  for (const session of (client.session?.getAll?.() ?? []) as PeerSession[]) {
+    if (!session?.topic || !session.expiry) continue;
+    if (session.expiry <= nowSec) continue;
+    if (session.expiry - nowSec > SESSION_EXTEND_WITHIN_SEC) continue;
+    void Promise.resolve()
+      .then(() => client.extend?.({ topic: session.topic }))
+      .catch(() => undefined);
+  }
+}
+
 /**
- * Remove pairings left over from abandoned/expired connection attempts so old
- * `wc:` topics don't pile up on the relay. Pairings that back a live session are kept.
- * Every step is best-effort: cleanup failures never block a new pairing.
+ * Remove only expired pairings, or duplicate pairings that do not back a live
+ * session. A pairing that is still pending approval is kept, even when it has
+ * no session yet. Every step is best-effort: cleanup failures never block pairing.
  */
 export async function cleanupStalePairings(connector: ConnectorHandle): Promise<string[]> {
   const removed: string[] = [];
@@ -207,17 +369,32 @@ export async function cleanupStalePairings(connector: ConnectorHandle): Promise<
     let livePairingTopics = new Set<string>();
     try {
       const sessions = client?.session?.getAll?.() ?? [];
-      livePairingTopics = new Set(sessions.map((s) => s.pairingTopic).filter((t): t is string => Boolean(t)));
+      livePairingTopics = new Set(
+        sessions
+          .filter((session) => !sessionIsExpired(session))
+          .map((s) => s.pairingTopic)
+          .filter((t): t is string => Boolean(t)),
+      );
     } catch {
       // Treat as no live sessions.
     }
-    // If a signer exists but sessions could not be read, keep active pairings to avoid breaking it.
-    const hasSigners = (connector.signers?.length ?? 0) > 0;
+    const now = Date.now();
+    const pendingTopics = new Set<string>();
+    const storedPending = readPendingPairingTopic();
+    if (storedPending) pendingTopics.add(storedPending);
+    if (preparedConnect?.topic) pendingTopics.add(preparedConnect.topic);
+    const seenLive = new Set<string>();
     const stale = pairing.getPairings().filter((p) => {
       if (!p?.topic) return false;
-      if (livePairingTopics.has(p.topic)) return false;
-      if (hasSigners && livePairingTopics.size === 0 && p.active) return false;
-      return true;
+      if (livePairingTopics.has(p.topic)) {
+        if (seenLive.has(p.topic)) return true;
+        seenLive.add(p.topic);
+        return false;
+      }
+      if (pairingIsExpired(p, now)) return true;
+      if (pendingTopics.has(p.topic)) return false;
+      // Unexpired pairing with no session is still pending approval.
+      return false;
     });
     await withTimeout(
       Promise.all(
@@ -580,10 +757,58 @@ export function describeSignFailure(cause: unknown): Error {
 
 export const SIGNER_RESTORE_WAIT_MS = 4_000;
 
+function signerMatchesAccount(
+  connector: ConnectorHandle,
+  signer: ConnectorHandle["signers"][number],
+  accountId: string,
+): boolean {
+  const raw = signer.getAccountId().toString();
+  const expected = hip30SignerAccountId(accountId);
+  if (raw !== accountId && raw !== expected) return false;
+  const ledger = signer.getLedgerId?.()?.toString?.();
+  if (ledger && ledger !== "mainnet") return false;
+  if (!signer.topic) return raw === expected || raw === accountId;
+  const sessions = (connector.walletConnectClient?.session?.getAll?.() ?? []) as PeerSession[];
+  const session = sessions.find((item) => item.topic === signer.topic);
+  if (!session) return raw === expected || raw === accountId;
+  if (sessionIsExpired(session)) return false;
+  const accounts = session.namespaces?.hedera?.accounts;
+  if (!accounts || accounts.length === 0) return true;
+  return accounts.includes(expected);
+}
+
 function findMatchingSigner(connector: ConnectorHandle, accountId?: string) {
   const signers = connector.signers ?? [];
-  if (!accountId) return signers[0];
-  return signers.find((s) => matchesAccount(s.getAccountId().toString(), accountId));
+  if (!accountId) {
+    const preferred = readActiveAccountId();
+    if (preferred) {
+      const match = signers.find((s) => signerMatchesAccount(connector, s, preferred));
+      if (match) return match;
+    }
+    return signers.find((s) => {
+      const parsed = parseSignerAccountId(s.getAccountId().toString());
+      return parsed.ok && signerMatchesAccount(connector, s, parsed.accountId);
+    });
+  }
+  return signers.find((s) => signerMatchesAccount(connector, s, accountId));
+}
+
+function readActiveAccountId(): string | null {
+  try {
+    const raw = localStorage.getItem("gram-active-account-v1");
+    const parsed = raw ? parseAccountId(raw) : null;
+    return parsed?.ok ? parsed.accountId : null;
+  } catch {
+    return null;
+  }
+}
+
+function bumpSigningEpoch(accountId: string): void {
+  signingEpoch.set(accountId, (signingEpoch.get(accountId) ?? 0) + 1);
+}
+
+function currentSigningEpoch(accountId: string): number {
+  return signingEpoch.get(accountId) ?? 0;
 }
 
 async function waitForSigner(
@@ -685,6 +910,7 @@ type PeerSession = {
 };
 
 function matchesAccount(raw: string, accountId: string): boolean {
+  if (raw === hip30SignerAccountId(accountId) || raw === accountId) return true;
   const parsed = parseSignerAccountId(raw);
   return parsed.ok && parsed.accountId === accountId;
 }
@@ -761,12 +987,15 @@ export function hashPackDeepLink(
     }
   }
   if (!base) {
-    // HashPack's current session metadata has no redirect. Its native scheme opens
-    // the app directly from an iOS home-screen PWA.
-    base = isIOS() ? HASHPACK_NATIVE_LINK : HASHPACK_APP_LINK;
+    // Universal link is the documented HashPack handoff on iOS and Android.
+    // hashpack:// is undocumented and is only a fallback if the universal link cannot be used.
+    base = HASHPACK_APP_LINK;
   }
   return base;
 }
+
+export const HASHPACK_WC_UNIVERSAL_LINK = "https://link.hashpack.app/wc";
+export const HASHPACK_WC_NATIVE_LINK = "hashpack://wc";
 
 let activeConnector: ConnectorHandle | null = null;
 
@@ -774,13 +1003,49 @@ let activeConnector: ConnectorHandle | null = null;
  * Open HashPack synchronously inside a user gesture. window.location.href hands the
  * custom scheme to the installed app without replacing the PWA page.
  */
+function isMobileBrowser(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return isIOS() || /Android/i.test(navigator.userAgent || "");
+}
+
+function isFramedWallet(): boolean {
+  try {
+    return typeof window !== "undefined" && selectConnectionPath(window) === "hashpack-iframe";
+  } catch {
+    return false;
+  }
+}
+
 export function openHashPackApp(accountId?: string): boolean {
   if (typeof window === "undefined") return false;
   try {
-    const mobile = isIOS() || /Android/i.test(navigator.userAgent || "");
-    if (!mobile) return false;
+    if (!isMobileBrowser() || isFramedWallet()) return false;
     window.location.href = hashPackDeepLink(activeConnector, accountId);
     return true;
+  } catch {
+    return false;
+  }
+}
+
+function pairingDeepLink(uri: string, accountId?: string): string {
+  const encoded = encodeURIComponent(uri);
+  const base = hashPackDeepLink(activeConnector, accountId);
+  if (base.startsWith("hashpack:")) return `${HASHPACK_WC_NATIVE_LINK}?uri=${encoded}`;
+  return `${HASHPACK_WC_UNIVERSAL_LINK}?uri=${encoded}`;
+}
+
+/**
+ * Open HashPack for a first pairing. Must run synchronously inside the Connect tap.
+ * Uses a pairing URI prepared ahead of time when one is ready.
+ */
+export function openHashPackForConnect(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    if (!isMobileBrowser() || isFramedWallet()) return false;
+    if (hasLiveWalletSession(activeConnector)) return false;
+    const prepared = preparedConnect;
+    window.location.href = prepared ? pairingDeepLink(prepared.uri) : HASHPACK_WC_UNIVERSAL_LINK;
+    return Boolean(prepared);
   } catch {
     return false;
   }
@@ -792,13 +1057,217 @@ export function walletSessionIsLive(accountId?: string): boolean {
   return hasLiveWalletSession(activeConnector, accountId);
 }
 
-const pendingSignatureCancels = new Set<() => void>();
 export const WALLET_RECONNECT_MESSAGE =
   "The previous signing request was cancelled to reconnect your wallet.";
 
-function cancelPendingSignatures(): void {
-  for (const cancel of [...pendingSignatureCancels]) cancel();
-  pendingSignatureCancels.clear();
+function isAsciiBytes(bytes: Uint8Array): boolean {
+  for (const byte of bytes) {
+    if (byte > 0x7f) return false;
+  }
+  return true;
+}
+
+function isAsciiString(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    if (value.charCodeAt(i) > 0x7f) return false;
+  }
+  return true;
+}
+
+function asciiBytesToString(bytes: Uint8Array): string {
+  let text = "";
+  for (const byte of bytes) text += String.fromCharCode(byte);
+  return text;
+}
+
+function rawSignatureFromMap(signatureMapB64url: string): Uint8Array {
+  const raw = decodeSignatureBase64Url(signatureMapB64url);
+  if (!raw) throw new Error("Wallet returned a signature Gram could not normalize");
+  const signatures = signaturesFromMap(raw);
+  const first = signatures[0];
+  if (first && first.length > 0) return first;
+  return raw;
+}
+
+function assertUserGestureForSign(): void {
+  if (typeof navigator === "undefined") return;
+  const activation = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation;
+  if (activation && activation.isActive === false) {
+    throw new Error(SIGN_REQUIRES_USER_GESTURE_MESSAGE);
+  }
+}
+
+function throwIfAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    throw signal.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
+  }
+}
+
+async function requestHederaSignature(
+  connector: ConnectorHandle,
+  accountId: string,
+  message: string,
+  options?: WalletSignOptions,
+): Promise<{ signatureMapB64url: string; raw: Uint8Array }> {
+  throwIfAborted(options?.signal);
+  if (!isAsciiString(message)) throw new Error(WALLET_SIGN_NON_ASCII_MESSAGE);
+
+  const existing = inFlightSigns.get(accountId);
+  if (existing) {
+    // Try again while HashPack still holds the request: do not send a second one.
+    openHashPackApp(accountId);
+    const settled = await existing.promise;
+    if (existing.message === message && existing.epoch === currentSigningEpoch(accountId)) {
+      return settled;
+    }
+    throw new Error(WALLET_SIGN_ACCOUNT_CHANGED_MESSAGE);
+  }
+
+  const epoch = currentSigningEpoch(accountId);
+  const signerAccountId = hip30SignerAccountId(accountId);
+  const work = (async () => {
+    const stopWatching = watchRelayResumeWhileSigning(connector);
+    let result: unknown;
+    try {
+      await nudgeRelayTransport(connector);
+      await pruneDeadSessions(connector, accountId);
+      await waitForSigner(connector, accountId);
+      if (!findMatchingSigner(connector, accountId)) {
+        throw new Error(WALLET_SESSION_NOT_READY_MESSAGE);
+      }
+      if (currentSigningEpoch(accountId) !== epoch) {
+        throw new Error(WALLET_SIGN_ACCOUNT_CHANGED_MESSAGE);
+      }
+      const request = Promise.resolve().then(() =>
+        connector.signMessage({
+          signerAccountId,
+          message,
+        }),
+      );
+      request.catch(() => undefined);
+      try {
+        await awaitApproval(connector, request, WALLET_SIGN_TIMEOUT_MS, WALLET_CONNECT_RETURN_GRACE_MS);
+        result = await request;
+      } catch (cause) {
+        const recovered = await recoverLateWalletResult(connector, request, WALLET_CONNECT_RETURN_GRACE_MS);
+        if (recovered.ok) result = recovered.value;
+        else throw cause;
+      }
+      if (currentSigningEpoch(accountId) !== epoch) {
+        throw new Error(WALLET_SIGN_ACCOUNT_CHANGED_MESSAGE);
+      }
+      if (!findMatchingSigner(connector, accountId)) {
+        throw new Error(WALLET_SIGN_ACCOUNT_CHANGED_MESSAGE);
+      }
+    } catch (cause) {
+      lastFailedRequestAccount = accountId;
+      throw describeSignFailure(cause);
+    } finally {
+      stopWatching();
+    }
+    const native = extractWalletSignature(result);
+    const signatureMapB64url = native ? normalizeWalletSignature(native) : null;
+    if (!signatureMapB64url) throw new Error("Wallet returned a signature Gram could not normalize");
+    return { signatureMapB64url, raw: rawSignatureFromMap(signatureMapB64url) };
+  })();
+
+  const tracked: InFlightSign = { accountId, message, epoch, promise: work };
+  inFlightSigns.set(accountId, tracked);
+  try {
+    return await work;
+  } finally {
+    if (inFlightSigns.get(accountId) === tracked) inFlightSigns.delete(accountId);
+  }
+}
+
+async function ensureConnector(): Promise<ConnectorHandle> {
+  const projectId = reownProjectId();
+  if (!projectId) throw new Error(MISSING_PROJECT_ID_NOTICE);
+  return loadConnector(projectId);
+}
+
+/**
+ * Sign the server-built login string verbatim through hedera_signMessage.
+ * Does not ping or prune. Returns the SignatureMap the server verifies.
+ */
+export async function signLoginMessage(
+  accountId: string,
+  messageString: string,
+  options: WalletSignOptions = {},
+): Promise<{ signatureMapB64url: string }> {
+  const parsed = parseAccountId(accountId);
+  if (!parsed.ok) throw new Error(parsed.message);
+  const bytes = new TextEncoder().encode(messageString);
+  const signed = await signMessageInternal(parsed.accountId, bytes, options, { requireGesture: false });
+  return { signatureMapB64url: signed.signatureMapB64url };
+}
+
+/**
+ * Sign ASCII bytes with the exact `hedera:mainnet:<account>` signer and return
+ * the raw signature bytes. The history-backup client uses this result as local
+ * key material.
+ *
+ * Call this only from a user gesture (a tap or click handler), before any await.
+ * Never call it from background work, timers, restore, or effects. The HashPack
+ * deep link is fired synchronously at the start of this call.
+ */
+export async function signMessage(
+  accountId: string,
+  bytes: Uint8Array,
+  options: WalletSignOptions = {},
+): Promise<Uint8Array> {
+  const signed = await signMessageInternal(accountId, bytes, options, { requireGesture: true });
+  return signed.raw;
+}
+
+async function signMessageInternal(
+  accountId: string,
+  bytes: Uint8Array,
+  options: WalletSignOptions,
+  flags: { requireGesture: boolean },
+): Promise<{ signatureMapB64url: string; raw: Uint8Array }> {
+  if (flags.requireGesture) assertUserGestureForSign();
+  // Deep link must fire before any await so iOS still treats it as the tap.
+  openHashPackApp(accountId);
+  throwIfAborted(options.signal);
+  if (!isAsciiBytes(bytes)) throw new Error(WALLET_SIGN_NON_ASCII_MESSAGE);
+  const parsed = parseAccountId(accountId);
+  if (!parsed.ok) throw new Error(parsed.message);
+  const connector = activeConnector ?? (await ensureConnector());
+  return requestHederaSignature(connector, parsed.accountId, asciiBytesToString(bytes), options);
+}
+
+export function sessionState(accountId: string): WalletSessionState {
+  const parsed = parseAccountId(accountId);
+  if (!parsed.ok) return "gone";
+  if (goneAccounts.has(parsed.accountId) && !hasLiveWalletSession(activeConnector, parsed.accountId)) {
+    return "gone";
+  }
+  if (!activeConnector) return "unknown";
+  const sessions = peerSessions(activeConnector, parsed.accountId);
+  const signer = findMatchingSigner(activeConnector, parsed.accountId);
+  if (sessions.length > 0 && signer) return "live";
+  if (sessions.length > 0 || signer) return "unknown";
+  const all = (activeConnector.walletConnectClient?.session?.getAll?.() ?? []) as PeerSession[];
+  const expired = all.some((session) => sessionMatchesAccount(session, parsed.accountId) && sessionIsExpired(session));
+  if (expired) return "gone";
+  return "unknown";
+}
+
+/**
+ * Ping may only decide whether to offer Reconnect, and only after the page is
+ * visible and a request for this account has already failed. It never gates
+ * connect, restore, signing, or payments.
+ */
+export async function shouldOfferReconnect(accountId: string): Promise<boolean> {
+  if (typeof document !== "undefined" && document.visibilityState !== "visible") return false;
+  if (lastFailedRequestAccount !== accountId) return false;
+  if (!activeConnector) return true;
+  if (sessionState(accountId) === "live") {
+    const ping = await probeWalletSession(activeConnector, accountId);
+    return ping !== "ack";
+  }
+  return sessionState(accountId) !== "live";
 }
 
 function sessionFromConnector(connector: ConnectorHandle, accountId: string): HederaWalletSession {
@@ -808,67 +1277,9 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
     network: "mainnet",
     walletName: "Hedera wallet",
     async signMessage(ascii: string) {
-      // While the user is in HashPack on iOS, the relay socket can be suspended; if the
-      // approval response is not delivered the signature promise never settles and the
-      // approved device link is lost. Nudge the relay when the page becomes visible again.
-      const stopWatching = watchRelayResumeWhileSigning(connector);
-      let result: unknown;
-      try {
-        // A restored session can be asked to sign before its relay socket is back up
-        // (iOS suspends it in the background). Reopen it first so the request is
-        // delivered to the live session instead of sitting in the relay queue.
-        await nudgeRelayTransport(connector);
-        // A restored connector can briefly report no signers while WalletConnect finishes
-        // loading sessions from IndexedDB (slow on iOS after returning from HashPack).
-        // Wait a little before declaring the session unusable.
-        await pruneDeadSessions(connector, accountId);
-        await waitForSigner(connector, accountId);
-        if (!findMatchingSigner(connector, accountId)) {
-          throw new Error(WALLET_SESSION_NOT_READY_MESSAGE);
-        }
-        // hedera_signMessage takes the plain UTF-8 text (HIP JSON-RPC / DAppConnector docs).
-        const request = Promise.resolve().then(() =>
-          connector.signMessage({
-            signerAccountId,
-            message: ascii,
-          }),
-        );
-        // If the timeout wins, a later rejection must not surface as unhandled.
-        request.catch(() => undefined);
-        let cancel: (() => void) | undefined;
-        try {
-          const cancelled = new Promise<never>((_, reject) => {
-            cancel = () => reject(new Error(WALLET_RECONNECT_MESSAGE));
-          });
-          pendingSignatureCancels.add(cancel!);
-          try {
-            await Promise.race([
-              awaitApproval(connector, request, WALLET_SIGN_TIMEOUT_MS, WALLET_CONNECT_RETURN_GRACE_MS),
-              cancelled,
-            ]);
-          } catch (cause) {
-            // iOS can deliver the approved signature just after the page regains
-            // focus, or after the local timeout. Keep the in-flight response.
-            const recovered = await recoverLateWalletResult(connector, request, WALLET_CONNECT_RETURN_GRACE_MS);
-            if (recovered.ok) {
-              result = recovered.value;
-            } else {
-              throw cause;
-            }
-          }
-          if (result === undefined) result = await Promise.race([request, cancelled]);
-        } finally {
-          if (cancel) pendingSignatureCancels.delete(cancel);
-        }
-      } catch (cause) {
-        throw describeSignFailure(cause);
-      } finally {
-        stopWatching();
-      }
-      const native = extractWalletSignature(result);
-      const signatureMapB64url = native ? normalizeWalletSignature(native) : null;
-      if (!signatureMapB64url) throw new Error("Wallet returned a signature Gram could not normalize");
-      return { signatureMapB64url };
+      openHashPackApp(accountId);
+      const signed = await requestHederaSignature(connector, accountId, ascii);
+      return { signatureMapB64url: signed.signatureMapB64url };
     },
     async executeTransaction(transactionBytes: Uint8Array, options?: { beforeRequest?: () => void }) {
       const stopWatching = watchRelayResumeWhileSigning(connector);
@@ -1172,9 +1583,17 @@ function existingSession(connector: ConnectorHandle): HederaWalletSession | null
     : signers;
   if (liveSigners.length === 0) return null;
   const preferred = active
-    ? liveSigners.find((item) => matchesAccount(item.getAccountId().toString(), active))
+    ? liveSigners.find((item) => {
+        const parsed = parseSignerAccountId(item.getAccountId().toString());
+        return parsed.ok && parsed.accountId === active && signerMatchesAccount(connector, item, parsed.accountId);
+      })
     : undefined;
-  const signer = preferred ?? liveSigners[0];
+  const signer =
+    preferred ??
+    liveSigners.find((item) => {
+      const parsed = parseSignerAccountId(item.getAccountId().toString());
+      return parsed.ok && signerMatchesAccount(connector, item, parsed.accountId);
+    });
   if (!signer) return null;
   const parsed = parseSignerAccountId(signer.getAccountId().toString());
   if (!parsed.ok) return null;
@@ -1235,10 +1654,20 @@ async function connectFresh(
   // Use the same timeout, rejection handling, and post-logout cleanup as the modal path.
   const inHashPackFrame =
     typeof window !== "undefined" && selectConnectionPath(window) === "hashpack-iframe";
+  if (!inHashPackFrame && !preparedConnect) prepareConnectPairing();
   const approval = inHashPackFrame
     ? Promise.resolve().then(() => connectViaHashPackIframe(connector))
-    : // throwErrorOnReject=true so closing the modal (cancel) rejects promptly.
-      Promise.resolve().then(() => connector.openModal(undefined, true));
+    : preparedConnect && isMobileBrowser()
+      ? Promise.resolve().then(async () => {
+          const pending = preparedConnect;
+          preparedConnect = null;
+          if (!pending) return connector.openModal(undefined, true);
+          const session = await pending.approval();
+          if (connector.onSessionConnected) await connector.onSessionConnected(session);
+          return session;
+        })
+      : // throwErrorOnReject=true so closing the modal (cancel) rejects promptly.
+        Promise.resolve().then(() => connector.openModal(undefined, true));
   // Keep a late settlement from surfacing as an unhandled rejection.
   approval.catch(() => undefined);
 
@@ -1267,24 +1696,55 @@ async function connectFresh(
     }
     throw new Error("Wallet connection was cancelled by logging out. Tap Connect wallet to try again.");
   }
-  const signer = connector.signers?.[0];
-  if (!signer) throw new Error("WalletConnect did not return a Hedera account");
-  const parsed = parseSignerAccountId(signer.getAccountId().toString());
-  if (!parsed.ok) throw new Error(parsed.message);
+  keepMainnetSigners(connector);
+  writePendingPairingTopic(null);
+  const picked = existingSession(connector);
+  if (!picked) {
+    for (const signer of connector.signers ?? []) {
+      const parsed = parseSignerAccountId(signer.getAccountId().toString());
+      if (!parsed.ok) throw new Error(parsed.message);
+    }
+    throw new Error("WalletConnect did not return a Hedera account");
+  }
+  goneAccounts.delete(picked.accountId);
   // A fresh login succeeded: future reloads may restore this session again.
   clearLoggedOutMarker();
-  return sessionFromConnector(connector, parsed.accountId);
+  return picked;
 }
 
 
-type PreparedPairing = { uri: string; approval: () => Promise<unknown> };
 let preparedAdditional: PreparedPairing | null = null;
 let preparingAdditional: Promise<void> | null = null;
 
-function pairingDeepLink(uri: string, accountId?: string): string {
-  const base = hashPackDeepLink(activeConnector, accountId);
-  const prefix = base.endsWith("/") || base.endsWith(":") ? base : base + "/";
-  return `${prefix}wc?uri=${encodeURIComponent(uri)}`;
+/**
+ * Pre-create a pairing URI so the Connect tap can open HashPack synchronously.
+ * Does nothing when a usable session already exists.
+ */
+export function prepareConnectPairing(): void {
+  const projectId = reownProjectId();
+  if (!projectId || preparedConnect || preparingConnect) return;
+  if (activeConnector && existingSession(activeConnector)) return;
+  preparingConnect = (async () => {
+    try {
+      const connector = await loadConnector(projectId);
+      if (existingSession(connector) || !connector.connectURI) return;
+      const pendingTopic = readPendingPairingTopic() ?? undefined;
+      const created = await connector.connectURI(pendingTopic);
+      const { uri, approval } = created;
+      if (!uri) return;
+      Promise.resolve().then(approval).catch(() => undefined);
+      preparedConnect = { uri, approval, topic: created.topic };
+      if (created.topic) writePendingPairingTopic(created.topic);
+      else {
+        const topic = /(?:^|[?&]|wc:)([0-9a-f]{64})/i.exec(uri)?.[1];
+        if (topic) writePendingPairingTopic(topic);
+      }
+    } catch {
+      // Fall back to pairing on tap.
+    } finally {
+      preparingConnect = null;
+    }
+  })();
 }
 
 /**
@@ -1397,6 +1857,7 @@ export function createWalletConnectConnector(
   return {
     async connect() {
       if (!projectId) throw new Error(MISSING_PROJECT_ID_NOTICE);
+      openHashPackForConnect();
       if (inFlightConnect) return inFlightConnect;
       // Bump the generation so a previous logout's delayed cleanup can never touch this login.
       connectGeneration += 1;
@@ -1412,19 +1873,29 @@ export function createWalletConnectConnector(
         if (inFlightConnect === attempt) inFlightConnect = null;
       }
     },
-    async reconnect() {
+    async reconnect(accountId?: string) {
       if (!projectId) throw new Error(MISSING_PROJECT_ID_NOTICE);
+      const target = accountId ?? readActiveAccountId() ?? existingSession(activeConnector ?? (await loadConnector(projectId)))?.accountId;
+      if (target) openHashPackApp(target);
       if (inFlightConnect) return inFlightConnect;
-      connectGeneration += 1;
       const attempt = (async () => {
-        await loadConnector(projectId);
-        forceFreshPairing = true;
-        cancelPendingSignatures();
+        const connector = await loadConnector(projectId);
+        const wanted = target ?? readActiveAccountId();
+        if (wanted) {
+          const live = existingSessionForAccount(connector, wanted);
+          if (live) return live;
+          await dropAccountSession(connector, wanted);
+          bumpSigningEpoch(wanted);
+        }
         return connectFresh(projectId, timeoutMs, graceMs);
       })();
       inFlightConnect = attempt;
       try {
-        return await attempt;
+        const session = await attempt;
+        if (target && session.accountId !== target) {
+          throw new Error("You connected " + session.accountId + ". Reconnect with " + target + ".");
+        }
+        return session;
       } finally {
         if (inFlightConnect === attempt) inFlightConnect = null;
       }
@@ -1434,7 +1905,76 @@ export function createWalletConnectConnector(
       if (isMarkedLoggedOut()) return null;
       const connector = await loadConnector(projectId);
       if (isMarkedLoggedOut()) return null;
-      return existingSession(connector);
+      keepMainnetSigners(connector);
+      const restored = existingSession(connector);
+      if (!restored) prepareConnectPairing();
+      return restored;
     },
+    sessionState,
+    async disconnect(accountId: string) {
+      const connector = activeConnector ?? (projectId ? await loadConnector(projectId) : null);
+      if (!connector) return;
+      bumpSigningEpoch(accountId);
+      await dropAccountSession(connector, accountId);
+    },
+    signLoginMessage,
+    signMessage,
   };
+}
+
+function existingSessionForAccount(connector: ConnectorHandle, accountId: string): HederaWalletSession | null {
+  const signer = findMatchingSigner(connector, accountId);
+  if (!signer) return null;
+  const parsed = parseSignerAccountId(signer.getAccountId().toString());
+  if (!parsed.ok || parsed.accountId !== accountId) return null;
+  return sessionFromConnector(connector, parsed.accountId);
+}
+
+async function dropAccountSession(connector: ConnectorHandle, accountId: string): Promise<void> {
+  const sessions = ((connector.walletConnectClient?.session?.getAll?.() ?? []) as PeerSession[]).filter((session) =>
+    sessionMatchesAccount(session, accountId),
+  );
+  const topics = sessions.map((session) => session.topic).filter(Boolean);
+  await deleteStoredSessions(connector, topics);
+  try {
+    connector.signers = (connector.signers ?? []).filter((signer) => {
+      const parsed = parseSignerAccountId(signer.getAccountId().toString());
+      return !(parsed.ok && parsed.accountId === accountId);
+    });
+  } catch {
+    // ignore
+  }
+  goneAccounts.add(accountId);
+}
+
+/** Promptless restore of a stored mainnet session. */
+export async function restore(): Promise<HederaWalletSession | null> {
+  const projectId = reownProjectId();
+  if (!projectId) return null;
+  if (isMarkedLoggedOut()) return null;
+  const connector = await loadConnector(projectId);
+  if (isMarkedLoggedOut()) return null;
+  keepMainnetSigners(connector);
+  const restored = existingSession(connector);
+  if (!restored) prepareConnectPairing();
+  return restored;
+}
+
+export async function connect(): Promise<HederaWalletSession> {
+  const projectId = reownProjectId();
+  if (!projectId) throw new Error(MISSING_PROJECT_ID_NOTICE);
+  return createWalletConnectConnector(projectId).connect() as Promise<HederaWalletSession>;
+}
+
+export async function reconnect(accountId: string): Promise<HederaWalletSession> {
+  const projectId = reownProjectId();
+  if (!projectId) throw new Error(MISSING_PROJECT_ID_NOTICE);
+  const connector = createWalletConnectConnector(projectId);
+  if (!connector.reconnect) throw new Error("Reconnect is not available");
+  return connector.reconnect(accountId) as Promise<HederaWalletSession>;
+}
+
+export async function disconnect(accountId: string): Promise<void> {
+  const connector = createWalletConnectConnector();
+  await connector.disconnect?.(accountId);
 }

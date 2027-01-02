@@ -8,6 +8,30 @@ export interface HederaWalletSession extends WalletSession {
   ): Promise<{ transactionId: string }>;
 }
 
+/** Client-facing WalletConnect lifecycle. `restore` never prompts. */
+export interface WalletConnectLifecycle {
+  connect(): Promise<HederaWalletSession>;
+  restore(): Promise<HederaWalletSession | null>;
+  signLoginMessage(
+    accountId: string,
+    messageString: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  /**
+   * Sign ASCII bytes and return the raw signer signature. Call only from a
+   * user gesture, never from background code. The history-backup client uses
+   * this for local key material; login keeps using `signLoginMessage`.
+   */
+  signMessage(
+    accountId: string,
+    bytes: Uint8Array,
+    options?: { signal?: AbortSignal },
+  ): Promise<Uint8Array>;
+  sessionState(accountId: string): "live" | "unknown" | "gone";
+  reconnect(accountId: string): Promise<HederaWalletSession>;
+  disconnect(accountId: string): Promise<void>;
+}
+
 export function isHederaWalletSession(session: WalletSession): session is HederaWalletSession {
   return typeof (session as HederaWalletSession).executeTransaction === "function";
 }
