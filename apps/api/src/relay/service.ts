@@ -789,9 +789,8 @@ export async function submitTopicMessage(
       );
   };
 
-  const fanoutAndFinalize = async (
+  const fanout = (
     result: Awaited<ReturnType<typeof submitAndPersist>>,
-    finalized = false,
   ) => {
     const { response, submitted, tBeforeSubmit, tAfterSubmit } = result;
     // Fan out only after durable commit so subscribers never observe uncommitted/rolled-back rows.
@@ -805,7 +804,6 @@ export async function submitTopicMessage(
       payload: envelopeB64,
     });
     const tAfterFanout = performance.now();
-    if (!finalized) await markDone(db, response);
     log?.info(
       {
         event: "msg_fanout",
@@ -835,9 +833,14 @@ export async function submitTopicMessage(
         await markDone(tx, result.response);
         return result;
       });
+    } else if (idempotencyKey) {
+      committed = await db.transaction(async (tx) => {
+        const result = await submitAndPersist(tx, runtime.relay.withDb?.(tx) ?? runtime.relay);
+        await markDone(tx, result.response);
+        return result;
+      });
     } else {
-      const persisted = await submitAndPersist(db);
-      return await fanoutAndFinalize(persisted);
+      committed = await submitAndPersist(db);
     }
   } catch (error) {
     if (idempotencyKey) {
@@ -855,9 +858,9 @@ export async function submitTopicMessage(
     throw error;
   }
 
-  // The announcement and its idempotency result are committed together.
+  // Idempotent messages and their idempotency results are committed together.
   // A post-commit fan-out or logging error must not remove that result.
-  return fanoutAndFinalize(committed, true);
+  return fanout(committed);
 }
 
 export async function getTopicMessages(
