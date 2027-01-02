@@ -2823,7 +2823,8 @@ export function createChatService(
       typeof meta.baseEpoch !== "string" ||
       typeof meta.commitB64 !== "string" ||
       !validInboxes ||
-      isPendingCommitExpired({ createdAt: meta.createdAt })
+      !Number.isFinite(meta.createdAt) ||
+      meta.createdAt > Date.now() + 5_000
     ) {
       await discard();
       return;
@@ -3202,6 +3203,11 @@ export function createChatService(
     return cursor > 0 && message.firstSeq > cursor + 1;
   }
 
+  function isNoopEnvelope(payload: Uint8Array): boolean {
+    const env = decodeEnvelope(payload);
+    return !env || (env.kind !== EnvelopeKind.MLS_COMMIT && env.kind !== EnvelopeKind.MLS_APP);
+  }
+
   function isFutureEpochSequenceGap(
     cursor: number,
     state: ClientState | null,
@@ -3227,7 +3233,7 @@ export function createChatService(
     state: ClientState | null,
     message: LedgerMessage,
   ): boolean {
-    if (!isFutureEpochSequenceGap(cursor, state, message)) return false;
+    if (!state || !isSequenceGap(cursor, message)) return false;
     const gapKey = `${threadKey}:${message.lastSeq}`;
     const prev = deferredGapMisses.get(gapKey);
     const now = Date.now();
@@ -3335,13 +3341,15 @@ export function createChatService(
   ): Promise<boolean> {
     const pending = thread.pendingCommit;
     if (!pending) return false;
-    if (isPendingCommitExpired(pending) || message.lastSeq > pending.postedSeq) {
-      // Posted sequence was skipped/dropped by the relay or TTL expired: clear so sending never deadlocks.
-      thread.pendingCommit = null;
-      await persistPendingCommit(accountId, thread.topicId, null);
+    if (message.lastSeq !== pending.postedSeq) {
+      if (message.lastSeq > pending.postedSeq || isPendingCommitExpired(pending)) {
+        // Posted sequence was skipped/dropped by the relay or TTL expired without seeing postedSeq: clear.
+        thread.pendingCommit = null;
+        await persistPendingCommit(accountId, thread.topicId, null);
+      }
       return false;
     }
-    if (message.lastSeq !== pending.postedSeq) return false;
+    // Exact postedSeq match: adopt if binding & commit bytes match, even if read after the 60s TTL (Issue 9).
     const validBinding =
       pendingStateMatchesThread(thread.mls, pending.state, pending.baseEpoch) &&
       bytesEqual(message.payload, pending.commitEnvelope);
@@ -3480,13 +3488,19 @@ export function createChatService(
       // missing directory account(s), avoiding API amplification on garbage/forged commits.
       const env = decodeEnvelope(message.payload);
       const missed = mls.directory.drainMissedAccounts();
+      const peek = env?.kind === EnvelopeKind.MLS_COMMIT ? peekPrivateMessageEpoch(message.payload) : null;
+      const sameEpochCommit =
+        peek !== null &&
+        thread.mls !== null &&
+        bytesEqual(peek.groupId, thread.mls.groupContext.groupId) &&
+        peek.epoch === thread.mls.groupContext.epoch;
       if (
         env?.kind === EnvelopeKind.MLS_COMMIT &&
-        missed.length > 0 &&
+        (missed.length > 0 || sameEpochCommit) &&
         !isFutureEpochSequenceGap(thread.cursor, thread.mls, message)
       ) {
         for (const acct of missed) watchedAccounts.add(acct);
-        if (threadKey.startsWith("group:") && apiSession) {
+        if (missed.length > 0 && threadKey.startsWith("group:") && apiSession) {
           try {
             const listed = await apiSession.client.conversationsList();
             const conv = listed.conversations.find((c) => c.topicId === thread.topicId);
@@ -3574,6 +3588,10 @@ export function createChatService(
     for (const message of messages) {
       if (!thread.mls || stale()) break;
       if (message.lastSeq <= thread.cursor) continue;
+      if (isSequenceGap(thread.cursor, message) && isNoopEnvelope(message.payload)) {
+        handleSequenceGap(accountId, threadKey, thread.cursor, thread.mls, message);
+        break;
+      }
       if (await resolvePendingCommitAtMessage(accountId, threadKey, thread, message, explicit, stale)) {
         clearThreadOutOfSync(accountId, threadKey);
         mutated = true;
@@ -3621,7 +3639,8 @@ export function createChatService(
       } catch {
         // R4-F2: Never skip past a real future-epoch sequence gap; stall so backfill can recover without forking.
         // Contiguous undecryptable/forged commits still advance so they cannot wedge the thread.
-        if (handleSequenceGap(accountId, threadKey, thread.cursor, thread.mls, message)) {
+        if (isFutureEpochSequenceGap(thread.cursor, thread.mls, message)) {
+          handleSequenceGap(accountId, threadKey, thread.cursor, thread.mls, message);
           break;
         }
         const env = decodeEnvelope(message.payload);
@@ -3867,6 +3886,14 @@ export function createChatService(
         if (stale()) return;
       }
 
+      // Issue 5: Never adopt our commit or jump cursor if an earlier envelope was deferred.
+      const lastEarlierSeq = earlier.length > 0 ? earlier[earlier.length - 1]!.lastSeq : 0;
+      if (lastEarlierSeq > 0 && postClaimThread.cursor < lastEarlierSeq) {
+        postClaimThread.pendingCommit = pendingRecord;
+        await persistThread(threadKey, postClaimThread);
+        throw new Error("Could not confirm commit ordering on the relay before sending.");
+      }
+
       const currentEpoch = postClaimThread.mls?.groupContext.epoch ?? previous.groupContext.epoch;
       if (currentEpoch > previous.groupContext.epoch) {
         // Our commit lost the race: keep the winning state already applied from `earlier`,
@@ -3891,6 +3918,143 @@ export function createChatService(
     if (finalThread?.mls && leafIndicesForDevices(finalThread.mls, revoked).length > 0) {
       throw new Error("Could not remove a revoked device after concurrent updates. Try again.");
     }
+  }
+
+  /**
+   * Issue 2 & Issue 5: Relay-ordered commit helper for group member add/remove so admin
+   * membership commits never fork when racing a concurrent device-sync or peer commit.
+   */
+  async function submitOrderedCommit(
+    accountId: string,
+    threadKey: string,
+    explicit: boolean,
+    stale: () => boolean,
+    build: (state: ClientState) => Promise<{
+      state: ClientState;
+      commitEnvelope: Uint8Array;
+      welcomePayload?: Uint8Array;
+      inboxes: string[];
+    } | null>,
+    maxAttempts = 3,
+  ): Promise<"committed" | "noop" | "stale"> {
+    const initialThread = threads.get(threadKey);
+    if (!initialThread?.mls) throw new Error("Open the group after messaging is ready.");
+    await ensurePendingCommitRestored(accountId, initialThread);
+    if (stale()) return "stale";
+
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      if (isRemoteTopicId(initialThread.topicId)) {
+        await catchUpThreadEnvelopes(threadKey, explicit);
+        if (stale()) return "stale";
+      }
+      const latestThread = threads.get(threadKey);
+      if (!latestThread?.mls) throw new Error("Open the group after messaging is ready.");
+      if (
+        latestThread.pendingCommit &&
+        (latestThread.cursor >= latestThread.pendingCommit.postedSeq ||
+          isPendingCommitExpired(latestThread.pendingCommit))
+      ) {
+        latestThread.pendingCommit = null;
+        await persistPendingCommit(accountId, latestThread.topicId, null);
+      }
+      if (latestThread.pendingCommit) {
+        throw new Error(
+          "Waiting for the relay to confirm a previous group update before sending. Try again.",
+        );
+      }
+
+      const previous = latestThread.mls;
+      const cursorBefore = latestThread.cursor;
+      const built = await build(previous);
+      if (stale()) return "stale";
+      if (!built) return "noop";
+
+      const posted = await submitEnvelope(latestThread.topicId, built.commitEnvelope, explicit);
+      if (stale()) return "stale";
+
+      if (!isRemoteTopicId(latestThread.topicId)) {
+        latestThread.mls = built.state;
+        await persistThread(threadKey, latestThread);
+        for (const inbox of new Set(built.inboxes)) {
+          if (built.welcomePayload) await submitEnvelope(inbox, built.welcomePayload, explicit);
+        }
+        return "committed";
+      }
+
+      const pendingRecord: PendingCommitRecord = {
+        postedSeq: posted.lastSeq,
+        baseEpoch: previous.groupContext.epoch,
+        createdAt: Date.now(),
+        state: built.state,
+        commitEnvelope: built.commitEnvelope,
+        ...(built.welcomePayload ? { welcomePayload: built.welcomePayload } : {}),
+        inboxes: [...new Set(built.inboxes)],
+      };
+
+      let between: LedgerMessage[] = [];
+      let observedPosted = false;
+      for (const delayMs of RELAY_ORDER_BACKOFF_MS) {
+        if (delayMs > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+        }
+        if (stale()) return "stale";
+        try {
+          between = await readTopicPaginated(
+            latestThread.topicId,
+            cursorBefore,
+            explicit,
+            posted.lastSeq,
+          );
+        } catch {
+          between = [];
+        }
+        if (stale()) return "stale";
+        if (between.some((m) => m.lastSeq === posted.lastSeq)) {
+          observedPosted = true;
+          break;
+        }
+      }
+
+      if (!observedPosted) {
+        latestThread.mls = previous;
+        latestThread.pendingCommit = pendingRecord;
+        await persistThread(threadKey, latestThread);
+        throw new Error("Could not confirm commit ordering on the relay before sending.");
+      }
+
+      const earlier = between.filter((m) => m.lastSeq < posted.lastSeq);
+      if (earlier.length > 0) {
+        await applyThreadEnvelopes(threadKey, earlier, explicit);
+        if (stale()) return "stale";
+      }
+
+      // Issue 5: Do not adopt if an earlier envelope was deferred.
+      const lastEarlierSeq = earlier.length > 0 ? earlier[earlier.length - 1]!.lastSeq : 0;
+      if (lastEarlierSeq > 0 && latestThread.cursor < lastEarlierSeq) {
+        latestThread.pendingCommit = pendingRecord;
+        await persistThread(threadKey, latestThread);
+        throw new Error("Could not confirm commit ordering on the relay before sending.");
+      }
+
+      const currentEpoch = latestThread.mls?.groupContext.epoch ?? previous.groupContext.epoch;
+      if (currentEpoch > previous.groupContext.epoch) {
+        // Lost race to an earlier commit: keep winning state, skip our losing seq, rebuild & retry.
+        latestThread.pendingCommit = null;
+        latestThread.cursor = Math.max(latestThread.cursor, posted.lastSeq);
+        await persistThread(threadKey, latestThread);
+        continue;
+      }
+
+      // Won! Adopt built.state, advance cursor, persist, and deliver Welcomes only for the winner.
+      latestThread.mls = built.state;
+      latestThread.pendingCommit = null;
+      latestThread.cursor = Math.max(latestThread.cursor, posted.lastSeq);
+      await persistThread(threadKey, latestThread);
+      await deliverPendingWelcomes(pendingRecord, explicit, stale);
+      return "committed";
+    }
+
+    throw new Error("Could not confirm group update after concurrent changes. Try again.");
   }
 
   function rememberBinding(binding: VerifiedBinding | null): void {
@@ -8068,6 +8232,28 @@ export function createChatService(
           continue;
         }
         if (message.lastSeq <= thread.cursor) continue;
+        if (isSequenceGap(thread.cursor, message) && isNoopEnvelope(message.payload)) {
+          if (!loadBackfillAttempted && isRemoteTopicId(thread.topicId)) {
+            loadBackfillAttempted = true;
+            const backfill = await readTopicPaginated(
+              thread.topicId,
+              thread.cursor,
+              interactive,
+              message.firstSeq - 1,
+            );
+            if (loadStale()) return working;
+            const missing = backfill.filter(
+              (m) => m.lastSeq > thread.cursor && m.lastSeq < message.firstSeq,
+            );
+            if (missing.length > 0) {
+              loadQueue.splice(qi, 0, ...missing);
+              qi -= 1;
+              continue;
+            }
+          }
+          handleSequenceGap(current.accountId, peer, thread.cursor, thread.mls, message);
+          break;
+        }
         if (await resolvePendingCommitAtMessage(current.accountId, peer, thread, message, false, loadStale)) {
           clearThreadOutOfSync(current.accountId, peer);
           continue;
@@ -9499,9 +9685,33 @@ export function createChatService(
         throw new Error("Only the group owner can remove members.");
       }
       const mls = requireEngine();
-      const removed = await mls.removeAccounts(thread.mls, [parsed.accountId]);
-      await submitEnvelope(thread.topicId, removed.commitEnvelope, true);
-      thread.mls = removed.state;
+      const remEpoch = lifecycle;
+      const remStale = () => isStale(remEpoch, current.accountId);
+      const remOutcome = await submitOrderedCommit(
+        current.accountId,
+        `group:${groupId}`,
+        true,
+        remStale,
+        async (state) => {
+          const currentAdmins = policyAdminsFromState(state);
+          if (currentAdmins.size > 0) {
+            if (!currentAdmins.has(current.accountId)) {
+              throw new Error("Only the group owner or an admin can remove members.");
+            }
+            if (currentAdmins.has(parsed.accountId)) {
+              throw new Error("Group owners and admins cannot be removed.");
+            }
+          }
+          if (!accountsFromState(state).includes(parsed.accountId)) return null;
+          const removed = await mls.removeAccounts(state, [parsed.accountId]);
+          return {
+            state: removed.state,
+            commitEnvelope: removed.commitEnvelope,
+            inboxes: [],
+          };
+        },
+      );
+      if (remOutcome === "stale") return group;
       const removedAccount = parsed.accountId;
       const blocked = new Set(group.removedMembers?.[removedAccount] ?? []);
       for (const item of [
@@ -10847,14 +11057,34 @@ export function createChatService(
       const thread = threads.get(`group:${groupId}`);
       if (!thread?.mls) throw new Error("Open the group after messaging is ready.");
       const mls = requireEngine();
-      const added = await mls.addMembers(thread.mls, peers.devices);
-      if (stale()) throw new Error("Your Gram session changed while adding members.");
-      await submitEnvelope(thread.topicId, added.commitEnvelope, true);
-      const welcome = frameWelcomeForTopic(thread.topicId, added.welcomeBytes, added.tree);
-      for (const inbox of peers.inboxes) {
-        await submitEnvelope(inbox, welcome, true);
+      const addOutcome = await submitOrderedCommit(
+        current.accountId,
+        `group:${groupId}`,
+        true,
+        stale,
+        async (state) => {
+          const present = devicesInState(state);
+          const remainingDevices: DeviceMaterial[] = [];
+          const remainingInboxes: string[] = [];
+          for (let i = 0; i < peers.devices.length; i += 1) {
+            const dev = peers.devices[i]!;
+            if (present.has(`${dev.account}/${dev.deviceId}`)) continue;
+            remainingDevices.push(dev);
+            if (peers.inboxes[i]) remainingInboxes.push(peers.inboxes[i]!);
+          }
+          if (remainingDevices.length === 0) return null;
+          const added = await mls.addMembers(state, remainingDevices);
+          return {
+            state: added.state,
+            commitEnvelope: added.commitEnvelope,
+            welcomePayload: frameWelcomeForTopic(thread.topicId, added.welcomeBytes, added.tree),
+            inboxes: remainingInboxes,
+          };
+        },
+      );
+      if (addOutcome === "stale" || stale()) {
+        throw new Error("Your Gram session changed while adding members.");
       }
-      thread.mls = added.state;
       if (stale()) return groups.get(groupId) ?? group;
       const latest = groups.get(groupId) ?? group;
       latest.members = [...new Set([...latest.members, ...ready])];

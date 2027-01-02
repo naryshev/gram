@@ -2215,6 +2215,8 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     expect(JSON.parse(localStorage.getItem(metaKey) ?? "{}")[dmTopicId]).toBeUndefined();
 
     // (d) In-memory TTL clear in syncThreadDevices WITHOUT reload (kills r4-drop-sync-cursor-ttl-clear):
+    droppedCommitSeqs.clear();
+    await aliceSeqGap.loadThread(BOB);
     localStorage.clear();
     sessionStorage.clear();
     const bob4 = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
