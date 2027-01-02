@@ -57,8 +57,11 @@ curl -fsS "$WEB_URL/" | grep -q "Gram" || fail "web app did not return the Gram 
 
 migrated="$("$PG_BIN/psql" "$DATABASE_URL" -tAc "SELECT count(*) FROM schema_migrations")"
 [[ "$migrated" -ge 20 ]] || fail "database is not migrated (schema_migrations=$migrated)"
-latest="$("$PG_BIN/psql" "$DATABASE_URL" -tAc "SELECT id FROM schema_migrations ORDER BY id DESC LIMIT 1")"
-[[ "$latest" == "0022_invite_target_conversation.sql" ]] || fail "latest migration is $latest"
+latest="$("$PG_BIN/psql" "$DATABASE_URL" -tAc "SELECT id FROM schema_migrations ORDER BY id COLLATE \"C\" DESC LIMIT 1")"
+# Use the same SQL files and filename ordering as apps/api/src/db/migrate.ts.
+expected_latest="$(node -e 'const fs = require("node:fs"); const files = fs.readdirSync(process.argv[1]).filter((name) => name.endsWith(".sql")).sort(); if (files.length) console.log(files[files.length - 1]);' "$REPO_ROOT/apps/api/migrations")" || fail "could not read apps/api/migrations"
+[[ -n "$expected_latest" ]] || fail "no SQL migrations found in apps/api/migrations"
+[[ "$latest" == "$expected_latest" ]] || fail "latest migration is $latest (expected $expected_latest)"
 
 if [[ -f "$RUN_ROOT/seed.json" ]]; then
   alice="$(node -e "console.log(JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).alice.accountId)" "$RUN_ROOT/seed.json")"

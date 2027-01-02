@@ -124,6 +124,24 @@ async function keyPackageWithIdentity(identity: string): Promise<Uint8Array> {
   return encodeKeyPackageBytes(generated.publicPackage);
 }
 
+async function keyPackageSignedBy(
+  device: TestDevice,
+  credential:
+    | { credentialType: typeof defaultCredentialTypes.basic; identity: Uint8Array }
+    | { credentialType: typeof defaultCredentialTypes.x509; certificates: Uint8Array[] },
+): Promise<Uint8Array> {
+  const generated = await generateKeyPackageWithKey({
+    credential,
+    cipherSuite: device.suite,
+    capabilities: defaultCapabilities(),
+    signatureKeyPair: {
+      publicKey: device.material.publicPackage.leafNode.signaturePublicKey,
+      signKey: device.privatePackage.signaturePrivateKey,
+    },
+  });
+  return encodeKeyPackageBytes(generated.publicPackage);
+}
+
 async function pair(api: MlsCharacterizationApi): Promise<{
   alice: TestDevice;
   bob: TestDevice;
@@ -594,6 +612,115 @@ export function defineMlsCharacterizationTests(api: MlsCharacterizationApi): voi
       expect(imported.publicPackage.leafNode.signaturePublicKey).toEqual(
         bob.material.publicPackage.leafNode.signaturePublicKey,
       );
+    });
+
+    it("rejects importPeer when the credential identity mismatches but the signing key matches", async () => {
+      const { alice, bob } = await pair(api);
+      const mismatched = await keyPackageSignedBy(bob, {
+        credentialType: defaultCredentialTypes.basic,
+        identity: new TextEncoder().encode(alice.material.identity),
+      });
+      await expect(
+        alice.engine.importPeer({
+          account: bob.material.account,
+          deviceId: bob.material.deviceId,
+          deviceSigningKeyHex: signingKeyHex(bob),
+          keyPackage: mismatched,
+        }),
+      ).rejects.toMatchObject({
+        name: "MlsKeyPackageBindingError",
+        message: "KeyPackage credential identity does not match the claimed account/device",
+      });
+    });
+
+    it("rejects importPeer when the credential type is not basic", async () => {
+      const { alice, bob } = await pair(api);
+      const x509 = await keyPackageSignedBy(bob, {
+        credentialType: defaultCredentialTypes.x509,
+        certificates: [new Uint8Array([0x30, 0x00])],
+      });
+      await expect(
+        alice.engine.importPeer({
+          account: bob.material.account,
+          deviceId: bob.material.deviceId,
+          deviceSigningKeyHex: signingKeyHex(bob),
+          keyPackage: x509,
+        }),
+      ).rejects.toMatchObject({
+        name: "MlsKeyPackageBindingError",
+        message: "KeyPackage credential type is not a Gram device identity",
+      });
+    });
+
+    it("rejects importPeer when the caller signing key does not match an otherwise valid KeyPackage", async () => {
+      const { alice, bob } = await pair(api);
+      await expect(
+        alice.engine.importPeer({
+          account: bob.material.account,
+          deviceId: bob.material.deviceId,
+          deviceSigningKeyHex: signingKeyHex(alice),
+          keyPackage: bob.engine.encodeOwnKeyPackage(),
+        }),
+      ).rejects.toMatchObject({
+        name: "MlsKeyPackageBindingError",
+        message: "KeyPackage signing key does not match the verified device key",
+      });
+    });
+
+    it("rejects importPeer when the claimed device was revoked even if credential and key match", async () => {
+      const { alice, bob } = await pair(api);
+      alice.engine.directory.revoke({
+        network: "mainnet",
+        account: bob.material.account,
+        deviceId: bob.material.deviceId,
+      });
+      await expect(
+        alice.engine.importPeer({
+          account: bob.material.account,
+          deviceId: bob.material.deviceId,
+          deviceSigningKeyHex: signingKeyHex(bob),
+          keyPackage: bob.engine.encodeOwnKeyPackage(),
+        }),
+      ).rejects.toMatchObject({
+        name: "MlsKeyPackageBindingError",
+        message: "KeyPackage is not bound to an active directory device",
+      });
+    });
+
+    it("rejects importPeer when the claimed device is unbound even if credential and key match", async () => {
+      const aliceStored = await makeDevice("0.0.5001");
+      const bobStored = await makeDevice("0.0.5002");
+      const alice = { ...aliceStored, engine: await api.createEngine(aliceStored) };
+      const bob = { ...bobStored, engine: await api.createEngine(bobStored) };
+      await expect(
+        alice.engine.importPeer({
+          account: bob.material.account,
+          deviceId: bob.material.deviceId,
+          deviceSigningKeyHex: signingKeyHex(bob),
+          keyPackage: bob.engine.encodeOwnKeyPackage(),
+        }),
+      ).rejects.toMatchObject({
+        name: "MlsKeyPackageBindingError",
+        message: "KeyPackage is not bound to an active directory device",
+      });
+    });
+
+    it("rejects importPeer when the KeyPackage signature is corrupted", async () => {
+      const { alice, bob } = await pair(api);
+      const corrupted = new Uint8Array(bob.engine.encodeOwnKeyPackage());
+      const last = corrupted.length - 1;
+      corrupted[last] = (corrupted[last] ?? 0) ^ 0xff;
+      await expect(
+        alice.engine.importPeer({
+          account: bob.material.account,
+          deviceId: bob.material.deviceId,
+          deviceSigningKeyHex: signingKeyHex(bob),
+          keyPackage: corrupted,
+        }),
+      ).rejects.toMatchObject({
+        name: "MlsKeyPackageBindingError",
+        message: "KeyPackage signature is invalid",
+      });
     });
 
     it.fails("lets a member remove their own account from the group", async () => {

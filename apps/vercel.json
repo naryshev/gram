@@ -530,6 +530,36 @@
           "value": "*"
         }
       ]
+    },
+    {
+      "source": "/sw.js",
+      "has": [
+        {
+          "type": "host",
+          "value": "app.usegram.app"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
+      "source": "/sw.js",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.app.usegram.app"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "max-age=0, must-revalidate"
+        }
+      ]
     }
   ],
   "rewrites": [
@@ -574,7 +604,7 @@
       "destination": "/web/dist/frame-diag.js"
     },
     {
-      "source": "/:file(theme-boot\\.js|favicon-v2\\.ico|favicon-v2\\.svg|apple-touch-icon-v2\\.png|icon-192-v2\\.png|icon-512-v2\\.png|icon-1024-v2\\.png|icon-512-maskable-v2\\.png|icon-1024-maskable-v2\\.png|favicon-32x32-v2\\.png|og-image-v2\\.png|favicon\\.ico|site\\.webmanifest|robots\\.txt|sitemap\\.xml)",
+      "source": "/:file(sw\\.js|theme-boot\\.js|favicon-v2\\.ico|favicon-v2\\.svg|apple-touch-icon-v2\\.png|icon-192-v2\\.png|icon-512-v2\\.png|icon-1024-v2\\.png|icon-512-maskable-v2\\.png|icon-1024-maskable-v2\\.png|favicon-32x32-v2\\.png|og-image-v2\\.png|favicon\\.ico|site\\.webmanifest|robots\\.txt|sitemap\\.xml)",
       "has": [
         {
           "type": "host",
@@ -584,7 +614,7 @@
       "destination": "/web/dist/:file"
     },
     {
-      "source": "/:file(theme-boot\\.js|favicon-v2\\.ico|favicon-v2\\.svg|apple-touch-icon-v2\\.png|icon-192-v2\\.png|icon-512-v2\\.png|icon-1024-v2\\.png|icon-512-maskable-v2\\.png|icon-1024-maskable-v2\\.png|favicon-32x32-v2\\.png|og-image-v2\\.png|favicon\\.ico|site\\.webmanifest|robots\\.txt|sitemap\\.xml)",
+      "source": "/:file(sw\\.js|theme-boot\\.js|favicon-v2\\.ico|favicon-v2\\.svg|apple-touch-icon-v2\\.png|icon-192-v2\\.png|icon-512-v2\\.png|icon-1024-v2\\.png|icon-512-maskable-v2\\.png|icon-1024-maskable-v2\\.png|favicon-32x32-v2\\.png|og-image-v2\\.png|favicon\\.ico|site\\.webmanifest|robots\\.txt|sitemap\\.xml)",
       "has": [
         {
           "type": "host",
