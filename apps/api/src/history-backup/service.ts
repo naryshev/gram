@@ -45,6 +45,8 @@ export type HistoryBackupTestHooks = {
 };
 
 export const HISTORY_BACKUP_ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
+/** Sentinel generation that blocks per-chunk DELETE and GC for chunks stored before refs existed. */
+export const HISTORY_BACKUP_LEGACY_REF_GENERATION = 0;
 
 let testHooks: HistoryBackupTestHooks = {};
 
@@ -687,7 +689,7 @@ export async function putHistoryBackupWrapper(
   store: BlobStore,
   account: string,
   slot: string,
-  input: { ciphertext: string; sha256: string; appendChunkIds?: string[] },
+  input: { ciphertext: string; sha256: string; appendChunkIds: string[] },
   precondition: { ifMatch?: string; ifNoneMatch?: string } = {},
 ) {
   if (!isHistoryBackupWrapperSlot(slot)) {
@@ -703,6 +705,9 @@ export async function putHistoryBackupWrapper(
     const manifestGen = manifestGeneration(slot);
     if (manifestGen !== null && manifestGen !== row.generation) {
       throw new HttpError(409, ErrorCode.CONFLICT, "manifest slot is not the current generation");
+    }
+    if (manifestGen !== null && !Array.isArray(input.appendChunkIds)) {
+      throw new HttpError(400, ErrorCode.INVALID_REQUEST, "appendChunkIds is required");
     }
     const existing = await tx
       .select()
@@ -804,7 +809,7 @@ export async function putHistoryBackupWrapper(
         if (current[0] && current[0].revision !== prepared.expectedRevision) {
           throw new HttpError(412, ErrorCode.CONFLICT, "manifest revision does not match");
         }
-        for (const chunkId of input.appendChunkIds ?? []) {
+        for (const chunkId of input.appendChunkIds) {
           const chunks = await tx
             .select()
             .from(historyBackupChunks)
@@ -869,7 +874,7 @@ export async function putHistoryBackupWrapper(
           ),
         );
       if (manifestGeneration(slot) !== null) {
-        for (const chunkId of input.appendChunkIds ?? []) {
+        for (const chunkId of input.appendChunkIds) {
           await tx
             .insert(historyBackupManifestRefs)
             .values({ account, generation: prepared.generation, chunkId })
@@ -967,8 +972,11 @@ export async function deleteHistoryBackupChunk(
       .where(
         and(
           eq(historyBackupManifestRefs.account, account),
-          eq(historyBackupManifestRefs.generation, accountRow?.generation ?? 1),
           eq(historyBackupManifestRefs.chunkId, chunkId),
+          or(
+            eq(historyBackupManifestRefs.generation, accountRow?.generation ?? 1),
+            eq(historyBackupManifestRefs.generation, HISTORY_BACKUP_LEGACY_REF_GENERATION),
+          ),
         ),
       )
       .limit(1);

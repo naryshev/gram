@@ -93,6 +93,7 @@ function memoryApi(): ApiClient & {
   now: () => number;
   generation: number;
   refs: Set<string>;
+  legacyRefs: Set<string>;
 } {
   const slots = new Map<string, Uint8Array>();
   const revisions = new Map<string, number>();
@@ -122,6 +123,7 @@ function memoryApi(): ApiClient & {
       slots.clear();
       revisions.clear();
       api.refs.clear();
+      api.legacyRefs.clear();
       wrappers.length = 0;
       api.generation += 1;
     },
@@ -157,8 +159,9 @@ function memoryApi(): ApiClient & {
       };
     },
     refs: new Set<string>(),
+    legacyRefs: new Set<string>(),
     async historyBackupDeleteChunk(chunkId: string) {
-      if (api.refs.has(chunkId)) {
+      if (api.refs.has(chunkId) || api.legacyRefs.has(chunkId)) {
         throw Object.assign(new Error("409 history backup chunk is referenced by the manifest"), { status: 409 });
       }
       const found = chunks.get(chunkId);
@@ -170,7 +173,7 @@ function memoryApi(): ApiClient & {
     },
     async historyBackupPutWrapper(
       slot: string,
-      body: { ciphertext: string; appendChunkIds?: string[] },
+      body: { ciphertext: string; appendChunkIds: string[] },
       options?: { ifMatch?: string; ifNoneMatch?: string },
     ) {
       const bytes = decodeBase64Url(body.ciphertext);
@@ -184,7 +187,7 @@ function memoryApi(): ApiClient & {
         if (current !== undefined && options?.ifMatch !== `"${current}"`) {
           throw Object.assign(new Error("412 manifest revision does not match"), { status: 412 });
         }
-        for (const chunkId of body.appendChunkIds ?? []) {
+        for (const chunkId of body.appendChunkIds) {
           if (!chunks.has(chunkId)) {
             throw Object.assign(new Error("409 history backup chunk is not live"), { status: 409 });
           }
@@ -1741,6 +1744,46 @@ describe("history backup flow guards", () => {
       device,
     });
     expect(api.chunks.has("orphan-old")).toBe(false);
+  });
+
+  it("does not GC a legacy-protected chunk that is absent from the manifest", async () => {
+    const api = memoryApi();
+    const accountId = "0.0.532";
+    const device = deviceSigner();
+    let now = Date.parse("2027-01-02T00:00:00.000Z");
+    api.now = () => now;
+    setHistoryBackupClockForTests(() => now);
+    api.deviceId = device.deviceId;
+    setHistoryBackupStoreNamespaceForTests(device.deviceId);
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({ "0.0.533": [{ from: "0.0.533", text: "kept", id: "m1" }] }),
+    );
+    await enableHistoryBackup({
+      api,
+      gesture: createWalletGesture(accountId, "history-backup"),
+      accountId,
+      device,
+    });
+    await confirmHistoryBackupEnable({
+      api,
+      gesture: createWalletGesture(accountId, "history-backup"),
+      accountId,
+    });
+    api.chunks.set("legacy-orphan", {
+      ciphertext: "eA",
+      keyId: "11".repeat(16),
+      createdAt: new Date(now).toISOString(),
+    });
+    api.legacyRefs.add("legacy-orphan");
+    now += 25 * 60 * 60 * 1000;
+    await enableHistoryBackup({
+      api,
+      gesture: createWalletGesture(accountId, "history-backup"),
+      accountId,
+      device,
+    });
+    expect(api.chunks.has("legacy-orphan")).toBe(true);
   });
 
   it("runs orphan GC before retrying an upload that exceeded quota", async () => {

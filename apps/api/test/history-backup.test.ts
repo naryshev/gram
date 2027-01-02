@@ -59,7 +59,7 @@ describe("history backup API", () => {
       method: "PUT",
       url: "/v1/me/history-backup/wrappers/" + encodeURIComponent(slot),
       headers: { authorization: "Bearer " + access, ...headers },
-      payload: { ciphertext: encodeBase64Url(bytes), sha256: digest(bytes) },
+      payload: { ciphertext: encodeBase64Url(bytes), sha256: digest(bytes), appendChunkIds: [] },
     });
   }
 
@@ -1539,5 +1539,178 @@ describe("history backup API", () => {
     const second = await putWrapper(alice, bytes, wrapperSlot(3));
     expect(first.statusCode).toBe(200);
     expect(second.statusCode).toBe(200);
+  });
+
+  it("rejects a manifest PUT that omits appendChunkIds and keeps the referenced chunk", async () => {
+    const alice = await token("0.0.8304");
+    const bytes = new TextEncoder().encode("omit-append-ids");
+    const put = await putChunk(alice, bytes);
+    expect(put.statusCode).toBe(200);
+    await ctx.sql`
+      UPDATE history_backup_chunks
+      SET created_at = now() - interval '25 hours'
+      WHERE account = '0.0.8304' AND chunk_id = ${put.json().chunkId}
+    `;
+    const created = await ctx.app.inject({
+      method: "PUT",
+      url: "/v1/me/history-backup/wrappers/" + encodeURIComponent("manifest:1"),
+      headers: { authorization: "Bearer " + alice, "if-none-match": "*" },
+      payload: {
+        ciphertext: encodeBase64Url(new TextEncoder().encode("manifest-omit")),
+        sha256: digest(new TextEncoder().encode("manifest-omit")),
+        appendChunkIds: [put.json().chunkId],
+      },
+    });
+    expect(created.statusCode).toBe(200);
+    const omitted = await ctx.app.inject({
+      method: "PUT",
+      url: "/v1/me/history-backup/wrappers/" + encodeURIComponent("manifest:1"),
+      headers: { authorization: "Bearer " + alice, "if-match": '"1"' },
+      payload: {
+        ciphertext: encodeBase64Url(new TextEncoder().encode("manifest-omit-next")),
+        sha256: digest(new TextEncoder().encode("manifest-omit-next")),
+      },
+    });
+    expect(omitted.statusCode).toBe(400);
+    const listed = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/history-backup/wrappers",
+      headers: { authorization: "Bearer " + alice },
+    });
+    const manifest = listed.json().wrappers.find((row: { slot: string }) => row.slot === "manifest:1");
+    expect(manifest.revision).toBe(1);
+    expect(manifest.wrapperId).toBe(created.json().wrapperId);
+    const deleted = await ctx.app.inject({
+      method: "DELETE",
+      url: "/v1/me/history-backup/chunks/" + put.json().chunkId,
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(deleted.statusCode).toBe(409);
+    const got = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/history-backup/chunks/" + put.json().chunkId,
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(got.statusCode).toBe(200);
+  });
+
+  async function protectLegacyChunk(account: string, chunkId: string) {
+    await ctx.sql`
+      INSERT INTO history_backup_manifest_refs (account, generation, chunk_id)
+      VALUES (${account}, 0, ${chunkId})
+      ON CONFLICT DO NOTHING
+    `;
+  }
+
+  it("refuses per-chunk DELETE of a legacy-protected chunk", async () => {
+    const alice = await token("0.0.8306");
+    const put = await putChunk(alice, new TextEncoder().encode("legacy-delete"));
+    expect(put.statusCode).toBe(200);
+    await protectLegacyChunk("0.0.8306", put.json().chunkId);
+    await ctx.sql`
+      UPDATE history_backup_chunks
+      SET created_at = now() - interval '25 hours'
+      WHERE account = '0.0.8306' AND chunk_id = ${put.json().chunkId}
+    `;
+    const deleted = await ctx.app.inject({
+      method: "DELETE",
+      url: "/v1/me/history-backup/chunks/" + put.json().chunkId,
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(deleted.statusCode).toBe(409);
+    const got = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/history-backup/chunks/" + put.json().chunkId,
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(got.statusCode).toBe(200);
+  });
+
+  it("refuses GC delete of a legacy-protected chunk that is absent from the current manifest", async () => {
+    const alice = await token("0.0.8307");
+    const put = await putChunk(alice, new TextEncoder().encode("legacy-gc"));
+    expect(put.statusCode).toBe(200);
+    await protectLegacyChunk("0.0.8307", put.json().chunkId);
+    const created = await ctx.app.inject({
+      method: "PUT",
+      url: "/v1/me/history-backup/wrappers/" + encodeURIComponent("manifest:1"),
+      headers: { authorization: "Bearer " + alice, "if-none-match": "*" },
+      payload: {
+        ciphertext: encodeBase64Url(new TextEncoder().encode("manifest-legacy-gc")),
+        sha256: digest(new TextEncoder().encode("manifest-legacy-gc")),
+        appendChunkIds: [],
+      },
+    });
+    expect(created.statusCode).toBe(200);
+    await ctx.sql`
+      UPDATE history_backup_chunks
+      SET created_at = now() - interval '25 hours'
+      WHERE account = '0.0.8307' AND chunk_id = ${put.json().chunkId}
+    `;
+    const currentRefs = await ctx.sql<{ n: number }[]>`
+      SELECT count(*)::int AS n
+      FROM history_backup_manifest_refs
+      WHERE account = '0.0.8307' AND generation = 1 AND chunk_id = ${put.json().chunkId}
+    `;
+    expect(currentRefs[0]?.n).toBe(0);
+    const deleted = await ctx.app.inject({
+      method: "DELETE",
+      url: "/v1/me/history-backup/chunks/" + put.json().chunkId,
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(deleted.statusCode).toBe(409);
+    const got = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/history-backup/chunks/" + put.json().chunkId,
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(got.statusCode).toBe(200);
+  });
+
+  it("lets a full-backup DELETE remove a legacy-protected chunk and its ref", async () => {
+    const alice = await token("0.0.8308");
+    const put = await putChunk(alice, new TextEncoder().encode("legacy-wipe"));
+    expect(put.statusCode).toBe(200);
+    await protectLegacyChunk("0.0.8308", put.json().chunkId);
+    const wiped = await ctx.app.inject({
+      method: "DELETE",
+      url: "/v1/me/history-backup",
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(wiped.statusCode).toBe(204);
+    const got = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/history-backup/chunks/" + put.json().chunkId,
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(got.statusCode).toBe(404);
+    const refs = await ctx.sql<{ n: number }[]>`
+      SELECT count(*)::int AS n
+      FROM history_backup_manifest_refs
+      WHERE account = '0.0.8308'
+    `;
+    expect(refs[0]?.n).toBe(0);
+    const chunks = await ctx.sql<{ n: number }[]>`
+      SELECT count(*)::int AS n
+      FROM history_backup_chunks
+      WHERE account = '0.0.8308'
+    `;
+    expect(chunks[0]?.n).toBe(0);
+  });
+
+  it("accepts a manifest PUT with an explicit empty appendChunkIds", async () => {
+    const alice = await token("0.0.8305");
+    const created = await ctx.app.inject({
+      method: "PUT",
+      url: "/v1/me/history-backup/wrappers/" + encodeURIComponent("manifest:1"),
+      headers: { authorization: "Bearer " + alice, "if-none-match": "*" },
+      payload: {
+        ciphertext: encodeBase64Url(new TextEncoder().encode("manifest-empty-append")),
+        sha256: digest(new TextEncoder().encode("manifest-empty-append")),
+        appendChunkIds: [],
+      },
+    });
+    expect(created.statusCode).toBe(200);
+    expect(created.json().revision).toBe(1);
   });
 });

@@ -72,7 +72,7 @@ export const HistoryBackupPutWrapperRequestSchema = z
   .object({
     ciphertext: UnpaddedBase64UrlSchema,
     sha256: Sha256B64UrlSchema,
-    appendChunkIds: z.array(HistoryBackupChunkIdSchema).max(2000).optional(),
+    appendChunkIds: z.array(HistoryBackupChunkIdSchema).max(2000),
   })
   .strict();
 

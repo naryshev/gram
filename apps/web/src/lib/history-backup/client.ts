@@ -335,7 +335,7 @@ async function putWrapper(
     {
       ciphertext: encodeBase64Url(bytes),
       sha256: encodeBase64Url(sha256(bytes)),
-      ...(options?.appendChunkIds ? { appendChunkIds: options.appendChunkIds } : {}),
+      appendChunkIds: options?.appendChunkIds ?? [],
     },
     options,
   );
