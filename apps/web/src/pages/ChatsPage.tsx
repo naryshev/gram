@@ -1,3 +1,4 @@
+import { isTransientSyncError } from "../lib/chat-service.js";
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { PAYMENT_RESEND_CONFIRM } from "../lib/payment-ids.js";
 import { formatPaymentUiError, withPaymentOutcome } from "../lib/payment-errors.js";
@@ -374,7 +375,8 @@ export function ChatsPage() {
               const local = useSession.getState().threads[peerId] ?? [];
               setThread(peerId, mergeChatBubbles(local, loaded));
             }
-          } catch {
+          } catch (cause) {
+            if (!isTransientSyncError(cause)) throw cause;
             // Transient offline/reconnect failure; the next realtime event or poll retries.
           }
         } while (rerun && !cancelled);
@@ -721,7 +723,7 @@ export function ChatsPage() {
                   selected={msgActions.isSelected(message)}
                   onToggleSelect={msgActions.toggleSelect}
                   onQueueRetried={() => {
-                    if (peerId) void runtime.chat.loadThread(peerId).then((rows) => setThread(peerId, rows)).catch(() => {});
+                    if (peerId) void runtime.chat.loadThread(peerId).then((rows) => setThread(peerId, rows)).catch((cause) => { if (!isTransientSyncError(cause)) throw cause; });
                   }}
                 >
                   {message.attachment ? (
@@ -796,7 +798,7 @@ export function ChatsPage() {
                         message.transactionId
                           ? () => {
                               runtime.chat.dismissPayment?.(peerId, message.transactionId!);
-                              void runtime.chat.loadThread(peerId).then((rows) => setThread(peerId, rows)).catch(() => {});
+                              void runtime.chat.loadThread(peerId).then((rows) => setThread(peerId, rows)).catch((cause) => { if (!isTransientSyncError(cause)) throw cause; });
                             }
                           : undefined
                       }

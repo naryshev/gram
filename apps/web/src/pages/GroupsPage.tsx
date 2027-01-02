@@ -1,3 +1,4 @@
+import { isTransientSyncError } from "../lib/chat-service.js";
 import { MAX_GROUP_ACCOUNTS } from "@gram/protocol";
 import { useThreadScroll } from "../hooks/useThreadScroll.js";
 import { ThreadLog } from "../components/ThreadLog.js";
@@ -72,7 +73,8 @@ export function GroupsPage() {
         await runtime.chat.pollInbox();
         const loaded = await runtime.chat.loadGroupThread(group.id);
         if (!cancelled && loaded.length > 0) mergeThread(key, loaded);
-      } catch {
+      } catch (cause) {
+        if (!isTransientSyncError(cause)) throw cause;
         // Transient offline/reconnect failure; the next poll retries.
       }
     };

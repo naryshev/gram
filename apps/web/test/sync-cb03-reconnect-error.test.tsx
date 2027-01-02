@@ -5,7 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
 import type { AppRuntime } from "../src/adapters/runtime.js";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
-import { CONNECTION_INTERRUPTED_MESSAGE } from "../src/lib/chat-service.js";
+import { ApiError } from "@gram/api-client";
+import { CONNECTION_INTERRUPTED_MESSAGE, isTransientSyncError } from "../src/lib/chat-service.js";
 import { useSession } from "../src/state/session.js";
 import { chatMethodStubs } from "./chat-stubs.js";
 
@@ -220,5 +221,84 @@ describe("CB-03: offline/reconnect sync ticks never leak unhandled rejections", 
     });
     expect(rejections).toHaveLength(0);
     expect(screen.getByText("Backfilled Group")).toBeTruthy();
+  });
+
+  it("N1: classifies transient errors narrowly and never swallows 401/403 or programming errors", () => {
+    expect(isTransientSyncError(new Error(CONNECTION_INTERRUPTED_MESSAGE))).toBe(true);
+    expect(isTransientSyncError(new TypeError("Failed to fetch"))).toBe(true);
+    expect(isTransientSyncError(new ApiError(503, "UNAVAILABLE", "down", null))).toBe(true);
+    expect(isTransientSyncError(new ApiError(429, "RATE_LIMITED", "slow down", null))).toBe(true);
+
+    expect(isTransientSyncError(new ApiError(401, "UNAUTHORIZED", "expired", null))).toBe(false);
+    expect(isTransientSyncError(new ApiError(403, "FORBIDDEN", "denied", null))).toBe(false);
+    expect(isTransientSyncError(new TypeError("Cannot read properties of undefined"))).toBe(false);
+  });
+
+  it("N1: rethrows non-transient 401 auth errors in ChatsPage, GroupsPage, and ServersPage instead of swallowing them", async () => {
+    vi.useFakeTimers();
+    const authErr = new ApiError(401, "UNAUTHORIZED", "session expired", null);
+
+    // ChatsPage
+    const dm = makeReconnectRuntime("dm");
+    dm.runtime.chat.pollInbox = vi.fn(async () => {
+      throw authErr;
+    });
+    useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
+    const qc1 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const u1 = render(
+      <QueryClientProvider client={qc1}>
+        <MemoryRouter initialEntries={["/chats/0.0.2000"]}>
+          <App runtime={dm.runtime} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(rejections).toContain(authErr);
+    u1.unmount();
+
+    // GroupsPage
+    rejections.length = 0;
+    const grp = makeReconnectRuntime("group");
+    grp.runtime.chat.pollInbox = vi.fn(async () => {
+      throw authErr;
+    });
+    const qc2 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const u2 = render(
+      <QueryClientProvider client={qc2}>
+        <MemoryRouter initialEntries={["/groups/grp-1"]}>
+          <App runtime={grp.runtime} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(rejections).toContain(authErr);
+    u2.unmount();
+
+    // ServersPage
+    rejections.length = 0;
+    const srv = makeReconnectRuntime("channel");
+    srv.runtime.chat.loadGroupThread = vi.fn(async () => {
+      throw authErr;
+    });
+    const qc3 = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const u3 = render(
+      <QueryClientProvider client={qc3}>
+        <MemoryRouter initialEntries={["/servers/srv-1/ch-1"]}>
+          <App runtime={srv.runtime} />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(rejections).toContain(authErr);
+    u3.unmount();
   });
 });

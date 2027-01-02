@@ -1,3 +1,4 @@
+import { isTransientSyncError } from "../lib/chat-service.js";
 import { Fragment, useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useThreadScroll } from "../hooks/useThreadScroll.js";
 import { ThreadLog } from "../components/ThreadLog.js";
@@ -188,7 +189,8 @@ export function ServersPage() {
       try {
         const loaded = await runtime.chat.loadGroupThread(activeChannelGroup.id);
         if (!cancelled && loaded.length > 0) mergeThread(key, loaded);
-      } catch {
+      } catch (cause) {
+        if (!isTransientSyncError(cause)) throw cause;
         // Transient offline/reconnect failure; the next poll retries.
       }
     };
