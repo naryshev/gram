@@ -2732,7 +2732,11 @@ export function createChatService(
   const PENDING_COMMIT_TTL_MS = 60_000;
 
   function isPendingCommitExpired(pending: { createdAt: number }, now = Date.now()): boolean {
-    return !Number.isFinite(pending.createdAt) || now - pending.createdAt >= PENDING_COMMIT_TTL_MS;
+    return (
+      !Number.isFinite(pending.createdAt) ||
+      pending.createdAt > now + 5_000 ||
+      now - pending.createdAt >= PENDING_COMMIT_TTL_MS
+    );
   }
 
   function pendingStateMatchesThread(
@@ -2797,11 +2801,15 @@ export function createChatService(
       thread.pendingCommit = null;
       await persistPendingCommit(accountId, thread.topicId, null);
     };
+    const validInboxes =
+      Array.isArray(meta.inboxes) &&
+      meta.inboxes.every((x) => typeof x === "string" && /^\d+\.\d+\.\d+$/.test(x));
     if (
       !Number.isSafeInteger(meta.postedSeq) ||
       meta.postedSeq <= 0 ||
       typeof meta.baseEpoch !== "string" ||
       typeof meta.commitB64 !== "string" ||
+      !validInboxes ||
       isPendingCommitExpired({ createdAt: meta.createdAt })
     ) {
       await discard();
@@ -3043,7 +3051,7 @@ export function createChatService(
     const firstSeenAt = prev?.firstSeenAt ?? now;
     const commitMs = consensusTimestampMs(message.consensusTimestamp);
     const refMs = Math.max(now, batchConsensusMs ?? 0);
-    const elapsedMs = commitMs !== null ? refMs - commitMs : now - firstSeenAt;
+    const elapsedMs = Math.max(now - firstSeenAt, commitMs !== null ? refMs - commitMs : 0);
     if (reloads >= GAP_DEFER_MIN_RELOADS && elapsedMs >= GAP_DEFER_WINDOW_MS) {
       deferredGapMisses.delete(gapKey);
       return false;
@@ -3198,7 +3206,7 @@ export function createChatService(
       const commitMs = consensusTimestampMs(message.consensusTimestamp);
       const now = Date.now();
       const refMs = Math.max(now, batchConsensusMs ?? 0);
-      const elapsedMs = commitMs !== null ? refMs - commitMs : now - firstSeenAt;
+      const elapsedMs = Math.max(now - firstSeenAt, commitMs !== null ? refMs - commitMs : 0);
       return elapsedMs >= REVOCATION_DEFER_WINDOW_MS;
     };
 

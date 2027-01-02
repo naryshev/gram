@@ -499,6 +499,9 @@ export function leafIndicesForDevices(state: ClientState, targets: Set<string>):
 interface ParsedPolicyExtension {
   count: number;
   raw: Uint8Array | null;
+  validJson: boolean;
+  version: number | null;
+  network: string | null;
   owner: string | null;
   admins: Set<string>;
 }
@@ -514,6 +517,9 @@ function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
 function parsePolicyExtension(state: ClientState): ParsedPolicyExtension {
   let count = 0;
   let raw: Uint8Array | null = null;
+  let validJson = true;
+  let version: number | null = null;
+  let network: string | null = null;
   let owner: string | null = null;
   const admins = new Set<string>();
   for (const ext of state.groupContext.extensions) {
@@ -522,9 +528,13 @@ function parsePolicyExtension(state: ClientState): ParsedPolicyExtension {
     if (count === 1) raw = ext.extensionData;
     try {
       const parsed = JSON.parse(new TextDecoder().decode(ext.extensionData)) as {
+        v?: unknown;
+        network?: unknown;
         owner?: unknown;
         admins?: unknown;
       };
+      if (typeof parsed.v === "number") version = parsed.v;
+      if (typeof parsed.network === "string") network = parsed.network;
       if (typeof parsed.owner === "string") {
         if (owner === null) owner = parsed.owner;
         admins.add(parsed.owner);
@@ -535,10 +545,10 @@ function parsePolicyExtension(state: ClientState): ParsedPolicyExtension {
         }
       }
     } catch {
-      // Ignore malformed policy extension.
+      validJson = false;
     }
   }
-  return { count, raw, owner, admins };
+  return { count, raw, validJson, version, network, owner, admins };
 }
 
 export function policyAdminsFromState(state: ClientState): Set<string> {
@@ -579,6 +589,13 @@ function assertPolicyExtensionUnchangedOrAuthorized(
   if (isDm || !sender || !prev.admins.has(sender)) {
     throw new MlsPolicyError(
       "Non-admin commit tried to modify the group policy extension.",
+      "POLICY_EXTENSION_VIOLATION",
+    );
+  }
+
+  if (!curr.validJson || curr.version !== prev.version || curr.network !== prev.network) {
+    throw new MlsPolicyError(
+      "Commit tried to corrupt group policy extension version or network.",
       "POLICY_EXTENSION_VIOLATION",
     );
   }
