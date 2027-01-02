@@ -113,6 +113,13 @@ export function useWalletAccounts(): UseWalletAccountsResult {
       }
       refreshAccounts();
       const remaining = useSession.getState().accounts;
+      if (remaining.length > 0) {
+        try {
+          await runtime.connector.disconnect?.(id);
+        } catch {
+          // Keep remaining accounts usable even if wallet relay disconnect fails.
+        }
+      }
       if (wasActive) {
         if (remaining.length > 0) {
           const fallback = remaining[0]!;

@@ -1,6 +1,6 @@
 import { decodeUtf8, encodeUtf8 } from "./bytes.js";
 import { decodeSignatureBase64Url } from "./b64url.js";
-import { parseBindingText, parseRevocationText } from "./binding-text.js";
+import { parseBindingAny, parseRevocationAny, parseRevocationText } from "./binding-text.js";
 import { ProtocolError } from "./errors.js";
 import { hasExactKeys, isRecord, parseJsonValue } from "./json-object.js";
 import type {
@@ -31,7 +31,7 @@ export function encodeKeyBindingBody(body: KeyBindingBody): Bytes {
   if (body.v !== 1 || !isKeyType(body.kt)) {
     throw new ProtocolError("malformed", "key binding v/kt");
   }
-  if (!parseBindingText(body.text)) {
+  if (!parseBindingAny(body.text)) {
     throw new ProtocolError("malformed", "key binding text is not a canonical link-device message");
   }
   if (!signatureOk(body.sig)) {
@@ -55,7 +55,7 @@ export function decodeKeyBindingBody(bytes: Bytes): KeyBindingBody | null {
   const parsed = parseJsonValue(text);
   if (!isRecord(parsed) || !hasExactKeys(parsed, ["v", "kt", "text", "sig"])) return null;
   if (parsed.v !== 1 || !isKeyType(parsed.kt)) return null;
-  if (typeof parsed.text !== "string" || !parseBindingText(parsed.text)) return null;
+  if (typeof parsed.text !== "string" || !parseBindingAny(parsed.text)) return null;
   if (!signatureOk(parsed.sig)) return null;
   const body: KeyBindingBody = { v: 1, kt: parsed.kt, text: parsed.text, sig: parsed.sig };
   if (!sameBytes(bytes, encodeUtf8(JSON.stringify(body)))) return null;
@@ -64,7 +64,8 @@ export function decodeKeyBindingBody(bytes: Bytes): KeyBindingBody | null {
 
 export function encodeKeyRevokeBody(body: KeyRevokeBody): Bytes {
   if (body.v !== 1) throw new ProtocolError("malformed", "key revoke v");
-  if (!parseRevocationText(body.text)) {
+  const textOk = body.by === "wallet" ? Boolean(parseRevocationAny(body.text)) : Boolean(parseRevocationText(body.text));
+  if (!textOk) {
     throw new ProtocolError("malformed", "key revoke text is not a canonical revocation message");
   }
   let json: string;
@@ -104,7 +105,7 @@ export function decodeKeyRevokeBody(bytes: Bytes): KeyRevokeBody | null {
   if (parsed.by === "wallet") {
     if (!hasExactKeys(parsed, ["v", "by", "kt", "text", "sig"])) return null;
     if (!isKeyType(parsed.kt)) return null;
-    if (typeof parsed.text !== "string" || !parseRevocationText(parsed.text)) return null;
+    if (typeof parsed.text !== "string" || !parseRevocationAny(parsed.text)) return null;
     if (!signatureOk(parsed.sig)) return null;
     const body: WalletKeyRevokeBody = {
       v: 1,

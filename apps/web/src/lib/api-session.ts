@@ -16,6 +16,7 @@ export interface GramApiSession {
   client: ApiClient;
   tokens: TokenPair | null;
   authenticate(account: string, device: StoredDevice): Promise<TokenPair>;
+  setTokens(account: string, nextTokens: TokenPair): void;
   refresh(): Promise<string>;
   /**
    * Detach the active account from memory without deleting or revoking its
@@ -69,6 +70,21 @@ export function writeStoredTokens(account: string, tokens: TokenPair | null): vo
  * locally expired tokens for account-switcher status display. Non-JWT opaque
  * tokens return `false` (not expired locally).
  */
+/** True when token is a 3-part JWT with a numeric exp still valid past bufferMs. */
+export function isFreshJwt(token: string, bufferMs = 30_000, nowMs = Date.now()): boolean {
+  const parts = token.split(".");
+  if (parts.length !== 3) return false;
+  try {
+    const b64 = parts[1]!.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
+    const decoded = JSON.parse(atob(padded)) as { exp?: unknown };
+    if (typeof decoded.exp !== "number" || !Number.isFinite(decoded.exp)) return false;
+    return decoded.exp * 1000 > nowMs + bufferMs;
+  } catch {
+    return false;
+  }
+}
+
 export function isJwtExpired(token: string, nowMs = Date.now()): boolean {
   const parts = token.split(".");
   if (parts.length !== 3) return false;
@@ -194,6 +210,10 @@ export function createGramApiSession(options: {
       account = nextAccount;
       const stored = readStoredTokens(nextAccount);
       if (stored) {
+        if (isFreshJwt(stored.access) && !isJwtExpired(stored.refresh)) {
+          tokens = stored;
+          return stored;
+        }
         try {
           // Share one rotating-refresh request with messages, WebSocket tickets and other calls.
           if (!refreshInFlight) tokens = stored;
@@ -222,6 +242,15 @@ export function createGramApiSession(options: {
       tokens = { access: issued.access, refresh: issued.refresh };
       writeStoredTokens(nextAccount, tokens);
       return tokens;
+    },
+    setTokens(nextAccount, nextTokens) {
+      if (account !== null && account !== nextAccount) {
+        epoch += 1;
+        refreshInFlight = null;
+      }
+      account = nextAccount;
+      tokens = { access: nextTokens.access, refresh: nextTokens.refresh };
+      writeStoredTokens(nextAccount, tokens);
     },
     async refresh() {
       if (refreshInFlight) return refreshInFlight;

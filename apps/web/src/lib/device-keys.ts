@@ -1,4 +1,4 @@
-import { deriveDeviceId, encodeBase64Url } from "@gram/protocol";
+import { DEVICE_LOGIN_PROOF_PREFIX, deriveDeviceId, encodeBase64Url } from "@gram/protocol";
 import {
   POLICY_EXTENSION_TYPE,
   deviceIdentity,
@@ -340,3 +340,11 @@ export async function signDeviceAuth(device: StoredDevice, text: string): Promis
   return encodeBase64Url(signature);
 }
 
+
+export async function signDeviceLoginProof(device: StoredDevice, message: string): Promise<string> {
+  const signature = await device.suite.signature.sign(
+    device.privatePackage.signaturePrivateKey,
+    new TextEncoder().encode(DEVICE_LOGIN_PROOF_PREFIX + message),
+  );
+  return encodeBase64Url(signature);
+}

@@ -352,12 +352,18 @@ export function sessionForStoredAccount(
   entry: StoredAccountEntry,
   connector: WalletConnector,
 ): HederaWalletSession {
+  const isReusableLive = (candidate: WalletSession | null): candidate is HederaWalletSession => {
+    if (!candidate || !isHederaWalletSession(candidate)) return false;
+    if (candidate.network !== "mainnet" || candidate.accountId !== entry.accountId) return false;
+    if (connector.sessionState && connector.sessionState(entry.accountId) === "gone") return false;
+    return true;
+  };
   const live = getLiveWalletSession(entry.accountId);
-  if (live && isHederaWalletSession(live)) return live;
+  if (isReusableLive(live)) return live;
 
   async function requireLive(): Promise<HederaWalletSession> {
     const currentLive = getLiveWalletSession(entry.accountId);
-    if (currentLive && isHederaWalletSession(currentLive)) return currentLive;
+    if (isReusableLive(currentLive)) return currentLive;
     const reconnected = assertMainnetSession(hasLiveWalletSession() ? await connectAdditionalWallet() : await connector.connect());
     if (reconnected.accountId !== entry.accountId) {
       throw new Error(

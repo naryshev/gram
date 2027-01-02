@@ -6,6 +6,12 @@ import { assertMainnetSession, connectWallet } from "../adapters/chain-wallet.js
 import { openHashPackApp, walletSessionIsLive } from "../adapters/wallet-connect.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { DEVICE_LIMIT_NOTICE } from "../lib/config.js";
+import {
+  DeviceCapReachedError,
+  WalletLoginNoResponseError,
+  WalletLoginRejectedError,
+  type DeviceCapListItem,
+} from "../lib/wallet-signin-v2.js";
 import { DeviceCapPanel } from "./DeviceCapPanel.js";
 
 export const DEVICE_LINK_RETRY_MESSAGE =
@@ -25,6 +31,7 @@ export function DeviceLinkRetryBanner() {
   const [busy, setBusy] = useState(false);
   const [pairing, setPairing] = useState(false);
   const [noResponse, setNoResponse] = useState(false);
+  const [capDevices, setCapDevices] = useState<DeviceCapListItem[] | undefined>(undefined);
   const [error, setError] = useState("");
   // Synchronous guard against double taps before React re-renders.
   const inFlight = useRef(false);
@@ -32,6 +39,7 @@ export function DeviceLinkRetryBanner() {
   const attempt = useRef(0);
   const lastOpen = useRef(0);
   const waitTimer = useRef<number | null>(null);
+  const signAbort = useRef<AbortController | null>(null);
 
   useEffect(() => {
     if (!session) {
@@ -52,19 +60,21 @@ export function DeviceLinkRetryBanner() {
   useEffect(
     () => () => {
       if (waitTimer.current !== null) window.clearTimeout(waitTimer.current);
+      signAbort.current?.abort();
     },
     [],
   );
 
   if (!session || !pending) return null;
 
-  const startWait = () => {
+  const startWait = (current: number) => {
     clearWait();
     const schedule = () => {
       waitTimer.current = window.setTimeout(() => {
-        // iOS backgrounds Gram while HashPack is open. Do not declare "no response"
-        // or offer Reconnect (which cancels the pending signature) until the page
-        // is visible and the in-flight login request has actually failed.
+        if (attempt.current !== current || !inFlight.current) return;
+        // iOS backgrounds Gram while HashPack is open. Keep waiting while hidden,
+        // then surface the explicit Reconnect option once visible for the wait window.
+        // Do NOT abort the pending signature here so a late signature still succeeds.
         if (typeof document !== "undefined" && document.visibilityState === "hidden") {
           schedule();
           return;
@@ -79,20 +89,21 @@ export function DeviceLinkRetryBanner() {
     schedule();
   };
 
-  const finish = (current: number) => {
+  const finish = (current: number, keepNoResponse = false) => {
     if (attempt.current !== current) return;
     clearWait();
     inFlight.current = false;
     reconnecting.current = false;
     setBusy(false);
     setPairing(false);
-    setNoResponse(false);
+    if (!keepNoResponse) setNoResponse(false);
     setPending(Boolean(runtime.chat.deviceLinkPending?.()));
   };
 
-  const retry = () => {
+  const runLink = (revokeDeviceId?: string) => {
     if (inFlight.current) return;
     setError("");
+    setCapDevices(undefined);
     // A sign request cannot reach the wallet without a live session.
     if (!walletSessionIsLive(session.accountId)) {
       setNoResponse(true);
@@ -103,23 +114,55 @@ export function DeviceLinkRetryBanner() {
     lastOpen.current = Date.now();
     inFlight.current = true;
     const current = ++attempt.current;
+    const controller = new AbortController();
+    signAbort.current = controller;
     setBusy(true);
     setNoResponse(false);
-    startWait();
-    void (async () => {
+    startWait(current);
+    return (async () => {
+      let keepNoResponse = false;
       try {
-        if (!isHederaWalletSession(session)) throw new Error("Connected wallet cannot sign Hedera transactions.");
-        await runtime.chat.ensureReady(session, { explicitDeviceLink: true });
+        if (!isHederaWalletSession(session)) {
+          throw new Error("Connected wallet cannot sign Hedera transactions.");
+        }
+        await runtime.chat.ensureReady(session, {
+          explicitDeviceLink: true,
+          ...(revokeDeviceId ? { revokeDeviceId } : {}),
+          signal: controller.signal,
+        });
         if (attempt.current !== current) return;
         await runtime.chat.openSelf?.();
       } catch (cause) {
         if (attempt.current === current) {
-          setError(cause instanceof Error ? cause.message : "Could not link this device. Tap Try again.");
+          if (cause instanceof DeviceCapReachedError) {
+            setCapDevices(cause.devices);
+            setError(cause.message);
+          } else if (cause instanceof WalletLoginNoResponseError) {
+            keepNoResponse = true;
+            setNoResponse(true);
+            setError("");
+          } else if (cause instanceof WalletLoginRejectedError) {
+            setError(cause.message);
+          } else {
+            setError(
+              cause instanceof Error ? cause.message : "Could not link this device. Tap Try again.",
+            );
+          }
         }
+        if (revokeDeviceId) throw cause;
       } finally {
-        finish(current);
+        if (signAbort.current === controller) signAbort.current = null;
+        finish(current, keepNoResponse);
       }
     })();
+  };
+
+  const retry = () => {
+    void runLink();
+  };
+
+  const replaceDevice = async (deviceId: string) => {
+    await runLink(deviceId);
   };
 
   // Re-fires only the deep link. Never sends another sign request.
@@ -132,6 +175,9 @@ export function DeviceLinkRetryBanner() {
 
   const reconnect = () => {
     if (reconnecting.current) return;
+    // Explicit user reconnect cancels any stuck sign attempt.
+    signAbort.current?.abort();
+    signAbort.current = null;
     reconnecting.current = true;
     inFlight.current = true;
     const current = ++attempt.current;
@@ -139,30 +185,50 @@ export function DeviceLinkRetryBanner() {
     setBusy(true);
     setPairing(true);
     setError("");
+    setCapDevices(undefined);
     void (async () => {
+      let keepNoResponse = false;
       try {
         const next = runtime.connector.reconnect
-          ? assertMainnetSession(await runtime.connector.reconnect())
+          ? assertMainnetSession(await runtime.connector.reconnect(session.accountId))
           : await connectWallet(runtime.connector);
         if (useSession.getState().session?.accountId !== session.accountId) return;
         if (next.accountId !== session.accountId) {
-          throw new Error("You connected " + next.accountId + ". Reconnect with " + session.accountId + ".");
+          throw new Error(
+            "You connected " + next.accountId + ". Reconnect with " + session.accountId + ".",
+          );
         }
         setSession(next);
-        if (!isHederaWalletSession(next)) throw new Error("Connected wallet cannot sign Hedera transactions.");
+        if (!isHederaWalletSession(next)) {
+          throw new Error("Connected wallet cannot sign Hedera transactions.");
+        }
         reconnecting.current = false;
         setPairing(false);
         setNoResponse(false);
-        startWait();
-        await runtime.chat.ensureReady(next, { explicitDeviceLink: true });
+        const controller = new AbortController();
+        signAbort.current = controller;
+        startWait(current);
+        await runtime.chat.ensureReady(next, {
+          explicitDeviceLink: true,
+          signal: controller.signal,
+        });
         if (attempt.current !== current) return;
         await runtime.chat.openSelf?.();
       } catch (cause) {
         if (attempt.current === current) {
-          setError(cause instanceof Error ? cause.message : "Could not reconnect your wallet.");
+          if (cause instanceof DeviceCapReachedError) {
+            setCapDevices(cause.devices);
+            setError(cause.message);
+          } else if (cause instanceof WalletLoginNoResponseError) {
+            keepNoResponse = true;
+            setNoResponse(true);
+            setError("");
+          } else {
+            setError(cause instanceof Error ? cause.message : "Could not reconnect your wallet.");
+          }
         }
       } finally {
-        finish(current);
+        finish(current, keepNoResponse);
       }
     })();
   };
@@ -183,8 +249,17 @@ export function DeviceLinkRetryBanner() {
   // The cap sheet already explains the limit in full, so the retry toast would only repeat it.
   if (capBlocked) {
     return (
-      <div className="device-link-retry device-link-retry-cap" role="status" data-testid="device-cap-sheet">
-        <DeviceCapPanel wallet={session} onContinue={retry} />
+      <div
+        className="device-link-retry device-link-retry-cap"
+        role="status"
+        data-testid="device-cap-sheet"
+      >
+        <DeviceCapPanel
+          wallet={session}
+          onContinue={retry}
+          onReplace={replaceDevice}
+          {...(capDevices ? { initialDevices: capDevices } : {})}
+        />
       </div>
     );
   }
@@ -198,7 +273,10 @@ export function DeviceLinkRetryBanner() {
             Connecting…
           </button>
         ) : noResponse ? (
-          <button type="button" onClick={() => runAfterFramedConfirmation("Reconnect your wallet?", reconnect)}>
+          <button
+            type="button"
+            onClick={() => runAfterFramedConfirmation("Reconnect your wallet?", reconnect)}
+          >
             Reconnect wallet
           </button>
         ) : busy ? (

@@ -76,7 +76,7 @@ export function DeviceUnlockRetryBanner() {
     setBusy(true);
     setResetError(null);
     try {
-      await runtime.chat.ensureReady(session);
+      await runtime.chat.ensureReady(session, { interactiveDeviceLink: false });
       if (useSession.getState().session?.accountId !== session.accountId) return;
       await runtime.chat.openSelf?.();
     } catch {
