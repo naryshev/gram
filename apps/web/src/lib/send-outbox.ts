@@ -175,7 +175,24 @@ export function onOutboxDelivered(
   };
 }
 
+function rateLimitRetryDelayMs(cause: unknown): number | null {
+  if (cause && typeof cause === "object") {
+    const rec = cause as { status?: unknown; retryAfterMs?: unknown };
+    if (rec.status === 429) {
+      return typeof rec.retryAfterMs === "number" && rec.retryAfterMs > 0
+        ? Math.min(60_000, rec.retryAfterMs)
+        : RETRY_INTERVAL_MS;
+    }
+  }
+  const message = cause instanceof Error ? cause.message : String(cause);
+  if (/\b429\b|too many requests|rate.?limit/i.test(message)) {
+    return RETRY_INTERVAL_MS;
+  }
+  return null;
+}
+
 function isNotReadyError(cause: unknown): boolean {
+  if (rateLimitRetryDelayMs(cause) !== null) return true;
   const message = cause instanceof Error ? cause.message : String(cause);
   return (
     /not ready/i.test(message) ||
@@ -197,7 +214,12 @@ function hasTimedOut(item: OutboxItem): boolean {
   return Date.now() - started >= OUTBOX_WAIT_TIMEOUT_MS;
 }
 
-function scheduleRetry(chat: ChatService, accountId: AccountId, peer: string): void {
+function scheduleRetry(
+  chat: ChatService,
+  accountId: AccountId,
+  peer: string,
+  delayMs = RETRY_INTERVAL_MS,
+): void {
   const key = `${accountId}:${peer}`;
   if (retryTimers.has(key)) return;
   retryTimers.set(
@@ -205,7 +227,7 @@ function scheduleRetry(chat: ChatService, accountId: AccountId, peer: string): v
     setTimeout(() => {
       retryTimers.delete(key);
       void flushOutbox(chat, accountId, peer);
-    }, RETRY_INTERVAL_MS),
+    }, delayMs),
   );
 }
 
@@ -309,6 +331,11 @@ export function flushOutbox(chat: ChatService, accountId: AccountId, peer: strin
         const bubble: ChatBubble = sent ?? { id: next.id, from: accountId, text: next.text };
         for (const l of deliveredListeners) l(peer, { ...bubble, id: bubble.id ?? next.id }, next.id);
       } catch (cause) {
+        const rateDelay = rateLimitRetryDelayMs(cause);
+        if (rateDelay !== null) {
+          scheduleRetry(chat, accountId, peer, rateDelay);
+          return;
+        }
         if (isNotReadyError(cause) && !hasTimedOut(next)) {
           if (chat.deviceLinkPending?.()) {
             markOutboxWaitingWallet(accountId, peer, next.id);

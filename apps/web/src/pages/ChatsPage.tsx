@@ -372,10 +372,16 @@ export function ChatsPage() {
     const unsubscribe = runtime.chat.onRealtime(() => {
       void tick();
     });
+    const unsubscribeMessage = runtime.chat.onThreadMessage?.((threadKey, bubble) => {
+      if (cancelled || threadKey !== peerId) return;
+      const local = useSession.getState().threads[peerId] ?? [];
+      setThread(peerId, mergeChatBubbles(local, [bubble]));
+    });
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       unsubscribe();
+      unsubscribeMessage?.();
     };
   }, [peerId, runtime.chat, session, setThread, splashReleased]);
 

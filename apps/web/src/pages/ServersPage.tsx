@@ -207,10 +207,15 @@ export function ServersPage() {
     const unsubscribe = runtime.chat.onRealtime(() => {
       void tick();
     });
+    const unsubscribeMessage = runtime.chat.onThreadMessage?.((threadKey, bubble) => {
+      if (cancelled || threadKey !== key) return;
+      mergeThread(key, [bubble]);
+    });
     return () => {
       cancelled = true;
       window.clearInterval(timer);
       unsubscribe();
+      unsubscribeMessage?.();
     };
   }, [activeChannelGroup, mergeThread, runtime.chat, session, splashReleased]);
 

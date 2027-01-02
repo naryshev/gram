@@ -28,6 +28,7 @@ import {
   type PendingDmOutgoing,
   type Server as ApiServer,
   type WsConversationDetachedEvent,
+  type WsMsgEvent,
   type ServerAvatarResponse,
 } from "@gram/api-client";
 import type { ClientState } from "ts-mls";
@@ -649,6 +650,8 @@ export interface ChatService {
   /** Signs out one account and removes its local data, including its keystore entries. */
   signOutAccount?(accountId: AccountId): Promise<void>;
   onRealtime(listener: () => void): () => void;
+  /** Fires when a WS `msg` frame is decrypted directly on the fast path without an HTTP round-trip. */
+  onThreadMessage?(listener: (threadKey: string, bubble: ChatBubble) => void): () => void;
   /** Push one chat-list change (delete, clear, read/unread, mute) to this account's other devices. */
   syncThreadState?(threadKey: string, patch: ChatThreadStatePatch): Promise<boolean | void>;
   /** Push allow-listed Settings values to this account's other devices. */
@@ -897,10 +900,18 @@ export function createChatService(
   const apiUrl = options.apiUrl === undefined ? gramApiUrl() : options.apiUrl;
   const baseFetch = options.fetch ?? fetch;
   let chatStateRetryAfterAt = 0;
+  const topicSubmitRetryAfterMs = new Map<string, number>();
+  const TOPIC_SUBMIT_PATH_RE = /^\/v1\/topics\/([^/]+)\/messages$/;
   const fetchImpl: typeof fetch = async (input, init) => {
     const id = installationId();
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     const path = new URL(requestUrl(input), "https://gram.invalid").pathname;
+    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    // Attach access token on /v1/directory calls while signed in so they avoid the 120/min anon rate limit.
+    const accessToken = apiSession?.tokens?.access;
+    if (accessToken && !headers.has("authorization") && (path === "/v1/directory" || path.startsWith("/v1/directory/"))) {
+      headers.set("authorization", `Bearer ${accessToken}`);
+    }
     const isChatState =
       path.endsWith("/v1/me/chat-state") ||
       path.includes("/v1/me/chat-state/threads/") ||
@@ -914,17 +925,24 @@ export function createChatService(
       throw new ApiError(401, "UNAUTHORIZED", "access token is invalid", null);
     }
     let response: Response;
-    if (!id) response = await retryTransientFetch(input, init);
-    else {
-      headers.set(INSTALLATION_HEADER, id);
-      response = await retryTransientFetch(input, { ...init, headers });
-    }
-    if (
-      response.status === 429 &&
-      (isChatState || path.includes("/v1/auth/refresh") || path.includes("/v1/auth/challenge") || path.includes("/v1/auth/token"))
-    ) {
+    if (id) headers.set(INSTALLATION_HEADER, id);
+    if (!id && !headers.has("authorization")) response = await retryTransientFetch(input, init);
+    else response = await retryTransientFetch(input, { ...init, headers });
+    if (response.status === 429) {
       const delay = parseRetryAfter(response.headers.get("retry-after"));
-      if (delay > 0) chatStateRetryAfterAt = Math.max(chatStateRetryAfterAt, Date.now() + delay);
+      if (
+        isChatState ||
+        path.includes("/v1/auth/refresh") ||
+        path.includes("/v1/auth/challenge") ||
+        path.includes("/v1/auth/token")
+      ) {
+        if (delay > 0) chatStateRetryAfterAt = Math.max(chatStateRetryAfterAt, Date.now() + delay);
+      }
+      const topicMatch = method === "POST" ? TOPIC_SUBMIT_PATH_RE.exec(path) : null;
+      if (topicMatch) {
+        const topicId = decodeURIComponent(topicMatch[1]!);
+        topicSubmitRetryAfterMs.set(topicId, delay);
+      }
     }
     return response;
   };
@@ -1369,6 +1387,22 @@ export function createChatService(
   let topicSync: TopicSync | null = null;
   const watchedAccounts = new Set<string>();
   const realtimeListeners = new Set<() => void>();
+  const threadMessageListeners = new Set<(threadKey: string, bubble: ChatBubble) => void>();
+  const wsFastPathQueues = new Map<string, Promise<void>>();
+  const topicSubmitQueues = new Map<string, Promise<unknown>>();
+  const threadSendQueues = new Map<string, Promise<unknown>>();
+
+  function enqueueThreadSend<T>(threadKey: string, task: () => Promise<T>): Promise<T> {
+    const prev = threadSendQueues.get(threadKey) ?? Promise.resolve();
+    const next = prev.catch(() => {}).then(task);
+    threadSendQueues.set(threadKey, next);
+    void next
+      .catch(() => {})
+      .finally(() => {
+        if (threadSendQueues.get(threadKey) === next) threadSendQueues.delete(threadKey);
+      });
+    return next;
+  }
   const KEYPACKAGE_MAINTAIN_INTERVAL_MS = 5 * 60_000;
   let lastKeyPackageUploadAt = 0;
   let keyPackageMaintainInFlight: Promise<void> | null = null;
@@ -2522,6 +2556,10 @@ export function createChatService(
     for (const listener of realtimeListeners) listener();
   }
 
+  function notifyThreadMessage(threadKey: string, bubble: ChatBubble): void {
+    for (const listener of threadMessageListeners) listener(threadKey, bubble);
+  }
+
   function requireSession(): HederaWalletSession {
     if (!session) throw new Error("Connect a Hedera wallet first.");
     return session;
@@ -3298,25 +3336,79 @@ export function createChatService(
     return Boolean(topicId && parseAccountId(topicId).ok);
   }
 
-  async function submitEnvelope(topicId: string, payload: Uint8Array, explicit = false): Promise<LedgerMessage & { delivered?: boolean }> {
+  const SUBMIT_429_MAX_RETRIES = 6;
+  const SUBMIT_429_BASE_BACKOFF_MS = 250;
+  const SUBMIT_429_MAX_BACKOFF_MS = 4_000;
+  const SUBMIT_429_MAX_RETRY_AFTER_MS = 60_000;
+
+  async function submitEnvelope(
+    topicId: string,
+    payload: Uint8Array,
+    explicit = false,
+  ): Promise<LedgerMessage & { delivered?: boolean }> {
     if (!isRemoteTopicId(topicId)) {
       throw new Error("Remote topic submit requires a 0.0.x topic ID.");
     }
-    const base = requireApi();
-    const api = explicit ? { client: explicitApiClient(base) } : base;
-    const posted = await api.client.topicsMessagesPost(
-      topicId,
-      { envelope: encodeBase64Url(payload) },
-      encodeBase64Url(crypto.getRandomValues(new Uint8Array(16))),
-    );
-    return {
-      topicId,
-      firstSeq: posted.firstSeq,
-      lastSeq: posted.lastSeq,
-      consensusTimestamp: posted.consensusTimestamp,
-      payload,
-      delivered: posted.delivered,
-    };
+    const epoch = lifecycle;
+    const accountId = session?.accountId ?? "";
+    const idempotencyKey = encodeBase64Url(crypto.getRandomValues(new Uint8Array(16)));
+    const encodedEnvelope = encodeBase64Url(payload);
+
+    // Serialize per topic so a 429 retry on message N never lets message N+1 overtake it.
+    const prev = topicSubmitQueues.get(topicId) ?? Promise.resolve();
+    const run = prev
+      .catch(() => {})
+      .then(async (): Promise<LedgerMessage & { delivered?: boolean }> => {
+        for (let attempt = 0; ; attempt += 1) {
+          if (accountId && isStale(epoch, accountId)) {
+            throw new Error("Account changed while submitting message.");
+          }
+          const base = requireApi();
+          const api = explicit ? { client: explicitApiClient(base) } : base;
+          topicSubmitRetryAfterMs.delete(topicId);
+          try {
+            const posted = await api.client.topicsMessagesPost(
+              topicId,
+              { envelope: encodedEnvelope },
+              idempotencyKey,
+            );
+            return {
+              topicId,
+              firstSeq: posted.firstSeq,
+              lastSeq: posted.lastSeq,
+              consensusTimestamp: posted.consensusTimestamp,
+              payload,
+              delivered: posted.delivered,
+            };
+          } catch (cause) {
+            const retryAfterHeaderMs = topicSubmitRetryAfterMs.get(topicId) ?? 0;
+            topicSubmitRetryAfterMs.delete(topicId);
+            if (!(cause instanceof ApiError && cause.status === 429)) {
+              throw cause;
+            }
+            if (attempt >= SUBMIT_429_MAX_RETRIES) {
+              const rateErr = cause as ApiError & { retryAfterMs?: number };
+              if (retryAfterHeaderMs > 0) rateErr.retryAfterMs = retryAfterHeaderMs;
+              throw rateErr;
+            }
+            const delayMs =
+              retryAfterHeaderMs > 0
+                ? Math.min(SUBMIT_429_MAX_RETRY_AFTER_MS, retryAfterHeaderMs)
+                : Math.min(SUBMIT_429_MAX_BACKOFF_MS, SUBMIT_429_BASE_BACKOFF_MS * 2 ** attempt);
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+          }
+        }
+      });
+
+    topicSubmitQueues.set(topicId, run);
+    void run
+      .catch(() => {})
+      .finally(() => {
+        if (topicSubmitQueues.get(topicId) === run) {
+          topicSubmitQueues.delete(topicId);
+        }
+      });
+    return run;
   }
 
   async function readTopic(
@@ -4151,6 +4243,144 @@ export function createChatService(
     }
   }
 
+  function tryFastPathWsMessage(
+    event: WsMsgEvent,
+    realtimeApi: NonNullable<typeof apiSession>,
+    realtimeEpoch: number,
+  ): boolean {
+    const current = session;
+    const mls = engine;
+    if (!current || !mls || apiSession !== realtimeApi || isStale(realtimeEpoch, current.accountId)) {
+      return false;
+    }
+    if (inboxTopic && event.topicId === inboxTopic) return false;
+
+    let matchedKey: string | null = null;
+    for (const [key, thread] of threads.entries()) {
+      if (key === current.accountId) continue;
+      if (thread.topicId === event.topicId && thread.mls) {
+        matchedKey = key;
+        break;
+      }
+    }
+    if (!matchedKey) return false;
+
+    const threadKey = matchedKey;
+    const accountId = current.accountId;
+    const prev = wsFastPathQueues.get(event.topicId) ?? Promise.resolve();
+    const next = prev
+      .catch(() => {})
+      .then(async () => {
+        if (apiSession !== realtimeApi || isStale(realtimeEpoch, accountId)) return;
+        const thread = threads.get(threadKey);
+        if (!thread?.mls || thread.topicId !== event.topicId) {
+          notifyRealtime();
+          return;
+        }
+        // Already processed (duplicate or replay of an older sequence): never mutate or wake HTTP.
+        if (event.lastSeq <= thread.cursor) return;
+        // Gap or partial overlap: fall back to loadThread backfill, never skip.
+        if (event.firstSeq !== thread.cursor + 1 || event.lastSeq < event.firstSeq) {
+          notifyRealtime();
+          return;
+        }
+
+        let payloadBytes: Uint8Array | null;
+        try {
+          payloadBytes = decodeBase64Url(event.payload);
+        } catch {
+          notifyRealtime();
+          return;
+        }
+        if (!payloadBytes) {
+          notifyRealtime();
+          return;
+        }
+        const env = decodeEnvelope(payloadBytes);
+        // Stay out of #114's pendingCommit/deferral path: only fast-path MLS_APP frames.
+        if (!env || env.kind !== EnvelopeKind.MLS_APP) {
+          notifyRealtime();
+          return;
+        }
+
+        const expectedCursor = thread.cursor;
+        const ledgerMessage: LedgerMessage = {
+          topicId: event.topicId,
+          firstSeq: event.firstSeq,
+          lastSeq: event.lastSeq,
+          consensusTimestamp: event.consensusTimestamp,
+          payload: payloadBytes,
+        };
+        const policy = commitPolicyFor(threadKey);
+        let decoded: { state: ClientState; plaintext: Uint8Array | null; sender: string | null };
+        try {
+          decoded = await mls.decryptApp(thread.mls, thread.topicId, ledgerMessage, policy);
+        } catch {
+          // Forged frame, epoch mismatch, policy/revocation failure, or deferral: fall back to loadThread.
+          if (apiSession === realtimeApi && !isStale(realtimeEpoch, accountId)) {
+            notifyRealtime();
+          }
+          return;
+        }
+
+        if (
+          apiSession !== realtimeApi ||
+          isStale(realtimeEpoch, accountId) ||
+          threads.get(threadKey) !== thread
+        ) {
+          return;
+        }
+        // Concurrent loadThread already advanced the cursor: discard without overwriting.
+        if (thread.cursor !== expectedCursor) return;
+
+        if (!decoded.plaintext || !decoded.sender) {
+          notifyRealtime();
+          return;
+        }
+        const app = decodeAppMessage(decoded.plaintext);
+        if (!app || app.t !== "text" || !("body" in app) || isGroupPhotoBody(app.body)) {
+          notifyRealtime();
+          return;
+        }
+
+        const working = cachedBubblesFor(accountId, threadKey);
+        const appId = acceptPayloadMessageId(
+          working,
+          "id" in app ? app.id : undefined,
+          decoded.sender,
+          event.consensusTimestamp,
+        );
+        const clamped =
+          "sentAt" in app ? clampPendingSentAt(app.sentAt, event.consensusTimestamp) : undefined;
+        const textBubble: ChatBubble = {
+          ...(appId ? { id: appId } : {}),
+          ...(clamped ? { sentAt: clamped } : {}),
+          from: decoded.sender,
+          text: app.body,
+          consensusTimestamp: event.consensusTimestamp,
+          sequence: event.lastSeq,
+          topicId: thread.topicId,
+        };
+
+        thread.mls = decoded.state;
+        thread.cursor = Math.max(thread.cursor, event.lastSeq);
+        topicHeadSeq.set(thread.topicId, Math.max(topicHeadSeq.get(thread.topicId) ?? 0, event.lastSeq));
+        rememberBubbles(accountId, threadKey, [textBubble]);
+        await persistThread(threadKey, thread);
+
+        if (apiSession !== realtimeApi || isStale(realtimeEpoch, accountId)) return;
+        notifyThreadMessage(threadKey, textBubble);
+        markSyncEnd("ws-to-render", event.topicId);
+      });
+    wsFastPathQueues.set(event.topicId, next);
+    void next.finally(() => {
+      if (wsFastPathQueues.get(event.topicId) === next) {
+        wsFastPathQueues.delete(event.topicId);
+      }
+    });
+    return true;
+  }
+
   function startRealtime(): void {
     if (!apiSession) return;
     markStartupStart("realtime-connect");
@@ -4186,6 +4416,7 @@ export function createChatService(
         }
         if (event?.type === "msg") {
           markSyncStart("ws-to-render", event.topicId);
+          if (tryFastPathWsMessage(event, realtimeApi, realtimeEpoch)) return;
         }
         notifyRealtime();
       },
@@ -6005,7 +6236,10 @@ export function createChatService(
         groups.clear();
         topicConversationIds.clear();
         topicHeadSeq.clear();
-      topicHeadSeq.clear();
+        wsFastPathQueues.clear();
+        topicSubmitQueues.clear();
+        threadSendQueues.clear();
+        topicSubmitRetryAfterMs.clear();
         clearReceiptsStore();
         threadActivity.clear();
         clearGroupSyncMemory();
@@ -7782,6 +8016,7 @@ export function createChatService(
     },
 
     async sendText(peer, text, id) {
+      return enqueueThreadSend(peer, async () => {
       const current = requireSession();
       if (peer === current.accountId) {
         const existing = threads.get(peer);
@@ -7871,6 +8106,7 @@ export function createChatService(
         thread.mls = previous;
         throw cause;
       }
+      });
     },
 
     async editMessage(threadKey, target, newText) {
@@ -9515,7 +9751,10 @@ export function createChatService(
         groups.clear();
         topicConversationIds.clear();
         topicHeadSeq.clear();
-      topicHeadSeq.clear();
+        wsFastPathQueues.clear();
+        topicSubmitQueues.clear();
+        threadSendQueues.clear();
+        topicSubmitRetryAfterMs.clear();
         clearReceiptsStore();
         threadActivity.clear();
         clearGroupSyncMemory();
@@ -9533,6 +9772,13 @@ export function createChatService(
       realtimeListeners.add(listener);
       return () => {
         realtimeListeners.delete(listener);
+      };
+    },
+
+    onThreadMessage(listener) {
+      threadMessageListeners.add(listener);
+      return () => {
+        threadMessageListeners.delete(listener);
       };
     },
 
