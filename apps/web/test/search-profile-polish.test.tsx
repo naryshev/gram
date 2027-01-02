@@ -298,7 +298,7 @@ async function openNewChat(found = true) {
 
 describe("new chat search", () => {
   it("lists directory prefix matches such as 0.0.10284152 for 0.0.1028", async () => {
-    const { user, dialog } = await openNewChat();
+    const { dialog } = await openNewChat();
     await typeSearch(dialog, "0.0.1028");
     const wallets = await within(dialog).findByRole("group", { name: "Wallets" });
     expect(within(wallets).getAllByText("0.0.10284152")[0]).toBeInTheDocument();
@@ -315,16 +315,15 @@ describe("new chat search", () => {
         return new Response("null", { status: 404 });
       }),
     );
-    const { user, dialog } = await openNewChat();
-    await user.click(within(dialog).getByLabelText("Search contacts"));
-    await user.paste("0.0.1028");
+    const { dialog } = await openNewChat();
+    await typeSearch(dialog, "0.0.1028");
     const wallets = await within(dialog).findByRole("group", { name: "Wallets" });
     expect(within(wallets).getAllByText("0.0.10284152").length).toBeGreaterThan(0);
     expect(within(wallets).queryByText(SELF)).toBeNull();
   });
 
   it("shows an unknown-account message for an account that does not exist", async () => {
-    const { user, dialog } = await openNewChat(false);
+    const { dialog } = await openNewChat(false);
     await typeSearch(dialog, "0.0.99999999999");
     expect(
       await within(dialog).findByText("No Hedera account 0.0.99999999999 was found on mainnet."),
@@ -333,7 +332,7 @@ describe("new chat search", () => {
 
   it("shows a friendly error with Retry when the lookup fails", async () => {
     stubFetch({ list: 500, exact: 500 });
-    const { user, dialog } = await openNewChat(false);
+    const { dialog } = await openNewChat(false);
     await typeSearch(dialog, "0.0.424242");
     const alert = await within(dialog).findByRole("alert");
     expect(alert).toHaveTextContent(WALLET_SEARCH_UNAVAILABLE);
@@ -342,7 +341,7 @@ describe("new chat search", () => {
   });
 
   it("rejects 0x addresses with the EVM message", async () => {
-    const { user, dialog } = await openNewChat();
+    const { dialog } = await openNewChat();
     await typeSearch(dialog, "0xabc");
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(/0\.0\.x/);
   });
