@@ -427,6 +427,9 @@ export interface EnsureReadyOptions {
   explicitDeviceLink?: boolean;
 }
 
+/** Max 100-envelope pages drained per backfill pass (20,000 envelopes; larger gaps resume from persisted cursor). */
+export const MAX_TOPIC_BACKFILL_PAGES = 200;
+
 export const CONNECTION_INTERRUPTED_MESSAGE =
   "Connection interrupted while returning from your wallet. Tap Refresh or try again.";
 
@@ -2895,7 +2898,7 @@ export function createChatService(
   ): Promise<LedgerMessage[]> {
     const collected: LedgerMessage[] = [];
     let pageCursor = afterSeq;
-    for (let page = 0; page < 10; page += 1) {
+    for (let page = 0; page < MAX_TOPIC_BACKFILL_PAGES; page += 1) {
       const batch = await readTopic(topicId, pageCursor, interactive);
       if (batch.length === 0) break;
       let maxSeq = pageCursor;
@@ -7310,7 +7313,7 @@ export function createChatService(
       const messages: LedgerMessage[] = [];
       try {
         let pageCursor = thread.cursor;
-        for (let page = 0; page < 10; page += 1) {
+        for (let page = 0; page < MAX_TOPIC_BACKFILL_PAGES; page += 1) {
           const batch = await readTopic(thread.topicId, pageCursor, interactive);
           if (batch.length === 0) break;
           messages.push(...batch);
