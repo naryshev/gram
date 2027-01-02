@@ -917,16 +917,22 @@ describe("wallet sign-in v2", () => {
     ctx.fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
     const attacker = "10.4.0.1";
     const victim = "10.4.0.2";
-    const prep = await ctx.app.inject({
-      method: "POST", url: "/v1/devices/prepare", remoteAddress: attacker,
-      payload: { account, devicePk: generateDevice().devicePk },
-    });
-    expect(prep.statusCode, prep.body).toBe(200);
-    for (let i = 0; i < 4; i++) {
-      const res = await ctx.app.inject({
-        method: "POST", url: "/v1/auth/wallet/challenge", remoteAddress: attacker,
-        payload: { account, devicePubKey: generateDevice().devicePk, installationId: INSTALL },
-      });
+    // Alternate endpoints and accounts so only the shared 30/hr IP limit is exhausted.
+    const accounts = [account, "0.0.7217", "0.0.7227"];
+    for (const acc of accounts) {
+      ctx.fakeRelay.setAccountKey(acc, { type: "ED25519", keyHex: wallet.keyHex });
+    }
+    for (let i = 0; i < 30; i++) {
+      const acc = accounts[Math.floor(i / 2) % accounts.length]!;
+      const res = i % 2 === 0
+        ? await ctx.app.inject({
+            method: "POST", url: "/v1/devices/prepare", remoteAddress: attacker,
+            payload: { account: acc, devicePk: generateDevice().devicePk },
+          })
+        : await ctx.app.inject({
+            method: "POST", url: "/v1/auth/wallet/challenge", remoteAddress: attacker,
+            payload: { account: acc, devicePubKey: generateDevice().devicePk, installationId: INSTALL },
+          });
       expect(res.statusCode, res.body).toBe(200);
     }
     const blockedPrepare = await ctx.app.inject({
