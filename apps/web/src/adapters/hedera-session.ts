@@ -1,4 +1,4 @@
-import type { AccountId, Network } from "@gram/protocol";
+import type { AccountId, BindingInput, DeviceResetFields, Network, RevocationInput } from "@gram/protocol";
 import type { WalletSession } from "./interfaces.js";
 
 export interface HederaWalletSession extends WalletSession {
@@ -32,6 +32,26 @@ export interface WalletConnectLifecycle {
   sessionState(accountId: string): "live" | "unknown" | "gone";
   reconnect(accountId: string): Promise<HederaWalletSession>;
   disconnect(accountId: string): Promise<void>;
+  signBinding(
+    accountId: string,
+    input: BindingInput,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string; text: string }>;
+  signRevocation(
+    accountId: string,
+    input: RevocationInput,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string; text: string }>;
+  signManageDevices(
+    accountId: string,
+    messageString: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  signDeviceReset(
+    accountId: string,
+    input: DeviceResetFields,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string; text: string }>;
 }
 
 export function isHederaWalletSession(session: WalletSession): session is HederaWalletSession {

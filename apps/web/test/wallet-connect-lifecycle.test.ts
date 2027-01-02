@@ -177,6 +177,31 @@ import {
   signHistoryBackupMessage,
   signLoginMessage,
 } from "../src/adapters/wallet-connect.js";
+import { buildWalletSigninMessage, deriveDeviceId } from "@gram/protocol";
+import { signTestBinding } from "./wallet-sign-fixture.js";
+
+const LOGIN_KEY = "11".repeat(32);
+const LOGIN_DEVICE = deriveDeviceId(
+  Uint8Array.from(LOGIN_KEY.match(/../g)!.map((byte) => Number.parseInt(byte, 16))),
+);
+
+function loginChallenge(account: string) {
+  return buildWalletSigninMessage({
+    domain: "app.usegram.app",
+    network: "mainnet",
+    account,
+    deviceId: LOGIN_DEVICE,
+    deviceSigningKeyHex: LOGIN_KEY,
+    inboxTopic: "0.0.10",
+    dirTopic: "0.0.11",
+    revokeDeviceId: null,
+    revokeDeviceSigningKeyHex: null,
+    issuedAt: "2027-01-02T00:00:00Z",
+    authExpiresAt: "2027-01-02T00:05:00Z",
+    expiresAt: "2027-06-01T00:00:00Z",
+    nonce: "cd".repeat(16),
+  });
+}
 import { isHederaWalletSession } from "../src/adapters/hedera-session.js";
 
 function setUserAgent(value: string) {
@@ -268,7 +293,7 @@ describe("WalletConnect lifecycle outcomes", () => {
     const session = await connector.connect();
     expect(session.accountId).toBe("0.0.1234");
     if (!isHederaWalletSession(session)) throw new Error("expected Hedera session");
-    await expect(session.signMessage("gram: link device")).resolves.toEqual({ signatureMapB64url: "AQID" });
+    await expect(signTestBinding(session)).resolves.toMatchObject({ signatureMapB64url: "AQID" });
     expect(h.pingCalls).toBe(0);
     resetWalletConnectStateForTests();
     h.restoreSessionsOnInit = true;
@@ -300,10 +325,10 @@ describe("WalletConnect lifecycle outcomes", () => {
     h.restoreSessionsOnInit = true;
     const preferred = await createWalletConnectConnector("project").restore();
     expect(preferred?.accountId).toBe("0.0.1234");
-    await signLoginMessage("0.0.1234", "gram: sign in and link device\nv: 2");
+    await signLoginMessage("0.0.1234", loginChallenge("0.0.1234"));
     expect(h.signCalls.at(-1)).toEqual({
       signerAccountId: "hedera:mainnet:0.0.1234",
-      message: "gram: sign in and link device\nv: 2",
+      message: loginChallenge("0.0.1234"),
     });
   });
 
@@ -315,14 +340,14 @@ describe("WalletConnect lifecycle outcomes", () => {
       new Promise<void>((resolve) => {
         release = resolve;
       });
-    const first = session.signMessage("gram: link device");
+    const first = signTestBinding(session);
     await vi.waitFor(() => expect(h.signCalls).toHaveLength(1));
-    const retry = session.signMessage("gram: link device");
+    const retry = signTestBinding(session);
     await Promise.resolve();
     expect(h.signCalls).toHaveLength(1);
     release!();
-    await expect(first).resolves.toEqual({ signatureMapB64url: "AQID" });
-    await expect(retry).resolves.toEqual({ signatureMapB64url: "AQID" });
+    await expect(first).resolves.toMatchObject({ signatureMapB64url: "AQID" });
+    await expect(retry).resolves.toMatchObject({ signatureMapB64url: "AQID" });
     expect(h.signCalls).toHaveLength(1);
   });
 
@@ -334,13 +359,13 @@ describe("WalletConnect lifecycle outcomes", () => {
       new Promise<void>((resolve) => {
         release = resolve;
       });
-    const pending = session.signMessage("gram: link device");
+    const pending = signTestBinding(session);
     await vi.waitFor(() => expect(h.signCalls).toHaveLength(1));
     setVisibility("hidden");
     setVisibility("visible");
     window.dispatchEvent(new Event("focus"));
     release!();
-    await expect(pending).resolves.toEqual({ signatureMapB64url: "AQID" });
+    await expect(pending).resolves.toMatchObject({ signatureMapB64url: "AQID" });
   });
 
   it("rejects a signature from a previous account after reconnect or account switch", async () => {
@@ -352,7 +377,7 @@ describe("WalletConnect lifecycle outcomes", () => {
       new Promise<void>((resolve) => {
         release = resolve;
       });
-    const pending = session.signMessage("gram: link device");
+    const pending = signTestBinding(session);
     await vi.waitFor(() => expect(h.signCalls).toHaveLength(1));
     await connector.disconnect?.("0.0.1234");
     h.account = "0.0.4321";
@@ -477,7 +502,7 @@ describe("history-backup signHistoryBackupMessage", () => {
   it("signs only backup text and rejects binding, revocation, and login text before a wallet request", async () => {
     await createWalletConnectConnector("project").connect();
     const backup = "gram: history-backup v1\naccount: 0.0.1234\nnetwork: hedera:mainnet";
-    const gesture = createWalletGesture();
+    const gesture = createWalletGesture("0.0.1234", "history-backup");
     const raw = await signHistoryBackupMessage("0.0.1234", gesture, backup);
     expect(raw).toBeInstanceOf(Uint8Array);
     expect(Array.from(raw)).toEqual([1, 2, 3]);
@@ -494,7 +519,7 @@ describe("history-backup signHistoryBackupMessage", () => {
     ];
     for (const text of rejected) {
       const before = h.signCalls.length;
-      await expect(signHistoryBackupMessage("0.0.1234", createWalletGesture(), text)).rejects.toBeInstanceOf(
+      await expect(signHistoryBackupMessage("0.0.1234", createWalletGesture("0.0.1234", "history-backup"), text)).rejects.toBeInstanceOf(
         HistoryBackupSignError,
       );
       expect(h.signCalls).toHaveLength(before);
@@ -503,7 +528,7 @@ describe("history-backup signHistoryBackupMessage", () => {
 
   it("rejects a login call whose header is not a known Gram header", async () => {
     await createWalletConnectConnector("project").connect();
-    await expect(signLoginMessage("0.0.1234", "server built login")).rejects.toThrow(/known Gram message header/);
+    await expect(signLoginMessage("0.0.1234", "server built login")).rejects.toThrow(/canonical v2 challenge/);
   });
 });
 
@@ -516,13 +541,13 @@ describe("WalletConnect review follow-ups", () => {
       new Promise<void>((resolve) => {
         release = resolve;
       });
-    const pending = session.signMessage("gram: link device");
+    const pending = signTestBinding(session);
     await vi.waitFor(() => expect(h.signCalls).toHaveLength(1));
     await connector.disconnect?.("0.0.1234");
     await expect(pending).rejects.toThrow(WALLET_SIGN_ACCOUNT_CHANGED_MESSAGE);
     h.signGate = null;
     const again = await connector.connect();
-    await expect(again.signMessage("gram: link device")).resolves.toEqual({ signatureMapB64url: "AQID" });
+    await expect(signTestBinding(again)).resolves.toMatchObject({ signatureMapB64url: "AQID" });
     release?.();
   });
 
@@ -530,12 +555,12 @@ describe("WalletConnect review follow-ups", () => {
     const session = await createWalletConnectConnector("project").connect();
     h.signGate = () => new Promise(() => undefined);
     const abort = new AbortController();
-    const pending = signLoginMessage("0.0.1234", "gram: sign in and link device\nv: 2", { signal: abort.signal });
+    const pending = signLoginMessage("0.0.1234", loginChallenge("0.0.1234"), { signal: abort.signal });
     await vi.waitFor(() => expect(h.signCalls).toHaveLength(1));
     abort.abort();
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
     h.signGate = null;
-    await expect(session.signMessage("gram: link device")).resolves.toEqual({ signatureMapB64url: "AQID" });
+    await expect(signTestBinding(session)).resolves.toMatchObject({ signatureMapB64url: "AQID" });
   });
 
   it("does not match or disconnect a session with empty Hedera accounts", async () => {
@@ -561,7 +586,7 @@ describe("WalletConnect review follow-ups", () => {
     expect(h.sessions.map((session) => session.topic).sort()).toEqual(["empty", "keep"]);
   });
 
-  it("prunes an expiry-less pairing after the bounded age unless it is still pending", async () => {
+  it("prunes an expiry-less pairing after the bounded age and keeps a young pending pairing", async () => {
     vi.useFakeTimers();
     const now = Date.now();
     sessionStorage.setItem("gram-wc-pairing-seen:old-no-expiry", String(now - 6 * 60_000));

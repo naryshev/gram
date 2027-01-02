@@ -126,6 +126,7 @@ import {
   resetWalletConnectStateForTests,
 } from "../src/adapters/wallet-connect.js";
 import { isHederaWalletSession } from "../src/adapters/hedera-session.js";
+import { signTestBinding } from "./wallet-sign-fixture.js";
 
 function setVisibility(state: "visible" | "hidden") {
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
@@ -165,7 +166,7 @@ describe("HashPack login when the wallet ignores WalletConnect ping", () => {
   it("pairs and signs the login message when ping is ignored, so login can finish", async () => {
     const session = await createWalletConnectConnector("project").connect();
     if (!isHederaWalletSession(session)) throw new Error("expected Hedera session");
-    await expect(session.signMessage("gram: link device")).resolves.toEqual({
+    await expect(signTestBinding(session)).resolves.toMatchObject({
       signatureMapB64url: "AQID",
     });
     expect(h.signCalls).toBe(1);
@@ -195,7 +196,7 @@ describe("HashPack login when the wallet ignores WalletConnect ping", () => {
     expect(h.deletedSessions).toEqual([]);
     expect(h.sessions.map((item) => item.topic)).toEqual(["restored"]);
     if (!isHederaWalletSession(restored!)) throw new Error("expected Hedera session");
-    await expect(restored!.signMessage("gram: link device")).resolves.toEqual({
+    await expect(signTestBinding(restored!)).resolves.toMatchObject({
       signatureMapB64url: "AQID",
     });
   });
@@ -219,7 +220,7 @@ describe("HashPack login when the wallet ignores WalletConnect ping", () => {
     expect(removed).toEqual([]);
     expect(h.sessions.map((item) => item.topic)).toEqual(["settled"]);
     if (!isHederaWalletSession(restored!)) throw new Error("expected Hedera session");
-    await expect(restored!.signMessage("gram: link device")).resolves.toEqual({
+    await expect(signTestBinding(restored!)).resolves.toMatchObject({
       signatureMapB64url: "AQID",
     });
   });
@@ -232,13 +233,13 @@ describe("HashPack login when the wallet ignores WalletConnect ping", () => {
       new Promise<void>((resolve) => {
         release = resolve;
       });
-    const pending = session.signMessage("gram: link device");
+    const pending = signTestBinding(session);
     await vi.waitFor(() => expect(h.signCalls).toBe(1));
     setVisibility("hidden");
     setVisibility("visible");
     window.dispatchEvent(new Event("focus"));
     release!();
-    await expect(pending).resolves.toEqual({ signatureMapB64url: "AQID" });
+    await expect(pending).resolves.toMatchObject({ signatureMapB64url: "AQID" });
   });
 
   it("sends a payment when ping is ignored, without requiring a ping ack", async () => {

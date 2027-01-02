@@ -34,6 +34,12 @@ import type { ClientState } from "ts-mls";
 import type { HederaWalletSession } from "../adapters/hedera-session.js";
 import { isHederaWalletSession } from "../adapters/hedera-session.js";
 import type { WalletSession } from "../adapters/interfaces.js";
+import {
+  signWalletBindingTemplate,
+  signWalletDeviceReset,
+  signWalletManageDevices,
+  signWalletRevocation,
+} from "./wallet-sign.js";
 import { parseAccountId } from "./account.js";
 import {
   clampPendingSentAt,
@@ -4354,17 +4360,18 @@ export function createChatService(
     dirTopic: string,
     keyType: "ed25519" | "ecdsa",
   ): Promise<string | undefined> {
-    const text = buildRevocationText({
-      network: "mainnet",
-      account: accountId,
-      deviceId: candidate.deviceId,
-      deviceSigningKeyHex: candidate.deviceSigningKeyHex,
-      dirTopic,
-      issuedAt: utcStamp(new Date()),
-      nonce: nonceHex(),
-    });
+    let text = "";
     try {
-      const signed = await wallet.signMessage(text);
+      const signed = await signWalletRevocation(wallet, {
+        network: "mainnet",
+        account: accountId,
+        deviceId: candidate.deviceId,
+        deviceSigningKeyHex: candidate.deviceSigningKeyHex,
+        dirTopic,
+        issuedAt: utcStamp(new Date()),
+        nonce: nonceHex(),
+      });
+      text = signed.text;
       return encodeBase64Url(
         encodeEnvelope({
           ver: 1,
@@ -4668,7 +4675,7 @@ export function createChatService(
     }
     let signed: { signatureMapB64url: string };
     try {
-      signed = await next.signMessage(prepared.template);
+      signed = await signWalletBindingTemplate(next, prepared.template);
     } catch (cause) {
       if (!isStale(epoch, next.accountId)) {
         deviceBindRequired = true; if (session) markAccountNeedsResign(session.accountId, true);
@@ -5567,26 +5574,22 @@ export function createChatService(
         }
       }
       const signedAt = Date.now();
-      const text = [
-        "Gram: reset this device",
-        "Network: mainnet",
-        "Account: " + accountId,
-        ...(revokedDeviceId ? ["Device: " + revokedDeviceId] : []),
-        ...(hasChoice
-          ? [
-              selected === null
-                ? "Previous device: none / register a new device without revoking any device"
-                : "Previous device to revoke: " + selected,
-            ]
-          : []),
-        "This device will lose access to past encrypted messages and must be linked again.",
-        "You must add this device back to your groups. Past messages won't be readable on it.",
-        "Issued at: " + utcStamp(new Date()),
-        "Nonce: " + nonceHex(),
-      ].join("\n");
+      let text = "";
       let signed: { signatureMapB64url: string };
       try {
-        signed = await requested.signMessage(text);
+        const reset = await signWalletDeviceReset(requested, {
+          account: accountId,
+          ...(revokedDeviceId ? { deviceId: revokedDeviceId } : {}),
+          previousDevice: !hasChoice
+            ? { kind: "unspecified" }
+            : selected === null
+              ? { kind: "none" }
+              : { kind: "revoke", deviceId: selected },
+          issuedAt: utcStamp(new Date()),
+          nonce: nonceHex(),
+        });
+        text = reset.text;
+        signed = reset;
       } catch {
         throw new Error("Wallet approval was not received. This device was not reset.");
       }
@@ -5681,18 +5684,20 @@ export function createChatService(
             ) {
               throw new Error("Couldn't verify the previous device. This device was not reset.");
             }
-            const revokeText = buildRevocationText({
-              network: "mainnet",
-              account: accountId,
-              deviceId: previousBinding.deviceId,
-              deviceSigningKeyHex: previousBinding.deviceSigningKeyHex,
-              dirTopic: previousBinding.dirTopic,
-              issuedAt: utcStamp(new Date()),
-              nonce: nonceHex(),
-            });
+            let revokeText = "";
             let revocationSignature: { signatureMapB64url: string };
             try {
-              revocationSignature = await requested.signMessage(revokeText);
+              const revoked = await signWalletRevocation(requested, {
+                network: "mainnet",
+                account: accountId,
+                deviceId: previousBinding.deviceId,
+                deviceSigningKeyHex: previousBinding.deviceSigningKeyHex,
+                dirTopic: previousBinding.dirTopic,
+                issuedAt: utcStamp(new Date()),
+                nonce: nonceHex(),
+              });
+              revokeText = revoked.text;
+              revocationSignature = revoked;
             } catch {
               throw new Error("The previous device's revocation was not signed. This device was not reset.");
             }
@@ -8211,7 +8216,7 @@ export function createChatService(
       if (!account || (account.keyType !== "ED25519" && account.keyType !== "ECDSA_SECP256K1")) {
         throw new Error("This account key type cannot sign a Gram device revocation.");
       }
-      const text = buildRevocationText({
+      const signed = await signWalletRevocation(current, {
         network: "mainnet",
         account: current.accountId,
         deviceId: target.deviceId,
@@ -8220,7 +8225,7 @@ export function createChatService(
         issuedAt: utcStamp(new Date()),
         nonce: nonceHex(),
       });
-      const signed = await current.signMessage(text);
+      const text = signed.text;
       const body = new Uint8Array(
         encodeKeyRevokeBody({
           v: 1,
@@ -8349,7 +8354,7 @@ export function createChatService(
       });
       if (!chRes.ok) throw new Error("Could not prepare device list challenge.");
       const ch = (await chRes.json()) as { nonce: string; text: string };
-      const signed = await wallet.signMessage(ch.text);
+      const signed = await signWalletManageDevices(wallet, ch.text);
       const listRes = await baseFetch(`${base}/v1/devices/manage/list`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -8382,7 +8387,7 @@ export function createChatService(
       });
       if (!chRes.ok) throw new Error("Could not prepare device revoke challenge.");
       const ch = (await chRes.json()) as { nonce: string; text: string };
-      const signed = await wallet.signMessage(ch.text);
+      const signed = await signWalletManageDevices(wallet, ch.text);
       const envelope = encodeBase64Url(
         encodeEnvelope({
           ver: 1,

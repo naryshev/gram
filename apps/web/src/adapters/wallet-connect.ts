@@ -1,4 +1,20 @@
-import { decodeSignatureBase64Url } from "@gram/protocol";
+import {
+  HISTORY_BACKUP_HEADER,
+  HISTORY_BACKUP_PREFIX,
+  buildBindingText,
+  buildDeviceResetText,
+  buildRevocationText,
+  decodeSignatureBase64Url,
+  isWalletSignText,
+  parseBindingText,
+  parseDeviceResetText,
+  parseManageDevicesListText,
+  parseRevocationText,
+  parseWalletSigninMessage,
+  type BindingInput,
+  type DeviceResetFields,
+  type RevocationInput,
+} from "@gram/protocol";
 import { parseAccountId } from "../lib/account.js";
 import { MISSING_PROJECT_ID_NOTICE, reownProjectId } from "../lib/config.js";
 import { normalizeWalletSignature } from "../lib/signature.js";
@@ -102,10 +118,24 @@ type InFlightSign = {
 const inFlightSigns = new Map<string, InFlightSign>();
 const pairingFirstSeen = new Map<string, number>();
 let connectHandoffArmed = false;
-const gestureTokens = new WeakSet<object>();
+export type WalletGesturePurpose =
+  | "history-backup"
+  | "binding"
+  | "revocation"
+  | "login"
+  | "manage-devices"
+  | "device-reset";
 
-export const HISTORY_BACKUP_HEADER = "gram: history-backup v1";
-export const HISTORY_BACKUP_PREFIX = "gram: history-backup v1\n";
+type GestureRecord = {
+  accountId: string;
+  purpose: WalletGesturePurpose;
+  createdAt: number;
+};
+
+const gestureRecords = new WeakMap<object, GestureRecord>();
+const GESTURE_TTL_MS = 5_000;
+
+export { HISTORY_BACKUP_HEADER, HISTORY_BACKUP_PREFIX };
 export const WALLET_SIGN_HEADER_MESSAGE =
   "Wallet signatures are limited to a known Gram message header.";
 export const HISTORY_BACKUP_TEXT_MESSAGE =
@@ -119,15 +149,8 @@ export class HistoryBackupSignError extends Error {
   }
 }
 
-const KNOWN_SIGN_HEADERS = [
-  "gram: link device",
-  "gram: revoke device",
-  "gram: sign in and link device",
-  "gram: history-backup v1",
-  "gram: manage devices v: 1",
-  "Gram: reset this device",
-] as const;
 const PAIRING_NO_EXPIRY_MAX_AGE_MS = 5 * 60_000;
+const PAIRING_PENDING_MAX_AGE_MS = 5 * 60_000;
 const PAIRING_SEEN_PREFIX = "gram-wc-pairing-seen:";
 
 export class WalletConnectInitError extends Error {
@@ -141,7 +164,9 @@ export class WalletConnectInitError extends Error {
 export const WALLET_SIGN_ACCOUNT_CHANGED_MESSAGE =
   "The wallet account changed before the signature arrived. Sign again with the current account.";
 export const WALLET_SIGN_NON_ASCII_MESSAGE =
-  "Gram signs ASCII messages only. This request contained a non-ASCII byte.";
+  "Gram signs printable ASCII messages of at most 4096 bytes. This request was rejected.";
+export const WALLET_SIGN_TYPED_ONLY_MESSAGE =
+  "WalletConnect signs only through typed domain methods.";
 export const SIGN_REQUIRES_USER_GESTURE_MESSAGE =
   "Wallet signatures must start from a user tap. Background code must not call signMessage.";
 export const PENDING_PAIRING_STORAGE_KEY = "gram-wc-pending-pairing";
@@ -319,9 +344,14 @@ function pairingSeenAt(topic: string, now: number): number {
   return now;
 }
 
-function pairingIsExpired(pairing: PairingRecord, now = Date.now()): boolean {
+function pairingExpiryPassed(pairing: PairingRecord, now = Date.now()): boolean {
   const expiry = pairingExpiryMs(pairing);
-  if (expiry !== null) return expiry <= now;
+  return expiry !== null && expiry <= now;
+}
+
+function pairingIsExpired(pairing: PairingRecord, now = Date.now()): boolean {
+  if (pairingExpiryPassed(pairing, now)) return true;
+  if (pairingExpiryMs(pairing) !== null) return false;
   const seen = pairingSeenAt(pairing.topic, now);
   return now - seen > PAIRING_NO_EXPIRY_MAX_AGE_MS;
 }
@@ -447,7 +477,13 @@ export async function cleanupStalePairings(connector: ConnectorHandle): Promise<
         seenLive.add(p.topic);
         return false;
       }
-      if (pendingTopics.has(p.topic)) return false;
+      if (pendingTopics.has(p.topic)) {
+        const seen = pairingSeenAt(p.topic, now);
+        if (now - seen <= PAIRING_PENDING_MAX_AGE_MS && !pairingExpiryPassed(p, now)) return false;
+        if (readPendingPairingTopic() === p.topic) writePendingPairingTopic(null);
+        if (preparedConnect?.topic === p.topic) preparedConnect = null;
+        return true;
+      }
       if (pairingIsExpired(p, now)) return true;
       // Unexpired pairing with no session is still pending approval.
       return false;
@@ -1132,28 +1168,18 @@ export function walletSessionIsLive(accountId?: string): boolean {
 export const WALLET_RECONNECT_MESSAGE =
   "The previous signing request was cancelled to reconnect your wallet.";
 
-function isAsciiBytes(bytes: Uint8Array): boolean {
-  for (const byte of bytes) {
-    if (byte > 0x7f) return false;
-  }
-  return true;
-}
-
-function isAsciiString(value: string): boolean {
-  for (let i = 0; i < value.length; i++) {
-    if (value.charCodeAt(i) > 0x7f) return false;
-  }
-  return true;
-}
-
 function asciiBytesToString(bytes: Uint8Array): string {
   let text = "";
   for (const byte of bytes) text += String.fromCharCode(byte);
   return text;
 }
 
+function assertWalletSignText(text: string): void {
+  if (!isWalletSignText(text)) throw new Error(WALLET_SIGN_NON_ASCII_MESSAGE);
+}
+
 function assertHistoryBackupText(text: string): void {
-  if (!isAsciiString(text)) throw new HistoryBackupSignError();
+  if (!isWalletSignText(text)) throw new HistoryBackupSignError();
   if (!text.startsWith(HISTORY_BACKUP_PREFIX)) throw new HistoryBackupSignError();
   const lines = text.split("\n");
   for (let i = 1; i < lines.length; i++) {
@@ -1161,30 +1187,49 @@ function assertHistoryBackupText(text: string): void {
   }
 }
 
-function messageHeader(message: string): string {
-  return message.split("\n", 1)[0] ?? "";
-}
-
-function assertKnownSignHeader(message: string, allowed: readonly string[] = KNOWN_SIGN_HEADERS): void {
-  const header = messageHeader(message);
-  if (!allowed.includes(header)) throw new Error(WALLET_SIGN_HEADER_MESSAGE);
+function userActivationIsActive(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const activation = navigator.userActivation;
+  return Boolean(activation && activation.isActive === true);
 }
 
 /**
  * Create a single-use gesture token synchronously inside a tap or click handler,
  * before any await. History-backup signing requires this token.
+ * Fails closed unless navigator.userActivation.isActive is true.
  */
-export function createWalletGesture(): { readonly createdAt: number } {
+export function createWalletGesture(
+  accountId: string,
+  purpose: WalletGesturePurpose,
+): { readonly createdAt: number } {
+  if (!userActivationIsActive()) throw new Error(SIGN_REQUIRES_USER_GESTURE_MESSAGE);
+  const parsed = parseAccountId(accountId);
+  if (!parsed.ok) throw new Error(parsed.message);
   const gesture = { createdAt: Date.now() };
-  gestureTokens.add(gesture);
+  gestureRecords.set(gesture, { accountId: parsed.accountId, purpose, createdAt: gesture.createdAt });
   return gesture;
 }
 
-function consumeWalletGesture(gesture: { readonly createdAt: number } | undefined): void {
-  if (!gesture || !gestureTokens.has(gesture)) {
+function consumeWalletGesture(
+  gesture: { readonly createdAt: number } | undefined,
+  accountId: string,
+  purpose: WalletGesturePurpose,
+): void {
+  const record = gesture ? gestureRecords.get(gesture) : undefined;
+  if (!gesture || !record) throw new Error(SIGN_REQUIRES_USER_GESTURE_MESSAGE);
+  gestureRecords.delete(gesture);
+  if (record.accountId !== accountId || record.purpose !== purpose) {
     throw new Error(SIGN_REQUIRES_USER_GESTURE_MESSAGE);
   }
-  gestureTokens.delete(gesture);
+  if (Date.now() - record.createdAt > GESTURE_TTL_MS) {
+    throw new Error(SIGN_REQUIRES_USER_GESTURE_MESSAGE);
+  }
+}
+
+function requireAccountMatch(accountId: string, messageAccount: string): void {
+  if (messageAccount !== accountId) {
+    throw new Error("The wallet message account does not match " + accountId + ".");
+  }
 }
 
 function rawSignatureFromMap(signatureMapB64url: string): Uint8Array {
@@ -1224,8 +1269,7 @@ async function requestHederaSignature(
   options?: WalletSignOptions,
 ): Promise<{ signatureMapB64url: string; raw: Uint8Array }> {
   throwIfAborted(options?.signal);
-  if (!isAsciiString(message)) throw new Error(WALLET_SIGN_NON_ASCII_MESSAGE);
-  assertKnownSignHeader(message);
+  assertWalletSignText(message);
 
   const existing = inFlightSigns.get(accountId);
   if (existing) {
@@ -1325,10 +1369,69 @@ export async function signLoginMessage(
 ): Promise<{ signatureMapB64url: string }> {
   const parsed = parseAccountId(accountId);
   if (!parsed.ok) throw new Error(parsed.message);
-  assertKnownSignHeader(messageString, ["gram: sign in and link device", "gram: link device"]);
+  const fields = parseWalletSigninMessage(messageString);
+  if (!fields) throw new Error("Wallet sign-in requires the canonical v2 challenge message.");
+  requireAccountMatch(parsed.accountId, fields.account);
   const bytes = new TextEncoder().encode(messageString);
   const signed = await signMessageInternal(parsed.accountId, bytes, options);
   return { signatureMapB64url: signed.signatureMapB64url };
+}
+
+export async function signBinding(
+  accountId: string,
+  input: BindingInput,
+  options: WalletSignOptions = {},
+): Promise<{ signatureMapB64url: string; text: string }> {
+  const parsed = parseAccountId(accountId);
+  if (!parsed.ok) throw new Error(parsed.message);
+  requireAccountMatch(parsed.accountId, input.account);
+  const text = buildBindingText(input);
+  if (!parseBindingText(text)) throw new Error("Device binding text is not canonical.");
+  const signed = await signMessageInternal(parsed.accountId, new TextEncoder().encode(text), options);
+  return { signatureMapB64url: signed.signatureMapB64url, text };
+}
+
+export async function signRevocation(
+  accountId: string,
+  input: RevocationInput,
+  options: WalletSignOptions = {},
+): Promise<{ signatureMapB64url: string; text: string }> {
+  const parsed = parseAccountId(accountId);
+  if (!parsed.ok) throw new Error(parsed.message);
+  requireAccountMatch(parsed.accountId, input.account);
+  const text = buildRevocationText(input);
+  if (!parseRevocationText(text)) throw new Error("Device revocation text is not canonical.");
+  const signed = await signMessageInternal(parsed.accountId, new TextEncoder().encode(text), options);
+  return { signatureMapB64url: signed.signatureMapB64url, text };
+}
+
+export async function signManageDevices(
+  accountId: string,
+  messageString: string,
+  options: WalletSignOptions = {},
+): Promise<{ signatureMapB64url: string }> {
+  const parsed = parseAccountId(accountId);
+  if (!parsed.ok) throw new Error(parsed.message);
+  const list = parseManageDevicesListText(messageString);
+  const revoke = parseRevocationText(messageString);
+  if (!list && !revoke) throw new Error("Device management requires a canonical challenge message.");
+  requireAccountMatch(parsed.accountId, list?.account ?? revoke!.account);
+  const signed = await signMessageInternal(parsed.accountId, new TextEncoder().encode(messageString), options);
+  return { signatureMapB64url: signed.signatureMapB64url };
+}
+
+export async function signDeviceReset(
+  accountId: string,
+  input: DeviceResetFields,
+  options: WalletSignOptions = {},
+): Promise<{ signatureMapB64url: string; text: string }> {
+  const parsed = parseAccountId(accountId);
+  if (!parsed.ok) throw new Error(parsed.message);
+  requireAccountMatch(parsed.accountId, input.account);
+  const text = buildDeviceResetText(input);
+  if (!parseDeviceResetText(text)) throw new Error("Device reset text is not canonical.");
+  const signed = await signMessageInternal(parsed.accountId, new TextEncoder().encode(text), options);
+  return { signatureMapB64url: signed.signatureMapB64url, text };
 }
 
 /**
@@ -1347,9 +1450,9 @@ export async function signHistoryBackupMessage(
   options: WalletSignOptions = {},
 ): Promise<Uint8Array> {
   assertHistoryBackupText(text);
-  consumeWalletGesture(gesture);
   const parsed = parseAccountId(accountId);
   if (!parsed.ok) throw new Error(parsed.message);
+  consumeWalletGesture(gesture, parsed.accountId, "history-backup");
   const bytes = new TextEncoder().encode(text);
   const signed = await signMessageInternal(parsed.accountId, bytes, options);
   return signed.raw;
@@ -1363,7 +1466,7 @@ async function signMessageInternal(
   // Deep link must fire before any await so iOS still treats it as the tap.
   openHashPackApp(accountId);
   throwIfAborted(options.signal);
-  if (!isAsciiBytes(bytes)) throw new Error(WALLET_SIGN_NON_ASCII_MESSAGE);
+  assertWalletSignText(asciiBytesToString(bytes));
   const parsed = parseAccountId(accountId);
   if (!parsed.ok) throw new Error(parsed.message);
   const connector = activeConnector ?? (await ensureConnector());
@@ -1409,11 +1512,21 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
     accountId,
     network: "mainnet",
     walletName: "Hedera wallet",
-    async signMessage(ascii: string) {
-      openHashPackApp(accountId);
-      const signed = await requestHederaSignature(connector, accountId, ascii);
-      return { signatureMapB64url: signed.signatureMapB64url };
+    async signMessage() {
+      throw new Error(WALLET_SIGN_TYPED_ONLY_MESSAGE);
     },
+    signBinding: (input: BindingInput, options?: WalletSignOptions) => signBinding(accountId, input, options),
+    signRevocation: (input: RevocationInput, options?: WalletSignOptions) => signRevocation(accountId, input, options),
+    signLogin: (messageString: string, options?: WalletSignOptions) => signLoginMessage(accountId, messageString, options),
+    signManageDevices: (messageString: string, options?: WalletSignOptions) =>
+      signManageDevices(accountId, messageString, options),
+    signDeviceReset: (input: DeviceResetFields, options?: WalletSignOptions) =>
+      signDeviceReset(accountId, input, options),
+    signHistoryBackup: (
+      gesture: { readonly createdAt: number },
+      text: string,
+      options?: WalletSignOptions,
+    ) => signHistoryBackupMessage(accountId, gesture, text, options),
     async executeTransaction(transactionBytes: Uint8Array, options?: { beforeRequest?: () => void }) {
       const stopWatching = watchRelayResumeWhileSigning(connector);
       try {

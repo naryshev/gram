@@ -199,6 +199,8 @@ import {
 } from "../src/adapters/wallet-connect.js";
 import { EVM_ACCOUNT_MESSAGE } from "../src/lib/account.js";
 import { isHederaWalletSession } from "../src/adapters/hedera-session.js";
+import { buildBindingText } from "@gram/protocol";
+import { signTestBinding, testBindingInput } from "./wallet-sign-fixture.js";
 
 function setVisibility(state: "visible" | "hidden") {
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
@@ -644,10 +646,10 @@ describe("wallet-connect signMessage response formats and iOS relay resume", () 
     const inst = h.instances.at(-1) as Inst;
     for (const shape of [{ signatureMap: "AQID" }, "AQID", { signature: "AQID" }, { result: { signatureMap: "AQID" } }]) {
       inst.signMessage = async () => shape;
-      await expect(session.signMessage("gram: link device")).resolves.toEqual({ signatureMapB64url: "AQID" });
+      await expect(signTestBinding(session)).resolves.toMatchObject({ signatureMapB64url: "AQID" });
     }
     inst.signMessage = async () => ({ unexpected: true });
-    await expect(session.signMessage("gram: link device")).rejects.toThrow(/could not normalize/);
+    await expect(signTestBinding(session)).rejects.toThrow(/could not normalize/);
   });
 
   it("nudges a suspended relay socket when the page returns while signMessage is pending", async () => {
@@ -661,7 +663,7 @@ describe("wallet-connect signMessage response formats and iOS relay resume", () 
       });
     h.connected = false;
     h.transportOpenCalls = 0;
-    const pending = session.signMessage("gram: link device");
+    const pending = signTestBinding(session);
     // signMessage first reopens a suspended relay before sending the request.
     await vi.waitFor(() => expect(h.transportOpenCalls).toBe(1));
     await vi.waitFor(() => expect(resolveSign).not.toBeNull());
@@ -671,7 +673,7 @@ describe("wallet-connect signMessage response formats and iOS relay resume", () 
     setVisibility("visible");
     await vi.waitFor(() => expect(h.transportOpenCalls).toBeGreaterThan(0));
     resolveSign!({ signatureMap: "AQID" });
-    await expect(pending).resolves.toEqual({ signatureMapB64url: "AQID" });
+    await expect(pending).resolves.toMatchObject({ signatureMapB64url: "AQID" });
   });
 });
 
@@ -719,8 +721,8 @@ describe("HashPack dApp metadata and hedera_signMessage payload", () => {
       inst.signCalls.push(p);
       return { signatureMap: "AQID" };
     };
-    const message = "gram: link device\nv: 1\nnetwork: mainnet\naccount: 0.0.10857167";
-    await session!.signMessage(message);
+    const message = buildBindingText(testBindingInput("0.0.10857167"));
+    await signTestBinding(session!);
     expect(inst.signCalls).toEqual([{ signerAccountId: "hedera:mainnet:0.0.10857167", message }]);
     const sent = inst.signCalls[0] as { message: string };
     expect(sent.message).toBe(message);
@@ -747,7 +749,7 @@ describe("HashPack dApp metadata and hedera_signMessage payload", () => {
       called += 1;
       return "AQID";
     };
-    await expect(session!.signMessage("gram: link device")).rejects.toThrow(/not ready/);
+    await expect(signTestBinding(session!)).rejects.toThrow(/not ready/);
     expect(called).toBe(0);
   });
 });
@@ -774,7 +776,7 @@ describe("device-link retry: signer restore, relay reconnect, visibility", () =>
     setTimeout(() => {
       inst.signers = saved;
     }, 300);
-    await expect(session.signMessage("gram: link device")).resolves.toEqual({ signatureMapB64url: "AQID" });
+    await expect(signTestBinding(session)).resolves.toMatchObject({ signatureMapB64url: "AQID" });
     expect(calls).toBe(1);
   });
 
@@ -789,7 +791,7 @@ describe("device-link retry: signer restore, relay reconnect, visibility", () =>
       return "AQID";
     };
     const started = Date.now();
-    await expect(session.signMessage("gram: link device")).rejects.toThrow(/not ready/);
+    await expect(signTestBinding(session)).rejects.toThrow(/not ready/);
     expect(Date.now() - started).toBeGreaterThanOrEqual(SIGNER_RESTORE_WAIT_MS - 50);
     expect(calls).toBe(0);
   }, 10_000);
@@ -805,7 +807,7 @@ describe("device-link retry: signer restore, relay reconnect, visibility", () =>
         resolveSign = resolve;
       });
     };
-    const pending = session.signMessage("gram: link device");
+    const pending = signTestBinding(session);
     await vi.waitFor(() => expect(resolveSign).not.toBeNull());
     // User switches to HashPack: page hidden, relay socket suspended.
     setVisibility("hidden");
@@ -814,7 +816,7 @@ describe("device-link retry: signer restore, relay reconnect, visibility", () =>
     setVisibility("visible");
     await vi.waitFor(() => expect(h.transportOpenCalls).toBeGreaterThan(0));
     resolveSign!({ signatureMap: "AQID" });
-    await expect(pending).resolves.toEqual({ signatureMapB64url: "AQID" });
+    await expect(pending).resolves.toMatchObject({ signatureMapB64url: "AQID" });
     expect(calls).toBe(1);
   });
 
@@ -828,7 +830,7 @@ describe("device-link retry: signer restore, relay reconnect, visibility", () =>
         resolveSign = resolve;
       });
     let outcome = "pending";
-    const pending = session.signMessage("gram: link device").then(
+    const pending = signTestBinding(session).then(
       () => (outcome = "resolved"),
       () => (outcome = "rejected"),
     );
