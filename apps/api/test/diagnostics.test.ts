@@ -542,7 +542,7 @@ describe("frame diagnostics", () => {
   });
 
   it("strips bidi and line separators and allowlists directive names", async () => {
-    const dirty = "frame-ancestors\u2028\u202e\u2066";
+    const dirty = "frame-ancestors\u2028\u202e\u2066\u200e\u200f\u061c";
     await post(
       "/v1/csp-report",
       {

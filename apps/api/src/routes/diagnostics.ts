@@ -72,7 +72,7 @@ function record(value: unknown): value is RecordValue {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const LOG_STRIP = /[\p{Cc}\u2028\u2029\u202A-\u202E\u2066-\u2069]/gu;
+const LOG_STRIP = /[\p{Cc}\u061C\u200E\u200F\u2028\u2029\u202A-\u202E\u2066-\u2069]/gu;
 
 const CSP_DIRECTIVES = new Set([
   "base-uri",

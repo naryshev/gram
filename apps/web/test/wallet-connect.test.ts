@@ -952,90 +952,28 @@ describe("HashPack in-frame connect wrappers", () => {
     vi.useRealTimers();
   });
 
-  it("times out the in-frame connect through the shared approval timeout", async () => {
-    frameAs("https://wallet.hashpack.app");
-    vi.useFakeTimers();
-    h.nextExtension = () => new Promise<string | null>(() => undefined);
-    const connector = createWalletConnectConnector("project", { timeoutMs: 1_000 });
-    const pending = expect(connector.connect()).rejects.toThrow(WALLET_CONNECT_TIMEOUT_MESSAGE);
-    await vi.advanceTimersByTimeAsync(5_200);
-    await pending;
-    expect(h.connectExtensionCalls).toBe(1);
-    expect(h.openModalCalls).toBe(0);
-  });
-
-  it("shares one in-frame pairing between concurrent connect taps", async () => {
+  it("refuses to connect or restore while the signed-in app is framed", async () => {
     frameAs("https://wallet.hashpack.app");
     const connector = createWalletConnectConnector("project");
-    const [a, b] = await Promise.all([connector.connect(), connector.connect()]);
-    expect(a.accountId).toBe("0.0.1234");
-    expect(b.accountId).toBe("0.0.1234");
-    expect(h.connectExtensionCalls).toBe(1);
+    await expect(connector.connect()).rejects.toThrow(/cannot connect a wallet while framed/);
+    await expect(connector.restore()).resolves.toBeNull();
+    expect(h.connectExtensionCalls).toBe(0);
     expect(h.openModalCalls).toBe(0);
   });
 
-  it("discards a late in-frame approval after logout", async () => {
-    const connector = createWalletConnectConnector("project", { timeoutMs: 120_000 });
-    const first = await connector.connect();
-    await first.disconnect();
-
-    frameAs("https://wallet.hashpack.app");
-    let approve: (value: string) => void = () => undefined;
-    h.nextExtension = () => new Promise<string | null>((resolve) => (approve = resolve));
-    const pending = connector.connect();
-    const rejected = expect(pending).rejects.toThrow(/cancelled by logging out/);
-    await vi.waitFor(() => expect(h.connectExtensionCalls).toBe(1));
-    await first.disconnect();
-    approve("0.0.7777");
-    await rejected;
-    const instance = h.instances.at(-1) as { signers: unknown[] };
-    expect(instance.signers).toEqual([]);
-  });
-
-  it("uses the in-frame path for an arbitrary https parent that answers", async () => {
+  it("does not use the iframe path for an arbitrary https parent", async () => {
     frameAs("https://dapp.example");
     const connector = createWalletConnectConnector("project");
-    const session = await connector.connect();
-    expect(session.accountId).toBe("0.0.1234");
-    expect(h.connectExtensionCalls).toBe(1);
+    await expect(connector.connect()).rejects.toThrow(/\/embed/);
+    expect(h.connectExtensionCalls).toBe(0);
     expect(h.openModalCalls).toBe(0);
   });
 
-  it("uses the in-frame path for an opaque parent that answers", async () => {
+  it("does not use the iframe path for an opaque parent", async () => {
     frameAs("null");
     const connector = createWalletConnectConnector("project");
-    await connector.connect();
-    expect(h.connectExtensionCalls).toBe(1);
+    await expect(connector.connect()).rejects.toThrow(/framed/);
+    expect(h.connectExtensionCalls).toBe(0);
     expect(h.openModalCalls).toBe(0);
-  });
-
-  it("ignores an iframe response that is not from window.parent", async () => {
-    frameAs("https://dapp.example", false);
-    queueMicrotask(() => {
-      const event = new MessageEvent("message", {
-        data: { type: "hedera-iframe-response", metadata: { id: "wallet" } },
-        origin: "https://dapp.example",
-      });
-      Object.defineProperty(event, "source", { value: {} });
-      window.dispatchEvent(event);
-    });
-    vi.useFakeTimers();
-    const connector = createWalletConnectConnector("project");
-    const pending = connector.connect();
-    await vi.advanceTimersByTimeAsync(2_000);
-    await pending;
-    expect(h.connectExtensionCalls).toBe(0);
-    expect(h.openModalCalls).toBe(1);
-  });
-
-  it("does not auto-connect in frame when nothing answers", async () => {
-    frameAs("https://dapp.example", false);
-    vi.useFakeTimers();
-    const connector = createWalletConnectConnector("project");
-    const pending = connector.connect();
-    await vi.advanceTimersByTimeAsync(2_000);
-    await pending;
-    expect(h.connectExtensionCalls).toBe(0);
-    expect(h.openModalCalls).toBe(1);
   });
 });

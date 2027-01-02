@@ -27,12 +27,16 @@ function matches(rule: Omit<Rule, "headers">, host: string, path: string): boole
     return c.value === host;
   };
   let source = rule.source;
-  if (source !== "/(.*)") {
-    // Vercel matches literal dots exactly, as verified with its route compiler.
-    if (!source.includes(":file(")) source = source.replace(/\./g, "\\.");
+  if (source.includes("(?!")) {
+    source = "^" + source + "$";
+  } else {
+    if (source !== "/(.*)") {
+      // Vercel matches literal dots exactly, as verified with its route compiler.
+      if (!source.includes(":file(")) source = source.replace(/\./g, "\\.");
+    }
+    source = source.replace(/:file\((.*)\)/, "($1)");
+    source = "^" + source + "$";
   }
-  source = source.replace(/:file\((.*)\)/, "($1)");
-  source = "^" + source + "$";
   return (
     new RegExp(source).test(path) &&
     (rule.has ?? []).every(condition) &&
@@ -88,8 +92,8 @@ describe("standalone diagnostic page routing", () => {
       "/FRAME-DIAG.HTML",
     ]) {
       const other = effective(host, path).headers;
-      expect(other.get("content-security-policy"), path).not.toContain("frame-ancestors");
-      expect(other.get("content-security-policy"), path).not.toContain("frame-ancestors *");
+      expect(other.get("content-security-policy"), path).toContain("frame-ancestors 'none'");
+      expect(other.get("x-frame-options"), path).toBe("DENY");
       expect(other.get("content-security-policy"), path).toContain("report-uri ");
     }
 
@@ -122,15 +126,20 @@ describe("standalone diagnostic page routing", () => {
     },
   );
 
-  it("limits the relaxed framing policy to the app hosts and their diagnostic rules", () => {
+  it("limits the relaxed framing policy to diagnostic and embed rules on the app hosts", () => {
     const relaxed = config.headers.filter((rule) =>
       rule.headers.some(
         (h) => h.key === "Content-Security-Policy" && !h.value.includes("frame-ancestors"),
       ),
     );
     expect(relaxed.map((rule) => [rule.source, rule.has])).toEqual([
-      ...appHosts.map((host) => ["/(.*)", [{ type: "host", value: host }]]),
       ...appHosts.map((host) => ["/frame-diag.html", [{ type: "host", value: host }]]),
+      ...appHosts.flatMap((host) =>
+        ["/embed", "/embed/", "/embed.html", "/embed.html/"].map((source) => [
+          source,
+          [{ type: "host", value: host }],
+        ]),
+      ),
     ]);
   });
 });

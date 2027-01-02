@@ -77,12 +77,12 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
     const byKey = new Map(webRule!.headers.map((h) => [h.key, h.value]));
     expect(byKey.get("Strict-Transport-Security")).toContain("max-age=63072000");
     expect(byKey.get("X-Content-Type-Options")).toBe("nosniff");
-    expect(byKey.has("X-Frame-Options")).toBe(false);
+    expect(byKey.get("X-Frame-Options")).toBe("DENY");
     expect(byKey.get("Referrer-Policy")).toBe("strict-origin-when-cross-origin");
     expect(byKey.get("Permissions-Policy")).toContain("camera=()");
 
     const csp = byKey.get("Content-Security-Policy") ?? "";
-    expect(csp).not.toContain("frame-ancestors");
+    expect(csp).toContain("frame-ancestors 'none'");
     expect(csp).toContain("report-uri ");
     expect(csp).toContain("object-src 'none'");
     expect(csp).toContain("https://gram-api-production.up.railway.app");
@@ -126,24 +126,27 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
     expect(missingHosts).toEqual(["app.usegram.app", "www.app.usegram.app"]);
   });
 
-  it("sets the app and www app hosts with no frame-ancestors directive", () => {
+  it("sets the app and www app hosts with DENY and frame-ancestors none", () => {
     const parsed = JSON.parse(readFileSync(join(repoAppsDir, "vercel.json"), "utf8")) as {
       headers: Array<{
+        source?: string;
         has?: Array<{ type: string; value: string }>;
         headers: Array<{ key: string; value: string }>;
       }>;
     };
     for (const host of ["app.usegram.app", "www.app.usegram.app"]) {
-      const rule = parsed.headers.find((h) => h.has?.some((c) => c.value === host));
+      const rule = parsed.headers.find(
+        (h) => h.source?.includes("(?!") && h.has?.some((c) => c.value === host),
+      );
       expect(rule, host).toBeDefined();
       const byKey = new Map(rule!.headers.map((h) => [h.key, h.value]));
-      expect(byKey.has("X-Frame-Options"), host).toBe(false);
+      expect(byKey.get("X-Frame-Options"), host).toBe("DENY");
       const csp = byKey.get("Content-Security-Policy") ?? "";
       const ancestors = csp
         .split(";")
         .map((part) => part.trim())
         .find((part) => part.startsWith("frame-ancestors"));
-      expect(ancestors, host).toBeUndefined();
+      expect(ancestors, host).toBe("frame-ancestors 'none'");
     }
   });
 
@@ -162,12 +165,13 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
       const csp = byKey.get("Content-Security-Policy") ?? "";
       const directives = csp.split(";").map((part) => part.trim());
       const isApp = rule.has?.some((c) => c.type === "host" && appHosts.includes(c.value));
-      if (isApp && (rule as { source?: string }).source === "/frame-diag.html") {
+      const source = (rule as { source?: string }).source ?? "";
+      if (isApp && (source === "/frame-diag.html" || source.startsWith("/embed") || !csp)) {
         continue;
       }
       if (isApp) {
         checked++;
-        expect(directives.some((part) => part.startsWith("frame-ancestors"))).toBe(false);
+        expect(directives).toContain("frame-ancestors 'none'");
         expect(directives).toContain("report-uri " + endpoint);
         expect(directives).toContain("report-to csp-endpoint");
         expect(byKey.get("Reporting-Endpoints")).toBe('csp-endpoint="' + endpoint + '"');

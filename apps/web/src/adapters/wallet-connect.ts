@@ -3,7 +3,7 @@ import { MISSING_PROJECT_ID_NOTICE, reownProjectId } from "../lib/config.js";
 import { normalizeWalletSignature } from "../lib/signature.js";
 import type { WalletConnector } from "./interfaces.js";
 import type { HederaWalletSession } from "./hedera-session.js";
-import { isFramedWindow, waitForIframeParentAnswer } from "../lib/hashpack-library-guard.js";
+import { isFramedWindow } from "../lib/framed-window.js";
 import { guardConnectorIframeAutoConnect, installHashPackLibraryGuard } from "../lib/hashpack-library-guard.js";
 
 type PairingRecord = {
@@ -1182,22 +1182,6 @@ function existingSession(connector: ConnectorHandle): HederaWalletSession | null
 }
 
 
-async function connectViaHashPackIframe(connector: ConnectorHandle): Promise<unknown> {
-  if (!connector.connectExtension) {
-    throw new Error("This wallet library cannot connect inside the HashPack browser.");
-  }
-  const deadline = Date.now() + 4000;
-  let extension = connector.extensions?.find((item) => item.availableInIframe && item.available !== false);
-  while (!extension && Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    extension = connector.extensions?.find((item) => item.availableInIframe && item.available !== false);
-  }
-  if (!extension) {
-    throw new Error("HashPack did not respond inside its dApp browser. Close and reopen Gram from HashPack.");
-  }
-  return connector.connectExtension(extension.id);
-}
-
 async function connectFresh(
   projectId: string,
   timeoutMs: number,
@@ -1230,19 +1214,12 @@ async function connectFresh(
   }
   void nudgeRelayTransport(connector);
 
-  // Inside HashPack's dApp browser the parent speaks the iframe transport.
-  // DAppConnector.connectExtension posts hedera-iframe-connect to window.parent.
-  // Use the same timeout, rejection handling, and post-logout cleanup as the modal path.
-  // Use the in-frame path only when this window is framed and window.parent
-  // answers hedera-iframe-query. The parent origin is not part of this check.
-  const inHashPackFrame =
-    typeof window !== "undefined" &&
-    isFramedWindow(window) &&
-    (await waitForIframeParentAnswer(1500, window));
-  const approval = inHashPackFrame
-    ? Promise.resolve().then(() => connectViaHashPackIframe(connector))
-    : // throwErrorOnReject=true so closing the modal (cancel) rejects promptly.
-      Promise.resolve().then(() => connector.openModal(undefined, true));
+  // The signed-in app never pairs inside a frame. HashPack uses /embed instead.
+  if (typeof window !== "undefined" && isFramedWindow(window)) {
+    throw new Error("Gram cannot connect a wallet while framed. Open Gram in a new tab or use /embed.");
+  }
+  const approval = // throwErrorOnReject=true so closing the modal (cancel) rejects promptly.
+    Promise.resolve().then(() => connector.openModal(undefined, true));
   // Keep a late settlement from surfacing as an unhandled rejection.
   approval.catch(() => undefined);
 
@@ -1435,6 +1412,7 @@ export function createWalletConnectConnector(
     },
     async restore() {
       if (!projectId) return null;
+      if (typeof window !== "undefined" && isFramedWindow(window)) return null;
       if (isMarkedLoggedOut()) return null;
       const connector = await loadConnector(projectId);
       if (isMarkedLoggedOut()) return null;

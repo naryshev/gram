@@ -1,12 +1,13 @@
 diff --git a/dist/lib/shared/extensionController.js b/dist/lib/shared/extensionController.js
-index 835ed03..f5503a0 100644
+index 835ed03ff9f48e74f60c20a154089c1ddaa40897..96b8843df52657314c86be3bb952095a29d8af06 100644
 --- a/dist/lib/shared/extensionController.js
 +++ b/dist/lib/shared/extensionController.js
-@@ -8,6 +8,37 @@ export var EVENTS;
+@@ -8,6 +8,46 @@ export var EVENTS;
      EVENTS["iframeQueryResponse"] = "hedera-iframe-response";
      EVENTS["iframeConnect"] = "hedera-iframe-connect";
  })(EVENTS || (EVENTS = {}));
 +let answeredIframeParent = null;
++let iframeParentOriginChanged = false;
 +const isFramedWindow = () => {
 +    if (typeof window === 'undefined')
 +        return false;
@@ -21,10 +22,18 @@ index 835ed03..f5503a0 100644
 +const rememberIframeParent = (event) => {
 +    if (!event || event.source !== window.parent)
 +        return false;
++    if (answeredIframeParent) {
++        if (answeredIframeParent.source !== event.source || answeredIframeParent.origin !== event.origin) {
++            iframeParentOriginChanged = true;
++            return false;
++        }
++        return true;
++    }
 +    answeredIframeParent = { origin: event.origin, source: event.source };
++    iframeParentOriginChanged = false;
 +    return true;
 +};
-+const iframeParentStillCurrent = () => answeredIframeParent && answeredIframeParent.source === window.parent;
++const iframeParentStillCurrent = () => answeredIframeParent && !iframeParentOriginChanged && answeredIframeParent.source === window.parent;
 +const iframePairingTarget = () => {
 +    if (!iframeParentStillCurrent())
 +        return null;
@@ -40,29 +49,33 @@ index 835ed03..f5503a0 100644
  export const findExtensions = (onFound) => {
      if (typeof window === 'undefined')
          return;
-@@ -17,6 +48,9 @@ export const findExtensions = (onFound) => {
+@@ -17,6 +57,10 @@ export const findExtensions = (onFound) => {
              onFound(event.data.metadata, false);
          }
          if (((_b = event === null || event === void 0 ? void 0 : event.data) === null || _b === void 0 ? void 0 : _b.type) == EVENTS.iframeQueryResponse && event.data.metadata) {
 +            if (event.source !== window.parent)
 +                return;
-+            rememberIframeParent(event);
++            if (!rememberIframeParent(event))
++                return;
              onFound(event.data.metadata, true);
          }
      });
-@@ -26,13 +60,17 @@ export const findExtensions = (onFound) => {
+@@ -26,13 +70,20 @@ export const findExtensions = (onFound) => {
  };
  export const extensionQuery = () => {
      window.postMessage({ type: EVENTS.extensionQuery }, '*');
 -    if (window.parent) {
-+    if (window.parent && isFramedWindow()) {
++    if (window.parent && isFramedWindow() && globalThis.__gramAllowIframeWallet === true) {
 +        // Discovery has no pairing string. The parent origin is not known yet.
++        // The embed page sets this flag only after the user consents.
          window.parent.postMessage({ type: EVENTS.iframeQuery }, '*');
      }
  };
  export const extensionConnect = (id, isIframe, pairingString) => {
      if (isIframe) {
 -        window.parent.postMessage({ type: EVENTS.iframeConnect, pairingString }, '*');
++        if (globalThis.__gramAllowIframeWallet !== true)
++            return;
 +        const target = iframePairingTarget();
 +        if (!target)
 +            return;
