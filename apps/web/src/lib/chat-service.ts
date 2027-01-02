@@ -64,6 +64,7 @@ import {
   sentAtFromBubble,
 } from "./message-ux.js";
 import { clearAccountKeystore, clearAccountLocalData, clearAccountPendingDmKey, markAccountNeedsResign } from "./multi-account.js";
+import { forgetAccountPush, releaseAccountPush, setPushBridge, syncPushRegistrations } from "./web-push.js";
 import {
   assertAttachmentPlaintextSize,
   attachmentDescriptor,
@@ -942,6 +943,17 @@ export function createChatService(
     ? createGramApiSession({ baseUrl: apiUrl, fetch: fetchImpl })
     : null;
   let liveBlobs = blobStore;
+  const pushTokenFor = (accountId: string): string | null =>
+    (session?.accountId === accountId ? apiSession?.tokens?.access : null) ??
+    readStoredTokens(accountId)?.access ??
+    null;
+  const bindPushBridge = () =>
+    setPushBridge({
+      activeAccount: () => session?.accountId ?? null,
+      accessToken: () => apiSession?.tokens?.access ?? null,
+      refresh: () => (apiSession ? apiSession.refresh() : Promise.reject(new Error("No API session."))),
+    });
+  bindPushBridge();
 
   const AUTH_FAILURE_MESSAGE =
     "Could not authenticate your session with Gram. Please reconnect your wallet and try again.";
@@ -4655,6 +4667,7 @@ export function createChatService(
         throw new Error(UNVERIFIED_REVOCATION_MESSAGE);
       }
       setUnverifiedDeviceRevocation(next.accountId, null);
+      void forgetAccountPush(next.accountId).catch(() => {});
       throw new RevokedDeviceError();
     }
     // An approved signature is waiting to be registered: finish it without prompting.
@@ -5977,10 +5990,12 @@ export function createChatService(
     } finally {
       if (deviceReset === token) deviceReset = null;
     }
+    await forgetAccountPush(accountId).catch(() => {});
     await service.ensureReady(requested, {
       interactiveDeviceLink: true,
       explicitDeviceLink: true,
     });
+    void syncPushRegistrations().catch(() => {});
   }
 
   async function strictReplaceCandidate(
@@ -8574,6 +8589,7 @@ export function createChatService(
         ),
       });
       if (deviceId === engine?.device.deviceId) {
+        await forgetAccountPush(current.accountId).catch(() => {});
         topicSync?.stop();
         topicSync = null;
         resetTyping();
@@ -9734,6 +9750,8 @@ export function createChatService(
     },
 
     disconnect() {
+      const pushAccount = session?.accountId ?? null;
+      if (pushAccount) void releaseAccountPush(pushAccount, pushTokenFor(pushAccount)).catch(() => {});
       closeDeviceChannel();
       disposeChatStateControl();
       lifecycle += 1;
@@ -9812,6 +9830,7 @@ export function createChatService(
 
     async signOutAccount(accountId) {
       const isCurrent = session?.accountId === accountId;
+      await releaseAccountPush(accountId, pushTokenFor(accountId)).catch(() => {});
       // Revoke this device on the server while its token and signing key are still present.
       await revokeDeviceOnSignOut(accountId).catch(() => {});
       apiSession?.clearAccount(accountId);
