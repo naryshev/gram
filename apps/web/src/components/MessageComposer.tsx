@@ -1,7 +1,10 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useRuntime } from "./RuntimeProvider.js";
 import { useTypingIndicators } from "./TypingIndicator.js";
-import { HbarPaymentStepper } from "./HbarPaymentStepper.js";
+import {
+  HbarPaymentStepper,
+  type PaymentRecipientInfo,
+} from "./HbarPaymentStepper.js";
 import { WalletNotRespondingPanel } from "./WalletNotRespondingPanel.js";
 import { isWalletNotResponding } from "../adapters/wallet-connect.js";
 import { assertAttachmentPlaintextSize } from "../lib/attachments.js";
@@ -12,7 +15,13 @@ import { readGramSettings } from "../lib/gram-settings.js";
 import { prepareAttachmentForUpload } from "../lib/chat-storage.js";
 import { formatPaymentUiError } from "../lib/payment-errors.js";
 
-type ComposerMode = "text" | "pay";
+type ComposerMode = "text" | "pay" | "request";
+
+export interface PendingRequestPayment {
+  requestId: string;
+  amount: string;
+  tinybars: string;
+}
 
 export function MessageComposer({
   conversationId,
@@ -21,10 +30,14 @@ export function MessageComposer({
   disabled,
   allowPayment,
   paymentDisabledHint,
+  paymentRecipient,
   balanceTinybars,
+  pendingRequestPay,
+  onClearPendingRequestPay,
   onSendText,
   onSendAttachment,
   onSendPayment,
+  onSendPaymentRequest,
 }: {
   conversationId: string;
   typingThreadKey?: string;
@@ -33,10 +46,14 @@ export function MessageComposer({
   disabled?: boolean;
   allowPayment: boolean;
   paymentDisabledHint?: string;
+  paymentRecipient?: PaymentRecipientInfo;
+  pendingRequestPay?: PendingRequestPayment | null;
+  onClearPendingRequestPay?: () => void;
   balanceTinybars: bigint | null;
   onSendText: (text: string) => Promise<void>;
   onSendAttachment: (file: File, onProgress?: (ratio: number) => void) => Promise<void>;
   onSendPayment?: (raw: string) => Promise<void>;
+  onSendPaymentRequest?: (raw: string) => Promise<void>;
 }) {
   const runtime = useRuntime();
   const typing = useTypingIndicators();
@@ -100,6 +117,13 @@ export function MessageComposer({
       clearPayment();
     }
   }, [allowPayment, clearPayment, conversationId, paymentPeer]);
+
+  useEffect(() => {
+    if (allowPayment && pendingRequestPay) {
+      setMode("pay");
+      setMenuOpen(false);
+    }
+  }, [allowPayment, pendingRequestPay]);
 
   function stillOnConversation(startedFor: string): boolean {
     return mountedRef.current && conversationRef.current === startedFor;
@@ -199,9 +223,16 @@ export function MessageComposer({
 
       {mode === "pay" && allowPayment && onSendPayment ? (
         <HbarPaymentStepper
+          mode="send"
+          recipient={paymentRecipient}
+          initialAmount={pendingRequestPay?.amount ?? ""}
+          lockedAmount={Boolean(pendingRequestPay)}
           busy={busy || Boolean(disabled)}
           balanceTinybars={balanceTinybars}
-          onCancel={() => setMode("text")}
+          onCancel={() => {
+            onClearPendingRequestPay?.();
+            setMode("text");
+          }}
           onSend={async (raw) => {
             const startedFor = conversationRef.current;
             lastPayRaw.current = raw;
@@ -210,6 +241,7 @@ export function MessageComposer({
             try {
               await onSendPayment(raw);
               if (!stillOnConversation(startedFor)) return;
+              onClearPendingRequestPay?.();
               setMode("text");
             } catch (cause) {
               if (!stillOnConversation(startedFor)) return;
@@ -218,6 +250,32 @@ export function MessageComposer({
               }
               setError(true);
               setStatus(formatPaymentUiError(cause, "HBAR transfer was not completed."));
+            } finally {
+              if (mountedRef.current) setBusy(false);
+            }
+          }}
+        />
+      ) : null}
+
+      {mode === "request" && allowPayment && onSendPaymentRequest ? (
+        <HbarPaymentStepper
+          mode="request"
+          recipient={paymentRecipient}
+          busy={busy || Boolean(disabled)}
+          balanceTinybars={balanceTinybars}
+          onCancel={() => setMode("text")}
+          onSend={async (raw) => {
+            const startedFor = conversationRef.current;
+            setBusy(true);
+            setError(false);
+            try {
+              await onSendPaymentRequest(raw);
+              if (!stillOnConversation(startedFor)) return;
+              setMode("text");
+            } catch (cause) {
+              if (!stillOnConversation(startedFor)) return;
+              setError(true);
+              setStatus(cause instanceof Error ? cause.message : "Payment request was not sent.");
             } finally {
               if (mountedRef.current) setBusy(false);
             }
@@ -263,19 +321,38 @@ export function MessageComposer({
                   <span className="composer-menu-label">Attach files</span>
                 </button>
                 {allowPayment ? (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      setMode("pay");
-                    }}
-                  >
-                    <span className="composer-menu-icon is-pay" aria-hidden="true">
-                      <HbarIcon />
-                    </span>
-                    <span className="composer-menu-label">Send payment</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onClearPendingRequestPay?.();
+                        setMode("pay");
+                      }}
+                    >
+                      <span className="composer-menu-icon is-pay" aria-hidden="true">
+                        <HbarIcon />
+                      </span>
+                      <span className="composer-menu-label">Send payment</span>
+                    </button>
+                    {onSendPaymentRequest ? (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onClearPendingRequestPay?.();
+                          setMode("request");
+                        }}
+                      >
+                        <span className="composer-menu-icon is-pay" aria-hidden="true">
+                          <HbarIcon />
+                        </span>
+                        <span className="composer-menu-label">Request payment</span>
+                      </button>
+                    ) : null}
+                  </>
                 ) : paymentDisabledHint ? (
                   <div className="composer-menu-disabled" aria-disabled="true">
                     <span className="composer-menu-icon is-pay" aria-hidden="true">

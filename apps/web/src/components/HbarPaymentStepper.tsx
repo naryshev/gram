@@ -1,164 +1,212 @@
-import { useMemo, useRef, useState } from "react";
-import { formatTinybars, parseHbarToTinybars, stepHbarTinybars, TINYBAR } from "../lib/hbar.js";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { formatTinybars, parseHbarToTinybars } from "../lib/hbar.js";
 
-const KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", ".", "0", "back"] as const;
+export type PaymentSheetMode = "send" | "request";
 
-function displayAmount(raw: string): string {
-  const parsed = parseHbarToTinybars(raw);
-  if (parsed.ok) return `${formatTinybars(parsed.tinybars)} ℏ`;
-  if (!raw.trim()) return "0 ℏ";
-  return `${raw} ℏ`;
+export interface PaymentRecipientInfo {
+  accountId: string;
+  name?: string;
+  avatarText?: string;
+  avatarUrl?: string;
 }
 
-function applyKey(raw: string, key: (typeof KEYS)[number], replace: boolean): string {
-  if (key === "back") {
-    const next = raw.slice(0, -1);
-    return next;
+function validateAmount(
+  raw: string,
+  mode: PaymentSheetMode,
+  balanceTinybars: bigint | null,
+): { ok: true; tinybars: bigint } | { ok: false; message: string; empty: boolean } {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { ok: false, message: "Enter an amount greater than 0.", empty: true };
   }
-  const base = replace ? "" : raw;
-  if (key === ".") {
-    if (base.includes(".")) return base || "0.";
-    return `${base || "0"}.`;
+  const parsed = parseHbarToTinybars(trimmed);
+  if (!parsed.ok) {
+    return { ok: false, message: parsed.message, empty: false };
   }
-  if (base.includes(".")) {
-    const fraction = base.split(".")[1] ?? "";
-    if (fraction.length >= 8) return base;
+  if (mode === "send" && balanceTinybars !== null && parsed.tinybars > balanceTinybars) {
+    return { ok: false, message: "That amount is more than the wallet balance.", empty: false };
   }
-  if (base === "0") return key;
-  return `${base}${key}`;
+  return { ok: true, tinybars: parsed.tinybars };
 }
 
 export function HbarPaymentStepper({
+  mode = "send",
+  recipient,
   busy,
   balanceTinybars,
+  initialAmount = "",
+  lockedAmount = false,
   onSend,
   onCancel,
 }: {
+  mode?: PaymentSheetMode;
+  recipient?: PaymentRecipientInfo;
   busy: boolean;
   balanceTinybars: bigint | null;
+  initialAmount?: string;
+  lockedAmount?: boolean;
   onSend: (raw: string) => Promise<void>;
   onCancel: () => void;
 }) {
-  const [raw, setRaw] = useState("1");
-  const [keypad, setKeypad] = useState(false);
-  const [replaceNext, setReplaceNext] = useState(true);
-  const [error, setError] = useState("");
+  const [raw, setRaw] = useState(initialAmount);
+  const [interacted, setInteracted] = useState(Boolean(initialAmount));
   const sendLockRef = useRef(false);
-  const parsed = useMemo(() => parseHbarToTinybars(raw), [raw]);
-  const currentTinybars = parsed.ok ? parsed.tinybars : TINYBAR;
-  const steppersDisabled = busy || !parsed.ok;
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const inputId = useId();
+  const hintId = useId();
+  const balanceId = useId();
 
-  function step(direction: 1 | -1) {
-    if (!parsed.ok) return;
-    let next = stepHbarTinybars(currentTinybars, direction);
-    if (direction > 0 && balanceTinybars !== null && next > balanceTinybars) {
-      next = balanceTinybars > 0n ? balanceTinybars : currentTinybars;
+  useEffect(() => {
+    setRaw(initialAmount);
+    setInteracted(Boolean(initialAmount));
+  }, [initialAmount, mode, lockedAmount]);
+
+  useEffect(() => {
+    if (!lockedAmount) {
+      inputRef.current?.focus();
     }
-    setRaw(formatTinybars(next));
-    setReplaceNext(true);
-    setError("");
-  }
+  }, [lockedAmount, mode]);
 
-  async function send() {
+  const validation = useMemo(
+    () => validateAmount(raw, mode, balanceTinybars),
+    [raw, mode, balanceTinybars],
+  );
+
+  const showError = !validation.ok && interacted && !validation.empty;
+  const submitDisabled = busy || !validation.ok;
+
+  const isRequest = mode === "request";
+  const dialogLabel = isRequest ? "Request HBAR payment" : "Send HBAR payment";
+  const primaryLabel = busy
+    ? isRequest
+      ? "Requesting…"
+      : "Sending…"
+    : isRequest
+      ? "Request"
+      : "Send";
+
+  const recipientName = recipient?.name && recipient.name !== recipient.accountId ? recipient.name : null;
+  const avatarFallback =
+    recipient?.avatarText?.slice(0, 1).toUpperCase() ||
+    (recipientName ?? recipient?.accountId ?? "?").slice(0, 1).toUpperCase();
+
+  async function submit() {
     if (sendLockRef.current || busy) return;
-    const amount = parseHbarToTinybars(raw);
-    if (!amount.ok) {
-      setError(amount.message);
-      return;
-    }
-    if (balanceTinybars !== null && amount.tinybars > balanceTinybars) {
-      setError("That amount is more than the wallet balance.");
-      return;
-    }
+    setInteracted(true);
+    if (!validation.ok) return;
     sendLockRef.current = true;
-    setError("");
     try {
-      await onSend(raw);
+      await onSend(raw.trim());
     } finally {
       sendLockRef.current = false;
     }
   }
 
   return (
-    <div className="pay-sheet" role="dialog" aria-label="Send HBAR payment">
-      <div className="pay-stepper">
-        <button
-          className="composer-icon"
-          type="button"
-          aria-label="Decrease amount"
-          disabled={steppersDisabled}
-          onClick={() => step(-1)}
-        >
-          −
-        </button>
-        <div className="pay-amt" aria-live="polite">
-          {displayAmount(raw)}
+    <form
+      className="pay-sheet"
+      role="dialog"
+      aria-label={dialogLabel}
+      noValidate
+      onSubmit={(event) => {
+        event.preventDefault();
+        void submit();
+      }}
+    >
+      {recipient ? (
+        <div className="pay-sheet-recipient">
+          <div className="avatar pay-sheet-avatar" aria-hidden="true">
+            {recipient.avatarUrl ? (
+              <img src={recipient.avatarUrl} alt="" />
+            ) : (
+              avatarFallback
+            )}
+          </div>
+          <div className="pay-sheet-recipient-copy">
+            <span className="pay-sheet-recipient-name">
+              {recipientName ?? recipient.accountId}
+            </span>
+            {recipientName ? (
+              <span className="pay-sheet-recipient-id">{recipient.accountId}</span>
+            ) : null}
+          </div>
+          <span className="pay-sheet-mode-tag">
+            {lockedAmount ? "Pay request" : isRequest ? "Request" : "Send"}
+          </span>
         </div>
-        <button
-          className="composer-icon"
-          type="button"
-          aria-label="Increase amount"
-          disabled={steppersDisabled}
-          onClick={() => step(1)}
-        >
-          +
-        </button>
-      </div>
-      <button
-        className="ghost pay-keypad-toggle"
-        type="button"
-        onClick={() => {
-          setKeypad((open) => !open);
-          setReplaceNext(true);
-        }}
-      >
-        {keypad ? "Hide Keypad" : "Show Keypad"}
-      </button>
-      {keypad ? (
-        <div className="pay-keypad-wrap">
+      ) : null}
+
+      <div className="pay-sheet-amount-wrap">
+        <label className="sr-only" htmlFor={inputId}>
+          {isRequest ? "Request HBAR amount" : "HBAR amount"}
+        </label>
+        <div className={`pay-amount-field${showError ? " is-invalid" : ""}${lockedAmount ? " is-locked" : ""}`}>
           <input
+            ref={inputRef}
+            id={inputId}
             className="pay-amount-input"
-            value={raw}
-            onChange={(event) => {
-              setRaw(event.target.value);
-              setReplaceNext(false);
-              setError("");
-            }}
-            aria-label="Custom HBAR amount"
+            type="text"
             inputMode="decimal"
             autoComplete="off"
+            autoFocus={!lockedAmount}
+            readOnly={lockedAmount}
+            placeholder="0"
+            value={raw}
+            aria-label={isRequest ? "Request HBAR amount" : "HBAR amount"}
+            aria-invalid={showError ? "true" : undefined}
+            aria-describedby={
+              [balanceTinybars !== null && !isRequest ? balanceId : "", showError ? hintId : ""]
+                .filter(Boolean)
+                .join(" ") || undefined
+            }
+            onChange={(event) => {
+              if (lockedAmount) return;
+              setRaw(event.target.value);
+              setInteracted(true);
+            }}
+            onBlur={() => {
+              if (raw.trim().length > 0) setInteracted(true);
+            }}
           />
-          <div className="pay-keypad" role="group" aria-label="HBAR keypad">
-            {KEYS.map((key) => (
-              <button
-                key={key}
-                type="button"
-                aria-label={key === "back" ? "Backspace" : key}
-                onClick={() => {
-                  setRaw((current) => applyKey(current, key, replaceNext && key !== "back"));
-                  setReplaceNext(false);
-                  setError("");
-                }}
-              >
-                {key === "back" ? "⌫" : key}
-              </button>
-            ))}
-          </div>
+          <span className="pay-amount-unit" aria-hidden="true">
+            ℏ
+          </span>
         </div>
-      ) : null}
-      {error ? (
-        <p className="hint err" role="alert">
-          {error}
-        </p>
-      ) : null}
+
+        {!isRequest && balanceTinybars !== null ? (
+          <p id={balanceId} className="pay-sheet-balance">
+            Available: {formatTinybars(balanceTinybars)} ℏ
+          </p>
+        ) : isRequest ? (
+          <p className="pay-sheet-balance">
+            {recipientName ?? recipient?.accountId ?? "Recipient"} can pay in one tap
+          </p>
+        ) : null}
+
+        {showError ? (
+          <p id={hintId} className="pay-sheet-hint" role="alert">
+            {validation.message}
+          </p>
+        ) : null}
+      </div>
+
       <div className="pay-actions">
-        <button className="btn" type="button" disabled={busy} onClick={() => void send()}>
-          Send ℏ
-        </button>
-        <button className="ghost" type="button" disabled={busy} onClick={onCancel}>
+        <button
+          className="ghost pay-cancel-btn"
+          type="button"
+          disabled={busy}
+          onClick={onCancel}
+        >
           Cancel
         </button>
+        <button
+          className="btn pay-send-btn"
+          type="submit"
+          disabled={submitDisabled}
+        >
+          {primaryLabel}
+        </button>
       </div>
-    </div>
+    </form>
   );
 }

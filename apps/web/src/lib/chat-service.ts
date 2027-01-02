@@ -42,6 +42,10 @@ import {
 } from "./wallet-sign.js";
 import { parseAccountId } from "./account.js";
 import {
+  formatPaymentRequestFallback,
+  type PaymentRequestPayload,
+} from "./payment-request.js";
+import {
   clampPendingSentAt,
   decodeAppMessage,
   encodeAttachMessage,
@@ -358,6 +362,7 @@ export interface ChatBubble {
   paymentError?: string;
   paymentAdvisory?: string;
   hashscanUrl?: string;
+  paymentRequest?: PaymentRequestPayload;
   consensusTimestamp?: string;
   attachment?: AttachDesc;
   id?: string;
@@ -484,6 +489,7 @@ export interface ChatService {
   lookupWallet(raw: string): Promise<WalletLookup>;
   loadThread(peer: AccountId, options?: EnsureReadyOptions): Promise<ChatBubble[]>;
   sendText(peer: AccountId, text: string, id?: string): Promise<ChatBubble | void>;
+  sendPaymentRequest?(peer: AccountId, payload: PaymentRequestPayload): Promise<ChatBubble | void>;
   editMessage?(threadKey: string, target: ChatBubble, newText: string): Promise<ChatBubble>;
   deleteMessageForEveryone?(threadKey: string, target: ChatBubble): Promise<ChatBubble>;
   deleteMessageForMe?(threadKey: string, target: ChatBubble): ChatBubble;
@@ -2930,6 +2936,9 @@ export function createChatService(
               ...("id" in app && app.id ? { id: app.id } : {}),
               from: decoded.sender,
               text: app.body,
+              ...("paymentRequest" in app && app.paymentRequest
+                ? { paymentRequest: app.paymentRequest }
+                : {}),
               consensusTimestamp: message.consensusTimestamp,
               sequence: message.lastSeq,
               topicId: thread.topicId,
@@ -7519,6 +7528,9 @@ export function createChatService(
               })(),
               from: decoded.sender,
               text: app.body,
+              ...("paymentRequest" in app && app.paymentRequest
+                ? { paymentRequest: app.paymentRequest }
+                : {}),
               consensusTimestamp: message.consensusTimestamp,
               sequence: message.lastSeq,
               topicId: thread.topicId,
@@ -7857,6 +7869,52 @@ export function createChatService(
           const notes = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
           return notes.find((b) => b.id === msgId) ?? { id: msgId, from: current.accountId, text };
         }
+      } catch (cause) {
+        thread.mls = previous;
+        throw cause;
+      }
+    },
+
+    async sendPaymentRequest(peer, payload) {
+      const current = requireSession();
+      if (peer === current.accountId) {
+        throw new Error("Payment requests are only supported in 1:1 chats.");
+      }
+      let thread = threads.get(peer);
+      if (!thread?.mls) {
+        await openPeerInternal(peer, true);
+        thread = threads.get(peer);
+      }
+      if (!thread?.mls) throw new Error("Open the thread after both wallets are ready.");
+      await syncDirectory();
+      assertLocalDeviceActive();
+      await syncThreadDevices(peer, true);
+      const mls = requireEngine();
+      const previous = thread.mls;
+      const msgId = payload.action === "request" ? payload.requestId : crypto.randomUUID();
+      const text = formatPaymentRequestFallback(payload);
+      const encrypted = await mls.encryptBytes(
+        thread.mls,
+        encodeTextMessage(text, { id: msgId, paymentRequest: payload }),
+      );
+      thread.mls = encrypted.state;
+      try {
+        const posted = await submitEnvelope(thread.topicId, encrypted.envelope, true);
+        const sentBubble: ChatBubble = {
+          id: msgId,
+          from: current.accountId,
+          text,
+          paymentRequest: payload,
+          consensusTimestamp: posted.consensusTimestamp,
+          sequence: posted.lastSeq,
+          topicId: thread.topicId,
+          delivered: posted.delivered ?? true,
+        };
+        if (session?.accountId === current.accountId) {
+          rememberBubbles(current.accountId, peer, [sentBubble]);
+        }
+        await persistThread(peer, thread);
+        return sentBubble;
       } catch (cause) {
         thread.mls = previous;
         throw cause;

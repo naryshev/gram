@@ -18,6 +18,14 @@ import { useSplashRelease } from "../state/splash-release.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
 import { useMobileThreadBack } from "../components/MobileThreadContext.js";
 import { PaymentBubble } from "../components/PaymentBubble.js";
+import { PaymentRequestBubble } from "../components/PaymentRequestBubble.js";
+import {
+  formatPaymentRequestFallback,
+  resolvePaymentRequests,
+  type PaymentRequestPayload,
+  type ResolvedPaymentRequest,
+} from "../lib/payment-request.js";
+import type { PendingRequestPayment } from "../components/MessageComposer.js";
 import { PaymentResendDialog } from "../components/PaymentResendDialog.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
@@ -211,6 +219,8 @@ export function ChatsPage() {
   const [balanceTinybars, setBalanceTinybars] = useState<bigint | null>(null);
   const [resendPrompt, setResendPrompt] = useState<{ id: number; text: string } | null>(null);
   const [retryError, setRetryError] = useState("");
+  const [payingRequest, setPayingRequest] = useState<PendingRequestPayment | null>(null);
+  const [requestBusyId, setRequestBusyId] = useState<string | null>(null);
   const resendResolveRef = useRef<((confirmed: boolean) => void) | null>(null);
   const resendPromptIdRef = useRef(0);
   const showResendPrompt = (text: string) => {
@@ -281,6 +291,11 @@ export function ChatsPage() {
       !selfChat &&
       (runtime.chat.hasActiveDm?.(peerId) || runtime.chat.hasKnownDm?.(peerId)),
   );
+  const resolvedPayRequests = useMemo(
+    () => resolvePaymentRequests(visibleMessages),
+    [visibleMessages],
+  );
+  const displayMessages = resolvedPayRequests.visible;
   const peerNotOnGram = Boolean(
     peerId &&
       !selfChat &&
@@ -479,6 +494,78 @@ export function ChatsPage() {
     void flushOutbox(runtime.chat, current.accountId, target);
   }
 
+  async function postPaymentRequest(target: string, payload: PaymentRequestPayload) {
+    const fallbackText = formatPaymentRequestFallback(payload);
+    const id = payload.action === "request" ? payload.requestId : crypto.randomUUID();
+    if (runtime.chat.sendPaymentRequest) {
+      const sent = await runtime.chat.sendPaymentRequest(target, payload);
+      if (sent) {
+        appendMessage(target, sent);
+      } else {
+        appendMessage(target, {
+          id,
+          from: current.accountId,
+          text: fallbackText,
+          paymentRequest: payload,
+        });
+      }
+      return;
+    }
+    await runtime.chat.sendText(target, fallbackText, id);
+    appendMessage(target, {
+      id,
+      from: current.accountId,
+      text: fallbackText,
+      paymentRequest: payload,
+    });
+  }
+
+  async function sendPayRequest(raw: string, target = peerId) {
+    if (!target || target === current.accountId) return;
+    const parsed = parseHbarToTinybars(raw);
+    if (!parsed.ok) throw new Error(parsed.message);
+    const requestId = crypto.randomUUID();
+    await postPaymentRequest(target, {
+      action: "request",
+      requestId,
+      tinybars: parsed.tinybars.toString(),
+    });
+  }
+
+  async function handleDeclineRequest(req: ResolvedPaymentRequest) {
+    const target = peerId;
+    if (!target) return;
+    setRequestBusyId(req.requestId);
+    try {
+      await postPaymentRequest(target, {
+        action: "decline",
+        requestId: req.requestId,
+        tinybars: req.tinybars,
+      });
+    } catch (cause) {
+      setRetryError(cause instanceof Error ? cause.message : "Could not decline request.");
+    } finally {
+      setRequestBusyId(null);
+    }
+  }
+
+  async function handleCancelRequest(req: ResolvedPaymentRequest) {
+    const target = peerId;
+    if (!target) return;
+    setRequestBusyId(req.requestId);
+    try {
+      await postPaymentRequest(target, {
+        action: "cancel",
+        requestId: req.requestId,
+        tinybars: req.tinybars,
+      });
+    } catch (cause) {
+      setRetryError(cause instanceof Error ? cause.message : "Could not cancel request.");
+    } finally {
+      setRequestBusyId(null);
+    }
+  }
+
   async function sendPay(raw: string, target = peerId) {
     if (!target) return;
     const parsed = parseHbarToTinybars(raw);
@@ -498,6 +585,7 @@ export function ChatsPage() {
       paymentStatus: "sending",
       sending: true,
     });
+    let sentResult: Awaited<ReturnType<typeof runtime.chat.sendHbar>> | undefined;
     try {
       let sent;
       try {
@@ -533,6 +621,7 @@ export function ChatsPage() {
           }
         }
       }
+      sentResult = sent;
       const loaded = await runtime.chat.loadThread(target);
       if (loaded.length > 0) setThread(target, loaded);
       else if (sent?.bubble) appendMessage(target, sent.bubble);
@@ -552,6 +641,7 @@ export function ChatsPage() {
     }
     const account = await runtime.mirror.getAccount(current.accountId);
     setBalanceTinybars(account?.tinybars ?? 0n);
+    return sentResult;
   }
 
   const peerHandle = peerView ? formatHandle(peerView.displayName) : "";
@@ -694,7 +784,7 @@ export function ChatsPage() {
                 Messages from before this device was linked can&apos;t be shown
               </p>
             ) : null}
-            {visibleMessages.map((message, index) => {
+            {displayMessages.map((message, index) => {
               const mine = message.from === current.accountId;
               return (
                 <Fragment key={message.id ?? `${message.from}-${index}`}>
@@ -713,6 +803,33 @@ export function ChatsPage() {
                 >
                   {message.attachment ? (
                     <AttachmentBubble message={message} mine={mine} />
+                  ) : message.paymentRequest?.action === "request" ? (
+                    <PaymentRequestBubble
+                      request={
+                        resolvedPayRequests.requests.get(message.paymentRequest.requestId) ?? {
+                          requestId: message.paymentRequest.requestId,
+                          tinybars: message.paymentRequest.tinybars,
+                          amount: formatTinybars(BigInt(message.paymentRequest.tinybars)),
+                          requester: message.from,
+                          status: "open",
+                        }
+                      }
+                      mine={mine}
+                      busy={requestBusyId === message.paymentRequest.requestId}
+                      onPay={(req) => {
+                        setPayingRequest({
+                          requestId: req.requestId,
+                          amount: req.amount,
+                          tinybars: req.tinybars,
+                        });
+                      }}
+                      onDecline={(req) => {
+                        void handleDeclineRequest(req);
+                      }}
+                      onCancel={(req) => {
+                        void handleCancelRequest(req);
+                      }}
+                    />
                   ) : message.amount ? (
                     <PaymentBubble
                       message={message}
@@ -722,6 +839,7 @@ export function ChatsPage() {
                           ? () => {
                               void (async () => {
                                 setRetryError("");
+    setPayingRequest(null);
                                 try {
                                   await runtime.chat.retryPayment?.(peerId, message.transactionId!);
                                 } catch (cause) {
@@ -818,7 +936,18 @@ export function ChatsPage() {
               disabled={!peerId}
               allowPayment={!selfChat}
               paymentDisabledHint={selfChat ? "Open a DM to send HBAR" : undefined}
+              paymentRecipient={
+                selfChat || !peerId
+                  ? undefined
+                  : {
+                      accountId: peerView.accountId,
+                      name: peerHandle,
+                      avatarText: peerHandle.slice(0, 1).toUpperCase(),
+                    }
+              }
               balanceTinybars={balanceTinybars}
+              pendingRequestPay={selfChat ? null : payingRequest}
+              onClearPendingRequestPay={() => setPayingRequest(null)}
               onSendText={sendText}
               onSendAttachment={async (file, onProgress) => {
                 const target = peerId;
@@ -836,7 +965,25 @@ export function ChatsPage() {
                   : async (raw) => {
                       const target = peerId;
                       if (!target) return;
-                      await sendPay(raw, target);
+                      const activeReq = payingRequest;
+                      const sent = await sendPay(raw, target);
+                      if (activeReq && sent?.transactionId) {
+                        await postPaymentRequest(target, {
+                          action: "paid",
+                          requestId: activeReq.requestId,
+                          tinybars: activeReq.tinybars,
+                          transactionId: sent.transactionId,
+                        });
+                      }
+                    }
+              }
+              onSendPaymentRequest={
+                selfChat
+                  ? undefined
+                  : async (raw) => {
+                      const target = peerId;
+                      if (!target) return;
+                      await sendPayRequest(raw, target);
                     }
               }
             />

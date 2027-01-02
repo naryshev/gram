@@ -1,11 +1,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../src/App.js";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
-import { stepHbarTinybars } from "../src/lib/hbar.js";
 import { useSession } from "../src/state/session.js";
 import { composerRuntime } from "./composer-runtime.js";
 
@@ -20,24 +19,13 @@ function renderApp(runtime = composerRuntime()) {
   );
 }
 
-async function openPayment(user: ReturnType<typeof userEvent.setup>) {
+async function openPayment(user: ReturnType<typeof userEvent.setup>, item = /send payment/i) {
   await screen.findByPlaceholderText("Beta — unaudited. Don't use for sensitive information.");
   await user.click(screen.getByRole("button", { name: /composer actions/i }));
-  await user.click(screen.getByRole("menuitem", { name: /send payment/i }));
+  await user.click(screen.getByRole("menuitem", { name: item }));
 }
 
-describe("HBAR payment stepper math", () => {
-  it("steps by exact 1 ℏ tinybars and floors decimals without floats", () => {
-    expect(stepHbarTinybars(100_000_000n, 1)).toBe(200_000_000n);
-    expect(stepHbarTinybars(200_000_000n, -1)).toBe(100_000_000n);
-    expect(stepHbarTinybars(100_000_000n, -1)).toBe(100_000_000n);
-    expect(stepHbarTinybars(150_000_000n, -1)).toBe(100_000_000n);
-    expect(stepHbarTinybars(150_000_000n, 1)).toBe(250_000_000n);
-    expect(stepHbarTinybars(100_000_001n, -1)).toBe(100_000_000n);
-  });
-});
-
-describe("Apple Cash-style HBAR payment stepper", () => {
+describe("iMessage-style HBAR payment amount sheet", () => {
   beforeEach(() => {
     useSession.getState().reset();
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
@@ -47,43 +35,29 @@ describe("Apple Cash-style HBAR payment stepper", () => {
     );
   });
 
-  it("opens from Send payment and steps the Gabarito amount", async () => {
+  it("C1: renders recipient, decimal input, balance, and EXACTLY 2 buttons (Send and Cancel)", async () => {
     const user = userEvent.setup();
-    renderApp();
+    renderApp(composerRuntime({ tinybars: 500_000_000n }));
     await openPayment(user);
-    expect(screen.getByText("1 ℏ")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /increase amount/i }));
-    expect(screen.getByText("2 ℏ")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /decrease amount/i }));
-    expect(screen.getByText("1 ℏ")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /decrease amount/i }));
-    expect(screen.getByText("1 ℏ")).toBeInTheDocument();
+
+    const dialog = screen.getByRole("dialog", { name: "Send HBAR payment" });
+    const buttons = within(dialog).getAllByRole("button");
+    expect(buttons).toHaveLength(2);
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(["Cancel", "Send"]);
+
+    expect(within(dialog).queryByRole("button", { name: /show keypad/i })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /decrease amount/i })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /increase amount/i })).not.toBeInTheDocument();
+
+    const input = within(dialog).getByLabelText("HBAR amount");
+    expect(input).toHaveAttribute("inputmode", "decimal");
+    expect(input).toHaveFocus();
+    expect(within(dialog).getByText("0.0.5678")).toBeInTheDocument();
+    expect(within(dialog).getByText("Available: 5 ℏ")).toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: "Send" })).toBeDisabled();
   });
 
-  it("toggles the keypad and accepts exact typed amounts", async () => {
-    const user = userEvent.setup();
-    renderApp();
-    await openPayment(user);
-    expect(screen.queryByRole("button", { name: "1" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /show keypad/i }));
-    expect(screen.getByRole("button", { name: "1" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "0" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "." })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "1" }));
-    await user.click(screen.getByRole("button", { name: "5" }));
-    expect(screen.getByText("15 ℏ")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /hide keypad/i }));
-    expect(screen.queryByRole("button", { name: "1" })).not.toBeInTheDocument();
-  });
-
-  it("labels the live send action as Send ℏ", async () => {
-    const user = userEvent.setup();
-    renderApp();
-    await openPayment(user);
-    expect(screen.getByRole("button", { name: /^send ℏ$/i })).toBeInTheDocument();
-  });
-
-  it("rejects >8 decimals, non-positive amounts, and amounts above balance", async () => {
+  it("validates >0, <= balance, and <=8 decimals, disabling Send with an inline hint", async () => {
     const user = userEvent.setup();
     const sendHbar = vi.fn(async (_peer: string, tinybars: bigint) => ({
       transactionId: "0.0.1@1.0",
@@ -91,41 +65,61 @@ describe("Apple Cash-style HBAR payment stepper", () => {
     }));
     renderApp(composerRuntime({ tinybars: 200_000_000n, sendHbar }));
     await openPayment(user);
-    await user.click(screen.getByRole("button", { name: /show keypad/i }));
-    const amount = screen.getByLabelText(/custom hbar amount/i);
-    await user.clear(amount);
-    await user.type(amount, "1.000000001");
-    await user.click(screen.getByRole("button", { name: /^send ℏ$/i }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/8 decimal/);
-    expect(sendHbar).not.toHaveBeenCalled();
 
-    await user.clear(amount);
-    await user.type(amount, "0");
-    await user.click(screen.getByRole("button", { name: /^send ℏ$/i }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/greater than zero/);
+    const dialog = screen.getByRole("dialog", { name: "Send HBAR payment" });
+    const input = within(dialog).getByLabelText("HBAR amount");
+    const sendBtn = within(dialog).getByRole("button", { name: "Send" });
 
-    await user.clear(amount);
-    await user.type(amount, "3");
-    await user.click(screen.getByRole("button", { name: /^send ℏ$/i }));
-    expect(await screen.findByRole("alert")).toHaveTextContent(/more than the wallet balance/);
+    await user.type(input, "1.000000001");
+    expect(sendBtn).toBeDisabled();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/8 decimal/);
+
+    await user.clear(input);
+    await user.type(input, "0");
+    expect(sendBtn).toBeDisabled();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/greater than zero/);
+
+    await user.clear(input);
+    await user.type(input, "3");
+    expect(sendBtn).toBeDisabled();
+    expect(within(dialog).getByRole("alert")).toHaveTextContent(/more than the wallet balance/);
     expect(sendHbar).not.toHaveBeenCalled();
   });
 
-  it("sends a valid tinybar amount and can cancel", async () => {
+  it("C2: sends a valid tinybar amount via the existing sendHbar path and can cancel", async () => {
     const user = userEvent.setup();
     const sendHbar = vi.fn(async (_peer: string, tinybars: bigint) => ({
       transactionId: "0.0.1@1.0",
       tinybars,
     }));
-    renderApp(composerRuntime({ sendHbar }));
+    renderApp(composerRuntime({ tinybars: 500_000_000n, sendHbar }));
     await openPayment(user);
-    await user.click(screen.getByRole("button", { name: /increase amount/i }));
-    await user.click(screen.getByRole("button", { name: /^send ℏ$/i }));
-    expect(sendHbar).toHaveBeenCalledWith("0.0.5678", 200_000_000n);
+
+    const dialog = screen.getByRole("dialog", { name: "Send HBAR payment" });
+    await user.type(within(dialog).getByLabelText("HBAR amount"), "2.5");
+    await user.click(within(dialog).getByRole("button", { name: "Send" }));
+
+    await waitFor(() => {
+      expect(sendHbar).toHaveBeenCalledWith("0.0.5678", 250_000_000n);
+    });
 
     await openPayment(user);
-    await user.click(screen.getByRole("button", { name: /cancel/i }));
-    expect(screen.queryByRole("button", { name: /^send ℏ$/i })).not.toBeInTheDocument();
-    expect(screen.getByPlaceholderText("Beta — unaudited. Don't use for sensitive information.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Send HBAR payment" })).not.toBeInTheDocument();
+  });
+
+  it("opens Request HBAR payment with exactly 2 buttons (Cancel and Request)", async () => {
+    const user = userEvent.setup();
+    renderApp(composerRuntime({ tinybars: 100_000_000n }));
+    await openPayment(user, /request payment/i);
+
+    const dialog = screen.getByRole("dialog", { name: "Request HBAR payment" });
+    const buttons = within(dialog).getAllByRole("button");
+    expect(buttons).toHaveLength(2);
+    expect(buttons.map((b) => b.textContent?.trim())).toEqual(["Cancel", "Request"]);
+
+    // Requesting more than own balance is valid since the other party pays
+    await user.type(within(dialog).getByLabelText("Request HBAR amount"), "25");
+    expect(within(dialog).getByRole("button", { name: "Request" })).toBeEnabled();
   });
 });

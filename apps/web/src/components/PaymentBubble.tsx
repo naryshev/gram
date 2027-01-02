@@ -15,8 +15,6 @@ export function PaymentBubble({
 }) {
   const status = message.paymentStatus ?? "unverified";
   const amount = message.amount ?? "";
-  const from = message.paymentFrom ?? message.from;
-  const to = message.paymentTo ?? "";
   const txId = message.transactionId;
   let hashscan = message.hashscanUrl ?? null;
   if (!hashscan && txId) {
@@ -26,6 +24,7 @@ export function PaymentBubble({
       hashscan = null;
     }
   }
+
   const label =
     status === "sending"
       ? "Sending payment…"
@@ -34,10 +33,24 @@ export function PaymentBubble({
         : status === "unverified"
           ? "Unverified payment"
           : status === "uncertain"
-          ? "Payment may not have gone through"
-          : status === "failed" || status === "rejected"
-            ? "Payment failed"
-            : paymentReceiptCopy(amount, mine);
+            ? "Payment may not have gone through"
+            : status === "failed" || status === "rejected"
+              ? "Payment failed"
+              : paymentReceiptCopy(amount, mine);
+
+  const statusLine =
+    status === "confirmed"
+      ? `${mine ? "Sent" : "Received"} · Confirmed`
+      : label;
+
+  const isFailed = status === "failed" || status === "rejected" || status === "unverified";
+  const isPending = status === "sending" || status === "pending" || status === "confirming";
+  const showActions =
+    status === "failed" ||
+    status === "rejected" ||
+    status === "unverified" ||
+    status === "confirming" ||
+    status === "uncertain";
 
   return (
     <div
@@ -46,16 +59,18 @@ export function PaymentBubble({
       role="group"
       aria-label={label}
     >
+      <div className="pay-bubble-eyebrow">
+        <span className="pay-bubble-mark" aria-hidden="true">ℏ</span>
+        <span>HBAR Payment</span>
+      </div>
       <div className="pay-bubble-amount">{amount} ℏ</div>
       <div className="pay-bubble-status">
-        {status === "confirmed" ? `${amount} ℏ ${mine ? "sent" : "received"} · Confirmed` : label}
+        <span
+          className={`pay-status-dot${status === "confirmed" ? " is-ok" : isFailed ? " is-err" : isPending ? " is-pending" : ""}`}
+          aria-hidden="true"
+        />
+        <span>{statusLine}</span>
       </div>
-      {from ? (
-        <div className="pay-bubble-parties">
-          From {from}
-          {to ? ` → ${to}` : ""}
-        </div>
-      ) : null}
       {hashscan && txId ? (
         <a className="pay-bubble-link" href={hashscan} target="_blank" rel="noreferrer">
           View on HashScan
@@ -71,7 +86,7 @@ export function PaymentBubble({
           {message.paymentError}
         </p>
       ) : null}
-      {status === "failed" || status === "rejected" || status === "unverified" || status === "confirming" || status === "uncertain" ? (
+      {showActions && (onRetry || onDismiss) ? (
         <div className="pay-bubble-actions">
           {onRetry ? (
             <button

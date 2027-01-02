@@ -645,55 +645,192 @@ textarea {
 }
 
 .pay-receipt {
-  align-self: center;
-  padding: 8px 14px;
-  border-radius: 999px;
-  background: var(--pay-bg);
-  color: var(--pay-fg);
-  border: 1px solid var(--pay-border);
-  font:
-    800 15px Gabarito,
-    sans-serif;
+  align-self: flex-start;
+  background: var(--incoming);
+  color: var(--ink);
+  border: 1px solid var(--card-border);
+  border-radius: 20px;
+  box-shadow: none;
 }
 
 .pay-receipt.me {
   align-self: flex-end;
+  background: var(--cta);
+  color: var(--btnt);
+  border-color: transparent;
 }
 
 .pay-bubble {
   display: grid;
-  gap: 4px;
-  min-width: 180px;
-  max-width: 280px;
-  border: 2px dashed #2b1238;
-  border-radius: 18px;
-  padding: 12px 14px;
+  gap: 6px;
+  min-width: 204px;
+  max-width: 272px;
+  padding: 14px 16px;
   text-align: left;
+}
+
+.pay-bubble-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font:
+    600 12px/1.2 Figtree,
+    system-ui,
+    sans-serif;
+  letter-spacing: 0.01em;
+  opacity: 0.78;
+}
+
+.pay-bubble-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  font:
+    800 12px/1 Gabarito,
+    Figtree,
+    sans-serif;
 }
 
 .pay-bubble-amount {
   font:
-    800 24px Gabarito,
+    800 30px/1.05 Gabarito,
+    Figtree,
     sans-serif;
-  line-height: 1.05;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
 }
 
-.pay-bubble-status,
-.pay-bubble-parties,
+.pay-bubble-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font:
+    600 13px/1.3 Figtree,
+    system-ui,
+    sans-serif;
+  opacity: 0.88;
+}
+
+.pay-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: 0 0 auto;
+  background: currentColor;
+  opacity: 0.65;
+}
+
+.pay-status-dot.is-ok {
+  background: light-dark(#157f3c, #4ade80);
+  opacity: 1;
+}
+
+.pay-receipt.me .pay-status-dot.is-ok {
+  background: light-dark(#7bf1a8, #146c32);
+}
+
+.pay-status-dot.is-err {
+  background: var(--err);
+  opacity: 1;
+}
+
+.pay-receipt.me .pay-status-dot.is-err {
+  background: light-dark(#ffb4ad, #8c1d18);
+}
+
+.pay-status-dot.is-pending {
+  background: light-dark(#b45309, #ffd02e);
+  opacity: 1;
+}
+
+.pay-receipt.me .pay-status-dot.is-pending {
+  background: light-dark(#ffd02e, #6b3f00);
+}
+
+.pay-status-dot.is-muted {
+  background: currentColor;
+  opacity: 0.45;
+}
+
+.pay-bubble-advisory,
 .pay-bubble-error {
   font:
-    600 13px Figtree,
+    500 12px/1.35 Figtree,
+    system-ui,
     sans-serif;
+  opacity: 0.9;
+}
+
+.pay-bubble-error {
+  color: var(--err);
+}
+
+.pay-receipt.me .pay-bubble-error {
+  color: light-dark(#ffb4ad, #8c1d18);
 }
 
 .pay-bubble-link {
+  justify-self: start;
   color: inherit;
+  font:
+    600 12px/1.3 Figtree,
+    system-ui,
+    sans-serif;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  opacity: 0.85;
+}
+
+.pay-bubble-link:hover {
+  opacity: 1;
 }
 
 .pay-bubble.is-failed,
 .pay-bubble.is-rejected,
 .pay-bubble.is-unverified {
   border-color: var(--err);
+}
+
+.pay-bubble.me.is-failed,
+.pay-bubble.me.is-rejected,
+.pay-bubble.me.is-unverified {
+  border: 1px solid light-dark(#ffb4ad, #8c1d18);
+}
+
+.pay-bubble-actions,
+.pay-request-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.pay-request-actions button {
+  flex: 1 1 auto;
+  min-height: 34px;
+}
+
+.pay-receipt.me .pay-request-actions .ghost,
+.pay-receipt.me .pay-bubble-actions .ghost {
+  color: var(--btnt);
+  border-color: color-mix(in srgb, var(--btnt) 32%, transparent);
+  background: color-mix(in srgb, var(--btnt) 10%, transparent);
+}
+
+.pay-request-bubble.is-req-declined,
+.pay-request-bubble.is-req-canceled {
+  background: var(--panel);
+  color: var(--muted);
+  border: 1px solid var(--card-border);
+}
+
+.pay-request-bubble.is-req-declined .pay-bubble-amount,
+.pay-request-bubble.is-req-canceled .pay-bubble-amount {
+  text-decoration: line-through;
+  opacity: 0.72;
 }
 
 .wallet-not-responding {
@@ -1416,75 +1553,177 @@ textarea {
 .pay-sheet {
   display: grid;
   gap: 14px;
-  padding: 16px 12px 8px;
+  padding: 16px;
   border: 1px solid var(--card-border);
-  border-radius: 24px;
+  border-radius: 22px;
   background: var(--elevated);
   color: var(--ink);
   box-shadow: none;
 }
 
-.pay-stepper {
+.pay-sheet-recipient {
   display: flex;
   align-items: center;
-  justify-content: center;
-  gap: 28px;
-}
-
-.pay-amt {
-  min-width: 120px;
-  text-align: center;
-  font-size: 42px;
-}
-
-.pay-keypad-toggle {
-  justify-self: center;
-}
-
-.pay-keypad-wrap {
-  display: grid;
   gap: 10px;
 }
 
-.pay-amount-input {
-  height: 46px;
-  min-height: 46px;
-  padding: 0 16px;
-  border: 2px solid var(--ink);
-  border-radius: 23px;
+.pay-sheet-avatar {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 34px;
+  font-size: 14px;
+  overflow: hidden;
+}
+
+.pay-sheet-avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.pay-sheet-recipient-copy {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pay-sheet-recipient-name {
+  font:
+    700 15px/1.2 Figtree,
+    system-ui,
+    sans-serif;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pay-sheet-recipient-id {
+  font:
+    500 12px/1.2 Figtree,
+    system-ui,
+    sans-serif;
+  color: var(--muted);
+}
+
+.pay-sheet-mode-tag {
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  color: var(--muted);
+  font:
+    600 12px/1.2 Figtree,
+    system-ui,
+    sans-serif;
+}
+
+.pay-sheet-amount-wrap {
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  padding: 6px 0 2px;
+}
+
+.pay-amount-field {
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  max-width: 260px;
+  padding: 8px 16px;
+  border-radius: 16px;
+  border: 1px solid var(--card-border);
   background: var(--panel);
+  transition: border-color var(--dur-fast) ease;
+}
+
+.pay-amount-field:focus-within {
+  border-color: var(--ink);
+}
+
+.pay-amount-field.is-invalid {
+  border-color: var(--err);
+}
+
+.pay-amount-field.is-locked {
+  background: transparent;
+  border-color: transparent;
+}
+
+.pay-sheet .pay-amount-input {
+  width: 100%;
+  min-width: 0;
+  height: 52px;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--ink);
   text-align: center;
   font:
-    600 18px Gabarito,
+    800 42px/1.05 Gabarito,
     Figtree,
     sans-serif;
+  font-variant-numeric: tabular-nums;
+  outline: none;
 }
 
-.pay-keypad {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 8px;
+.pay-amount-input::placeholder {
+  color: var(--muted);
+  opacity: 0.45;
 }
 
-.pay-keypad button {
-  min-height: 48px;
-  border: 2px solid var(--ink);
-  border-radius: 16px;
-  background: transparent;
-  color: var(--ink);
+.pay-amount-input:focus-visible {
+  outline: none;
+}
+
+.pay-amount-unit {
+  flex: 0 0 auto;
   font:
-    700 20px Gabarito,
+    800 32px/1.1 Gabarito,
     Figtree,
     sans-serif;
-  cursor: pointer;
+  color: var(--muted);
+}
+
+.pay-sheet-balance {
+  font:
+    500 13px/1.3 Figtree,
+    system-ui,
+    sans-serif;
+  color: var(--muted);
+  text-align: center;
+}
+
+.pay-sheet-hint {
+  font:
+    600 13px/1.3 Figtree,
+    system-ui,
+    sans-serif;
+  color: var(--err);
+  text-align: center;
 }
 
 .pay-actions {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.pay-actions button {
+  width: 100%;
+  min-height: 40px;
   justify-content: center;
-  gap: 8px;
+}
+
+@media (pointer: coarse) {
+  .pay-actions button,
+  .pay-request-actions button,
+  .pay-bubble-actions button {
+    min-height: 44px;
+  }
 }
 
 .composer progress {
@@ -2326,7 +2565,7 @@ textarea {
 }
 
 .pay-receipt {
-  box-shadow: var(--shadow-sm);
+  box-shadow: none;
   animation: gram-bubble-in var(--dur-med) var(--ease-out-expo) both;
 }
 

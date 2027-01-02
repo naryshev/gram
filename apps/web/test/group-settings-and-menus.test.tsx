@@ -38,7 +38,7 @@ describe("streamlined composer + Send payment in + menu", () => {
     const payItem = within(menu).getByRole("menuitem", { name: "Send payment" });
     await user.click(payItem);
 
-    expect(await screen.findByRole("button", { name: /^send ℏ$/i })).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: "Send HBAR payment" })).toBeInTheDocument();
   });
 
   it("shows a graceful disabled Send payment hint in self-chat", async () => {
