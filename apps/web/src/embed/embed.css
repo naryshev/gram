@@ -85,9 +85,16 @@ h1 {
   cursor: pointer;
 }
 
-.embed-btn:disabled {
-  opacity: 0.55;
+.embed-btn:disabled,
+.embed-btn[aria-disabled="true"] {
+  background: #efe6d6;
+  color: #5f436e;
+  border: 1px solid #2b123866;
   cursor: not-allowed;
+}
+
+.embed-consent-target {
+  display: inline-flex;
 }
 
 .embed-hint,

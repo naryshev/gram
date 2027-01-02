@@ -4,7 +4,7 @@ import { MISSING_PROJECT_ID_NOTICE, reownProjectId } from "../lib/config.js";
 import {
   ancestorOriginChain,
   detectEmbeddingOrigin,
-  embeddingOriginLabel,
+  displayedEmbeddingLabel,
   unidentifiedParent,
 } from "./parent-origin.js";
 import { onEmbedParentPinned, pinnedEmbedParentOrigin } from "./iframe-guard.js";
@@ -23,11 +23,13 @@ export function EmbedApp() {
   const [dwellReady, setDwellReady] = useState(false);
   const configured = Boolean(reownProjectId());
   const [pinnedOrigin, setPinnedOrigin] = useState<string | null>(null);
-  const parentLabel = embeddingOriginLabel(pinnedOrigin ?? detectedOrigin);
-  const unknown = unidentifiedParent(pinnedOrigin ?? detectedOrigin);
+  const parentLabel = displayedEmbeddingLabel(pinnedOrigin, detectedOrigin);
+  const unknown = unidentifiedParent(
+    pinnedOrigin && pinnedOrigin !== "null" ? pinnedOrigin : detectedOrigin,
+  );
   const bannerRef = useRef<HTMLDivElement>(null);
-  const connectRef = useRef<HTMLButtonElement>(null);
-  const confirmRef = useRef<HTMLButtonElement>(null);
+  const connectTargetRef = useRef<HTMLDivElement>(null);
+  const confirmTargetRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     document.title = "Connect wallet · Gram";
@@ -38,7 +40,9 @@ export function EmbedApp() {
     const dwell = createConsentDwell({
       onChange: (state) => setDwellReady(state.ready),
     });
-    const targets = [bannerRef.current, connectRef.current, confirmRef.current].filter(
+    // Observe wrappers that stay fully opaque. Disabled buttons must not be the
+    // observed nodes: IntersectionObserver v2 treats opacity below 1 as hidden.
+    const targets = [bannerRef.current, connectTargetRef.current, confirmTargetRef.current].filter(
       (node) => node !== null,
     );
     dwell.start(targets);
@@ -145,12 +149,12 @@ export function EmbedApp() {
                 using the QR code or wallet deep link.
               </p>
             ) : null}
-            <div className="embed-confirm-slot">
+            <div className="embed-confirm-slot embed-consent-target" ref={confirmTargetRef}>
               <button
                 className="embed-btn"
                 type="button"
-                ref={confirmRef}
                 disabled={!configured || !dwellReady}
+                aria-disabled={!configured || !dwellReady}
                 onClick={onConfirmClick}
               >
                 Confirm pairing
@@ -184,15 +188,17 @@ export function EmbedApp() {
                 {error}
               </p>
             ) : null}
-            <button
-              className="embed-btn"
-              type="button"
-              ref={connectRef}
-              disabled={!configured || phase === "pairing" || !dwellReady}
-              onClick={onConnectClick}
-            >
-              {phase === "pairing" ? "Waiting for the wallet…" : "Connect"}
-            </button>
+            <div className="embed-consent-target" ref={connectTargetRef}>
+              <button
+                className="embed-btn"
+                type="button"
+                disabled={!configured || phase === "pairing" || !dwellReady}
+                aria-disabled={!configured || phase === "pairing" || !dwellReady}
+                onClick={onConnectClick}
+              >
+                {phase === "pairing" ? "Waiting for the wallet…" : "Connect"}
+              </button>
+            </div>
           </>
         )}
       </main>

@@ -16,6 +16,9 @@ type GramIframeGlobal = typeof globalThis & {
 
 let installed = false;
 let consentGranted = false;
+let libraryListening = false;
+let answerNeedsReplay = false;
+let capturedAnswer: { data: unknown; origin: string; source: MessageEventSource } | null = null;
 const answerWaiters = new Set<() => void>();
 const pinListeners = new Set<(origin: string) => void>();
 
@@ -104,10 +107,32 @@ function noteParentAnswer(win: Window, event: MessageEvent): boolean {
   }
   gramGlobal().__gramIframePin = { origin: event.origin, source: event.source };
   gramGlobal().__gramIframeOriginChanged = false;
+  capturedAnswer = { data: event.data, origin: event.origin, source: event.source };
+  answerNeedsReplay = !libraryListening;
   for (const listener of pinListeners) listener(event.origin);
   for (const waiter of answerWaiters) waiter();
   answerWaiters.clear();
   return true;
+}
+
+/** Call after the wallet library has registered its iframe response listener. */
+export function markEmbedLibraryListening(): void {
+  libraryListening = true;
+}
+
+/**
+ * If the parent answered before the wallet library loaded, deliver that same
+ * answer to the library. Does not send another hedera-iframe-query.
+ */
+export function replayEmbedParentAnswer(win: Window = window): void {
+  if (!answerNeedsReplay || !capturedAnswer || !embedParentAnswered(win)) return;
+  answerNeedsReplay = false;
+  const event = new MessageEvent("message", {
+    data: capturedAnswer.data,
+    origin: capturedAnswer.origin,
+    source: capturedAnswer.source as Window,
+  });
+  win.dispatchEvent(event);
 }
 
 function sendEmbedParentQuery(win: Window): void {
@@ -214,6 +239,9 @@ export function installEmbedIframeGuard(win: Window & typeof globalThis = window
 export function resetEmbedIframeGuardForTests(): void {
   installed = false;
   consentGranted = false;
+  libraryListening = false;
+  answerNeedsReplay = false;
+  capturedAnswer = null;
   answerWaiters.clear();
   pinListeners.clear();
   const g = gramGlobal();

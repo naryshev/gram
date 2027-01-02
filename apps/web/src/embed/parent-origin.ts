@@ -65,6 +65,24 @@ export function embeddingOriginLabel(origin: string | null): string {
   return origin;
 }
 
+export function isOpaqueOrigin(origin: string | null | undefined): boolean {
+  return !origin || origin === "null" || origin === "about://" || origin.startsWith("about:");
+}
+
+/**
+ * Label shown on the embed page. A pinned opaque "null" answer must not replace
+ * a real outer http(s) ancestor that ancestorOrigins already identified.
+ */
+export function displayedEmbeddingLabel(
+  pinnedOrigin: string | null,
+  detectedOrigin: string | null,
+): string {
+  if (pinnedOrigin && !isOpaqueOrigin(pinnedOrigin)) {
+    return embeddingOriginLabel(pinnedOrigin);
+  }
+  return embeddingOriginLabel(detectedOrigin);
+}
+
 export function unidentifiedParent(origin: string | null): boolean {
   return embeddingOriginLabel(origin) === UNKNOWN_APP_LABEL;
 }

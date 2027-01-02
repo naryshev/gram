@@ -69,4 +69,30 @@ describe("embed WalletConnect storage isolation", () => {
     expect(appConnector).not.toContain("__gramWalletConnectStoragePrefix");
     expect(patch).toContain("customStoragePrefix: globalThis.__gramWalletConnectStoragePrefix");
   });
+
+  it("writes embed WalletConnect keys under gram-embed and keeps them out of top-level restore", async () => {
+    const { useEmbedWalletConnectStorage } = await import("../src/embed/wc-storage.js");
+    useEmbedWalletConnectStorage();
+    const prefix = (globalThis as { __gramWalletConnectStoragePrefix?: string })
+      .__gramWalletConnectStoragePrefix;
+    expect(prefix).toBe("gram-embed");
+
+    const installed = readFileSync(
+      join(webRoot, "node_modules/@hashgraph/hedera-wallet-connect/dist/lib/dapp/index.js"),
+      "utf8",
+    );
+    expect(installed).toContain("customStoragePrefix: globalThis.__gramWalletConnectStoragePrefix");
+
+    // Same key shape WalletConnect Core builds: wc@2:<name>:<prefix>//<store>
+    const embedKeys = ["client", "core", "session"].map(
+      (name) => `wc@2:${name}:${prefix}//session`,
+    );
+    expect(embedKeys.every((key) => key.includes(":gram-embed//"))).toBe(true);
+    expect(embedKeys.filter((key) => isDefaultAppWalletConnectKey(key))).toEqual([]);
+
+    const restored = embedKeys.filter((key) => isDefaultAppWalletConnectKey(key));
+    expect(restored).toEqual([]);
+    delete (globalThis as { __gramWalletConnectStoragePrefix?: string })
+      .__gramWalletConnectStoragePrefix;
+  });
 });

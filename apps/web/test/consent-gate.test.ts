@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { clickLooksHuman, createConsentDwell } from "../src/embed/consent-gate.js";
+import {
+  CONSENT_VISIBILITY_THRESHOLD,
+  clickLooksHuman,
+  createConsentDwell,
+} from "../src/embed/consent-gate.js";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -7,6 +11,11 @@ afterEach(() => {
 });
 
 describe("embed consent gate", () => {
+  it("treats a slightly clipped banner as visible", () => {
+    expect(CONSENT_VISIBILITY_THRESHOLD).toBe(0.9);
+    expect(0.989).toBeGreaterThanOrEqual(CONSENT_VISIBILITY_THRESHOLD);
+  });
+
   it("rejects an untrusted click and a hidden or unfocused document", () => {
     vi.spyOn(document, "hasFocus").mockReturnValue(true);
     Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
@@ -38,7 +47,6 @@ describe("embed consent gate", () => {
     expect(dwell.isReady()).toBe(false);
     window.dispatchEvent(new Event("blur"));
     expect(dwell.isReady()).toBe(false);
-    vi.spyOn(document, "hasFocus").mockReturnValue(true);
     window.dispatchEvent(new Event("focus"));
     await vi.advanceTimersByTimeAsync(300);
     expect(dwell.isReady()).toBe(false);

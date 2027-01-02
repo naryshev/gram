@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   detectEmbeddingOrigin,
+  displayedEmbeddingLabel,
   embeddingOriginLabel,
   unidentifiedParent,
 } from "../src/embed/parent-origin.js";
@@ -30,5 +31,12 @@ describe("embedding origin detection", () => {
 
   it("ignores an about referrer host", () => {
     expect(detectEmbeddingOrigin(framedWindow([], "about:blank"))).toBeNull();
+  });
+
+  it("keeps the outer https label when the pinned answer is opaque null", () => {
+    expect(displayedEmbeddingLabel("null", "https://evil.example")).toBe("https://evil.example");
+    expect(displayedEmbeddingLabel("https://wallet.example", "https://evil.example")).toBe(
+      "https://wallet.example",
+    );
   });
 });

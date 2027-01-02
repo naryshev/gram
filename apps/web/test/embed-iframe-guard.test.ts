@@ -5,7 +5,9 @@ import {
   embedParentOriginChanged,
   grantEmbedConsent,
   installEmbedIframeGuard,
+  markEmbedLibraryListening,
   pinnedEmbedParentOrigin,
+  replayEmbedParentAnswer,
   resetEmbedIframeGuardForTests,
   waitForEmbedParentAnswer,
 } from "../src/embed/iframe-guard.js";
@@ -84,6 +86,27 @@ describe("embed iframe pairing guard", () => {
     expect((globalThis as { __gramAllowIframeWallet?: boolean }).__gramAllowIframeWallet).toBe(
       false,
     );
+  });
+
+  it("replays a one-time parent answer after the wallet library starts listening", () => {
+    const parent = { postMessage: vi.fn() };
+    setFramed(parent);
+    installEmbedIframeGuard();
+    grantEmbedConsent();
+    const seen: string[] = [];
+    const onMessage = (event: MessageEvent) => {
+      if ((event.data as { type?: string } | null)?.type === "hedera-iframe-response") {
+        seen.push(event.origin);
+      }
+    };
+    window.addEventListener("message", onMessage);
+    respond("https://wallet.example", parent);
+    expect(seen).toEqual(["https://wallet.example"]);
+    markEmbedLibraryListening();
+    replayEmbedParentAnswer();
+    window.removeEventListener("message", onMessage);
+    expect(seen).toEqual(["https://wallet.example", "https://wallet.example"]);
+    expect(pinnedEmbedParentOrigin()).toBe("https://wallet.example");
   });
 
   it("pins the first parent origin and rejects a later origin change", () => {

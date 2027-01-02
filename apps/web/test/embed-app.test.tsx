@@ -108,6 +108,30 @@ describe("embed consent page", () => {
     expect(screen.queryByText(/unknown app/)).toBeNull();
   });
 
+  it("keeps the outer origin label when the parent answers with opaque null", async () => {
+    vi.stubEnv("VITE_REOWN_PROJECT_ID", "test-project");
+    setFramed(true);
+    Object.defineProperty(window.location, "ancestorOrigins", {
+      configurable: true,
+      value: ["null", "https://evil.example"],
+    });
+    const parent = window;
+    Object.defineProperty(window, "parent", { configurable: true, value: parent });
+    const { installEmbedIframeGuard, grantEmbedConsent } =
+      await import("../src/embed/iframe-guard.js");
+    render(<EmbedApp />);
+    installEmbedIframeGuard();
+    grantEmbedConsent();
+    const event = new MessageEvent("message", {
+      data: { type: "hedera-iframe-response", metadata: { id: "wallet" } },
+      origin: "null",
+    });
+    Object.defineProperty(event, "source", { value: parent });
+    window.dispatchEvent(event);
+    expect(await screen.findByRole("status")).toHaveTextContent("https://evil.example");
+    expect(screen.queryByText(/unknown app/)).toBeNull();
+  });
+
   it("warns when the connecting app cannot be identified", () => {
     vi.stubEnv("VITE_REOWN_PROJECT_ID", "test-project");
     setFramed(true);

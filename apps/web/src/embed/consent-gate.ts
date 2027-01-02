@@ -1,4 +1,6 @@
 export const CONSENT_DWELL_MS = 600;
+/** Banner can be slightly clipped by a parent margin and still count as visible. */
+export const CONSENT_VISIBILITY_THRESHOLD = 0.9;
 
 export type ConsentGateState = {
   ready: boolean;
@@ -74,7 +76,10 @@ export function createConsentDwell(options: {
   };
 
   const schedule = () => {
-    if (document.visibilityState !== "visible" || (document.hasFocus && !document.hasFocus())) {
+    // A cross-origin iframe often reports hasFocus() === false until the user
+    // clicks it. Dwell only requires the page to be visible; the click itself
+    // still has to be trusted and focused.
+    if (document.visibilityState !== "visible") {
       reset("hidden");
       return;
     }
@@ -118,7 +123,11 @@ export function createConsentDwell(options: {
             }
             schedule();
           },
-          { threshold: 1, trackVisibility: true, delay: 100 } as IntersectionObserverInit,
+          {
+            threshold: CONSENT_VISIBILITY_THRESHOLD,
+            trackVisibility: true,
+            delay: 100,
+          } as IntersectionObserverInit,
         );
         for (const target of targets) observer.observe(target);
       }

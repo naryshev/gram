@@ -4,11 +4,13 @@ import {
   embedParentOriginChanged,
   grantEmbedConsent,
   installEmbedIframeGuard,
+  markEmbedLibraryListening,
   pinnedEmbedParentOrigin,
+  replayEmbedParentAnswer,
   revokeEmbedConsent,
   waitForEmbedParentAnswer,
 } from "./iframe-guard.js";
-import { embeddingOriginLabel } from "./parent-origin.js";
+import { displayedEmbeddingLabel, isHttpOrigin, isOpaqueOrigin } from "./parent-origin.js";
 import { clearEmbedWalletConnectStorage, useEmbedWalletConnectStorage } from "./wc-storage.js";
 
 export const GRAM_TOP_LEVEL_APP = "https://app.usegram.app/";
@@ -68,6 +70,8 @@ async function loadConnector(projectId: string): Promise<ConnectorLike> {
     [HederaSessionEvent.ChainChanged, HederaSessionEvent.AccountsChanged],
     [HederaChainId.Mainnet],
   ) as unknown as ConnectorLike;
+  // findExtensions registers the iframe listener in the constructor.
+  markEmbedLibraryListening();
   // DAppConnector.init auto-connects when an iframe wallet answers. The embed
   // page pairs only after the consent click, so that init path is disabled.
   connector.checkIframeConnect = async () => undefined;
@@ -117,6 +121,10 @@ export async function pairEmbedWallet(
   }
 
   try {
+    // Load the wallet library before the single discovery query so its listener
+    // is registered when a parent answers only once.
+    const connector = await loadConnector(projectId);
+    replayEmbedParentAnswer();
     const answered = await waitForEmbedParentAnswer(EMBED_PARENT_TIMEOUT_MS);
     if (embedParentOriginChanged()) {
       throw new Error("The embedding app changed during pairing. Reload and try again.");
@@ -126,12 +134,19 @@ export async function pairEmbedWallet(
     }
     const parentOrigin = pinnedEmbedParentOrigin();
     if (parentOrigin) options.onParentPinned?.(parentOrigin);
-    const pinnedLabel = embeddingOriginLabel(parentOrigin);
-    if (options.expectedOriginLabel && pinnedLabel !== options.expectedOriginLabel) {
+    const pinnedLabel =
+      parentOrigin && !isOpaqueOrigin(parentOrigin) && isHttpOrigin(parentOrigin)
+        ? displayedEmbeddingLabel(parentOrigin, parentOrigin)
+        : (options.expectedOriginLabel ?? displayedEmbeddingLabel(parentOrigin, parentOrigin));
+    if (
+      options.expectedOriginLabel &&
+      parentOrigin &&
+      !isOpaqueOrigin(parentOrigin) &&
+      pinnedLabel !== options.expectedOriginLabel
+    ) {
       throw new Error(`The connecting app is ${pinnedLabel}. Confirm that origin before pairing.`);
     }
 
-    const connector = await loadConnector(projectId);
     if (embedParentOriginChanged()) {
       throw new Error("The embedding app changed during pairing. Reload and try again.");
     }
