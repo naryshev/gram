@@ -48,12 +48,47 @@ export function App({ runtime }: { runtime: AppRuntime }) {
   const setCommunities = useSession((state) => state.setCommunities);
   const setThreadActivity = useSession((state) => state.setThreadActivity);
   const setFriendRequests = useSession((state) => state.setFriendRequests);
+  const activeSession = useSession((state) => state.session);
 
   useEffect(() => {
     return runtime.chat.onFriendRequests((next) => {
       setFriendRequests(next);
     });
   }, [runtime, setFriendRequests]);
+
+  useEffect(() => {
+    void runtime.notify?.checkCapabilities();
+  }, [runtime]);
+
+  useEffect(() => {
+    const notify = runtime.notify;
+    if (!notify) return;
+    if (!activeSession) {
+      notify.detach(null);
+      return;
+    }
+    let cancelled = false;
+    const accountId = activeSession.accountId;
+    const sync = async () => {
+      await runtime.chat.whenReady?.();
+      if (cancelled || useSession.getState().session?.accountId !== accountId) return;
+      const ctx = runtime.chat.getNotifyContext?.();
+      if (!ctx || ctx.accountId !== accountId) return;
+      await notify.syncForAccount(ctx);
+    };
+    void sync();
+    const unsub = runtime.chat.onNotifyEvent?.(() => {
+      if (cancelled || useSession.getState().session?.accountId !== accountId) return;
+      const ctx = runtime.chat.getNotifyContext?.();
+      if (ctx && ctx.accountId === accountId) {
+        void notify.refreshInbox(ctx);
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
+  }, [runtime, activeSession]);
 
   useEffect(() => {
     return runtime.chat.onGroups((next) => {
@@ -220,6 +255,8 @@ export function App({ runtime }: { runtime: AppRuntime }) {
           <Route path="/network" element={<NetworkPage />} />
           <Route path="/chats" element={<ChatsPage />} />
           <Route path="/chats/request/:requestId" element={<ChatsPage />} />
+          <Route path="/chats/notify/request/:dappId/:notificationId" element={<ChatsPage />} />
+          <Route path="/chats/notify/:dappId/:notificationId" element={<ChatsPage />} />
           <Route path="/chats/:accountId" element={<ChatsPage />} />
           <Route path="/groups" element={<GroupsPage />} />
           <Route path="/groups/:groupId" element={<GroupsPage />} />

@@ -12,9 +12,17 @@ export interface TopicSync {
   send?(message: WsTypingClientMessage): boolean;
 }
 
+export interface WsNotifyEvent {
+  type: "notify";
+  box: "inbox" | "requests";
+  dappId: string;
+  notificationId: string;
+}
+
 export function createTopicSync(options: {
   client: ApiClient;
   onEvent: (event?: WsServerEvent) => void;
+  onNotifyEvent?: (event: WsNotifyEvent) => void;
   onOpen?: () => void;
   WebSocketImpl?: typeof WebSocket;
 }): TopicSync {
@@ -59,7 +67,23 @@ export function createTopicSync(options: {
       });
       next.addEventListener("message", (event) => {
         try {
-          const parsed = WsServerEventSchema.safeParse(JSON.parse(String(event.data)));
+          const raw = JSON.parse(String(event.data)) as Record<string, unknown>;
+          if (
+            raw &&
+            raw.type === "notify" &&
+            (raw.box === "inbox" || raw.box === "requests") &&
+            typeof raw.dappId === "string" &&
+            typeof raw.notificationId === "string"
+          ) {
+            options.onNotifyEvent?.({
+              type: "notify",
+              box: raw.box,
+              dappId: raw.dappId,
+              notificationId: raw.notificationId,
+            });
+            return;
+          }
+          const parsed = WsServerEventSchema.safeParse(raw);
           if (parsed.success) options.onEvent(parsed.data);
         } catch {
           // Ignore malformed fanout frames and keep the poll fallback.

@@ -44,6 +44,8 @@ import { viewProfile } from "../lib/profile.js";
 import type { FriendRequest } from "@gram/api-client";
 import { VerifiedMark } from "../components/VerifiedMark.js";
 import { useSession } from "../state/session.js";
+import { DappNotificationCard } from "../components/DappNotificationCard.js";
+import { useNotifyStore } from "../lib/notify-store.js";
 import { useShell } from "../state/shell.js";
 
 
@@ -189,13 +191,25 @@ function PendingRequestPane({ request }: { request: FriendRequest }) {
 }
 
 export function ChatsPage() {
-  const { accountId: routeAccount, requestId } = useParams();
+  const { accountId: routeAccount, requestId, dappId: routeDappId, notificationId: routeNotificationId } = useParams();
+  const isNotifyRoute = Boolean(routeDappId && routeNotificationId);
+  const notifyEnabled = useNotifyStore((state) => state.enabled);
+  const notifyInbox = useNotifyStore((state) => state.inbox);
+  const notifyRequests = useNotifyStore((state) => state.requests);
+  const activeNotification =
+    isNotifyRoute && notifyEnabled
+      ? ([...notifyRequests, ...notifyInbox].find(
+          (item) => item.dappId === routeDappId && item.notificationId === routeNotificationId,
+        ) ?? null)
+      : null;
+
   const location = useLocation();
   // Desktop root (/): no auto-opened chat, the right pane stays blank --canvas.
   // Deep links (/chats/:accountId, requests) and mobile are unchanged.
   const desktopBlank =
     !routeAccount &&
     !requestId &&
+    !isNotifyRoute &&
     location.pathname === "/" &&
     !(typeof window.matchMedia === "function" && window.matchMedia("(max-width: 767px)").matches);
   const navigate = useNavigate();
@@ -221,7 +235,7 @@ export function ChatsPage() {
   const threadQuery = useShell((state) => state.threadQuery);
 
   const routeParse = routeAccount ? parseAccountId(routeAccount) : null;
-  const peerId = requestId
+  const peerId = requestId || isNotifyRoute
     ? ""
     : routeAccount
       ? routeParse?.ok
@@ -310,7 +324,7 @@ export function ChatsPage() {
       const mobile =
         typeof window.matchMedia === "function" && window.matchMedia("(max-width: 767px)").matches;
       const desktopRoot = location.pathname === "/";
-      if (!routeAccount && !requestId && !mobile && !desktopRoot) navigate(`/chats/${session.accountId}`, { replace: true });
+      if (!routeAccount && !requestId && !isNotifyRoute && !mobile && !desktopRoot) navigate(`/chats/${session.accountId}`, { replace: true });
     });
     return () => {
       cancelled = true;
@@ -402,6 +416,13 @@ export function ChatsPage() {
     log.scrollTop = log.scrollHeight;
   }, [peerId, session?.accountId, visibleMessages]);
 
+  useEffect(() => {
+    if (!activeNotification || activeNotification.acked || !session) return;
+    const ctx = runtime.chat.getNotifyContext?.();
+    if (!ctx || ctx.accountId !== session.accountId) return;
+    void runtime.notify?.ackNotification(ctx, activeNotification.dappId, activeNotification.notificationId);
+  }, [activeNotification, runtime, session]);
+
   if (requestId) {
     if (!session) {
       return (
@@ -444,6 +465,52 @@ export function ChatsPage() {
       );
     }
     return <PendingRequestPane request={pending} />;
+  }
+
+  if (isNotifyRoute) {
+    if (!session) {
+      return (
+        <section className="card stack">
+          <h2>Connect to view notifications</h2>
+          <p>Sign in with a Hedera wallet to view dApp notifications.</p>
+          <Link className="btn" to="/connect">
+            Connect a wallet
+          </Link>
+        </section>
+      );
+    }
+    if (!notifyEnabled || !activeNotification) {
+      return (
+        <section className="card stack">
+          <h2>Notification unavailable</h2>
+          <p className="note">This notification is no longer available.</p>
+          <Link className="ghost compact" to="/chats">
+            Back to chats
+          </Link>
+        </section>
+      );
+    }
+    const withCtx = (fn: (ctx: NonNullable<ReturnType<NonNullable<typeof runtime.chat.getNotifyContext>>>) => Promise<void>) => async () => {
+      const ctx = runtime.chat.getNotifyContext?.();
+      if (!ctx || ctx.accountId !== session.accountId) return;
+      await fn(ctx);
+      navigate("/chats", { replace: true });
+    };
+    return (
+      <section className="dapp-notify-pane">
+        <DappNotificationCard
+          notification={activeNotification}
+          verifyDappFresh={(id) => runtime.notify?.verifyDappFresh(id) ?? Promise.resolve(null)}
+          onAllow={withCtx((ctx) => runtime.notify!.allowDapp(ctx, activeNotification.dappId))}
+          onDecline={withCtx((ctx) => runtime.notify!.declineDapp(ctx, activeNotification.dappId))}
+          onMute={withCtx((ctx) => runtime.notify!.muteDapp(ctx, activeNotification.dappId))}
+          onUnsubscribe={withCtx((ctx) => runtime.notify!.unsubscribeDapp(ctx, activeNotification.dappId))}
+          onDelete={withCtx((ctx) =>
+            runtime.notify!.deleteNotification(ctx, activeNotification.dappId, activeNotification.notificationId),
+          )}
+        />
+      </section>
+    );
   }
 
   if (routeAccount && routeParse && !routeParse.ok) {

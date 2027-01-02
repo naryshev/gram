@@ -1,6 +1,7 @@
 import { createWalletConnectConnector } from "./wallet-connect.js";
 import type { WalletConnector } from "./interfaces.js";
 import { createChatService, type ChatService } from "../lib/chat-service.js";
+import { createNotifyService, type NotifyService } from "../lib/notify-store.js";
 import {
   blobStoreEndpoint,
   directoryTopicId,
@@ -25,6 +26,7 @@ export interface AppRuntime {
   connector: WalletConnector;
   mirror: MirrorClient;
   chat: ChatService;
+  notify?: NotifyService;
   blobs: BlobStore;
   profileProviders: WalletProfileProvider[];
   clearLocalData?(): Promise<void>;
@@ -43,6 +45,7 @@ export function createLiveRuntime(): AppRuntime {
     connector: createWalletConnectConnector(),
     mirror,
     chat: createChatService(mirror, directoryTopicId(), indexedDbKeyStore, blobs, { apiUrl }),
+    notify: createNotifyService({ baseUrl: apiUrl, mirror }),
     blobs,
     profileProviders: defaultProfileProviders(),
     async clearLocalData() {

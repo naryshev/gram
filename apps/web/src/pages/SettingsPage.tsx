@@ -31,6 +31,8 @@ import {
   type ThemePreference,
 } from "../lib/theme.js";
 import { useSession } from "../state/session.js";
+import { DappSubscriptionsSection } from "../components/DappSubscriptionsSection.js";
+import { useNotifyStore } from "../lib/notify-store.js";
 import "../styles/settings-ios.css";
 import { confirmIfFramed } from "../components/FramedConfirm.js";
 
@@ -636,8 +638,36 @@ function ChatsSettingsPage() {
 }
 
 function NotificationsPage() {
+  const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const { settings, update } = useGramSettings(session?.accountId ?? null);
+  const notifyEnabled = useNotifyStore((state) => state.enabled);
+  const subscriptions = useNotifyStore((state) => state.subscriptions);
+
+  useEffect(() => {
+    if (!notifyEnabled || !session) return;
+    let cancelled = false;
+    const ctx = runtime.chat.getNotifyContext?.();
+    if (!ctx || ctx.accountId !== session.accountId) return;
+    void runtime.notify?.refreshSubscriptions(ctx).catch(() => {
+      if (!cancelled) {
+        // Leave existing state intact on transient refresh failure.
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [notifyEnabled, runtime, session]);
+
+  const runSubAction =
+    (action: (ctx: NonNullable<ReturnType<NonNullable<typeof runtime.chat.getNotifyContext>>>, dappId: string) => Promise<void>) =>
+    async (dappId: string) => {
+      if (!session) return;
+      const ctx = runtime.chat.getNotifyContext?.();
+      if (!ctx || ctx.accountId !== session.accountId) return;
+      await action(ctx, dappId);
+    };
+
   return (
     <>
       <Group title="Message notifications" footer="Controls unread badges for direct messages.">
@@ -660,6 +690,19 @@ function NotificationsPage() {
           id="group-notifications"
         />
       </Group>
+      {notifyEnabled ? (
+        <Group
+          title="dApp notifications"
+          footer="Allow, mute, or unsubscribe from approved dApps for this wallet."
+        >
+          <DappSubscriptionsSection
+            subscriptions={subscriptions}
+            onAllow={runSubAction((ctx, dappId) => runtime.notify!.allowDapp(ctx, dappId))}
+            onMute={runSubAction((ctx, dappId) => runtime.notify!.muteDapp(ctx, dappId))}
+            onUnsubscribe={runSubAction((ctx, dappId) => runtime.notify!.unsubscribeDapp(ctx, dappId))}
+          />
+        </Group>
+      ) : null}
     </>
   );
 }

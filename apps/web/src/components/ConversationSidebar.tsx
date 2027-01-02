@@ -14,6 +14,9 @@ import {
   type ThreadPrefsStore,
 } from "../lib/thread-prefs.js";
 import { groupThreadKey, useSession } from "../state/session.js";
+import { useNotifyStore } from "../lib/notify-store.js";
+import type { VerifiedNotification } from "../lib/notify-crypto.js";
+import { formatDomainDisplay } from "../lib/notify-guards.js";
 import { unreadMessages } from "../lib/read-state.js";
 import { useShell, type ChatListFilter } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
@@ -497,6 +500,51 @@ function DmRow({
   );
 }
 
+function DappNotifyRow({ item }: { item: VerifiedNotification }) {
+  const location = useLocation();
+  const to =
+    item.box === "requests"
+      ? `/chats/notify/request/${item.dappId}/${item.notificationId}`
+      : `/chats/notify/${item.dappId}/${item.notificationId}`;
+  const active = location.pathname === to;
+  const domain = item.dapp.domains[0] ? formatDomainDisplay(item.dapp.domains[0]) : "";
+  const preview = item.secretCheck.blocked ? "Alert blocked for your safety" : item.title;
+  const showUnread = item.box === "inbox" && !item.silent && !item.acked;
+  return (
+    <div
+      className={`thread-row-item dapp-notify-row${item.category === "security" ? " is-security" : ""}${active ? " is-active" : ""}`}
+      data-testid={`dapp-row-${item.notificationId}`}
+    >
+      <NavLink className="thread-row" to={to}>
+        <span className="thread-avatar dapp-notify-avatar" aria-hidden="true">
+          {item.dapp.name.slice(0, 1).toUpperCase()}
+        </span>
+        <span className="thread-row-copy">
+          <span className="thread-row-top">
+            <span className="thread-row-title">
+              <b>{item.dapp.name}</b>
+              <VerifiedMark tone="gold" />
+            </span>
+            {item.category === "security" ? (
+              <span className="dapp-notify-row-pill is-security">Security</span>
+            ) : domain ? (
+              <small className="dapp-notify-row-domain">{domain}</small>
+            ) : null}
+          </span>
+          <span className="thread-row-bottom">
+            <small>{preview}</small>
+            {showUnread ? (
+              <span className="unread-badge" data-testid="dapp-unread-badge">
+                1
+              </span>
+            ) : null}
+          </span>
+        </span>
+      </NavLink>
+    </div>
+  );
+}
+
 export function ConversationSidebar() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
@@ -510,6 +558,9 @@ export function ConversationSidebar() {
   const sessionGroups = useSession((state) => state.groups);
   const sessionCommunities = useSession((state) => state.communities);
   const friendRequests = useSession((state) => state.friendRequests);
+  const notifyEnabled = useNotifyStore((state) => state.enabled);
+  const notifyInbox = useNotifyStore((state) => state.inbox);
+  const notifyRequests = useNotifyStore((state) => state.requests);
   const pendingDms = usePendingDms(session?.accountId);
   const [requestsExpanded, setRequestsExpanded] = useState(true);
   const searchRaw = useShell((state) => state.search);
@@ -610,17 +661,25 @@ export function ConversationSidebar() {
   });
 
   const incomingRequests = friendRequests.incoming.filter((req) => req.status === "pending");
+  const visibleNotifyRequests = notifyEnabled ? notifyRequests : [];
+  const visibleNotifyInbox = notifyEnabled && filter === "all" ? notifyInbox : [];
+  const totalRequests = incomingRequests.length + visibleNotifyRequests.length;
 
   if (filter === "requests") {
     return (
       <div className="sidebar-scroll">
         <nav className="conversation-list chats-card" aria-label="Message requests">
-          {incomingRequests.length === 0 ? (
+          {totalRequests === 0 ? (
             <p className="note">No pending message requests.</p>
           ) : (
-            incomingRequests.map((req) => (
-              <PendingRequestRow key={req.id} request={req} query={search} />
-            ))
+            <>
+              {visibleNotifyRequests.map((item) => (
+                <DappNotifyRow key={`${item.dappId}:${item.notificationId}`} item={item} />
+              ))}
+              {incomingRequests.map((req) => (
+                <PendingRequestRow key={req.id} request={req} query={search} />
+              ))}
+            </>
           )}
         </nav>
       </div>
@@ -630,7 +689,7 @@ export function ConversationSidebar() {
   return (
     <div className="sidebar-scroll">
       <nav className="conversation-list chats-card" aria-label="Conversations">
-        {filter === "all" && incomingRequests.length > 0 ? (
+        {filter === "all" && totalRequests > 0 ? (
           <section className="pending-requests-section" aria-label="Message requests">
             <button
               className="pending-requests-toggle"
@@ -638,18 +697,28 @@ export function ConversationSidebar() {
               aria-expanded={requestsExpanded}
               onClick={() => setRequestsExpanded((prev) => !prev)}
             >
-              <span>Requests ({incomingRequests.length})</span>
+              <span>Requests ({totalRequests})</span>
               <span className="pending-requests-chevron" aria-hidden="true">
                 {requestsExpanded ? "▾" : "▸"}
               </span>
             </button>
             {requestsExpanded ? (
               <div className="pending-requests-list">
+                {visibleNotifyRequests.map((item) => (
+                  <DappNotifyRow key={`${item.dappId}:${item.notificationId}`} item={item} />
+                ))}
                 {incomingRequests.map((req) => (
                   <PendingRequestRow key={req.id} request={req} query={search} />
                 ))}
               </div>
             ) : null}
+          </section>
+        ) : null}
+        {visibleNotifyInbox.length > 0 ? (
+          <section className="dapp-notify-inbox-section" aria-label="dApp notifications" data-testid="dapp-notify-inbox-section">
+            {visibleNotifyInbox.map((item) => (
+              <DappNotifyRow key={`${item.dappId}:${item.notificationId}`} item={item} />
+            ))}
           </section>
         ) : null}
         {filter === "all" && waitingIncoming.length > 0 ? (

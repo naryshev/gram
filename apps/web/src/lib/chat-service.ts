@@ -287,7 +287,9 @@ import {
   StaleAuthError,
   type GramApiSession,
 } from "./api-session.js";
-import { createTopicSync, type TopicSync } from "./ws-sync.js";
+import { createTopicSync, type TopicSync, type WsNotifyEvent } from "./ws-sync.js";
+import { deleteNotifyDeviceKey } from "./notify-keys.js";
+import type { NotifyContextProvider } from "./notify-store.js";
 import { TYPING_SETTINGS_EVENT, TypingIndicators } from "./typing.js";
 import { markStartupEnd, markStartupStart } from "./startup-timing.js";
 import { installationId, INSTALLATION_HEADER } from "./installation.js";
@@ -509,6 +511,8 @@ export interface ChatService {
   pollInbox(options?: EnsureReadyOptions): Promise<AccountId[]>;
   listDevices(): Promise<DeviceRow[]>;
   currentDeviceId(): string | null;
+  getNotifyContext?(): NotifyContextProvider | null;
+  onNotifyEvent?(listener: (event: WsNotifyEvent) => void): () => void;
   revokeDevice(deviceId: string): Promise<void>;
   /** List active devices using a wallet signature when the 5-device cap blocks linking. */
   listDevicesWithWallet?(
@@ -1362,6 +1366,7 @@ export function createChatService(
   let topicSync: TopicSync | null = null;
   const watchedAccounts = new Set<string>();
   const realtimeListeners = new Set<() => void>();
+  const notifyEventListeners = new Set<(event: WsNotifyEvent) => void>();
   const KEYPACKAGE_MAINTAIN_INTERVAL_MS = 5 * 60_000;
   let lastKeyPackageUploadAt = 0;
   let keyPackageMaintainInFlight: Promise<void> | null = null;
@@ -4154,6 +4159,11 @@ export function createChatService(
     let typingSession: TypingIndicators | null = null;
     topicSync = createTopicSync({
       client: apiSession.client,
+      onNotifyEvent: (event) => {
+        if (apiSession === realtimeApi && lifecycle === realtimeEpoch) {
+          for (const listener of notifyEventListeners) listener(event);
+        }
+      },
       onEvent: (event) => {
         if (event?.type === "chat_state") {
           if (apiSession === realtimeApi && lifecycle === realtimeEpoch) {
@@ -6984,6 +6994,7 @@ export function createChatService(
     },
 
     resetDevice(next, options) {
+      void deleteNotifyDeviceKey(keyStoreFor(`${next.accountId}:device`)).catch(() => {});
       listenForDeviceChanges();
       return resetUnreadableDevice(next, options);
     },
@@ -8195,11 +8206,39 @@ export function createChatService(
       return engine?.device.deviceId ?? null;
     },
 
+    getNotifyContext() {
+      if (!session || !storedDevice || !apiSession) return null;
+      const api = apiSession;
+      return {
+        accountId: session.accountId,
+        device: storedDevice,
+        store: keyStoreFor(`${session.accountId}:device`),
+        getAccessToken: () => api.tokens?.access ?? null,
+        refreshAccessToken: async () => {
+          try {
+            return await api.refresh();
+          } catch {
+            return null;
+          }
+        },
+      };
+    },
+
+    onNotifyEvent(listener) {
+      notifyEventListeners.add(listener);
+      return () => {
+        notifyEventListeners.delete(listener);
+      };
+    },
+
     async revokeDevice(deviceId) {
       const current = requireSession();
       if (!apiSession) throw new Error(MISSING_API_NOTICE);
       if (!activeDirectoryTopic) throw new Error(MISSING_API_NOTICE);
       await syncDirectory();
+      if (engine?.device.deviceId === deviceId) {
+        await deleteNotifyDeviceKey(keyStoreFor(`${current.accountId}:device`)).catch(() => {});
+      }
       const target = bindings.find(
         (binding) =>
           binding.account === current.accountId &&
