@@ -1,6 +1,7 @@
 import { PublicKey } from "@hiero-ledger/sdk";
 import { decodeSignatureBase64Url } from "@gram/protocol";
 import type { AccountKey } from "@gram/ledger";
+import { isUsableEd25519Key, verifyStrictEd25519 } from "./ed25519.js";
 
 function hederaPrefixed(text: string): Uint8Array {
   return new TextEncoder().encode(`\x19Hedera Signed Message:\n${text.length}${text}`);
@@ -67,9 +68,15 @@ export function verifyWalletSignature(input: {
       ? PublicKey.fromStringED25519(input.key.keyHex)
       : PublicKey.fromStringECDSA(input.key.keyHex);
   const message = hederaPrefixed(input.text);
+  // Use the raw key parsed by the SDK so every previously supported encoding still works.
+  const edKey = input.key.type === "ED25519" ? Uint8Array.from(publicKey.toBytesRaw()) : null;
+  if (edKey && !isUsableEd25519Key(edKey)) return false;
   for (const signature of signaturesFromMap(raw)) {
     try {
-      if (publicKey.verify(message, signature)) return true;
+      const ok = edKey
+        ? verifyStrictEd25519(edKey, message, signature)
+        : publicKey.verify(message, signature);
+      if (ok) return true;
     } catch {
       // Try the next signature pair.
     }

@@ -1,6 +1,6 @@
-import { ed25519 } from "@noble/curves/ed25519.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { decodeBase64Url, deriveDeviceId, encodeBase64Url } from "@gram/protocol";
+import { verifyStrictEd25519 } from "../crypto/ed25519.js";
 
 export function randomBytes(length: number): Uint8Array {
   const bytes = new Uint8Array(length);
@@ -30,11 +30,7 @@ export function verifyDeviceSignature(devicePk: string, text: string, sig: strin
   if (pk === null || pk.length !== 32 || signature === null || signature.length !== 64) {
     return false;
   }
-  try {
-    return ed25519.verify(signature, new TextEncoder().encode(text), pk);
-  } catch {
-    return false;
-  }
+  return verifyStrictEd25519(pk, new TextEncoder().encode(text), signature);
 }
 
 export function buildAuthText(nonce: string, exp: string): string {
