@@ -95,3 +95,15 @@ The Node-only `@gram/chain` package (`packages/chain`) remains the home for `Hed
 Old clients that only read `transactionId` and `tinybars` continue to decode the message. Unknown extra fields are ignored. A missing optional field is treated as the previous two-party DM inference (MLS sender is the payer).
 
 `@gram/ledger` adds `parseHederaTransactionId`, `normalizeMirrorTransactionId`, `parseMirrorTransactionBody`, and `RestMirrorReader.getTransaction`. These are additive helpers for `/api/v1/transactions/{txId}` lookups.
+
+## History backup (D7 reversal)
+
+New devices can restore chat history from before they were linked. See `docs/history-backup.md`.
+
+`@gram/crypto` exports the backup message builder, signature comparison, chunk AEAD, wrapper helpers, merge, and restore helpers. The backup message starts with `HISTORY_BACKUP_HEADER` from `@gram/protocol` (`gram: history-backup v1`). The adapter signs that text only through `signHistoryBackupMessage(accountId, createWalletGesture(accountId, "history-backup"), text)`.
+
+`@gram/api-client` adds content-addressed `/v1/me/history-backup` chunk and wrapper routes. Every route is scoped to the access-token account. Chunks can be deleted with `DELETE /v1/me/history-backup/chunks/:chunkId`. Manifest writes use `If-None-Match: *` or a strong `If-Match: "<revision>"`, and may send `appendChunkIds`. The server commits the manifest only if those chunks are live. `DELETE` of a chunk referenced by the current manifest returns 409. `DELETE` of `manifest:<generation>` returns 409. Migration `0029_history_backup_cas.sql` stores the referenced ids.
+
+`@gram/crypto` chunk ciphertext is `version || chunkNonce[16] || nonce[12] || ct`. The manifest payload is `{ v, manifestSeq, chunkCount, chunks: [{ chunkId, chunkNonce, ctLen }] }`. Duplicate chunk ids or chunk nonces are rejected.
+
+The backup key is random. A signature wrapper is stored only after two matching signatures. The signature is never sent to the server.

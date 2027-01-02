@@ -187,6 +187,16 @@ export function App({ runtime }: { runtime: AppRuntime }) {
           if (cancelled || useSession.getState().session !== session) return;
         }
         await runtime.chat.ensureReady(session);
+        const deviceId = runtime.chat.currentDeviceId?.();
+        if (deviceId) {
+          const { onSignedIn } = await import("./lib/history-backup/signer.js");
+          onSignedIn({
+            accountId: session.accountId,
+            network: "mainnet",
+            deviceId,
+            isNewDevice: false,
+          });
+        }
         await runtime.chat.openSelf();
       } catch (cause) {
         // Keep device recovery visible in the app shell, including after restoring a session.

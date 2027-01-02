@@ -4,11 +4,32 @@ import type {
   ChatThreadStatePatch,
   ClientSettings,
 } from "./chat-state.js";
+import type {
+  HistoryBackupChunkRef,
+  HistoryBackupDeviceWrapKeysResponse,
+  HistoryBackupGetChunkResponse,
+  HistoryBackupGetWrapperResponse,
+  HistoryBackupListChunksResponse,
+  HistoryBackupListWrappersResponse,
+  HistoryBackupMetadata,
+  HistoryBackupPutChunkRequest,
+  HistoryBackupPutMetadataRequest,
+} from "./history-backup.js";
 import {
   ChatStateResponseSchema,
   ChatThreadStateSchema,
   ClientSettingsSchema,
 } from "./chat-state.js";
+import {
+  HistoryBackupChunkRefSchema,
+  HistoryBackupDeviceWrapKeysResponseSchema,
+  HistoryBackupGetChunkResponseSchema,
+  HistoryBackupGetWrapperResponseSchema,
+  HistoryBackupListChunksResponseSchema,
+  HistoryBackupListWrappersResponseSchema,
+  HistoryBackupMetadataSchema,
+  HistoryBackupWrapperRefSchema,
+} from "./history-backup.js";
 import type { ErrorBody } from "./errors.js";
 import { ErrorBodySchema } from "./errors.js";
 import type {
@@ -268,6 +289,30 @@ export interface ApiClient {
   chatStateGet(): Promise<ChatStateResponse>;
   chatStateThreadUpdate(threadKey: string, body: ChatThreadStatePatch): Promise<ChatThreadState>;
   clientSettingsUpdate(body: ClientSettings): Promise<ClientSettings>;
+  historyBackupGet(): Promise<HistoryBackupMetadata>;
+  historyBackupPut(body: HistoryBackupPutMetadataRequest): Promise<HistoryBackupMetadata>;
+  historyBackupDelete(): Promise<void>;
+  historyBackupPutChunk(body: HistoryBackupPutChunkRequest): Promise<HistoryBackupChunkRef>;
+  historyBackupListChunks(): Promise<HistoryBackupListChunksResponse>;
+  historyBackupGetChunk(chunkId: string): Promise<HistoryBackupGetChunkResponse>;
+  historyBackupDeleteChunk(chunkId: string): Promise<void>;
+  historyBackupPutWrapper(
+    slot: string,
+    body: { ciphertext: string; sha256: string; appendChunkIds?: string[] },
+    options?: { ifMatch?: string; ifNoneMatch?: string },
+  ): Promise<{
+    wrapperId: string;
+    slot: string;
+    seq: number;
+    size: number;
+    revision: number;
+    createdAt: string;
+  }>;
+  historyBackupListWrappers(): Promise<HistoryBackupListWrappersResponse>;
+  historyBackupGetWrapper(wrapperId: string): Promise<HistoryBackupGetWrapperResponse>;
+  historyBackupDeleteWrapper(slot: string): Promise<void>;
+  historyBackupPutWrapKey(body: { wrapPk: string; wrapSig: string; keyId: string }): Promise<void>;
+  historyBackupListWrapKeys(): Promise<HistoryBackupDeviceWrapKeysResponse>;
   conversationsReceiptsAck(
     id: string,
     body: ConversationReceiptAckRequest,
@@ -531,6 +576,56 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       }),
     clientSettingsUpdate: (body) =>
       request("PATCH", "/v1/me/settings", { body, schema: ClientSettingsSchema }),
+    historyBackupGet: () =>
+      request("GET", "/v1/me/history-backup", { schema: HistoryBackupMetadataSchema }),
+    historyBackupPut: (body) =>
+      request("PUT", "/v1/me/history-backup", { body, schema: HistoryBackupMetadataSchema }),
+    historyBackupDelete: () =>
+      request("DELETE", "/v1/me/history-backup", { expectEmpty: true }),
+    historyBackupPutChunk: (body) =>
+      request("PUT", "/v1/me/history-backup/chunks", {
+        body,
+        schema: HistoryBackupChunkRefSchema,
+      }),
+    historyBackupListChunks: () =>
+      request("GET", "/v1/me/history-backup/chunks", {
+        schema: HistoryBackupListChunksResponseSchema,
+      }),
+    historyBackupGetChunk: (chunkId) =>
+      request("GET", `/v1/me/history-backup/chunks/${encodeURIComponent(chunkId)}`, {
+        schema: HistoryBackupGetChunkResponseSchema,
+      }),
+    historyBackupDeleteChunk: (chunkId) =>
+      request("DELETE", `/v1/me/history-backup/chunks/${encodeURIComponent(chunkId)}`, {
+        expectEmpty: true,
+      }),
+    historyBackupPutWrapper: (slot, body, options) =>
+      request("PUT", `/v1/me/history-backup/wrappers/${encodeURIComponent(slot)}`, {
+        body,
+        schema: HistoryBackupWrapperRefSchema,
+        headers: {
+          ...(options?.ifMatch ? { "if-match": options.ifMatch } : {}),
+          ...(options?.ifNoneMatch ? { "if-none-match": options.ifNoneMatch } : {}),
+        },
+      }),
+    historyBackupListWrappers: () =>
+      request("GET", "/v1/me/history-backup/wrappers", {
+        schema: HistoryBackupListWrappersResponseSchema,
+      }),
+    historyBackupGetWrapper: (wrapperId) =>
+      request("GET", `/v1/me/history-backup/wrappers/${encodeURIComponent(wrapperId)}`, {
+        schema: HistoryBackupGetWrapperResponseSchema,
+      }),
+    historyBackupDeleteWrapper: (slot) =>
+      request("DELETE", `/v1/me/history-backup/wrappers/${encodeURIComponent(slot)}`, {
+        expectEmpty: true,
+      }),
+    historyBackupPutWrapKey: (body) =>
+      request("PUT", "/v1/me/history-backup/wrap-key", { body, expectEmpty: true }),
+    historyBackupListWrapKeys: () =>
+      request("GET", "/v1/me/history-backup/wrap-keys", {
+        schema: HistoryBackupDeviceWrapKeysResponseSchema,
+      }),
     conversationsReceiptsGet: (id) =>
       request("GET", `/v1/conversations/${encodeURIComponent(id)}/receipts`, {
         schema: ConversationReceiptsListResponseSchema,

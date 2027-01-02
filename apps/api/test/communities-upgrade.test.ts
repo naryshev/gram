@@ -147,6 +147,12 @@ describe("0015_communities upgrade", () => {
         "0021_account_chat_state.sql",
         "0022_invite_target_conversation.sql",
         "0023_wallet_signin_v2.sql",
+        "0024_history_backup.sql",
+        "0025_history_backup_sweep.sql",
+        "0026_history_backup_objects.sql",
+        "0027_history_backup_attempt.sql",
+        "0028_history_backup_slots.sql",
+        "0029_history_backup_cas.sql",
       ]);
 
       const journal = await sql.unsafe<{ id: string }[]>(

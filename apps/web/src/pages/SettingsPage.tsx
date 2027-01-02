@@ -5,6 +5,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { connectWallet } from "../adapters/chain-wallet.js";
 import { openHashPackForAdditionalPairing, prepareAdditionalWalletPairing } from "../adapters/wallet-connect.js";
 import { DevicesPanel } from "../components/DevicesPanel.js";
+import { HistoryBackupSettings } from "../components/HistoryBackupSettings.js";
 import { GramIcon, type GramIconName } from "../components/GramIcons.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useGramSettings } from "../hooks/useGramSettings.js";
@@ -268,6 +269,7 @@ const SEARCH_INDEX: SearchEntry[] = [
   { label: "Theme", path: ["Settings", "Chats"], to: "/settings/chats#theme", keywords: "appearance light dark system" , icon: "theme" },
   { label: "Enter to send", path: ["Settings", "Chats"], to: "/settings/chats#enter-to-send", keywords: "keyboard" , icon: "keyboard" },
   { label: "Clear all chats", path: ["Settings", "Chats"], to: "/settings/chats#clear-chats" , icon: "delete" },
+  { label: "Chat backup", path: ["Settings", "Chats"], to: "/settings/chats#chat-backup", keywords: "history restore backup", icon: "storage" },
   { label: "Notifications", path: ["Settings"], to: "/settings/notifications" , icon: "bell" },
   { label: "Message notifications", path: ["Settings", "Notifications"], to: "/settings/notifications#message-notifications", keywords: "show notifications badges" , icon: "chats" },
   { label: "Group notifications", path: ["Settings", "Notifications"], to: "/settings/notifications#group-notifications", keywords: "show notifications badges" , icon: "bell" },
@@ -602,6 +604,7 @@ function ChatsSettingsPage() {
           id="enter-to-send"
         />
       </Group>
+      {accountId ? <HistoryBackupSettings /> : null}
       {accountId ? (
         <Group footer="Removes cached messages for every chat of this account on this device. Your chats stay in the list and reload from the network.">
           {confirmClear ? (

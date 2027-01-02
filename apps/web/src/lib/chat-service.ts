@@ -671,6 +671,26 @@ export interface ChatService {
   cachedThreadBubbles(): Record<string, ChatBubble[]>;
   refreshAll(): Promise<void>;
   watchedTopics(): string[];
+  historyBackupStatus?(): Promise<{
+    enabled: boolean;
+    lastBackupAt: string | null;
+    generation: number;
+    wrapScheme: "ed25519-kek" | "device-wrap" | null;
+    hasLocalKey: boolean;
+  }>;
+  setHistoryBackupEnabled?(
+    enabled: boolean,
+    deleteServerCopy: boolean,
+    gesture?: import("./history-backup/signer.js").BackupGesture,
+  ): Promise<{ recoveryCode: string | null; needsConfirm?: boolean } | void>;
+  confirmHistoryBackupEnable?(
+    gesture: import("./history-backup/signer.js").BackupGesture,
+  ): Promise<{ recoveryCode: string | null }>;
+  cancelHistoryBackupConfirm?(): Promise<{ recoveryCode: string }>;
+  syncHistoryBackup?(): Promise<void>;
+  restoreHistoryBackup?(
+    gesture?: import("./history-backup/signer.js").BackupGesture,
+  ): Promise<Record<string, ChatBubble[]>>;
 }
 
 interface ThreadState {
@@ -9627,6 +9647,7 @@ export function createChatService(
       if (isStale(epoch, accountId)) return;
       await syncChatStateInternal(false);
       if (isStale(epoch, accountId)) return;
+      if (isStale(epoch, accountId)) return;
       emitGroups();
       notifyRealtime();
     },
@@ -9879,6 +9900,126 @@ export function createChatService(
       }
       const approved = approvePendingMember(serverId, parsed.accountId, current.accountId);
       return getServer(serverId, current.accountId) ?? approved;
+    },
+
+    async historyBackupStatus() {
+      const current = session;
+      const api = apiSession;
+      if (!current || !api) {
+        return { enabled: true, lastBackupAt: null, generation: 1, wrapScheme: null, hasLocalKey: false };
+      }
+      try {
+        await ensureApiAuthenticated(false, false);
+        const meta = await explicitApiClient(api).historyBackupGet();
+        const { readHistoryBackupEnabled } = await import("./history-backup/client.js");
+        return {
+          enabled: readHistoryBackupEnabled(current.accountId) && meta.enabled,
+          lastBackupAt: meta.lastBackupAt,
+          generation: meta.generation,
+          wrapScheme: null,
+          hasLocalKey: false,
+        };
+      } catch {
+        return { enabled: false, lastBackupAt: null, generation: 1, wrapScheme: null, hasLocalKey: false };
+      }
+    },
+
+    async setHistoryBackupEnabled(enabled, deleteServerCopy, gesture) {
+      const current = requireSession();
+      const api = apiSession;
+      if (!api) throw new Error(MISSING_API_NOTICE);
+      await ensureApiAuthenticated(true, true);
+      const backup = await import("./history-backup/client.js");
+      if (!enabled) {
+        await backup.setHistoryBackupEnabledFlag(current.accountId, false);
+        await explicitApiClient(api).historyBackupPut({ enabled: false });
+        if (deleteServerCopy) await explicitApiClient(api).historyBackupDelete();
+        return;
+      }
+      if (!gesture) throw new Error("Backup signing needs a tap gesture.");
+      if (!storedDevice) throw new Error(MISSING_API_NOTICE);
+      const { decodeBase64Url } = await import("@gram/protocol");
+      const { signDeviceAuth, signingKeyHex } = await import("./device-keys.js");
+      return backup.enableHistoryBackup({
+        api: explicitApiClient(api),
+        gesture,
+        accountId: current.accountId,
+        device: {
+          deviceId: storedDevice.material.deviceId,
+          deviceSigningKeyHex: signingKeyHex(storedDevice.material),
+          async sign(bytes) {
+            const sig = await signDeviceAuth(storedDevice!, new TextDecoder().decode(bytes));
+            const raw = decodeBase64Url(sig);
+            if (!raw) throw new Error("device signature did not decode");
+            return raw;
+          },
+        },
+      });
+    },
+
+    async confirmHistoryBackupEnable(gesture) {
+      const current = requireSession();
+      const api = apiSession;
+      if (!api) throw new Error(MISSING_API_NOTICE);
+      const backup = await import("./history-backup/client.js");
+      return backup.confirmHistoryBackupEnable({
+        api: explicitApiClient(api),
+        gesture,
+        accountId: current.accountId,
+      });
+    },
+
+    async cancelHistoryBackupConfirm() {
+      const current = requireSession();
+      const api = apiSession;
+      if (!api) throw new Error(MISSING_API_NOTICE);
+      const backup = await import("./history-backup/client.js");
+      return backup.cancelHistoryBackupConfirm({
+        api: explicitApiClient(api),
+        accountId: current.accountId,
+      });
+    },
+
+    async syncHistoryBackup() {
+      return;
+    },
+
+    async restoreHistoryBackup(gesture) {
+      const current = requireSession();
+      const api = apiSession;
+      if (!api || !storedDevice) throw new Error(MISSING_API_NOTICE);
+      await ensureApiAuthenticated(true, true);
+      const silent = await import("./history-backup/client.js");
+      const { decodeBase64Url } = await import("@gram/protocol");
+      const { signDeviceAuth, signingKeyHex } = await import("./device-keys.js");
+      const device = {
+        deviceId: storedDevice.material.deviceId,
+        deviceSigningKeyHex: signingKeyHex(storedDevice.material),
+        async sign(bytes: Uint8Array) {
+          const sig = await signDeviceAuth(storedDevice!, new TextDecoder().decode(bytes));
+          const raw = decodeBase64Url(sig);
+          if (!raw) throw new Error("device signature did not decode");
+          return raw;
+        },
+      };
+      const restored = await silent.trySilentHistoryBackupRestore({
+        api: explicitApiClient(api),
+        accountId: current.accountId,
+        device,
+      });
+      if (restored) return this.cachedThreadBubbles();
+      if (!gesture) {
+        throw new silent.HistoryBackupClientError(
+          "needs-tap",
+          "Open Gram on another linked device, or tap again to restore with the wallet.",
+        );
+      }
+      return silent.restoreHistoryBackupWithTap({
+        api: explicitApiClient(api),
+        gesture,
+        accountId: current.accountId,
+        device,
+      });
     },
   };
 

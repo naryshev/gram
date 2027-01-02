@@ -1,6 +1,8 @@
 import { lt, lte, or } from "drizzle-orm";
 import type { Database } from "./client.js";
 import { sweepExpiredPendingDms } from "../pending-dms/service.js";
+import { sweepHistoryBackupDeletes } from "../history-backup/service.js";
+import type { BlobStore } from "../blobs/store.js";
 import {
   authChallenges,
   devicePrepares,
@@ -75,23 +77,38 @@ export class EphemeralCleanupWorker {
   private timer: ReturnType<typeof setInterval> | null = null;
   private running = false;
 
-  constructor(db: Database, intervalMs = 15 * 60 * 1000) {
+  private readonly blobs: BlobStore | null;
+
+  constructor(db: Database, intervalMs = 15 * 60 * 1000, blobs: BlobStore | null = null) {
     this.db = db;
     this.intervalMs = intervalMs;
+    this.blobs = blobs;
   }
 
   start(): void {
     if (this.timer) return;
+    void this.tick();
     this.timer = setInterval(() => {
-      if (this.running) return;
-      this.running = true;
-      void cleanupEphemeralTables(this.db)
-        .catch(() => undefined)
-        .finally(() => {
-          this.running = false;
-        });
+      void this.tick();
     }, this.intervalMs);
     this.timer.unref();
+  }
+
+  private async tick(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      await cleanupEphemeralTables(this.db);
+    } catch (cause) {
+      console.error("ephemeral cleanup failed", cause);
+    }
+    try {
+      if (this.blobs) await sweepHistoryBackupDeletes(this.db, this.blobs);
+    } catch (cause) {
+      console.error("history backup sweep failed", cause);
+    } finally {
+      this.running = false;
+    }
   }
 
   stop(): void {

@@ -492,3 +492,125 @@ export const walletSigninChallenges = pgTable("wallet_signin_challenges", {
   sessionJti: text("session_jti"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/** Encrypted chat-history backup metadata (migration 0024). Ciphertext is in S3. */
+export const historyBackupAccounts = pgTable("history_backup_accounts", {
+  account: text("account")
+    .primaryKey()
+    .references(() => accounts.account),
+  enabled: boolean("enabled").notNull().default(true),
+  generation: integer("generation").notNull().default(1),
+  totalBytes: bigint("total_bytes", { mode: "number" }).notNull().default(0),
+  chunkCount: integer("chunk_count").notNull().default(0),
+  wrapperCount: integer("wrapper_count").notNull().default(0),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const historyBackupChunks = pgTable(
+  "history_backup_chunks",
+  {
+    account: text("account")
+      .notNull()
+      .references(() => accounts.account),
+    chunkId: text("chunk_id").notNull(),
+    keyId: text("key_id").notNull(),
+    seq: integer("seq").notNull(),
+    size: integer("size").notNull(),
+    objectKey: text("object_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.account, table.chunkId] }),
+    index("history_backup_chunks_object_key_idx").on(table.objectKey),
+  ],
+);
+
+export const historyBackupWrappers = pgTable(
+  "history_backup_wrappers",
+  {
+    account: text("account")
+      .notNull()
+      .references(() => accounts.account),
+    wrapperId: text("wrapper_id").notNull(),
+    slot: text("slot").notNull(),
+    seq: integer("seq").notNull(),
+    size: integer("size").notNull(),
+    objectKey: text("object_key").notNull(),
+    revision: integer("revision").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.account, table.slot] }),
+    index("history_backup_wrappers_id_idx").on(table.account, table.wrapperId),
+    index("history_backup_wrappers_object_key_idx").on(table.objectKey),
+  ],
+);
+
+export const historyBackupManifestRefs = pgTable(
+  "history_backup_manifest_refs",
+  {
+    account: text("account")
+      .notNull()
+      .references(() => accounts.account),
+    generation: integer("generation").notNull(),
+    chunkId: text("chunk_id").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.account, table.generation, table.chunkId] })],
+);
+
+export const historyBackupWrapKeys = pgTable(
+  "history_backup_wrap_keys",
+  {
+    account: text("account")
+      .notNull()
+      .references(() => accounts.account),
+    deviceId: text("device_id").notNull(),
+    wrapPk: text("wrap_pk").notNull(),
+    wrapSig: text("wrap_sig").notNull(),
+    keyId: text("key_id").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.account, table.deviceId] })],
+);
+
+export const historyBackupPendingDeletes = pgTable(
+  "history_backup_pending_deletes",
+  {
+    objectKey: text("object_key").primaryKey(),
+    account: text("account").notNull(),
+    state: text("state").notNull().default("tombstone"),
+    notBefore: timestamp("not_before", { withTimezone: true }).notNull().defaultNow(),
+    size: integer("size").notNull().default(0),
+    kind: text("kind").notNull().default("chunk"),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("history_backup_pending_deletes_account_idx").on(table.account)],
+);
+
+export const historyBackupObjects = pgTable(
+  "history_backup_objects",
+  {
+    account: text("account")
+      .notNull()
+      .references(() => accounts.account),
+    objectKey: text("object_key").notNull(),
+    state: text("state").notNull(),
+    generation: integer("generation").notNull(),
+    refcount: integer("refcount").notNull().default(0),
+    reservedBytes: integer("reserved_bytes").notNull().default(0),
+    kind: text("kind").notNull(),
+    attemptId: text("attempt_id").notNull().default("legacy"),
+    contentId: text("content_id").notNull().default(""),
+    notBefore: timestamp("not_before", { withTimezone: true }).notNull().defaultNow(),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.account, table.objectKey] }),
+    index("history_backup_objects_sweep_idx").on(table.state, table.nextAttemptAt),
+    index("history_backup_objects_content_idx").on(table.account, table.contentId, table.generation),
+  ],
+);
