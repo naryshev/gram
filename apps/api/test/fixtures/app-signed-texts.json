@@ -1,0 +1,71 @@
+{
+  "domain": "app.usegram.app",
+  "registration": {
+    "input": {
+      "appId": "dapp_0123456789abcdef0123456789abcdef",
+      "account": "0.0.5001",
+      "name": "SaucerSwap",
+      "domains": [
+        "app.saucerswap.finance",
+        "saucerswap.finance"
+      ],
+      "nonce": "00112233445566778899aabbccddeeff",
+      "expiresAt": "2027-01-02T03:04:05.678Z"
+    },
+    "text": "gram: register app v1\nserver: app.usegram.app\nnetwork: hedera:mainnet\napp-id: dapp_0123456789abcdef0123456789abcdef\naccount: 0.0.5001\nname: SaucerSwap\ndomains: app.saucerswap.finance,saucerswap.finance\nnonce: 00112233445566778899aabbccddeeff\nexpires-at: 2027-01-02T03:04:05.678Z\nSigning this message registers the app and domains above with Gram. It does not move funds or authorize any transaction."
+  },
+  "admin": [
+    {
+      "input": {
+        "action": "approve",
+        "appId": "dapp_0123456789abcdef0123456789abcdef",
+        "revision": 1,
+        "capabilities": [
+          "webhooks",
+          "context"
+        ],
+        "nonce": "00112233445566778899aabbccddeeff",
+        "expiresAt": "2027-01-02T03:04:05.678Z"
+      },
+      "text": "[\"gram/app/admin/v1\",\"app.usegram.app\",\"hedera:mainnet\",\"approve\",\"dapp_0123456789abcdef0123456789abcdef\",\"1\",\"context,webhooks\",\"00112233445566778899aabbccddeeff\",\"2027-01-02T03:04:05.678Z\"]"
+    },
+    {
+      "input": {
+        "action": "reject",
+        "appId": "dapp_0123456789abcdef0123456789abcdef",
+        "revision": 2,
+        "capabilities": [
+          "context"
+        ],
+        "nonce": "ffeeddccbbaa99887766554433221100",
+        "expiresAt": "2027-01-02T03:04:05.678Z"
+      },
+      "text": "[\"gram/app/admin/v1\",\"app.usegram.app\",\"hedera:mainnet\",\"reject\",\"dapp_0123456789abcdef0123456789abcdef\",\"2\",\"\",\"ffeeddccbbaa99887766554433221100\",\"2027-01-02T03:04:05.678Z\"]"
+    }
+  ],
+  "manage": {
+    "input": {
+      "appId": "dapp_0123456789abcdef0123456789abcdef",
+      "action": "issue_key",
+      "revision": 2,
+      "scopes": [
+        "usage:read",
+        "context:write"
+      ],
+      "nonce": "00112233445566778899aabbccddeeff",
+      "expiresAt": "2027-01-02T03:04:05.678Z"
+    },
+    "requestHashInput": "[\"scopes\",[\"context:write\",\"usage:read\"]]",
+    "text": "[\"gram/app/manage/v1\",\"app.usegram.app\",\"hedera:mainnet\",\"dapp_0123456789abcdef0123456789abcdef\",\"issue_key\",\"2\",\"ReJ7G7WyEJKj5G-pYJJ8aOPBhQhxoZ7ffa_-u8PqYrA\",\"00112233445566778899aabbccddeeff\",\"2027-01-02T03:04:05.678Z\"]",
+    "requestHash": "ReJ7G7WyEJKj5G-pYJJ8aOPBhQhxoZ7ffa_-u8PqYrA"
+  },
+  "revokeAll": {
+    "input": {
+      "appId": "dapp_0123456789abcdef0123456789abcdef",
+      "ownerAccount": "0.0.5001",
+      "nonce": "00112233445566778899aabbccddeeff",
+      "expiresAt": "2027-01-02T03:04:05.678Z"
+    },
+    "text": "[\"gram/app/keys/revoke-all/v1\",\"app.usegram.app\",\"hedera:mainnet\",\"dapp_0123456789abcdef0123456789abcdef\",\"0.0.5001\",\"00112233445566778899aabbccddeeff\",\"2027-01-02T03:04:05.678Z\"]"
+  }
+}

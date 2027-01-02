@@ -1,3 +1,6 @@
+import { appRegistryRoutes } from "./apps/routes.js";
+import { AppReverifyWorker } from "./apps/registry-service.js";
+import type { DomainProofFetch } from "./apps/crypto.js";
 import Fastify, { type FastifyServerOptions } from "fastify";
 import cors, { type FastifyCorsOptions } from "@fastify/cors";
 import swagger from "@fastify/swagger";
@@ -176,7 +179,12 @@ const redactPaths = [
   "*.authorization",
 ];
 
-export async function buildServer(config: ApiConfig, db: Database, runtime?: ApiRuntime) {
+export async function buildServer(
+  config: ApiConfig,
+  db: Database,
+  runtime?: ApiRuntime,
+  options?: { domainProofFetch?: DomainProofFetch },
+) {
   const fastifyOptions: FastifyServerOptions = {
     // Pass the configured value through unchanged. Fastify 5 treats a numeric
     // hop count as fail-closed; do not wrap it in a custom hop callback.
@@ -385,6 +393,21 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
     await app.register(verifyRoutes, { runtime: resolved });
   }
 
+  app.get("/v1/capabilities", async () => ({ messagingApps: config.messagingAppsEnabled }));
+
+  let reverifyWorker: AppReverifyWorker | null = null;
+  if (config.messagingAppsEnabled) {
+    await app.register(appRegistryRoutes, {
+      db,
+      jwtSecret: config.jwtSecret,
+      runtime: resolved,
+      config,
+      domainProofFetch: options?.domainProofFetch,
+    });
+    reverifyWorker = new AppReverifyWorker(db, resolved, options?.domainProofFetch ?? fetch);
+    reverifyWorker.start();
+  }
+
   const cleanupWorker = new EphemeralCleanupWorker(db, config.cleanupIntervalMs);
   cleanupWorker.start();
 
@@ -394,6 +417,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
 
   app.addHook("onClose", async () => {
     cleanupWorker.stop();
+    reverifyWorker?.stop();
     await resolved.indexer.stop();
     await resolved.relay.close();
   });

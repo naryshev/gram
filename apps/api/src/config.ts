@@ -25,6 +25,10 @@ export interface ApiConfig {
   walletSigninV2Enabled: boolean;
   /** Domain pinned in the v2 sign-in message. Never taken from Origin. */
   walletSigninDomain: string;
+  /** Messaging app registry routes. Off by default. */
+  messagingAppsEnabled: boolean;
+  messagingAdminAccounts: string[];
+  rateLimitIpSecret: string;
   hcs: {
     live: boolean;
     backend: "hedera" | "postgres" | "fake";
@@ -212,6 +216,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     relayMsgsPerMin: Number(env.RELAY_MSGS_PER_MIN ?? "30"),
     walletSigninV2Enabled: parseBooleanFlag(env.WALLET_SIGNIN_V2_ENABLED) ?? false,
     walletSigninDomain: env.WALLET_SIGNIN_DOMAIN?.trim() || "app.usegram.app",
+    messagingAppsEnabled: parseBooleanFlag(env.MESSAGING_APPS_ENABLED) ?? false,
+    messagingAdminAccounts: (env.MESSAGING_ADMIN_ACCOUNTS ?? "")
+      .split(",")
+      .map((a) => a.trim())
+      .filter((a) => /^0\.0\.(0|[1-9][0-9]*)$/.test(a)),
+    rateLimitIpSecret: env.RATE_LIMIT_IP_SECRET?.trim() || jwtSecret,
     hcs: {
       live,
       backend,

@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  bigserial,
   boolean,
   customType,
   check,
@@ -492,3 +493,83 @@ export const walletSigninChallenges = pgTable("wallet_signin_challenges", {
   sessionJti: text("session_jti"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const apps = pgTable("apps", {
+  appId: text("app_id").primaryKey(),
+  account: text("account").notNull(),
+  name: text("name").notNull(),
+  nameSkeleton: text("name_skeleton").notNull(),
+  domains: jsonb("domains").$type<string[]>().notNull(),
+  capabilities: text("capabilities").array().notNull().default([]),
+  embedOrigins: jsonb("embed_origins").$type<string[]>().notNull().default([]),
+  status: text("status").notNull(),
+  registrationText: text("registration_text").notNull(),
+  walletSignature: text("wallet_signature").notNull(),
+  walletKeyType: text("wallet_key_type").notNull(),
+  walletPublicKeyHex: text("wallet_public_key_hex").notNull(),
+  revision: integer("revision").notNull().default(1),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  lastVerifiedAt: timestamp("last_verified_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const appChallenges = pgTable("app_challenges", {
+  challengeId: text("challenge_id").primaryKey(),
+  kind: text("kind").notNull(),
+  appId: text("app_id"),
+  account: text("account").notNull(),
+  payload: jsonb("payload").notNull(),
+  text: text("text").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  consumedAt: timestamp("consumed_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const appApiKeys = pgTable("app_api_keys", {
+  keyId: text("key_id").primaryKey(),
+  appId: text("app_id").notNull(),
+  keyHash: text("key_hash").notNull(),
+  scopes: text("scopes").array().notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const appAdminAudit = pgTable("app_admin_audit", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  actorAccount: text("actor_account").notNull(),
+  actorDeviceId: text("actor_device_id"),
+  action: text("action").notNull(),
+  appId: text("app_id").notNull(),
+  revision: integer("revision").notNull(),
+  proofResult: jsonb("proof_result"),
+  capabilities: text("capabilities").array(),
+  approvalText: text("approval_text"),
+  approvalSignature: text("approval_signature"),
+  note: text("note"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const appAudit = pgTable("app_audit", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  appId: text("app_id").notNull(),
+  actorAccount: text("actor_account").notNull(),
+  actorDeviceId: text("actor_device_id"),
+  action: text("action").notNull(),
+  revision: integer("revision").notNull(),
+  detail: jsonb("detail"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const appRateLimits = pgTable(
+  "app_rate_limits",
+  {
+    bucketKey: text("bucket_key").notNull(),
+    windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
+    count: integer("count").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.bucketKey, t.windowStart] })],
+);
