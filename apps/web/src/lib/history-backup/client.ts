@@ -325,11 +325,17 @@ export function verifyWrapKeyBinding(input: {
   }
 }
 
-async function putWrapper(api: ApiClient, bytes: Uint8Array): Promise<void> {
-  await api.historyBackupPutWrapper({
+async function putWrapper(api: ApiClient, bytes: Uint8Array, accountId?: string, slotSuffix = ""): Promise<void> {
+  const slot = accountId ? `gram-history-backup-wrapper:${accountId}:${bytes[0] ?? 0}:${slotSuffix}` : null;
+  const previous = slot ? localStorage.getItem(slot) : null;
+  const stored = await api.historyBackupPutWrapper({
     ciphertext: encodeBase64Url(bytes),
     sha256: encodeBase64Url(sha256(bytes)),
   });
+  if (slot) localStorage.setItem(slot, stored.wrapperId);
+  if (previous && previous !== stored.wrapperId && api.historyBackupDeleteWrapper) {
+    await api.historyBackupDeleteWrapper(previous);
+  }
 }
 
 async function listWrapperBytes(api: ApiClient): Promise<Uint8Array[]> {
@@ -541,7 +547,7 @@ async function writeRecoveryWrapper(
   const body = new Uint8Array(salt.byteLength + wrapped.byteLength);
   body.set(salt, 0);
   body.set(wrapped, salt.byteLength);
-  await putWrapper(api, encodeWrapper(3, keyId, body));
+  await putWrapper(api, encodeWrapper(3, keyId, body), accountId);
   return encodeBase64Url(code);
 }
 
@@ -561,7 +567,7 @@ async function writeSignatureWrapper(
   body[1] = wrapped.byteLength & 0xff;
   body.set(wrapped, 2);
   body.set(check, 2 + wrapped.byteLength);
-  await putWrapper(api, encodeWrapper(1, keyId, body));
+  await putWrapper(api, encodeWrapper(1, keyId, body), accountId);
 }
 
 export async function enableHistoryBackup(input: {
@@ -618,7 +624,7 @@ export async function enableHistoryBackup(input: {
     generation,
   });
     secret.fill(0);
-    await putWrapper(input.api, encodeWrapper(2, keyId, selfWrap));
+    await putWrapper(input.api, encodeWrapper(2, keyId, selfWrap), input.accountId, input.device.deviceId);
     await uploadLocalHistory(input.api, input.accountId, key, generation);
     if (!firstEnable || !firstSignature) {
       key.fill(0);
@@ -756,7 +762,7 @@ export async function handoffHistoryBackupKey(input: {
       keyId,
       generation: lastSeenGeneration(input.accountId) ?? 1,
     });
-    await putWrapper(input.api, encodeWrapper(2, keyId, sealed));
+    await putWrapper(input.api, encodeWrapper(2, keyId, sealed), input.accountId, input.recipientDeviceId);
   } finally {
     key.fill(0);
   }
@@ -907,7 +913,7 @@ async function uploadLocalHistory(
       });
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "";
-      if (!/reservation expired|409/.test(message)) throw cause;
+      if (!/reservation expired|being deleted|409/.test(message)) throw cause;
       await api.historyBackupPutChunk({
         ciphertext: encodeBase64Url(ciphertext),
         sha256: encodeBase64Url(sha256(ciphertext)),
@@ -928,7 +934,7 @@ async function uploadLocalHistory(
     chunkCount: lastIndex,
     lastIndex,
   });
-  await putWrapper(api, encodeWrapper(4, hexToBytes(keyId) ?? new Uint8Array(16), manifest));
+  await putWrapper(api, encodeWrapper(4, hexToBytes(keyId) ?? new Uint8Array(16), manifest), accountId);
 }
 
 async function downloadHistory(

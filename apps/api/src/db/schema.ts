@@ -586,6 +586,8 @@ export const historyBackupObjects = pgTable(
     refcount: integer("refcount").notNull().default(0),
     reservedBytes: integer("reserved_bytes").notNull().default(0),
     kind: text("kind").notNull(),
+    attemptId: text("attempt_id").notNull().default("legacy"),
+    contentId: text("content_id").notNull().default(""),
     notBefore: timestamp("not_before", { withTimezone: true }).notNull().defaultNow(),
     attempts: integer("attempts").notNull().default(0),
     nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
@@ -594,5 +596,6 @@ export const historyBackupObjects = pgTable(
   (table) => [
     primaryKey({ columns: [table.account, table.objectKey] }),
     index("history_backup_objects_sweep_idx").on(table.state, table.nextAttemptAt),
+    index("history_backup_objects_content_idx").on(table.account, table.contentId, table.generation),
   ],
 );

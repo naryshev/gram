@@ -303,6 +303,7 @@ export interface ApiClient {
   }>;
   historyBackupListWrappers(): Promise<HistoryBackupListWrappersResponse>;
   historyBackupGetWrapper(wrapperId: string): Promise<HistoryBackupGetWrapperResponse>;
+  historyBackupDeleteWrapper(wrapperId: string): Promise<void>;
   historyBackupPutWrapKey(body: { wrapPk: string; wrapSig: string; keyId: string }): Promise<void>;
   historyBackupListWrapKeys(): Promise<HistoryBackupDeviceWrapKeysResponse>;
   conversationsReceiptsAck(
@@ -599,6 +600,10 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     historyBackupGetWrapper: (wrapperId) =>
       request("GET", `/v1/me/history-backup/wrappers/${encodeURIComponent(wrapperId)}`, {
         schema: HistoryBackupGetWrapperResponseSchema,
+      }),
+    historyBackupDeleteWrapper: (wrapperId) =>
+      request("DELETE", `/v1/me/history-backup/wrappers/${encodeURIComponent(wrapperId)}`, {
+        expectEmpty: true,
       }),
     historyBackupPutWrapKey: (body) =>
       request("PUT", "/v1/me/history-backup/wrap-key", { body, expectEmpty: true }),

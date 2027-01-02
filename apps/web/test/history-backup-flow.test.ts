@@ -126,8 +126,13 @@ function memoryApi(): ApiClient & {
     async historyBackupPutWrapper(body: { ciphertext: string }) {
       const bytes = decodeBase64Url(body.ciphertext);
       if (!bytes) throw new Error("wrapper ciphertext did not decode");
+      if (wrappers.length >= 32) throw new Error("413 quota");
       wrappers.push(bytes);
       return { wrapperId: encodeBase64Url(sha256(bytes)), seq: wrappers.length, size: bytes.byteLength, createdAt: "2027-01-02T00:00:00.000Z" };
+    },
+    async historyBackupDeleteWrapper(wrapperId: string) {
+      const index = wrappers.findIndex((bytes) => encodeBase64Url(sha256(bytes)) === wrapperId);
+      if (index >= 0) wrappers.splice(index, 1);
     },
     async historyBackupListWrappers() {
       return {
@@ -614,6 +619,24 @@ describe("history backup flow guards", () => {
         device: deviceSigner(),
       }),
     ).rejects.toThrow(/manifest is missing/);
+  });
+
+  it("enables and disables forty times without hitting the wrapper cap", async () => {
+    const api = memoryApi();
+    const accountId = "0.0.410";
+    const device = deviceSigner();
+    api.deviceId = device.deviceId;
+    for (let i = 0; i < 40; i++) {
+      const enabled = await enableHistoryBackup({
+        api,
+        signer: fakeSigner(),
+        gesture: createWalletGesture(accountId),
+        accountId,
+        device,
+      });
+      if (enabled.needsConfirm) await cancelHistoryBackupConfirm({ api, accountId });
+    }
+    expect(api.wrappers.length).toBeLessThanOrEqual(32);
   });
 
   it("does not store the wrap secret in localStorage", async () => {

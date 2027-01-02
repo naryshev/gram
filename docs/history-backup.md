@@ -69,6 +69,7 @@ All routes use the access-token account. Account ids are `0.0.N`. No IP or user-
 | GET | `/v1/me/history-backup/chunks` | List `chunkId`, `keyId`, `seq`, `size`, `createdAt` |
 | GET | `/v1/me/history-backup/chunks/:chunkId` | Get one chunk, ETag is the chunk id |
 | PUT/GET | `/v1/me/history-backup/wrappers` | Opaque wrapped-key blobs |
+| DELETE | `/v1/me/history-backup/wrappers/:wrapperId` | Delete one wrapper owned by the caller |
 | GET | `/v1/me/history-backup/wrappers/:wrapperId` | Get one wrapper |
 | PUT | `/v1/me/history-backup/wrap-key` | Publish this device's signed X25519 public key |
 | GET | `/v1/me/history-backup/wrap-keys` | List active devices' wrap public keys and signatures |
@@ -83,7 +84,7 @@ Stored fields beyond size, created_at, and seq:
 - `totalBytes`, `chunkCount`, `wrapperCount`, `updatedAt`: quota and ETag.
 - wrap-key `deviceId`, `wrapPk`, `wrapSig`, `keyId`: the signed handoff record. The server stores the signature opaquely and does not verify it. The sender verifies it against the directory binding.
 
-List ETags are a hash of the listed ids. PUT, DELETE, wrap-key publish, and sweep take a per-account advisory lock. Quota is reserved before the S3 put. Each S3 object has one `history_backup_objects` row keyed by `(account, object_key)`. The client clears its uploaded-conversation set when the server generation changes, so re-enable after DELETE uploads history again.
+List ETags are a hash of the listed ids. PUT, DELETE, wrap-key publish, and sweep take a per-account advisory lock. Quota is reserved before the S3 put. Each upload attempt writes its own S3 key, `history-backup/<account>/<kind>/<sha>/g<generation>/<attemptId>`. The object row records that exact key and attempt id. A PUT that finds the same content still `deleting` returns 409 so the client can retry after the sweep. The sweep deletes only the key it marked and finalizes only that attempt. The client clears its uploaded-conversation set when the server generation changes, so re-enable after DELETE uploads history again.
 
 | State | Meaning | Next |
 | --- | --- | --- |

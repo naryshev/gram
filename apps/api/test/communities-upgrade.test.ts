@@ -150,6 +150,7 @@ describe("0015_communities upgrade", () => {
         "0024_history_backup.sql",
         "0025_history_backup_sweep.sql",
         "0026_history_backup_objects.sql",
+        "0027_history_backup_attempt.sql",
       ]);
 
       const journal = await sql.unsafe<{ id: string }[]>(

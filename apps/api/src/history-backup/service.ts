@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { and, asc, eq, inArray, lt, lte, or, sql } from "drizzle-orm";
 import {
   HISTORY_BACKUP_MAX_ACCOUNT_BYTES,
@@ -45,8 +46,12 @@ export function setHistoryBackupTestHooks(hooks: HistoryBackupTestHooks): void {
   testHooks = hooks;
 }
 
-function objectKey(account: string, kind: ObjectKind, id: string, generation: number): string {
-  return `history-backup/${account}/${kind}/${id}/g${generation}`;
+function objectKey(account: string, kind: ObjectKind, id: string, generation: number, attemptId: string): string {
+  return `history-backup/${account}/${kind}/${id}/g${generation}/${attemptId}`;
+}
+
+function newAttemptId(): string {
+  return randomBytes(8).toString("hex");
 }
 
 function emptyMetadata(): HistoryBackupMetadata {
@@ -196,54 +201,55 @@ async function adjustQuota(
   }
 }
 
+async function contentObjects(
+  tx: Tx,
+  account: string,
+  kind: ObjectKind,
+  contentId: string,
+  generation: number,
+): Promise<ObjectRow[]> {
+  return tx
+    .select()
+    .from(historyBackupObjects)
+    .where(
+      and(
+        eq(historyBackupObjects.account, account),
+        eq(historyBackupObjects.kind, kind),
+        eq(historyBackupObjects.contentId, contentId),
+        eq(historyBackupObjects.generation, generation),
+      ),
+    );
+}
+
 async function reserveObject(
   tx: Tx,
-  input: { account: string; key: string; generation: number; kind: ObjectKind; size: number },
+  input: {
+    account: string;
+    key: string;
+    generation: number;
+    kind: ObjectKind;
+    size: number;
+    attemptId: string;
+    contentId: string;
+    countQuota: boolean;
+  },
 ): Promise<void> {
-  const existing = await loadObject(tx, input.account, input.key);
-  if (existing?.state === "live") return;
-  if (existing?.state === "pending" && existing.generation === input.generation && existing.refcount > 0) {
-    await tx
-      .update(historyBackupObjects)
-      .set({
-        refcount: existing.refcount + 1,
-        notBefore: graceDeadline(),
-        nextAttemptAt: graceDeadline(),
-        updatedAt: new Date(),
-      })
-      .where(and(eq(historyBackupObjects.account, input.account), eq(historyBackupObjects.objectKey, input.key)));
-    return;
-  }
-  await tx
-    .insert(historyBackupObjects)
-    .values({
-      account: input.account,
-      objectKey: input.key,
-      state: "pending",
-      generation: input.generation,
-      refcount: 1,
-      reservedBytes: input.size,
-      kind: input.kind,
-      notBefore: graceDeadline(),
-      nextAttemptAt: graceDeadline(),
-      attempts: 0,
-      updatedAt: new Date(),
-    })
-    .onConflictDoUpdate({
-      target: [historyBackupObjects.account, historyBackupObjects.objectKey],
-      set: {
-        state: "pending",
-        generation: input.generation,
-        refcount: 1,
-        reservedBytes: input.size,
-        kind: input.kind,
-        notBefore: graceDeadline(),
-        nextAttemptAt: graceDeadline(),
-        attempts: 0,
-        updatedAt: new Date(),
-      },
-    });
-  await adjustQuota(tx, input.account, input.kind, input.size, 1);
+  await tx.insert(historyBackupObjects).values({
+    account: input.account,
+    objectKey: input.key,
+    state: "pending",
+    generation: input.generation,
+    refcount: 1,
+    reservedBytes: input.countQuota ? input.size : 0,
+    kind: input.kind,
+    attemptId: input.attemptId,
+    contentId: input.contentId,
+    notBefore: graceDeadline(),
+    nextAttemptAt: graceDeadline(),
+    attempts: 0,
+    updatedAt: new Date(),
+  });
+  if (input.countQuota) await adjustQuota(tx, input.account, input.kind, input.size, 1);
 }
 
 async function releaseReservation(
@@ -251,13 +257,14 @@ async function releaseReservation(
   account: string,
   key: string,
   generation: number,
+  attemptId: string,
 ): Promise<ObjectRow | null> {
   const row = await loadObject(tx, account, key);
   if (!row) {
-    await markDeleting(tx, account, key, generation, key.includes("/wrapper/") ? "wrapper" : "chunk");
+    await markDeleting(tx, account, key, generation, key.includes("/wrapper/") ? "wrapper" : "chunk", attemptId);
     return null;
   }
-  if (row.generation !== generation) return row;
+  if (row.generation !== generation || row.attemptId !== attemptId) return row;
   const accountRow = await loadAccount(tx, account);
   const current = accountRow?.generation === generation;
   const nextRef = Math.max(row.refcount - 1, 0);
@@ -276,7 +283,25 @@ async function releaseReservation(
     return { ...row, refcount: nextRef };
   }
   if (current && row.reservedBytes > 0) {
-    await adjustQuota(tx, account, row.kind === "wrapper" ? "wrapper" : "chunk", -row.reservedBytes, -1);
+    const siblings = await contentObjects(
+      tx,
+      account,
+      row.kind === "wrapper" ? "wrapper" : "chunk",
+      row.contentId,
+      generation,
+    );
+    const liveHeir = siblings.find((item) => item.objectKey !== key && item.state === "live");
+    const heir = siblings.find((item) => item.objectKey !== key && item.state === "pending" && item.refcount > 0);
+    if (liveHeir) {
+      // The live sibling already owns the quota for this content.
+    } else if (heir) {
+      await tx
+        .update(historyBackupObjects)
+        .set({ reservedBytes: row.reservedBytes, updatedAt: new Date() })
+        .where(and(eq(historyBackupObjects.account, account), eq(historyBackupObjects.objectKey, heir.objectKey)));
+    } else {
+      await adjustQuota(tx, account, row.kind === "wrapper" ? "wrapper" : "chunk", -row.reservedBytes, -1);
+    }
   }
   await tx
     .insert(historyBackupObjects)
@@ -288,6 +313,8 @@ async function releaseReservation(
       refcount: 0,
       reservedBytes: 0,
       kind: row.kind,
+      attemptId: row.attemptId,
+      contentId: row.contentId,
       notBefore: new Date(),
       nextAttemptAt: new Date(),
       attempts: 0,
@@ -313,6 +340,7 @@ async function markDeleting(
   key: string,
   generation: number,
   kind: ObjectKind,
+  attemptId = "legacy",
 ): Promise<void> {
   await tx
     .insert(historyBackupObjects)
@@ -324,6 +352,8 @@ async function markDeleting(
       refcount: 0,
       reservedBytes: 0,
       kind,
+      attemptId,
+      contentId: "",
       notBefore: new Date(),
       nextAttemptAt: new Date(),
       attempts: 0,
@@ -343,19 +373,30 @@ async function markDeleting(
     });
 }
 
-async function abortUpload(db: Database, account: string, key: string, generation: number): Promise<void> {
+async function abortUpload(
+  db: Database,
+  account: string,
+  key: string,
+  generation: number,
+  attemptId: string,
+): Promise<void> {
   await db.transaction(async (tx) => {
     await lockAccount(tx, account);
     const row = await loadObject(tx, account, key, true);
     const accountRow = await loadAccount(tx, account);
     if (!row) {
-      await markDeleting(tx, account, key, generation, key.includes("/wrapper/") ? "wrapper" : "chunk");
+      await markDeleting(tx, account, key, generation, key.includes("/wrapper/") ? "wrapper" : "chunk", attemptId);
       return;
     }
-    if (row.state !== "pending" || row.generation !== generation || accountRow?.generation !== generation) {
+    if (
+      row.state !== "pending" ||
+      row.generation !== generation ||
+      row.attemptId !== attemptId ||
+      accountRow?.generation !== generation
+    ) {
       return;
     }
-    await releaseReservation(tx, account, key, generation);
+    await releaseReservation(tx, account, key, generation, attemptId);
   });
 }
 
@@ -388,31 +429,40 @@ export async function putHistoryBackupChunk(
     const row = await loadAccount(tx, account);
     if (!row) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is missing");
     if (!row.enabled) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is turned off");
-    const key = objectKey(account, "chunk", input.sha256, row.generation);
+    const prefix = `history-backup/${account}/chunk/${input.sha256}/g${row.generation}/`;
     const existing = await tx
       .select()
       .from(historyBackupChunks)
       .where(and(eq(historyBackupChunks.account, account), eq(historyBackupChunks.chunkId, input.sha256)))
       .limit(1);
-    if (existing[0] && existing[0].objectKey === key) {
-      return { existing: existing[0], key, generation: row.generation };
+    if (existing[0] && existing[0].objectKey.startsWith(prefix)) {
+      return { existing: existing[0], key: existing[0].objectKey, generation: row.generation, attemptId: "" };
     }
-    const inflight = await loadObject(tx, account, key);
+    const siblings = await contentObjects(tx, account, "chunk", input.sha256, row.generation);
+    if (siblings.some((item) => item.state === "deleting")) {
+      throw new HttpError(409, ErrorCode.CONFLICT, "history backup object is being deleted");
+    }
+    const inflight = siblings.some((item) => item.state === "pending" && item.refcount > 0);
     if (
-      !(inflight?.state === "pending" && inflight.generation === row.generation && inflight.refcount > 0) &&
+      !inflight &&
       (row.chunkCount + 1 > HISTORY_BACKUP_MAX_CHUNKS ||
         Number(row.totalBytes) + bytes.byteLength > HISTORY_BACKUP_MAX_ACCOUNT_BYTES)
     ) {
       throw new HttpError(413, ErrorCode.PAYLOAD_TOO_LARGE, "history backup quota exceeded");
     }
+    const attemptId = newAttemptId();
+    const key = objectKey(account, "chunk", input.sha256, row.generation, attemptId);
     await reserveObject(tx, {
       account,
       key,
       generation: row.generation,
       kind: "chunk",
       size: bytes.byteLength,
+      attemptId,
+      contentId: input.sha256,
+      countQuota: !inflight,
     });
-    return { existing: null, key, generation: row.generation };
+    return { existing: null, key, generation: row.generation, attemptId };
   });
   if (prepared.existing) {
     const present = await store.getObject(prepared.key);
@@ -440,11 +490,16 @@ export async function putHistoryBackupChunk(
         .from(historyBackupChunks)
         .where(and(eq(historyBackupChunks.account, account), eq(historyBackupChunks.chunkId, input.sha256)))
         .limit(1);
-      if (existing[0] && existing[0].objectKey === prepared.key) {
-        await releaseReservation(tx, account, prepared.key, prepared.generation);
+      if (existing[0]) {
+        await releaseReservation(tx, account, prepared.key, prepared.generation, prepared.attemptId);
         return existing[0];
       }
-      if (!reservation || reservation.state !== "pending" || reservation.generation !== prepared.generation) {
+      if (
+        !reservation ||
+        reservation.state !== "pending" ||
+        reservation.generation !== prepared.generation ||
+        reservation.attemptId !== prepared.attemptId
+      ) {
         throw new HttpError(409, ErrorCode.CONFLICT, "history backup upload reservation expired");
       }
       if (!reservationOpen(reservation, prepared.generation, new Date())) {
@@ -473,7 +528,7 @@ export async function putHistoryBackupChunk(
           .from(historyBackupChunks)
           .where(and(eq(historyBackupChunks.account, account), eq(historyBackupChunks.chunkId, input.sha256)))
           .limit(1);
-        await releaseReservation(tx, account, prepared.key, prepared.generation);
+        await releaseReservation(tx, account, prepared.key, prepared.generation, prepared.attemptId);
         return again[0]!;
       }
       await tx
@@ -484,7 +539,13 @@ export async function putHistoryBackupChunk(
           reservedBytes: 0,
           updatedAt: new Date(),
         })
-        .where(and(eq(historyBackupObjects.account, account), eq(historyBackupObjects.objectKey, prepared.key)));
+        .where(
+          and(
+            eq(historyBackupObjects.account, account),
+            eq(historyBackupObjects.objectKey, prepared.key),
+            eq(historyBackupObjects.attemptId, prepared.attemptId),
+          ),
+        );
       return insertedRows[0];
     });
     return {
@@ -495,7 +556,7 @@ export async function putHistoryBackupChunk(
       createdAt: inserted.createdAt.toISOString(),
     };
   } catch (cause) {
-    await abortUpload(db, account, prepared.key, prepared.generation);
+    await abortUpload(db, account, prepared.key, prepared.generation, prepared.attemptId);
     throw cause;
   }
 }
@@ -558,31 +619,40 @@ export async function putHistoryBackupWrapper(
     const row = await loadAccount(tx, account);
     if (!row) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is missing");
     if (!row.enabled) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is turned off");
-    const key = objectKey(account, "wrapper", input.sha256, row.generation);
+    const prefix = `history-backup/${account}/wrapper/${input.sha256}/g${row.generation}/`;
     const existing = await tx
       .select()
       .from(historyBackupWrappers)
       .where(and(eq(historyBackupWrappers.account, account), eq(historyBackupWrappers.wrapperId, input.sha256)))
       .limit(1);
-    if (existing[0] && existing[0].objectKey === key) {
-      return { existing: existing[0], key, generation: row.generation };
+    if (existing[0] && existing[0].objectKey.startsWith(prefix)) {
+      return { existing: existing[0], key: existing[0].objectKey, generation: row.generation, attemptId: "" };
     }
-    const inflight = await loadObject(tx, account, key);
+    const siblings = await contentObjects(tx, account, "wrapper", input.sha256, row.generation);
+    if (siblings.some((item) => item.state === "deleting")) {
+      throw new HttpError(409, ErrorCode.CONFLICT, "history backup object is being deleted");
+    }
+    const inflight = siblings.some((item) => item.state === "pending" && item.refcount > 0);
     if (
-      !(inflight?.state === "pending" && inflight.generation === row.generation && inflight.refcount > 0) &&
+      !inflight &&
       (row.wrapperCount >= HISTORY_BACKUP_MAX_WRAPPERS ||
         Number(row.totalBytes) + bytes.byteLength > HISTORY_BACKUP_MAX_ACCOUNT_BYTES)
     ) {
       throw new HttpError(413, ErrorCode.PAYLOAD_TOO_LARGE, "history backup quota exceeded");
     }
+    const attemptId = newAttemptId();
+    const key = objectKey(account, "wrapper", input.sha256, row.generation, attemptId);
     await reserveObject(tx, {
       account,
       key,
       generation: row.generation,
       kind: "wrapper",
       size: bytes.byteLength,
+      attemptId,
+      contentId: input.sha256,
+      countQuota: !inflight,
     });
-    return { existing: null, key, generation: row.generation };
+    return { existing: null, key, generation: row.generation, attemptId };
   });
   if (prepared.existing) {
     const present = await store.getObject(prepared.key);
@@ -610,11 +680,16 @@ export async function putHistoryBackupWrapper(
         .from(historyBackupWrappers)
         .where(and(eq(historyBackupWrappers.account, account), eq(historyBackupWrappers.wrapperId, input.sha256)))
         .limit(1);
-      if (existing[0] && existing[0].objectKey === prepared.key) {
-        await releaseReservation(tx, account, prepared.key, prepared.generation);
+      if (existing[0]) {
+        await releaseReservation(tx, account, prepared.key, prepared.generation, prepared.attemptId);
         return existing[0];
       }
-      if (!reservation || reservation.state !== "pending" || reservation.generation !== prepared.generation) {
+      if (
+        !reservation ||
+        reservation.state !== "pending" ||
+        reservation.generation !== prepared.generation ||
+        reservation.attemptId !== prepared.attemptId
+      ) {
         throw new HttpError(409, ErrorCode.CONFLICT, "history backup upload reservation expired");
       }
       if (!reservationOpen(reservation, prepared.generation, new Date())) {
@@ -642,13 +717,19 @@ export async function putHistoryBackupWrapper(
           .from(historyBackupWrappers)
           .where(and(eq(historyBackupWrappers.account, account), eq(historyBackupWrappers.wrapperId, input.sha256)))
           .limit(1);
-        await releaseReservation(tx, account, prepared.key, prepared.generation);
+        await releaseReservation(tx, account, prepared.key, prepared.generation, prepared.attemptId);
         return again[0]!;
       }
       await tx
         .update(historyBackupObjects)
         .set({ state: "live", refcount: 0, reservedBytes: 0, updatedAt: new Date() })
-        .where(and(eq(historyBackupObjects.account, account), eq(historyBackupObjects.objectKey, prepared.key)));
+        .where(
+          and(
+            eq(historyBackupObjects.account, account),
+            eq(historyBackupObjects.objectKey, prepared.key),
+            eq(historyBackupObjects.attemptId, prepared.attemptId),
+          ),
+        );
       return insertedRows[0];
     });
     return {
@@ -658,7 +739,7 @@ export async function putHistoryBackupWrapper(
       createdAt: inserted.createdAt.toISOString(),
     };
   } catch (cause) {
-    await abortUpload(db, account, prepared.key, prepared.generation);
+    await abortUpload(db, account, prepared.key, prepared.generation, prepared.attemptId);
     throw cause;
   }
 }
@@ -706,6 +787,36 @@ export async function getHistoryBackupWrapper(
   };
 }
 
+export async function deleteHistoryBackupWrapper(
+  db: Database,
+  store: BlobStore,
+  account: string,
+  wrapperId: string,
+): Promise<void> {
+  const key = await db.transaction(async (tx) => {
+    await lockAccount(tx, account);
+    const rows = await tx
+      .select()
+      .from(historyBackupWrappers)
+      .where(and(eq(historyBackupWrappers.account, account), eq(historyBackupWrappers.wrapperId, wrapperId)))
+      .limit(1);
+    const row = rows[0];
+    if (!row) throw new HttpError(404, ErrorCode.NOT_FOUND, NOT_FOUND);
+    const object = await loadObject(tx, account, row.objectKey, true);
+    await tx
+      .delete(historyBackupWrappers)
+      .where(and(eq(historyBackupWrappers.account, account), eq(historyBackupWrappers.wrapperId, wrapperId)));
+    if (object) {
+      await markDeleting(tx, account, row.objectKey, object.generation, "wrapper", object.attemptId);
+    }
+    await adjustQuota(tx, account, "wrapper", -row.size, -1);
+    return row.objectKey;
+  });
+  void sweepHistoryBackupDeletes(db, store, [key]).catch((cause) => {
+    console.error("history backup wrapper delete sweep failed", cause);
+  });
+}
+
 export async function deleteHistoryBackup(db: Database, store: BlobStore, account: string): Promise<void> {
   const keys = await db.transaction(async (tx) => {
     await lockAccount(tx, account);
@@ -714,8 +825,19 @@ export async function deleteHistoryBackup(db: Database, store: BlobStore, accoun
       .select()
       .from(historyBackupObjects)
       .where(eq(historyBackupObjects.account, account));
-    for (const row of objects) {
-      await markDeleting(tx, account, row.objectKey, row.generation, row.kind === "wrapper" ? "wrapper" : "chunk");
+    if (objects.length > 0) {
+      await tx
+        .update(historyBackupObjects)
+        .set({
+          state: "deleting",
+          refcount: 0,
+          reservedBytes: 0,
+          notBefore: new Date(),
+          nextAttemptAt: new Date(),
+          attempts: 0,
+          updatedAt: new Date(),
+        })
+        .where(eq(historyBackupObjects.account, account));
     }
     await tx.delete(historyBackupChunks).where(eq(historyBackupChunks.account, account));
     await tx.delete(historyBackupWrappers).where(eq(historyBackupWrappers.account, account));
@@ -795,7 +917,14 @@ export async function sweepHistoryBackupDeletes(
           if (accountRow?.generation === row.generation && row.reservedBytes > 0) {
             await adjustQuota(tx, account, row.kind === "wrapper" ? "wrapper" : "chunk", -row.reservedBytes, -1);
           }
-          await markDeleting(tx, account, row.objectKey, row.generation, row.kind === "wrapper" ? "wrapper" : "chunk");
+          await markDeleting(
+            tx,
+            account,
+            row.objectKey,
+            row.generation,
+            row.kind === "wrapper" ? "wrapper" : "chunk",
+            row.attemptId,
+          );
         }
         const fresh = await loadObject(tx, account, queued.objectKey);
         if (!fresh || fresh.state === "live" || (fresh.state === "pending" && fresh.refcount > 0)) continue;
@@ -811,17 +940,24 @@ export async function sweepHistoryBackupDeletes(
           await lockAccount(tx, account);
           const fresh = await loadObject(tx, account, row.objectKey);
           if (!fresh) return;
-          if (fresh.state === "live" || (fresh.state === "pending" && fresh.refcount > 0)) return;
+          if (fresh.state !== "deleting" || fresh.attemptId !== row.attemptId) return;
           if (await liveIndexKey(tx, fresh.objectKey)) return;
           await tx
             .delete(historyBackupObjects)
-            .where(and(eq(historyBackupObjects.account, account), eq(historyBackupObjects.objectKey, row.objectKey)));
+            .where(
+              and(
+                eq(historyBackupObjects.account, account),
+                eq(historyBackupObjects.objectKey, row.objectKey),
+                eq(historyBackupObjects.state, "deleting"),
+                eq(historyBackupObjects.attemptId, row.attemptId),
+              ),
+            );
         });
       } catch (cause) {
         await db.transaction(async (tx) => {
           await lockAccount(tx, account);
           const fresh = await loadObject(tx, account, row.objectKey);
-          if (!fresh) return;
+          if (!fresh || fresh.state !== "deleting" || fresh.attemptId !== row.attemptId) return;
           const attempts = fresh.attempts + 1;
           console.error("history backup sweep failed", row.objectKey, cause);
           if (attempts >= SWEEP_MAX_ATTEMPTS) {
@@ -829,8 +965,7 @@ export async function sweepHistoryBackupDeletes(
             const accountRow = await loadAccount(tx, account);
             if (
               accountRow?.generation === fresh.generation &&
-              fresh.reservedBytes > 0 &&
-              fresh.state !== "live"
+              fresh.reservedBytes > 0
             ) {
               await adjustQuota(
                 tx,
@@ -849,13 +984,27 @@ export async function sweepHistoryBackupDeletes(
                 reservedBytes: 0,
                 updatedAt: new Date(),
               })
-              .where(and(eq(historyBackupObjects.account, account), eq(historyBackupObjects.objectKey, row.objectKey)));
+              .where(
+                and(
+                  eq(historyBackupObjects.account, account),
+                  eq(historyBackupObjects.objectKey, row.objectKey),
+                  eq(historyBackupObjects.state, "deleting"),
+                  eq(historyBackupObjects.attemptId, row.attemptId),
+                ),
+              );
           } else {
             const delayMs = Math.min(60 * 60 * 1000, 1000 * 2 ** Math.min(attempts, 10));
             await tx
               .update(historyBackupObjects)
               .set({ attempts, nextAttemptAt: new Date(Date.now() + delayMs), updatedAt: new Date() })
-              .where(and(eq(historyBackupObjects.account, account), eq(historyBackupObjects.objectKey, row.objectKey)));
+              .where(
+                and(
+                  eq(historyBackupObjects.account, account),
+                  eq(historyBackupObjects.objectKey, row.objectKey),
+                  eq(historyBackupObjects.state, "deleting"),
+                  eq(historyBackupObjects.attemptId, row.attemptId),
+                ),
+              );
           }
         });
       }
