@@ -145,11 +145,7 @@ export function createMount(runtime: Runtime) {
 
     const theme = opts.theme ?? "auto";
     const boot = parseHostMessage({ gram: "embed", v: 1, type: "setTheme", theme });
-    const sendBoot = () => {
-      if (boot) post(boot);
-    };
-    iframe.addEventListener("load", sendBoot);
-    if (iframe.contentDocument?.readyState === "complete") sendBoot();
+    if (boot) enqueue(boot);
 
     return {
       open(args) {

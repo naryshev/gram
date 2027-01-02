@@ -90,15 +90,18 @@ describe("@gram/embed loader", () => {
     embed.open({ peer: "0.0.42" });
     embed.setTheme("dark");
     embed.close();
-    expect(posted.every((item) => item.origin === ORIGIN)).toBe(true);
-    expect(posted.map((item) => (item.data as { type: string }).type)).toEqual(["setTheme"]);
+    expect(posted).toEqual([]);
+    dispatch({ gram: "embed", v: 1, type: "ready" }, "https://evil.test", frame.contentWindow);
+    dispatch({ gram: "embed", v: 1, type: "ready" }, ORIGIN, window);
+    expect(posted).toEqual([]);
     dispatch({ gram: "embed", v: 1, type: "ready" }, ORIGIN, frame.contentWindow);
+    expect(posted.every((item) => item.origin === ORIGIN)).toBe(true);
     expect(posted.map((item) => (item.data as { type: string }).type)).toEqual([
-      "setTheme",
       "open",
       "setTheme",
       "close",
     ]);
+    expect((posted[1]?.data as { theme: string }).theme).toBe("dark");
     embed.destroy();
   });
 
@@ -115,7 +118,6 @@ describe("@gram/embed loader", () => {
         },
       },
     });
-    frame.dispatchEvent(new Event("load"));
     embed.open({ peer: "0.0.1" });
     embed.open({ peer: "0.0.2" });
     embed.setTheme("dark");
@@ -139,6 +141,27 @@ describe("@gram/embed loader", () => {
     embed.on("error", (event) => codes.push(event.code));
     for (let i = 0; i < 11; i++) embed.open({ peer: "0.0.7" });
     expect(codes).toEqual(["RATE_LIMITED"]);
+    embed.destroy();
+  });
+
+  it("sends nothing on iframe load and flushes the queued theme after ready", () => {
+    const el = hostEl();
+    const embed = mount(el, { app: APP, gramOrigin: ORIGIN, theme: "dark" });
+    const frame = iframeOf(el);
+    const posted: unknown[] = [];
+    Object.defineProperty(frame, "contentWindow", {
+      configurable: true,
+      value: {
+        postMessage(data: unknown) {
+          posted.push(data);
+        },
+      },
+    });
+    frame.dispatchEvent(new Event("load"));
+    embed.setTheme("light");
+    expect(posted).toEqual([]);
+    dispatch({ gram: "embed", v: 1, type: "ready" }, ORIGIN, frame.contentWindow);
+    expect(posted).toEqual([{ gram: "embed", v: 1, type: "setTheme", theme: "light" }]);
     embed.destroy();
   });
 
