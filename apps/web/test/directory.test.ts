@@ -680,4 +680,79 @@ describe("directory binding verification", () => {
       expect(revoked.has(`${account}/${idA}`)).toBe(false);
     }
   });
+
+  it("keeps a revoked device active at directory times before its revocation", async () => {
+    const wallet = await ed25519Account();
+    const device = await ed25519Account();
+    const raw = device.privateKey.publicKey.toBytesRaw();
+    const deviceId = deriveDeviceId(raw);
+    const account = "0.0.100200";
+    const issued = new Date();
+    const expires = new Date(issued.getTime() + 24 * 60 * 60 * 1000);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const ts = (n: number) => `${nowSec}.${String(n).padStart(9, "0")}`;
+    const text = buildBindingText({
+      network: "mainnet",
+      account,
+      deviceId,
+      deviceSigningKeyHex: hexOf(raw),
+      inboxTopic: "0.0.81",
+      dirTopic: "0.0.77",
+      issuedAt: stamp(issued),
+      expiresAt: stamp(expires),
+      nonce: "1".repeat(32),
+    });
+    const revokeText = buildRevocationText({
+      network: "mainnet",
+      account,
+      deviceId,
+      deviceSigningKeyHex: hexOf(raw),
+      dirTopic: "0.0.77",
+      issuedAt: stamp(new Date()),
+      nonce: "2".repeat(32),
+    });
+    const snapshot: DirectorySnapshotDevice = {
+      deviceId,
+      binding: { text, sig: signWallet(wallet.privateKey, text), keyType: "ed25519" },
+      hcs: { topicId: "0.0.77", sequence: 1, consensusTimestamp: ts(1) },
+      status: "revoked",
+      revocation: {
+        envelope: encodeBase64Url(
+          encodeEnvelope({
+            ver: 1,
+            kind: EnvelopeKind.KEY_REVOKE,
+            offchain: false,
+            body: new Uint8Array(
+              encodeKeyRevokeBody({
+                v: 1,
+                by: "wallet",
+                kt: "ed25519",
+                text: revokeText,
+                sig: signWallet(wallet.privateKey, revokeText),
+              }),
+            ),
+          }),
+        ),
+        hcs: { topicId: "0.0.77", sequence: 4, consensusTimestamp: ts(4) },
+      },
+    };
+    const directory = new LiveDirectory();
+    const activeDevices = new Map<string, Set<string>>();
+    const revoked = new Set<string>();
+    await applyDirectorySnapshot({
+      directory,
+      mirror: mirrorFor(wallet.keyHex),
+      directoryTopic: "0.0.77",
+      account,
+      devices: [snapshot],
+      activeDevices,
+      revoked,
+    });
+    expect(revoked.has(`${account}/${deviceId}`)).toBe(true);
+    expect([...(activeDevices.get(account) ?? [])]).toEqual([]);
+    const before = await directory.activeDevices(account, directory.asOfAt(ts(2)));
+    expect(before.map((item) => item.deviceId)).toEqual([deviceId]);
+    const after = await directory.activeDevices(account, directory.asOfAt(ts(4)));
+    expect(after.map((item) => item.deviceId)).toEqual([]);
+  });
 });

@@ -600,8 +600,9 @@ export const SPIKE_BLOB_ID = encodeBase64Url(new Uint8Array(16));
 
 /**
  * Sole MLS decode. Welcome bodies are opened with `decodeWelcomeBody` before
- * the kind check. Decode is strict: trailing bytes fail. Public messages and
- * proposal content are rejected. An oversize ratchet-tree reference is rejected.
+ * the kind check. Decode is strict: trailing bytes fail. Public messages are
+ * rejected. Private proposals are accepted on `MLS_COMMIT`. An oversize
+ * ratchet-tree reference is rejected.
  */
 export function acceptMlsPayload(
   kind: EnvelopeKindValue,
@@ -623,12 +624,18 @@ export function acceptMlsPayload(
     throw new Error("only private MLS messages are accepted");
   }
   const contentType = message.privateMessage.contentType;
-  if (contentType === contentTypes.proposal) throw new Error("proposal messages are rejected");
   if (kind === EnvelopeKind.MLS_APP && contentType !== contentTypes.application) {
     throw new Error("kind does not match MLS content");
   }
-  if (kind === EnvelopeKind.MLS_COMMIT && contentType !== contentTypes.commit) {
+  if (
+    kind === EnvelopeKind.MLS_COMMIT &&
+    contentType !== contentTypes.commit &&
+    contentType !== contentTypes.proposal
+  ) {
     throw new Error("kind does not match MLS content");
+  }
+  if (kind !== EnvelopeKind.MLS_COMMIT && contentType === contentTypes.proposal) {
+    throw new Error("proposal messages are rejected");
   }
   return message;
 }

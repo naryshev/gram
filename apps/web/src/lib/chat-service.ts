@@ -198,8 +198,10 @@ import {
   createDevice,
   DeviceLoadError,
   devicePkB64,
+  keyPackageNeedsRotation,
   loadDevice,
   readDeviceRecord,
+  rotateKeyPackage,
   saveDevice,
   type StoredDevice,
 } from "./device-keys.js";
@@ -281,6 +283,7 @@ import {
   leafIndicesForDevices,
   peekPrivateMessageEpoch,
   peerAccountFromState,
+  policyOwnerFromState,
   sameGroupId,
   type CommitPolicy,
   type MlsEngine,
@@ -564,6 +567,7 @@ export interface ChatService {
    */
   setGroupPhoto?(groupId: string, photo: string | null): Promise<void>;
   removeGroupMember(groupId: string, account: string): Promise<GroupRecord>;
+  transferGroupOwnership?(groupId: string, newOwner: string): Promise<GroupRecord>;
   leaveGroup(groupId: string): Promise<void>;
   loadGroupThread(groupId: string, options?: EnsureReadyOptions): Promise<ChatBubble[]>;
   sendGroupText(groupId: string, text: string, id?: string): Promise<ChatBubble | void>;
@@ -2849,6 +2853,33 @@ export function createChatService(
     return true;
   }
 
+  async function commitPendingSelfLeaves(threadKey: string): Promise<void> {
+    const thread = threads.get(threadKey);
+    const mls = engine;
+    if (!thread?.mls || !mls || !session) return;
+    if (mls.pendingSelfLeaveAccounts(thread.mls).length === 0) return;
+    try {
+      const committed = await mls.commitPendingSelfLeaves(thread.mls);
+      if (!committed) return;
+      await submitEnvelope(thread.topicId, committed.commitEnvelope, true);
+      thread.mls = committed.state;
+      if (threadKey.startsWith("group:")) {
+        const group = groups.get(threadKey.slice("group:".length));
+        if (group) {
+          const accounts = mls.listAccounts(thread.mls);
+          group.members = group.members.filter((member) => accounts.includes(member));
+          const owner = policyOwnerFromState(thread.mls);
+          if (owner) group.owner = owner;
+          groups.set(group.id, group);
+          persistGroups(session.accountId);
+        }
+      }
+      await persistThread(threadKey, thread);
+    } catch {
+      // Another member may already have committed the leave.
+    }
+  }
+
   function commitPolicyFor(threadKey: string): CommitPolicy {
     const isDm = !threadKey.startsWith("group:");
     if (isDm) return { isDm: true, revoked };
@@ -2967,6 +2998,7 @@ export function createChatService(
     if (mutated) {
       await persistThread(threadKey, thread);
     }
+    await commitPendingSelfLeaves(threadKey);
   }
 
   /**
@@ -3392,7 +3424,14 @@ export function createChatService(
     }
     if (isStale(epoch, accountId) || apiSession !== api) return;
     if (!engine) return;
-    if (remaining !== null && remaining >= 1) return;
+    let rotated = false;
+    if (storedDevice && keyPackageNeedsRotation(storedDevice)) {
+      storedDevice = await rotateKeyPackage(storedDevice);
+      await saveDevice(keyStoreFor(`${accountId}:device`), storedDevice, { replace: true });
+      engine.adoptStoredDevice(storedDevice);
+      rotated = true;
+    }
+    if (!rotated && remaining !== null && remaining >= 1) return;
     const own = encodeBase64Url(engine.encodeOwnKeyPackage());
     await api.client.keypackagesPut({ packages: [own], lastResort: true });
     lastKeyPackageUploadAt = Date.now();
@@ -4801,6 +4840,9 @@ export function createChatService(
       if (!device) {
         device = await createDevice(accountId);
         await saveDevice(store, device);
+      } else if (keyPackageNeedsRotation(device)) {
+        device = await rotateKeyPackage(device);
+        await saveDevice(store, device, { replace: true });
       }
       await finishConversationCleanup(accountId, device.material.deviceId);
       if (!isStale(epoch, accountId)) {
@@ -7550,6 +7592,7 @@ export function createChatService(
           thread.cursor = Math.max(thread.cursor, message.lastSeq);
         }
       }
+      await commitPendingSelfLeaves(peer);
       for (const bubble of working) {
         if (bubble.transactionId && bubble.paymentStatus === "confirmed") {
           noteOutgoingPaymentConfirmed(
@@ -8729,18 +8772,45 @@ export function createChatService(
       return group;
     },
 
+    async transferGroupOwnership(groupId, newOwner) {
+      const current = requireSession();
+      const group = groups.get(groupId);
+      if (!group) throw new Error("That group was not found on this device.");
+      const thread = threads.get(`group:${groupId}`);
+      if (!thread?.mls) throw new Error("Open the group after messaging is ready.");
+      const mls = requireEngine();
+      const owner = policyOwnerFromState(thread.mls) ?? group.owner;
+      if (owner !== current.accountId) throw new Error("Only the group owner can transfer ownership.");
+      const transferred = await mls.transferOwnership(thread.mls, newOwner);
+      await submitEnvelope(thread.topicId, transferred.commitEnvelope, true);
+      thread.mls = transferred.state;
+      group.owner = newOwner;
+      groups.set(group.id, group);
+      persistGroups(current.accountId);
+      await persistThread(`group:${group.id}`, thread);
+      return group;
+    },
+
     async leaveGroup(groupId) {
       const current = requireSession();
       const leavingAccount = current.accountId;
       const group = groups.get(groupId);
       if (!group) throw new Error("That group was not found on this device.");
       const thread = threads.get(`group:${groupId}`);
-      if (thread?.mls && group.owner === current.accountId) {
-        const others = group.members.filter((item) => item !== current.accountId);
+      if (thread?.mls) {
+        const mls = requireEngine();
+        const owner = policyOwnerFromState(thread.mls) ?? group.owner;
+        const others = mls.listAccounts(thread.mls).filter((item) => item !== current.accountId);
+        if (owner === current.accountId && others.length > 0) {
+          throw new Error("Transfer ownership before leaving this group.");
+        }
         if (others.length > 0) {
-          const mls = requireEngine();
-          const removed = await mls.removeAccounts(thread.mls, [current.accountId]);
-          await submitEnvelope(thread.topicId, removed.commitEnvelope, true);
+          const proposed = await mls.proposeSelfLeave(thread.mls);
+          thread.mls = proposed.state;
+          for (const envelope of proposed.envelopes) {
+            await submitEnvelope(thread.topicId, envelope, true);
+          }
+          await persistThread(`group:${groupId}`, thread);
         }
       }
       groups.delete(groupId);
