@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { nodeTypes, type ClientState } from "ts-mls";
 import {
   APP_SESSION_GRANT_EXTENSION_TYPE,
@@ -7,6 +7,17 @@ import {
   encodeAppSessionLeafExtension,
   deriveDeviceId,
 } from "@gram/protocol";
+const flags = vi.hoisted(() => ({ sessions: true }));
+vi.mock("@gram/protocol", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("@gram/protocol")>();
+  return {
+    ...orig,
+    get EMBED_SESSIONS_ENABLED() {
+      return flags.sessions;
+    },
+  };
+});
+
 import { sessionAppsFromState } from "../src/lib/app-session-leaves.js";
 
 const APP = "dapp_0123456789abcdef0123456789abcdef";
@@ -53,6 +64,15 @@ const ses = (account = ACCOUNT, app = APP) => `hedera:mainnet:${account}/ses:${a
 describe("sessionAppsFromState", () => {
   it("reads app ids only from /ses: leaves with a matching grant extension", () => {
     expect(sessionAppsFromState(state([leaf(ses(), [grantExtension()])]))).toEqual([APP]);
+  });
+
+  it("shows no app ids while EMBED_SESSIONS_ENABLED is off", () => {
+    flags.sessions = false;
+    try {
+      expect(sessionAppsFromState(state([leaf(ses(), [grantExtension()])]))).toEqual([]);
+    } finally {
+      flags.sessions = true;
+    }
   });
 
   it("ignores /ses: leaves without a grant extension or with a grant for another app", () => {

@@ -1,12 +1,20 @@
 import { importWrappedState } from "@gram/crypto";
-import { validateAppSessionLeafExtensions } from "@gram/protocol";
+import { EMBED_SESSIONS_ENABLED, validateAppSessionLeafExtensions } from "@gram/protocol";
 import { nodeTypes, type ClientState } from "ts-mls";
 import { indexedDbKeyStore } from "./keystore-idb.js";
 import { useSession } from "../state/session.js";
 
-/** App ids from `/ses:<dappId>:<sessionId>` leaves in the MLS tree whose grant extension validates. */
+/**
+ * App ids from `/ses:<dappId>:<sessionId>` leaves in the MLS tree whose grant extension validates.
+ *
+ * P160-3: validateAppSessionLeafExtensions checks structure only. It does not verify grant
+ * signatures, grant expiry or session revocation. Before EMBED_SESSIONS_ENABLED is turned on,
+ * "via <App>" must come only from leaves that passed the D1 admission checks, and must be hidden
+ * when the governing grant has expired or the session is revoked or tombstoned.
+ */
 export function sessionAppsFromState(state: ClientState): string[] {
   const apps = new Set<string>();
+  if (!EMBED_SESSIONS_ENABLED) return [];
   for (let i = 0; i < state.ratchetTree.length; i += 2) {
     const node = state.ratchetTree[i];
     if (!node || node.nodeType !== nodeTypes.leaf) continue;

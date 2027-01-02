@@ -26,6 +26,7 @@ const HANDLE = "handleBBBBBBBBBBBBBBBB";
 
 const b64 = (b: Uint8Array) => encodeBase64Url(b);
 
+
 async function registryEntry(appId: string, name: string, domains: string[], status = "approved") {
   await import("../src/polyfills.js");
   const { PrivateKey } = await import("@hiero-ledger/sdk");
@@ -166,11 +167,22 @@ describe("context title validation", () => {
     }
     expect(validContextTitle("e\u0301")).toBeNull();
     expect(validContextTitle("x".repeat(121))).toBeNull();
+    for (const cp of [0x115f, 0x1160, 0x3164, 0xffa0, 0x034f, 0x17b4, 0x17b5, 0xfe0f, 0xe0100, 0x180b, 0x180d, 0x2800]) {
+      expect(validContextTitle("Listing" + String.fromCodePoint(cp) + " #123")).toBeNull();
+    }
+    expect(validContextTitle("\u3164\u3164")).toBeNull();
   });
 
   it("shows punycode domains in both forms", () => {
     expect(displayDomain("xn--mnchen-3ya.de")).toBe("münchen.de (xn--mnchen-3ya.de)");
     expect(displayDomain("hashpop.io")).toBe("hashpop.io");
+  });
+
+  it("shows only the ASCII form when a decoded punycode label has invisible characters", () => {
+    const filler = "xn--" + "ab-3w4a";
+    expect(displayDomain(`${filler}.com`)).toBe(`${filler}.com`);
+    const vs = "xn--ab-372n";
+    expect(displayDomain(`${vs}.com`)).toBe(`${vs}.com`);
   });
 });
 

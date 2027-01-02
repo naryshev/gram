@@ -2,9 +2,6 @@ const APP_ID_RE = /^dapp_[0-9a-f]{32}$/;
 const CONVERSATION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const DOMAIN_RE =
   /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-const UNSAFE_RE =
-  /[\u0000-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF\uFFF9-\uFFFB]|\uDB40[\uDC00-\uDC7F]/gu; // eslint-disable-line no-control-regex -- strips control characters
-
 export const MAX_CONTEXT_TITLE = 120;
 export const MAX_APP_NAME = 60;
 
@@ -30,16 +27,14 @@ export function isAppName(value: unknown): value is string {
   return true;
 }
 
-export function stripUnsafeText(text: string): string {
-  return text.replace(UNSAFE_RE, "");
-}
-
-const UNSAFE_TITLE_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]|[\uD800-\uDFFF]/u;
+const UNSAFE_TITLE_RE =
+  /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]|[\uD800-\uDFFF]/u;
 
 /**
  * Context title after decryption: returned unchanged only when valid, otherwise null.
  * Rejects (never strips) control, format, bidi, zero-width and tag characters, lone
- * surrogates and line separators; requires NFC, 1..120 code points, not only whitespace.
+ * surrogates, line separators, default-ignorable characters (Hangul fillers, CGJ,
+ * variation selectors, ...) and U+2800; requires NFC, 1..120 code points, not only whitespace.
  */
 export function validContextTitle(value: unknown): string | null {
   if (typeof value !== "string") return null;
@@ -109,7 +104,8 @@ export function displayDomain(domain: string): string {
     const unicode = decodePunycodeLabel(label.slice(4));
     if (unicode === null || unicode === label) return label;
     punycode = true;
-    return stripUnsafeText(unicode);
+    if (UNSAFE_TITLE_RE.test(unicode) || unicode !== unicode.normalize("NFC")) return label;
+    return unicode;
   });
   const unicode = decoded.join(".");
   return punycode && unicode !== ascii ? `${unicode} (${ascii})` : ascii;
