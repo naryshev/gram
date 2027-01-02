@@ -27,7 +27,7 @@ export class LiveDirectory extends MemoryDirectory {
   override asOfAt(consensusTimestamp: string): number {
     let seq = 0;
     for (const event of this.stamps) {
-      if (compareTimestamp(event.consensusTimestamp, consensusTimestamp) <= 0) seq = event.seq;
+      if (compareTimestamp(event.consensusTimestamp, consensusTimestamp) <= 0) seq = Math.max(seq, event.seq);
     }
     return seq;
   }
