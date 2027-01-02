@@ -369,11 +369,39 @@ async function waitForReady(page, timeoutMs = 8000) {
   return false;
 }
 
+async function pinIfNeeded(page) {
+  if (await waitForReady(page, 1500)) return { auto: true, pinned: true };
+  await page.evaluate(() => {
+    const iframe = document.querySelector("iframe");
+    const gramOrigin = window.__GRAM_VERIFY_HOST__.gramOrigin;
+    iframe.contentWindow.postMessage({ gram: "embed", v: 1, type: "setTheme", theme: "light" }, gramOrigin);
+  });
+  return { auto: false, pinned: await waitForReady(page, 4000) };
+}
+
+export async function checkHandshakeReady(browser, state) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto(state.HOST_URL, { waitUntil: "domcontentloaded" });
+  const auto = await waitForReady(page, 8000);
+  await context.close();
+  if (!auto) {
+    return result(
+      "handshake-ready",
+      "#127",
+      "FAIL",
+      "loader boot setTheme on iframe load arrived before the widget listener; no ready after 8s",
+    );
+  }
+  return result("handshake-ready", "#127", "PASS", "widget posted ready after loader boot");
+}
+
 export async function checkPostPinBadMessage(browser, state) {
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.goto(state.HOST_URL, { waitUntil: "domcontentloaded" });
-  if (!(await waitForReady(page))) {
+  const pin = await pinIfNeeded(page);
+  if (!pin.pinned) {
     await context.close();
     return result("post-pin-bad", "#127", "BLOCKED", "widget never posted ready, so post-pin BAD_MESSAGE is not drivable");
   }
@@ -401,7 +429,8 @@ export async function checkPostPinPeerAndRate(browser, state) {
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.goto(state.HOST_URL, { waitUntil: "domcontentloaded" });
-  if (!(await waitForReady(page))) {
+  const pin = await pinIfNeeded(page);
+  if (!pin.pinned) {
     await context.close();
     return result("post-pin-rate", "#127", "BLOCKED", "widget never posted ready");
   }
@@ -489,6 +518,7 @@ export async function runLiveChecks({ repoRoot, state, browser }) {
   checks.push(await checkCspNoneWithoutDev(repoRoot));
   checks.push(await checkUnregisteredFrame(browser, state));
   checks.push(await checkDemoHostFrame(browser, state));
+  checks.push(await checkHandshakeReady(browser, state));
   checks.push(await checkPostPinBadMessage(browser, state));
   checks.push(await checkPostPinPeerAndRate(browser, state));
   checks.push(await checkRegistryRemoval(browser, state));
