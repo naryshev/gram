@@ -271,6 +271,7 @@ import { withPaymentSendLock } from "./payment-lock.js";
 import { indexedDbKeyStore, type DeviceKeyStore } from "./keystore-idb.js";
 import { createMirrorClient, paymentRedemptionKey, type MirrorClient } from "./mirror.js";
 import {
+  MlsKeyPackageBindingError,
   MlsPolicyError,
   accountsFromState,
   accountsFromWelcomeBody,
@@ -866,6 +867,14 @@ function defaultBlobStore(): BlobStore {
 
 function utcStamp(date: Date): string {
   return date.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function skipRejectedKeyPackage(
+  binding: { account: string; deviceId: string },
+  cause: unknown,
+): void {
+  if (!(cause instanceof MlsKeyPackageBindingError)) throw cause;
+  console.warn(`[gram] skipped KeyPackage for account ${binding.account} device ${binding.deviceId}`);
 }
 
 function nonceHex(): string {
@@ -2840,6 +2849,28 @@ export function createChatService(
     writeAccountJson(UNDECRYPTABLE_KEY, accountId, map);
   }
 
+  function clearThreadUndecryptable(accountId: string, threadKey: string): void {
+    const map = readAccountJson<Record<string, boolean>>(UNDECRYPTABLE_KEY, accountId, {});
+    if (!map[threadKey]) return;
+    delete map[threadKey];
+    writeAccountJson(UNDECRYPTABLE_KEY, accountId, map);
+  }
+
+  function cachedPlaintextCovers(accountId: string, threadKey: string, message: LedgerMessage): boolean {
+    return cachedBubblesFor(accountId, threadKey).some(
+      (bubble) =>
+        bubble.sequence === message.lastSeq ||
+        (Boolean(bubble.consensusTimestamp) && bubble.consensusTimestamp === message.consensusTimestamp),
+    );
+  }
+
+  function markUndecryptableApp(accountId: string, threadKey: string, message: LedgerMessage): void {
+    // Own sends stay in the local bubble cache; re-reading that ciphertext fails after
+    // the sender ratchet advances and is not pre-link history.
+    if (cachedPlaintextCovers(accountId, threadKey, message)) return;
+    markThreadUndecryptable(accountId, threadKey);
+  }
+
   const KEYPACKAGE_MISS_COOLDOWN_MS = 30_000;
   const keyPackageMissUntil = new Map<string, number>();
 
@@ -2955,7 +2986,7 @@ export function createChatService(
             break;
           }
         } else if (env?.kind === EnvelopeKind.MLS_APP) {
-          markThreadUndecryptable(accountId, threadKey);
+          markUndecryptableApp(accountId, threadKey, message);
         }
         thread.cursor = Math.max(thread.cursor, message.lastSeq);
         mutated = true;
@@ -3036,9 +3067,10 @@ export function createChatService(
           if (hex !== binding.deviceSigningKeyHex) continue;
           keyPackageMissUntil.delete(key);
           toAdd.push(
-            mls.importPeer({
+            await mls.importPeer({
               account: binding.account,
               deviceId: binding.deviceId,
+              deviceSigningKeyHex: binding.deviceSigningKeyHex,
               keyPackage,
             }),
           );
@@ -5420,14 +5452,19 @@ export function createChatService(
       for (const binding of peerActive) {
         const keyPackage = await findPeerKeyPackage(binding, explicit);
         if (!keyPackage) continue;
-        peerDevices.push(
-          mls.importPeer({
-            account: binding.account,
-            deviceId: binding.deviceId,
-            keyPackage,
-          }),
-        );
-        inboxes.push(binding.inboxTopic);
+        try {
+          peerDevices.push(
+            await mls.importPeer({
+              account: binding.account,
+              deviceId: binding.deviceId,
+              deviceSigningKeyHex: binding.deviceSigningKeyHex,
+              keyPackage,
+            }),
+          );
+          inboxes.push(binding.inboxTopic);
+        } catch (cause) {
+          skipRejectedKeyPackage(binding, cause);
+        }
       }
       if (peerDevices.length === 0) {
         return {
@@ -5447,9 +5484,10 @@ export function createChatService(
         try {
           const keyPackage = await findPeerKeyPackage(binding, explicit);
           if (!keyPackage) continue;
-          const imported = mls.importPeer({
+          const imported = await mls.importPeer({
             account: binding.account,
             deviceId: binding.deviceId,
+            deviceSigningKeyHex: binding.deviceSigningKeyHex,
             keyPackage,
           });
           const hpke = encodeBase64Url(imported.publicPackage.leafNode.hpkePublicKey);
@@ -7313,6 +7351,10 @@ export function createChatService(
         markStartupEnd("history-fetch", peer);
         return notes;
       }
+      if (!thread.mls && apiSession) {
+        await pollInboxInternal(interactive, { skipPendingDms: true }).catch(() => []);
+        thread = threads.get(peer) ?? thread;
+      }
       await syncDirectory();
       markStartupStart("history-fetch");
       const messages: LedgerMessage[] = [];
@@ -7359,12 +7401,15 @@ export function createChatService(
       };
 
       const policy = commitPolicyFor(peer);
+      const loadCursor = thread.cursor;
+      let sawUndecryptableApp = false;
       for (const message of messages) {
         if (!thread.mls) {
           const env = decodeEnvelope(message.payload);
           if (env?.kind === EnvelopeKind.MLS_APP) {
             markThreadUndecryptable(current.accountId, peer);
           }
+          // Leave the cursor so the same envelopes can decrypt after the Welcome is applied.
           continue;
         }
         try {
@@ -7586,7 +7631,10 @@ export function createChatService(
           } else if (env?.kind === EnvelopeKind.MLS_APP) {
             // Record undecryptable application messages (e.g. from before this device was linked)
             // so the UI shows a clear placeholder instead of a blank thread.
-            markThreadUndecryptable(current.accountId, peer);
+            if (!cachedPlaintextCovers(current.accountId, peer, message)) {
+              sawUndecryptableApp = true;
+              markThreadUndecryptable(current.accountId, peer);
+            }
           }
           thread.cursor = Math.max(thread.cursor, message.lastSeq);
         }
@@ -7787,6 +7835,9 @@ export function createChatService(
       }
       await persistThread(peer, thread);
       if (session?.accountId !== current.accountId) return working;
+      if (thread.mls && loadCursor === 0 && !sawUndecryptableApp) {
+        clearThreadUndecryptable(current.accountId, peer);
+      }
       const convId = topicConversationIds.get(thread.topicId);
       if (convId && apiSession) {
         void this.loadReceipts?.(convId);
@@ -7889,6 +7940,9 @@ export function createChatService(
           };
           if (session?.accountId === current.accountId) {
             rememberBubbles(current.accountId, peer, [sentBubble]);
+          }
+          if (posted.lastSeq === thread.cursor + 1) {
+            thread.cursor = posted.lastSeq;
           }
           await persistThread(peer, thread);
           return sentBubble;
@@ -8816,10 +8870,20 @@ export function createChatService(
       try {
         const posted = await submitEnvelope(thread.topicId, encrypted.envelope, true);
         const sentBubble: ChatBubble | undefined = session
-          ? { id: msgId, from: session.accountId, text, consensusTimestamp: posted.consensusTimestamp }
+          ? {
+              id: msgId,
+              from: session.accountId,
+              text,
+              consensusTimestamp: posted.consensusTimestamp,
+              sequence: posted.lastSeq,
+              topicId: thread.topicId,
+            }
           : undefined;
         if (session && sentBubble) {
           rememberBubbles(session.accountId, `group:${groupId}`, [sentBubble]);
+        }
+        if (posted.lastSeq === thread.cursor + 1) {
+          thread.cursor = posted.lastSeq;
         }
         await persistThread(`group:${groupId}`, thread);
         return sentBubble;
@@ -10010,16 +10074,23 @@ export function createChatService(
           if (tolerateMissing) continue;
           throw new Error(`${account} has a verified binding, but no KeyPackage is available yet.`);
         }
-        accountInboxes.push(binding.inboxTopic);
-        accountDevices.push(
-          mls.importPeer({
+        try {
+          const imported = await mls.importPeer({
             account: binding.account,
             deviceId: binding.deviceId,
+            deviceSigningKeyHex: binding.deviceSigningKeyHex,
             keyPackage,
-          }),
-        );
+          });
+          accountInboxes.push(binding.inboxTopic);
+          accountDevices.push(imported);
+        } catch (cause) {
+          skipRejectedKeyPackage(binding, cause);
+        }
       }
       if (accountDevices.length === 0) {
+        if (!tolerateMissing) {
+          throw new Error(`${account} has a verified binding, but no KeyPackage is available yet.`);
+        }
         missing.push(account);
         continue;
       }

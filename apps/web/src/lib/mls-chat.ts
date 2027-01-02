@@ -12,6 +12,7 @@ import {
   addProposals,
   authServiceFor,
   createSpikeContext,
+  deviceIdentity,
   encryptApplication,
   exportedRatchetTree,
   leafIndicesForAccount,
@@ -28,13 +29,16 @@ import {
   createCommit,
   createGroup,
   decode,
+  defaultCredentialTypes,
   encode,
   joinGroup,
+  keyPackageEncoder,
   mlsMessageDecoder,
   mlsMessageEncoder,
   protocolVersions,
   wireformats,
   type ClientState,
+  type CiphersuiteImpl,
   type KeyPackage,
   type MlsMessage,
   type PrivateKeyPackage,
@@ -71,6 +75,13 @@ export class MlsPolicyError extends Error {
   }
 }
 
+export class MlsKeyPackageBindingError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MlsKeyPackageBindingError";
+  }
+}
+
 export interface MlsEngine {
   ctx: SpikeContext;
   directory: LiveDirectory;
@@ -80,8 +91,9 @@ export interface MlsEngine {
   importPeer(input: {
     account: string;
     deviceId: string;
+    deviceSigningKeyHex: string;
     keyPackage: Uint8Array;
-  }): DeviceMaterial;
+  }): Promise<DeviceMaterial>;
   openDirect(peer: DeviceMaterial): Promise<OpenDirectResult>;
   createGroup(peers: DeviceMaterial[]): Promise<OpenDirectResult>;
   addMembers(state: ClientState, peers: DeviceMaterial[], removeIndices?: number[]): Promise<OpenDirectResult>;
@@ -107,6 +119,113 @@ function encodeKeyPackageBytes(keyPackage: KeyPackage): Uint8Array {
     version: protocolVersions.mls10,
     keyPackage,
   });
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let out = "";
+  for (const byte of bytes) out += byte.toString(16).padStart(2, "0");
+  return out;
+}
+
+function mlsVarLenSize(length: number): number {
+  if (length < 64) return 1;
+  if (length < 16384) return 2;
+  if (length < 0x40000000) return 4;
+  throw new MlsKeyPackageBindingError("KeyPackage signature length is invalid");
+}
+
+function encodeMlsVarLen(bytes: Uint8Array): Uint8Array {
+  const prefix = mlsVarLenSize(bytes.length);
+  const out = new Uint8Array(prefix + bytes.length);
+  if (prefix === 1) {
+    out[0] = bytes.length;
+  } else if (prefix === 2) {
+    out[0] = ((bytes.length >> 8) & 0b00111111) | 0b01000000;
+    out[1] = bytes.length & 0xff;
+  } else {
+    out[0] = ((bytes.length >> 24) & 0b00111111) | 0b10000000;
+    out[1] = (bytes.length >> 16) & 0xff;
+    out[2] = (bytes.length >> 8) & 0xff;
+    out[3] = bytes.length & 0xff;
+  }
+  out.set(bytes, prefix);
+  return out;
+}
+
+function keyPackageTbsBytes(keyPackage: KeyPackage): Uint8Array {
+  const encoded = encode(keyPackageEncoder, keyPackage);
+  const trailer = mlsVarLenSize(keyPackage.signature.length) + keyPackage.signature.length;
+  if (trailer >= encoded.length) {
+    throw new MlsKeyPackageBindingError("KeyPackage signature is invalid");
+  }
+  return encoded.subarray(0, encoded.length - trailer);
+}
+
+async function verifyMlsLabel(
+  cipherSuite: CiphersuiteImpl,
+  publicKey: Uint8Array,
+  label: string,
+  content: Uint8Array,
+  signature: Uint8Array,
+): Promise<boolean> {
+  const labeled = new TextEncoder().encode(`MLS 1.0 ${label}`);
+  const labeledEnc = encodeMlsVarLen(labeled);
+  const contentEnc = encodeMlsVarLen(content);
+  const message = new Uint8Array(labeledEnc.length + contentEnc.length);
+  message.set(labeledEnc, 0);
+  message.set(contentEnc, labeledEnc.length);
+  return cipherSuite.signature.verify(publicKey, message, signature);
+}
+
+async function assertBoundKeyPackage(
+  cipherSuite: CiphersuiteImpl,
+  directory: LiveDirectory,
+  input: {
+    account: string;
+    deviceId: string;
+    deviceSigningKeyHex: string;
+    publicPackage: KeyPackage;
+  },
+): Promise<void> {
+  const expectedIdentity = deviceIdentity("mainnet", input.account, input.deviceId);
+  const credential = input.publicPackage.leafNode.credential;
+  if (credential.credentialType !== defaultCredentialTypes.basic || !("identity" in credential)) {
+    throw new MlsKeyPackageBindingError("KeyPackage credential type is not a Gram device identity");
+  }
+  const identity = new TextDecoder().decode(credential.identity);
+  if (identity !== expectedIdentity) {
+    throw new MlsKeyPackageBindingError(
+      "KeyPackage credential identity does not match the claimed account/device",
+    );
+  }
+  const actualKeyHex = bytesToHex(input.publicPackage.leafNode.signaturePublicKey);
+  if (actualKeyHex !== input.deviceSigningKeyHex.toLowerCase()) {
+    throw new MlsKeyPackageBindingError(
+      "KeyPackage signing key does not match the verified device key",
+    );
+  }
+  const active = await directory.activeDevices(input.account, directory.head());
+  const bound = active.find(
+    (device) =>
+      device.network === "mainnet" &&
+      device.deviceId === input.deviceId &&
+      bytesToHex(device.signaturePublicKey) === actualKeyHex,
+  );
+  if (!bound) {
+    throw new MlsKeyPackageBindingError(
+      "KeyPackage is not bound to an active directory device",
+    );
+  }
+  const signatureValid = await verifyMlsLabel(
+    cipherSuite,
+    input.publicPackage.leafNode.signaturePublicKey,
+    "KeyPackageTBS",
+    keyPackageTbsBytes(input.publicPackage),
+    input.publicPackage.signature,
+  );
+  if (!signatureValid) {
+    throw new MlsKeyPackageBindingError("KeyPackage signature is invalid");
+  }
 }
 
 export { decodeKeyPackageBytes } from "./device-keys.js";
@@ -146,13 +265,19 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
     encodeOwnKeyPackage() {
       return encodeKeyPackageBytes(device.publicPackage);
     },
-    importPeer(input) {
+    async importPeer(input) {
       const publicPackage = decodeKeyPackageBytes(input.keyPackage);
+      await assertBoundKeyPackage(ctx.cipherSuite, directory, {
+        account: input.account,
+        deviceId: input.deviceId,
+        deviceSigningKeyHex: input.deviceSigningKeyHex,
+        publicPackage,
+      });
       const material: DeviceMaterial = {
         network: "mainnet",
         account: input.account,
         deviceId: input.deviceId,
-        identity: `hedera:mainnet:${input.account}/dev:${input.deviceId}`,
+        identity: deviceIdentity("mainnet", input.account, input.deviceId),
         publicPackage,
       };
       return material;
