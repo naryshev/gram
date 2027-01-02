@@ -5,6 +5,7 @@ interface ImportMetaEnv {
   readonly VITE_GRAM_DIRECTORY_TOPIC?: string;
   readonly VITE_GRAM_BLOB_ENDPOINT?: string;
   readonly VITE_GRAM_API_URL?: string;
+  readonly VITE_GRAM_VERIFY?: string;
 }
 
 interface ImportMeta {

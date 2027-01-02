@@ -40,6 +40,8 @@ export interface ApiConfig {
   exploreIndexerEnabled: boolean;
   exploreIndexerIntervalMs: number;
   exploreCacheTtlMs: number;
+  /** Local verification fixture. Never enabled outside development/test. */
+  verifyEnabled: boolean;
 }
 
 function isDevLike(env: NodeJS.ProcessEnv): boolean {
@@ -130,6 +132,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     allowDevFallbacks ? DEV_DATABASE_URL : undefined,
   );
   const jwtSecret = required(env, "JWT_SECRET", allowDevFallbacks ? DEV_JWT_SECRET : undefined);
+  const verifyRequested = parseBooleanFlag(env.GRAM_VERIFY) === true;
+
+  if (verifyRequested && !allowDevFallbacks) {
+    throw new Error("GRAM_VERIFY is only allowed when NODE_ENV is development or test");
+  }
 
   if (!allowDevFallbacks) {
     if (jwtSecret === DEV_JWT_SECRET) {
@@ -212,5 +219,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       parseBooleanFlag(env.EXPLORE_INDEXER_ENABLED) ?? !allowDevFallbacks,
     exploreIndexerIntervalMs: parsePositiveInt(env, "EXPLORE_INDEXER_INTERVAL_MS", "30000"),
     exploreCacheTtlMs: parsePositiveInt(env, "EXPLORE_CACHE_TTL_MS", String(15 * 60 * 1000)),
+    verifyEnabled: verifyRequested && allowDevFallbacks,
   };
 }

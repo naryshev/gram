@@ -9,6 +9,10 @@ export class FakeHcsRelay implements HcsRelay {
     this.ledger = ledger;
   }
 
+  static withWallClock(): FakeHcsRelay {
+    return new FakeHcsRelay(new FakeLedger({ wallClock: true }));
+  }
+
   setAccountKey(account: string, key: AccountKey): void {
     this.ledger.setAccountKey(account, key);
   }
