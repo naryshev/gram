@@ -12,6 +12,15 @@ import { randomNonce } from "../auth/crypto.js";
 
 const MAX_KEYPACKAGE_BYTES = 4096;
 
+function isLockTimeout(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth++) {
+    if ("code" in current && (current as { code?: string }).code === "55P03") return true;
+    current = "cause" in current ? (current as { cause?: unknown }).cause : undefined;
+  }
+  return false;
+}
+
 export async function putKeyPackages(
   db: Database,
   account: string,
@@ -55,24 +64,32 @@ export async function putKeyPackages(
   if (rows.length === 0) return { stored: 0 };
 
   const hasLastResort = rows.some((row) => row.lastResort);
-  await db.transaction(async (tx) => {
-    if (hasLastResort) {
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(hashtext(${`gram:kp:${account}:${deviceId}`}))`,
-      );
-      await tx
-        .delete(keyPackages)
-        .where(
-          and(
-            eq(keyPackages.account, account),
-            eq(keyPackages.deviceId, deviceId),
-            eq(keyPackages.lastResort, true),
-            isNull(keyPackages.claimedAt),
-          ),
+  try {
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '3s'`);
+      if (hasLastResort) {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`gram:kp:${account}:${deviceId}`}, 0))`,
         );
+        await tx
+          .delete(keyPackages)
+          .where(
+            and(
+              eq(keyPackages.account, account),
+              eq(keyPackages.deviceId, deviceId),
+              eq(keyPackages.lastResort, true),
+              isNull(keyPackages.claimedAt),
+            ),
+          );
+      }
+      await tx.insert(keyPackages).values(rows);
+    });
+  } catch (error) {
+    if (isLockTimeout(error)) {
+      throw new HttpError(409, ErrorCode.CONFLICT, "key package upload is busy; retry", Date.now() + 1000);
     }
-    await tx.insert(keyPackages).values(rows);
-  });
+    throw error;
+  }
   return { stored: rows.length };
 }
 

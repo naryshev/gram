@@ -36,14 +36,20 @@ export const keyPackageRoutes: FastifyPluginAsync<{ db: Database; jwtSecret: str
         response: { 200: KeyPackagesPutResponseSchema, 400: ErrorBodySchema },
       },
     },
-    async (request) =>
-      putKeyPackages(
+    async (request) => {
+      rateLimiter.hit(
+        `keypackages-put:${JSON.stringify([request.device!.account, request.device!.deviceId])}`,
+        120,
+        60_000,
+      );
+      return putKeyPackages(
         opts.db,
         request.device!.account,
         request.device!.deviceId,
         request.body.packages,
         request.body.lastResort === true,
-      ),
+      );
+    },
   );
 
   typed.post(
