@@ -23,7 +23,9 @@ export function createTopicSync(options: {
   let topics: string[] = [];
   let stopped = true;
   let attempt = 0;
+  let generation = 0;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let cleanupLifecycle: (() => void) | null = null;
 
   function clearTimer(): void {
     if (timer) {
@@ -32,32 +34,46 @@ export function createTopicSync(options: {
     }
   }
 
-  function scheduleReconnect(): void {
-    if (stopped) return;
+  function detachSocket(): void {
+    const prev = socket;
+    socket = null;
+    if (prev) {
+      try {
+        prev.close();
+      } catch {
+        // Ignore close errors on already-closed sockets.
+      }
+    }
+  }
+
+  function scheduleReconnect(gen: number): void {
+    if (stopped || gen !== generation) return;
     const delay = Math.min(15_000, 500 * 2 ** attempt);
     attempt += 1;
     clearTimer();
     timer = setTimeout(() => {
-      void connect();
+      timer = null;
+      void connect(gen);
     }, delay);
   }
 
-  async function connect(): Promise<void> {
-    if (stopped || !Socket) return;
+  async function connect(gen: number): Promise<void> {
+    if (stopped || !Socket || gen !== generation) return;
     try {
       const ticket = await options.client.wsTicket();
-      if (stopped) return;
+      if (stopped || gen !== generation) return;
       const url = options.client.wsUrl(ticket.ticket);
-      socket?.close();
+      detachSocket();
       const next = new Socket(url);
       socket = next;
       next.addEventListener("open", () => {
-        if (stopped || socket !== next) return;
+        if (stopped || socket !== next || gen !== generation) return;
         attempt = 0;
         if (topics.length > 0) next.send(JSON.stringify({ sub: topics }));
         options.onOpen?.();
       });
       next.addEventListener("message", (event) => {
+        if (stopped || socket !== next || gen !== generation) return;
         try {
           const parsed = WsServerEventSchema.safeParse(JSON.parse(String(event.data)));
           if (parsed.success) options.onEvent(parsed.data);
@@ -68,14 +84,43 @@ export function createTopicSync(options: {
       next.addEventListener("close", () => {
         if (socket !== next) return;
         socket = null;
-        if (!stopped) scheduleReconnect();
+        if (!stopped && gen === generation) scheduleReconnect(gen);
       });
       next.addEventListener("error", () => {
+        if (socket !== next) return;
         next.close();
       });
     } catch {
-      if (!stopped) scheduleReconnect();
+      if (!stopped && gen === generation) scheduleReconnect(gen);
     }
+  }
+
+  function reconnectIfDisconnected(): void {
+    if (stopped || !Socket) return;
+    if (socket && (socket.readyState === Socket.OPEN || socket.readyState === Socket.CONNECTING)) {
+      return;
+    }
+    clearTimer();
+    attempt = 0;
+    generation += 1;
+    void connect(generation);
+  }
+
+  function attachLifecycle(): void {
+    if (cleanupLifecycle) return;
+    const win = typeof window !== "undefined" ? window : null;
+    const doc = typeof document !== "undefined" ? document : null;
+    const onOnline = () => reconnectIfDisconnected();
+    const onVisibility = () => {
+      if (doc && doc.visibilityState === "visible") reconnectIfDisconnected();
+    };
+    win?.addEventListener("online", onOnline);
+    doc?.addEventListener("visibilitychange", onVisibility);
+    cleanupLifecycle = () => {
+      win?.removeEventListener("online", onOnline);
+      doc?.removeEventListener("visibilitychange", onVisibility);
+      cleanupLifecycle = null;
+    };
   }
 
   return {
@@ -83,7 +128,11 @@ export function createTopicSync(options: {
       topics = [...new Set(nextTopics)];
       stopped = false;
       attempt = 0;
-      void connect();
+      clearTimer();
+      detachSocket();
+      generation += 1;
+      attachLifecycle();
+      void connect(generation);
     },
     update(nextTopics) {
       topics = [...new Set(nextTopics)];
@@ -98,9 +147,10 @@ export function createTopicSync(options: {
     },
     stop() {
       stopped = true;
+      generation += 1;
       clearTimer();
-      socket?.close();
-      socket = null;
+      cleanupLifecycle?.();
+      detachSocket();
     },
   };
 }

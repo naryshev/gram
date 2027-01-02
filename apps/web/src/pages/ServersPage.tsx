@@ -183,16 +183,34 @@ export function ServersPage() {
   useEffect(() => {
     if (!session || !activeChannelGroup || !splashReleased) return;
     let cancelled = false;
+    let running = false;
+    let rerun = false;
     const key = groupThreadKey(activeChannelGroup.id);
     const tick = async () => {
-      const loaded = await runtime.chat.loadGroupThread(activeChannelGroup.id);
-      if (!cancelled && loaded.length > 0) mergeThread(key, loaded);
+      if (running) {
+        rerun = true;
+        return;
+      }
+      running = true;
+      try {
+        do {
+          rerun = false;
+          const loaded = await runtime.chat.loadGroupThread(activeChannelGroup.id);
+          if (!cancelled && loaded.length > 0) mergeThread(key, loaded);
+        } while (rerun && !cancelled);
+      } finally {
+        running = false;
+      }
     };
     void tick();
     const timer = window.setInterval(() => void tick(), 4000);
+    const unsubscribe = runtime.chat.onRealtime(() => {
+      void tick();
+    });
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      unsubscribe();
     };
   }, [activeChannelGroup, mergeThread, runtime.chat, session, splashReleased]);
 
