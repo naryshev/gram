@@ -53,6 +53,14 @@
 
   async function tryLoader() {
     globalThis.GRAM_EMBED_ORIGIN = gramOrigin;
+    if (!loaderGlobal()) {
+      try {
+        const mod = await import("/gram-embed-dev.js");
+        window.GramEmbedDev = mod;
+      } catch {
+        return false;
+      }
+    }
     const embed = loaderGlobal();
     if (!embed || typeof embed.mount !== "function") return false;
     const widget = embed.mount(root, {

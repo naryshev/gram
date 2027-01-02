@@ -10,10 +10,16 @@ import { extname, join, normalize } from "node:path";
 const root = process.argv[2];
 const port = Number(process.argv[3]);
 const gramOrigin = process.argv[4];
+const repoRoot = process.argv[5] || "";
 if (!root || !port || !gramOrigin) {
-  console.error("usage: serve-host.mjs <rootDir> <port> <gramOrigin>");
+  console.error("usage: serve-host.mjs <rootDir> <port> <gramOrigin> [repoRoot]");
   process.exit(1);
 }
+
+const loaderFiles = {
+  "/gram-embed-dev.js": repoRoot ? join(repoRoot, "packages/embed/dist/dev.js") : "",
+  "/gram-embed-prod.js": repoRoot ? join(repoRoot, "packages/embed/dist/index.js") : "",
+};
 
 const types = {
   ".html": "text/html; charset=utf-8",
@@ -32,6 +38,21 @@ function safePath(urlPath) {
 }
 
 const server = createServer((req, res) => {
+  const pathOnly = decodeURIComponent((req.url || "/").split("?")[0]);
+  const loader = loaderFiles[pathOnly];
+  if (loader) {
+    if (!existsSync(loader)) {
+      res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });
+      res.end("loader missing");
+      return;
+    }
+    res.writeHead(200, {
+      "content-type": "text/javascript; charset=utf-8",
+      "cache-control": "no-store",
+    });
+    res.end(readFileSync(loader));
+    return;
+  }
   const file = safePath(req.url || "/");
   if (!file || !existsSync(file) || !statSync(file).isFile()) {
     res.writeHead(404, { "content-type": "text/plain; charset=utf-8" });

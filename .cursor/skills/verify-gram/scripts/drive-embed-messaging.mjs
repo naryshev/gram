@@ -10,6 +10,7 @@ import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import { probeHostPage, assertNoNeedles } from "./plaintext-probe.mjs";
 import { runProbeSelfTest } from "./probe-self-test.mjs";
+import { runLiveChecks } from "./embed-live-checks.mjs";
 import {
   API_CONSENT_REQUIRED,
   API_CONSENT_REVOKED,
@@ -101,11 +102,9 @@ async function inspectPieces(state) {
   const origins = await fetchText(`${api}${EMBED_ORIGINS_PATH(VERIFY_APP_ID)}`);
   const consentGet = await fetchText(`${api}${CONSENT_GET_CHAT_PATH(VERIFY_APP_ID)}`);
   const context = await fetchText(`${api}/v1/conversations/AAAAAAAAAAAAAAAAAAAAAA/context`);
-  const loaderPresent = repoHas("packages/embed/package.json");
-  const chatWidget =
-    loaderPresent ||
-    repoHas("packages/protocol/src/embed-messages.ts") ||
-    repoHas("apps/web/src/embed/ChatWidget.tsx");
+  const loaderPresent =
+    repoHas("packages/embed/dist/dev.js") || repoHas("packages/embed/src/dev.ts");
+  const chatWidget = repoHas("apps/web/src/embed/ChatWidget.tsx");
 
   return {
     chatStatus: chat.status,
@@ -547,6 +546,9 @@ async function main() {
   results.push(await journey7(pieces));
   results.push(await journey8(state, pieces, evidenceDir));
 
+  const liveChecks = await runLiveChecks({ repoRoot, state, browser });
+  writeFileSync(join(evidenceDir, "live-checks.json"), JSON.stringify(liveChecks, null, 2));
+
   await browser.close();
 
   const summary = {
@@ -568,6 +570,7 @@ async function main() {
     pieces,
     gaps: CONTRACT_GAPS,
     journeys: results,
+    liveChecks,
   };
   writeFileSync(join(evidenceDir, "result.json"), JSON.stringify(summary, null, 2));
 
@@ -577,10 +580,17 @@ async function main() {
     else if (row.status === "SKIPPED") console.log(`${row.id} SKIPPED: ${row.reason}`);
     else console.log(`${row.id} PASS: ${row.detail}`);
   }
+  for (const row of liveChecks) {
+    console.log(`${row.id} ${row.status} ${row.pr}: ${row.detail}`);
+  }
   console.log(`PROBE SELF-TEST ${probeSelfTest.status}`);
   console.log(`evidence ${evidenceDir}`);
 
-  if (results.some((row) => row.status === "FAIL") || probeSelfTest.status !== "PASS") {
+  if (
+    results.some((row) => row.status === "FAIL") ||
+    liveChecks.some((row) => row.status === "FAIL") ||
+    probeSelfTest.status !== "PASS"
+  ) {
     process.exit(1);
   }
 }

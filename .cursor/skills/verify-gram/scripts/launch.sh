@@ -78,6 +78,9 @@ DATABASE_URL="postgres://${PGUSER_NAME}:${PGPASSWORD_VALUE}@127.0.0.1:${PGPORT}/
   cd "$REPO_ROOT"
   NODE_ENV=development DATABASE_URL="$DATABASE_URL" pnpm --filter @gram/api migrate
 )
+if [[ -f "$REPO_ROOT/packages/embed/package.json" ]]; then
+  (cd "$REPO_ROOT" && pnpm --filter @gram/protocol --filter @gram/embed build)
+fi
 
 # API must finish migrations on boot as well; wait until /healthz and a migrated table exist.
 (
@@ -118,7 +121,9 @@ curl -fsS "http://127.0.0.1:${API_PORT}/v1/verify/status" >/dev/null
   cd "$REPO_ROOT"
   VITE_GRAM_API_URL="http://127.0.0.1:${API_PORT}" \
   VITE_GRAM_VERIFY=1 \
+  VITE_GRAM_EMBED_DEV_ORIGINS="http://127.0.0.1:${HOST_PORT}" \
   GRAM_EMBED_DEV_ORIGINS="http://127.0.0.1:${HOST_PORT}" \
+  MESSAGING_APPS_ENABLED="${MESSAGING_APPS_ENABLED:-1}" \
   pnpm --filter @gram/web exec vite --host 127.0.0.1 --port "$WEB_PORT" --strictPort
 ) >"$RUN_ROOT/logs/web.log" 2>&1 &
 WEB_PID=$!
@@ -138,11 +143,11 @@ curl -fsS "http://127.0.0.1:${WEB_PORT}/" | grep -q "Gram"
 HOST_ROOT="$SKILL_DIR/fixtures/demo-host"
 WEB_ORIGIN="http://127.0.0.1:${WEB_PORT}"
 (
-  node "$SCRIPT_DIR/serve-host.mjs" "$HOST_ROOT" "$HOST_PORT" "$WEB_ORIGIN"
+  node "$SCRIPT_DIR/serve-host.mjs" "$HOST_ROOT" "$HOST_PORT" "$WEB_ORIGIN" "$REPO_ROOT"
 ) >"$RUN_ROOT/logs/demo-host.log" 2>&1 &
 HOST_PID=$!
 (
-  node "$SCRIPT_DIR/serve-host.mjs" "$HOST_ROOT" "$UNREG_PORT" "$WEB_ORIGIN"
+  node "$SCRIPT_DIR/serve-host.mjs" "$HOST_ROOT" "$UNREG_PORT" "$WEB_ORIGIN" "$REPO_ROOT"
 ) >"$RUN_ROOT/logs/unreg-host.log" 2>&1 &
 UNREG_PID=$!
 
