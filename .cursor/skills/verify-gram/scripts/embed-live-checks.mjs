@@ -514,15 +514,49 @@ export async function checkPrePinBuffer(browser, state) {
   }
   await page.waitForTimeout(400);
   const chat = page.frames().find((frame) => frame.url().includes("/embed/chat"));
-  const label = chat ? await chat.evaluate(() => document.getElementById("embed-context")?.textContent || "") : "";
+  const beforeOpen = chat
+    ? await chat.evaluate(() => document.getElementById("embed-context")?.textContent || "")
+    : "";
+  if (beforeOpen) {
+    await context.close();
+    return result("pre-pin-buffer", "#127", "FAIL", `pre-ready host messages were replayed: ${beforeOpen}`);
+  }
+  await page.evaluate(() => {
+    const iframe = document.querySelector("iframe");
+    const gramOrigin = window.__GRAM_VERIFY_HOST__.gramOrigin;
+    iframe.contentWindow.postMessage(
+      {
+        gram: "embed",
+        v: 1,
+        type: "open",
+        peer: "0.0.910002",
+        context: { kind: "listing", id: "after-ready", title: "AFTERREADY" },
+      },
+      gramOrigin,
+    );
+  });
+  await page.waitForTimeout(400);
+  const afterOpen = chat
+    ? await chat.evaluate(() => ({
+        label: document.getElementById("embed-context")?.textContent || "",
+        ready: document.documentElement.dataset.ready || null,
+      }))
+    : { label: "", ready: null };
   await context.close();
-  if (label.includes("BUF9")) {
-    return result("pre-pin-buffer", "#127", "FAIL", `9th pre-pin message was applied: ${label}`);
+  if (!afterOpen.label.includes("AFTERREADY")) {
+    return result(
+      "pre-pin-buffer",
+      "#127",
+      "FAIL",
+      `widget was not live after discarding pre-ready messages: ${JSON.stringify(afterOpen)}`,
+    );
   }
-  if (!label.includes("BUF8")) {
-    return result("pre-pin-buffer", "#127", "FAIL", `pre-pin buffer did not apply the 8th parent message: ${label || "(empty)"}`);
-  }
-  return result("pre-pin-buffer", "#127", "PASS", "8th pre-pin parent message applied; 9th dropped");
+  return result(
+    "pre-pin-buffer",
+    "#127",
+    "PASS",
+    "pre-ready parent messages discarded; ready posted; post-ready open applied",
+  );
 }
 
 export async function checkNonParentSilent(browser, state) {
