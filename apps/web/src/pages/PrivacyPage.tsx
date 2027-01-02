@@ -15,18 +15,18 @@ export function PrivacyPage() {
 
       <article className="static-page-card" aria-labelledby="privacy-heading">
         <h1 id="privacy-heading">Privacy Policy</h1>
-        <p className="static-page-meta">Last updated: December 28, 2026</p>
+        <p className="static-page-meta">Last updated: January 1, 2027</p>
         <p>
           Gram (<strong>usegram.app</strong> and <strong>app.usegram.app</strong>) is a
           wallet-to-wallet messenger for native Hedera mainnet accounts (<strong>0.0.x</strong>).
         </p>
 
-        <h2>1. End-to-End Encrypted Messaging</h2>
+        <h2>1. Wallet Sign-In and Non-Custodial Use</h2>
         <p>
-          Direct messages, group chats, and file attachments are encrypted on your device with
-          Messaging Layer Security (MLS) and XChaCha20-Poly1305 before leaving your browser. Gram’s
-          zero-fee relay servers only handle encrypted ciphertext and cannot read your message
-          contents or attachments.
+          You sign in with your Hedera wallet by signing a message that authorizes a device. Gram is
+          non-custodial and never holds your funds. You approve every HBAR transfer in your own
+          wallet. Gram’s zero-fee relay servers deliver your direct messages, group chats, and file
+          attachments.
         </p>
 
         <h2>2. No Cookies, Ads, or Trackers</h2>
@@ -42,15 +42,15 @@ export function PrivacyPage() {
             signed device directory bindings.
           </li>
           <li>
-            <strong>Encrypted relay data:</strong> Encrypted message envelopes, MLS key packages,
-            and encrypted attachment blobs relayed for delivery.
+            <strong>Message and attachment data:</strong> Message data, device key packages, and
+            attachment files relayed for delivery of direct messages, group chats, and attachments.
           </li>
           <li>
             <strong>Device session metadata:</strong> Ed25519 device public keys, optional device
             labels you choose, and short-lived authentication tokens for active devices.
           </li>
           <li>
-            <strong>Local browser storage:</strong> Non-extractable AES-256-GCM wrapping keys, MLS
+            <strong>Local browser storage:</strong> Device keys, MLS
             state, and local history live in your browser’s IndexedDB and localStorage. Use{" "}
             <strong>Settings → Clear local Gram data</strong> to wipe them anytime.
           </li>
@@ -66,7 +66,7 @@ export function PrivacyPage() {
 
         <h2>5. Beta Notice</h2>
         <p>
-          Gram is beta, unaudited software. Do not use it for sensitive or regulated information.
+          Gram is beta software and has not been independently audited. Do not use it for sensitive or regulated information.
         </p>
 
         <div className="static-page-actions">

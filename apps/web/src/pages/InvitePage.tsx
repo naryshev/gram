@@ -208,7 +208,7 @@ export function InvitePage() {
       <p>
         Invite <code>{parsedCode}</code>
         {account.ok ? ` for ${account.accountId}` : ""}. An admin client must be online to add you
-        to the encrypted channels.
+        to the channels.
       </p>
       {pending ? (
         <p className="hint" role="status">

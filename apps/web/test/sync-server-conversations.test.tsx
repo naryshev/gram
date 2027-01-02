@@ -651,7 +651,7 @@ describe("PR #40 review B1: server sync before the MLS Welcome must not duplicat
       </QueryClientProvider>,
     );
 
-    expect(screen.getByText("2 encrypted messages")).toBeTruthy();
+    expect(screen.getByText("2 messages")).toBeTruthy();
     // The empty DM still shows "No messages yet".
     expect(screen.getByText("No messages yet")).toBeTruthy();
   });

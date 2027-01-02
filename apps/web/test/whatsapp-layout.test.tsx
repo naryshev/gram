@@ -120,7 +120,7 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
   it("keeps the chat canvas spacious with a closed inspector, encryption pill, and no mic", async () => {
     const user = userEvent.setup();
     renderApp("/chats/0.0.5678", composerRuntime());
-    expect(await screen.findByText("Messages are end-to-end encrypted")).toHaveClass(
+    expect(await screen.findByText("Beta — unaudited")).toHaveClass(
       "encrypt-pill",
     );
     expect(

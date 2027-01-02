@@ -106,7 +106,7 @@ describe("PR #9 review blockers", () => {
     await user.click(screen.getByRole("button", { name: /composer actions/i }));
     expect(screen.getByRole("menuitem", { name: /attach files/i })).toHaveFocus();
     const file = new File([new Uint8Array([1, 2, 3])], "note.txt", { type: "text/plain" });
-    await user.upload(screen.getByLabelText("Attach encrypted file"), file);
+    await user.upload(screen.getByLabelText("Attach file"), file);
     expect(await screen.findByLabelText("Attachment upload progress")).toBeInTheDocument();
   });
 

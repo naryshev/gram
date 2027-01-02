@@ -287,7 +287,7 @@ export async function withCurveFallbacks(suite: CiphersuiteImpl): Promise<Cipher
 }
 
 export const DEVICE_KEY_SETUP_FAILED_MESSAGE =
-  "Could not set up this device's encryption keys. Update your browser and try again.";
+  "Could not set up this device's keys. Update your browser and try again.";
 
 /** Log the real key-setup error in dev; show a short, safe message in production. */
 export function deviceKeySetupError(cause: unknown): Error {

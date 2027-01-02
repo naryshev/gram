@@ -106,8 +106,8 @@ export function searchChats(
       ? snippetFor(last)
       : activity && activity.messageCount > 0
         ? activity.messageCount === 1
-          ? "Encrypted message"
-          : `${activity.messageCount} encrypted messages`
+          ? "1 message"
+          : `${activity.messageCount} messages`
         : "No messages yet";
     if (!matchesQuery(query, handle, id, preview)) continue;
     hits.push({

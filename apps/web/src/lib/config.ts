@@ -65,7 +65,7 @@ export const MISSING_DIRECTORY_NOTICE =
   "Peer discovery needs a mainnet Directory topic. Set VITE_GRAM_DIRECTORY_TOPIC to a 0.0.x topic ID so two wallets can find each other.";
 
 export const MISSING_BLOB_STORE_NOTICE =
-  "Encrypted attachments need a blob store. Set VITE_GRAM_API_URL (or VITE_GRAM_BLOB_ENDPOINT) to the Backend origin before uploading or downloading files.";
+  "File attachments need a blob store. Set VITE_GRAM_API_URL (or VITE_GRAM_BLOB_ENDPOINT) to the Backend origin before uploading or downloading files.";
 
 export const MISSING_API_NOTICE =
   "The zero-fee relay API is not configured yet. Set VITE_GRAM_API_URL to the Gram Backend origin. You can still sign in with a free wallet connection; Gram will not ask your wallet to pay Create Topic or Submit Message fees.";

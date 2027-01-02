@@ -87,7 +87,7 @@ export function DevicesPanel() {
   async function revoke(device: DeviceRow, name: string) {
     if (device.current) {
       const confirmed = window.confirm(
-        "Revoke this device? You will lose access to current encrypted conversations until you link a new device.",
+        "Revoke this device? You will lose access to current conversations until you link a new device.",
       );
       if (!confirmed) return;
     }

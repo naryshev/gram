@@ -5579,7 +5579,7 @@ export function createChatService(
                 : "Previous device to revoke: " + selected,
             ]
           : []),
-        "This device will lose access to past encrypted messages and must be linked again.",
+        "This device will lose access to past messages and must be linked again.",
         "You must add this device back to your groups. Past messages won't be readable on it.",
         "Issued at: " + utcStamp(new Date()),
         "Nonce: " + nonceHex(),
@@ -6198,7 +6198,7 @@ export function createChatService(
     const thread = threads.get(peer);
     if (!thread?.mls) {
       if (status === "pending") {
-        throw withPaymentOutcome("Encrypted chat is not ready. The payment was not sent.", "unsent");
+        throw withPaymentOutcome("Chat is not ready. The payment was not sent.", "unsent");
       }
       return;
     }
@@ -6679,7 +6679,7 @@ export function createChatService(
       await openPeerInternal(to, false);
       throwIfAborted();
       if (!threads.get(to)?.mls) {
-        throw withPaymentOutcome("Encrypted chat is not ready. The payment was not sent.", "unsent");
+        throw withPaymentOutcome("Chat is not ready. The payment was not sent.", "unsent");
       }
       const frozen = await buildFrozenHbarTransfer(current.accountId, to, tinybars);
       throwIfAborted();
@@ -9788,7 +9788,7 @@ export function createChatService(
         topicId = opened.topicId;
         status = opened.status;
       } catch (cause) {
-        status = cause instanceof Error ? cause.message : "Could not open encrypted DM.";
+        status = cause instanceof Error ? cause.message : "Could not open DM.";
       }
       return {
         ...accepted,

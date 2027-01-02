@@ -1,7 +1,7 @@
 {
   "name": "Gram",
   "short_name": "Gram",
-  "description": "Zero-fee end-to-end encrypted messaging and native HBAR transfers on Hedera mainnet.",
+  "description": "The inbox for Hedera. Every 0.0.x has an inbox now. Message any Hedera account, get community announcements, and send HBAR in the same thread.",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#fff4cc",

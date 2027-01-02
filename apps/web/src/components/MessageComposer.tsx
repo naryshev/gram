@@ -159,7 +159,7 @@ export function MessageComposer({
       if (!stillOnConversation(startedFor)) return;
       setBusy(true);
       setProgress(0);
-      setStatus("Encrypting and uploading…");
+      setStatus("Uploading…");
       await onSendAttachment(file, (ratio) => {
         if (stillOnConversation(startedFor)) setProgress(ratio);
       });
@@ -294,7 +294,7 @@ export function MessageComposer({
             ref={fileRef}
             className="composer-file"
             type="file"
-            aria-label="Attach encrypted file"
+            aria-label="Attach file"
             disabled={disabled || busy}
             onChange={(event) => {
               const file = event.target.files?.[0];

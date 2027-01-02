@@ -21,7 +21,7 @@ describe("launch hardening — legal, 404, security headers & SEO", () => {
     renderApp("/privacy");
     expect(screen.getByTestId("privacy-page")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: /Privacy Policy/i })).toBeInTheDocument();
-    expect(screen.getByText(/Messaging Layer Security \(MLS\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/You sign in with your Hedera wallet/i)).toBeInTheDocument();
     expect(screen.getByRole("link", { name: /Terms & Conditions/i })).toHaveAttribute(
       "href",
       "/terms",

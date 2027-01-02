@@ -185,13 +185,13 @@ describe("Pending DM security follow-up", () => {
     await indexedDbKeyStore("pending-dms:" + A).del("aes-key");
     resetPendingDmKeyCacheForTests();
 
-    await expect(loadPendingDmQueue(A)).rejects.toThrow(/could not be decrypted/);
-    await expect(enqueuePendingDmMessage(A, PEER, "new message")).rejects.toThrow(/could not be decrypted/);
+    await expect(loadPendingDmQueue(A)).rejects.toThrow(/could not be opened/);
+    await expect(enqueuePendingDmMessage(A, PEER, "new message")).rejects.toThrow(/could not be opened/);
     expect(localStorage.getItem(pendingDmStorageKey(A))).toBe(before);
 
     // Corrupt envelope is also kept.
     localStorage.setItem(pendingDmStorageKey(A), "{not json");
-    await expect(loadPendingDmQueue(A)).rejects.toThrow(/could not be decrypted/);
+    await expect(loadPendingDmQueue(A)).rejects.toThrow(/could not be opened/);
     expect(localStorage.getItem(pendingDmStorageKey(A))).toBe("{not json");
   });
 

@@ -155,7 +155,7 @@ function PendingRequestPane({ request }: { request: FriendRequest }) {
           ) : null}
 
           <p className="encrypt-pill pending-request-note">
-            Accept this request to start an end-to-end encrypted chat
+            Accept this request to start a chat
           </p>
 
           {status ? (
@@ -612,7 +612,7 @@ export function ChatsPage() {
           {pendingDms.queueLocked && peerId && !selfChat ? (
             <div className="pending-dm-banner is-error" role="alert" data-testid="pending-queue-locked">
               <span>
-                Queued messages on this device couldn&apos;t be decrypted. They were kept and not
+                Queued messages on this device couldn&apos;t be opened. They were kept and not
                 overwritten.
               </span>
             </div>
@@ -686,7 +686,7 @@ export function ChatsPage() {
               stickToBottom.current = distance < 48;
             }}
           >
-            <p className="encrypt-pill">Messages are end-to-end encrypted</p>
+            <p className="encrypt-pill">Beta — unaudited</p>
             {peerId &&
             (runtime.chat.hasUndecryptableMessages?.(peerId) ||
               (visibleMessages.length === 0 && (threadActivity[peerId]?.messageCount ?? 0) > 0)) ? (
