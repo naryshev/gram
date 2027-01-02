@@ -226,7 +226,14 @@ export function gramWalletConnectMetadata(
   };
 }
 
+function assertNotFramedWallet(): void {
+  if (typeof window !== "undefined" && isFramedWindow(window)) {
+    throw new Error("Gram cannot connect a wallet while framed. Open Gram in a new tab or use /embed.");
+  }
+}
+
 async function loadConnector(projectId: string): Promise<ConnectorHandle> {
+  assertNotFramedWallet();
   if (!connectorPromise) {
     const pending = (async () => {
       await import("../polyfills.js");
@@ -1853,6 +1860,10 @@ async function connectFresh(
   graceMs: number,
   options: { requiredAccount?: string; forcePair?: boolean } = {},
 ): Promise<HederaWalletSession> {
+  // The signed-in app never pairs inside a frame. HashPack uses /embed instead.
+  if (typeof window !== "undefined" && isFramedWindow(window)) {
+    throw new Error("Gram cannot connect a wallet while framed. Open Gram in a new tab or use /embed.");
+  }
   const connector = await loadConnector(projectId);
   const generation = connectGeneration;
 
@@ -1884,10 +1895,6 @@ async function connectFresh(
   }
   void nudgeRelayTransport(connector);
 
-  // The signed-in app never pairs inside a frame. HashPack uses /embed instead.
-  if (typeof window !== "undefined" && isFramedWindow(window)) {
-    throw new Error("Gram cannot connect a wallet while framed. Open Gram in a new tab or use /embed.");
-  }
   if (!preparedConnect) prepareConnectPairing();
   const approval = preparedConnect && isMobileBrowser()
     ? Promise.resolve().then(async () => {
@@ -2055,6 +2062,7 @@ function accountFromSession(session: unknown): string | null {
  * session. Resolves with the newly approved account's session.
  */
 export async function connectAdditionalWallet(): Promise<HederaWalletSession> {
+  assertNotFramedWallet();
   const projectId = reownProjectId();
   if (!projectId) throw new Error(MISSING_PROJECT_ID_NOTICE);
   const connector = await loadConnector(projectId);
@@ -2123,6 +2131,7 @@ export function createWalletConnectConnector(
       }
     },
     async reconnect(accountId?: string) {
+      assertNotFramedWallet();
       if (!projectId) throw new Error(MISSING_PROJECT_ID_NOTICE);
       const target = accountId ?? readActiveAccountId() ?? existingSession(activeConnector ?? (await loadConnector(projectId)))?.accountId;
       if (target) openHashPackApp(target);
@@ -2200,6 +2209,7 @@ async function dropAccountSession(connector: ConnectorHandle, accountId: string)
 
 /** Promptless restore of a stored mainnet session. */
 export async function restore(): Promise<HederaWalletSession | null> {
+  if (isFramedWallet()) return null;
   const projectId = reownProjectId();
   if (!projectId) return null;
   if (isMarkedLoggedOut()) return null;
