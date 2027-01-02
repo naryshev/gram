@@ -6,6 +6,8 @@ import {
   hostMayReceive,
   parseHostMessage,
   parseWidgetEvent,
+  stripControlChars,
+  unverifiedContextLabel,
 } from "../src/embed-messages.js";
 
 const open = { gram: "embed", v: 1, type: "open", peer: "0.0.12345" };
@@ -56,6 +58,35 @@ describe("parseHostMessage", () => {
     expect(parseHostMessage(over)).toBeNull();
   });
 
+  it("checks gram and v before measuring bytes", () => {
+    let touched = false;
+    const foreign = {
+      gram: "chat",
+      v: 1,
+      type: "open",
+      get pad() {
+        touched = true;
+        return "x";
+      },
+    };
+    expect(parseHostMessage(foreign)).toBeNull();
+    expect(embedMessageBytes(foreign)).toBeNull();
+    expect(touched).toBe(false);
+
+    const wrongVersion = {
+      gram: "embed",
+      v: 2,
+      type: "close",
+      get pad() {
+        touched = true;
+        return "x";
+      },
+    };
+    expect(parseHostMessage(wrongVersion)).toBeNull();
+    expect(parseWidgetEvent(wrongVersion)).toBeNull();
+    expect(touched).toBe(false);
+  });
+
   it("fuzzes host messages and never throws", () => {
     fc.assert(
       fc.property(fc.anything(), (value) => {
@@ -64,6 +95,17 @@ describe("parseHostMessage", () => {
         if (parsed) expect(parseHostMessage(parsed)).toEqual(parsed);
       }),
       { numRuns: 200 },
+    );
+  });
+});
+
+describe("stripControlChars", () => {
+  it("strips C0, DEL, C1, and bidi marks from labels", () => {
+    const raw =
+      "A\u0000B\u001fC\u007fD\u0080E\u009fF\u061cG\u200eH\u200fI\u202aJ\u202eK\u2066L\u2069M";
+    expect(stripControlChars(raw)).toBe("ABCDEFGHIJKLM");
+    expect(unverifiedContextLabel("Shop\u202e", "Bike\u2066")).toBe(
+      "From Shop, unverified: Bike",
     );
   });
 });

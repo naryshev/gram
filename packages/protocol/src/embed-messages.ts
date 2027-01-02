@@ -67,11 +67,20 @@ export function isEmbedPeer(value: string): boolean {
   return EMBED_PEER.test(value);
 }
 
+function isStrippedCode(code: number): boolean {
+  if (code < 0x20 || code === 0x7f) return true;
+  if (code >= 0x80 && code <= 0x9f) return true;
+  if (code === 0x061c || code === 0x200e || code === 0x200f) return true;
+  if (code >= 0x202a && code <= 0x202e) return true;
+  if (code >= 0x2066 && code <= 0x2069) return true;
+  return false;
+}
+
 export function stripControlChars(text: string): string {
   let out = "";
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
-    if (code >= 0x20 && code !== 0x7f) out += text[i];
+    if (!isStrippedCode(code)) out += text[i];
   }
   return out;
 }
@@ -90,7 +99,12 @@ export function isPrintableAscii(text: string, min: number, max: number): boolea
   return true;
 }
 
+function isEmbedEnvelope(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && value.gram === EMBED_NS && value.v === EMBED_VERSION;
+}
+
 export function embedMessageBytes(value: unknown): number | null {
+  if (!isEmbedEnvelope(value)) return null;
   try {
     return encoder.encode(JSON.stringify(value)).length;
   } catch {
@@ -104,9 +118,9 @@ function oversize(value: unknown): boolean {
 }
 
 function envelopeBase(value: unknown): Record<string, unknown> | null {
-  if (!isRecord(value) || oversize(value)) return null;
-  if (value.gram !== EMBED_NS || value.v !== EMBED_VERSION) return null;
+  if (!isEmbedEnvelope(value)) return null;
   if (typeof value.type !== "string") return null;
+  if (oversize(value)) return null;
   return value;
 }
 

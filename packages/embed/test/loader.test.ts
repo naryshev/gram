@@ -1,5 +1,10 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GramEmbedError, mount, resetEmbedMountForTests } from "../src/dev.js";
+import { GramEmbedError, isAllowedGramOrigin, mount, resetEmbedMountForTests } from "../src/dev.js";
+
+const dist = join(dirname(fileURLToPath(import.meta.url)), "../dist");
 
 const APP = "dapp_0123456789abcdef0123456789abcdef";
 const ORIGIN = "http://127.0.0.1:5199";
@@ -85,15 +90,18 @@ describe("@gram/embed loader", () => {
     embed.open({ peer: "0.0.42" });
     embed.setTheme("dark");
     embed.close();
-    expect(posted.every((item) => item.origin === ORIGIN)).toBe(true);
-    expect(posted.map((item) => (item.data as { type: string }).type)).toEqual(["setTheme"]);
+    expect(posted).toEqual([]);
+    dispatch({ gram: "embed", v: 1, type: "ready" }, "https://evil.test", frame.contentWindow);
+    dispatch({ gram: "embed", v: 1, type: "ready" }, ORIGIN, window);
+    expect(posted).toEqual([]);
     dispatch({ gram: "embed", v: 1, type: "ready" }, ORIGIN, frame.contentWindow);
+    expect(posted.every((item) => item.origin === ORIGIN)).toBe(true);
     expect(posted.map((item) => (item.data as { type: string }).type)).toEqual([
-      "setTheme",
       "open",
       "setTheme",
       "close",
     ]);
+    expect((posted[1]?.data as { theme: string }).theme).toBe("dark");
     embed.destroy();
   });
 
@@ -110,7 +118,6 @@ describe("@gram/embed loader", () => {
         },
       },
     });
-    frame.dispatchEvent(new Event("load"));
     embed.open({ peer: "0.0.1" });
     embed.open({ peer: "0.0.2" });
     embed.setTheme("dark");
@@ -137,6 +144,27 @@ describe("@gram/embed loader", () => {
     embed.destroy();
   });
 
+  it("sends nothing on iframe load and flushes the queued theme after ready", () => {
+    const el = hostEl();
+    const embed = mount(el, { app: APP, gramOrigin: ORIGIN, theme: "dark" });
+    const frame = iframeOf(el);
+    const posted: unknown[] = [];
+    Object.defineProperty(frame, "contentWindow", {
+      configurable: true,
+      value: {
+        postMessage(data: unknown) {
+          posted.push(data);
+        },
+      },
+    });
+    frame.dispatchEvent(new Event("load"));
+    embed.setTheme("light");
+    expect(posted).toEqual([]);
+    dispatch({ gram: "embed", v: 1, type: "ready" }, ORIGIN, frame.contentWindow);
+    expect(posted).toEqual([{ gram: "embed", v: 1, type: "setTheme", theme: "light" }]);
+    embed.destroy();
+  });
+
   it("lets the production entry ignore gramOrigin and GRAM_EMBED_ORIGIN", async () => {
     const { mount: productionMount } = await import("../src/index.js");
     (globalThis as typeof globalThis & { GRAM_EMBED_ORIGIN?: string }).GRAM_EMBED_ORIGIN = ORIGIN;
@@ -145,5 +173,31 @@ describe("@gram/embed loader", () => {
     expect(iframeOf(el).src).toBe(`https://app.usegram.app/embed/chat?app=${APP}&v=1`);
     embed.destroy();
     delete (globalThis as typeof globalThis & { GRAM_EMBED_ORIGIN?: string }).GRAM_EMBED_ORIGIN;
+  });
+
+  it("accepts only the production, preview, and local Gram origins", () => {
+    expect(isAllowedGramOrigin("https://app.usegram.app")).toBe(true);
+    expect(isAllowedGramOrigin("https://gram-preview.vercel.app")).toBe(true);
+    expect(isAllowedGramOrigin("http://127.0.0.1:5199")).toBe(true);
+    expect(isAllowedGramOrigin("http://localhost:5173")).toBe(true);
+    expect(isAllowedGramOrigin("https://evil.test")).toBe(false);
+    expect(isAllowedGramOrigin("https://app.usegram.app.evil.test")).toBe(false);
+    expect(isAllowedGramOrigin("http://localhost")).toBe(false);
+    expect(isAllowedGramOrigin("https://localhost:5173")).toBe(false);
+    expect(isAllowedGramOrigin("http://127.0.0.1")).toBe(false);
+    expect(isAllowedGramOrigin("https://gram-preview.vercel.app.evil.test")).toBe(false);
+    expect(isAllowedGramOrigin("https://vercel.app")).toBe(false);
+    expect(isAllowedGramOrigin("")).toBe(false);
+  });
+
+  it("strips dev override strings from the production bundles", () => {
+    for (const file of ["index.js", "embed.iife.js"]) {
+      const source = readFileSync(join(dist, file), "utf8");
+      expect(source, file).not.toContain("GRAM_EMBED_ORIGIN");
+      expect(source, file).not.toContain("gramOrigin");
+      expect(source, file).not.toContain("localhost");
+      expect(source, file).not.toContain("127.0.0.1");
+      expect(source, file).not.toContain("vercel.app");
+    }
   });
 });

@@ -10,6 +10,9 @@ export default defineConfig({
       "@gram/protocol/embed-messages": join(root, "../protocol/src/embed-messages.ts"),
     },
   },
+  define: {
+    __GRAM_DEV__: "true",
+  },
   test: {
     environment: "jsdom",
     include: ["test/**/*.test.ts"],

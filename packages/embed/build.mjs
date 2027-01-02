@@ -21,6 +21,7 @@ await esbuild.build({
   entryPoints: [join(root, "src/index.ts")],
   outfile: join(dist, "index.js"),
   format: "esm",
+  define: { __GRAM_DEV__: "false" },
 });
 
 await esbuild.build({
@@ -29,6 +30,7 @@ await esbuild.build({
   outfile: join(dist, "embed.iife.js"),
   format: "iife",
   globalName: "GramEmbed",
+  define: { __GRAM_DEV__: "false" },
 });
 
 await esbuild.build({
@@ -36,6 +38,7 @@ await esbuild.build({
   entryPoints: [join(root, "src/dev.ts")],
   outfile: join(dist, "dev.js"),
   format: "esm",
+  define: { __GRAM_DEV__: "true" },
 });
 
 execFileSync("pnpm", ["exec", "tsc", "-p", "tsconfig.build.json"], { cwd: root, stdio: "inherit" });
