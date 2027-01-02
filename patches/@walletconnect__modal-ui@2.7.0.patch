@@ -1,0 +1,53 @@
+diff --git a/dist/index.js b/dist/index.js
+index 58d4cc50f1c7187714b483dba6d7e3b4ae6509e7..66b3825066c0918bcda8d94a0e51d0b88d65f9d7 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -842,7 +842,11 @@ let WcmQrCode = class extends LitElement {
+     const classes = {
+       "wcm-dark": ThemeCtrl.state.themeMode === "dark"
+     };
+-    return html`<div style="${`width: ${this.size}px`}" class="${classMap(classes)}">${this.walletId || this.imageUrl ? html`<wcm-wallet-image walletId="${ifDefined(this.walletId)}" imageId="${ifDefined(this.imageId)}" imageUrl="${ifDefined(this.imageUrl)}"></wcm-wallet-image>` : SvgUtil.WALLET_CONNECT_ICON_COLORED} ${this.svgTemplate()}</div>`;
++    return html`<div class="${classMap(classes)}">${this.walletId || this.imageUrl ? html`<wcm-wallet-image walletId="${ifDefined(this.walletId)}" imageId="${ifDefined(this.imageId)}" imageUrl="${ifDefined(this.imageUrl)}"></wcm-wallet-image>` : SvgUtil.WALLET_CONNECT_ICON_COLORED} ${this.svgTemplate()}</div>`;
++  }
++  updated() {
++    const frame = this.renderRoot?.querySelector("div");
++    if (frame) frame.style.setProperty("width", `${this.size}px`);
+   }
+ };
+ WcmQrCode.styles = [ThemeUtil.globalCss, styles$k];
+@@ -2135,5 +2139,35 @@ WcmWebConnectingView = __decorateClass([
+   customElement("wcm-web-connecting-view")
+ ], WcmWebConnectingView);
+ 
++function adoptModalStyles(renderRoot, element) {
++  if (!renderRoot) return;
++  const styles = element.constructor.elementStyles ?? [];
++  const sheets = [];
++  for (const style of styles) {
++    if (typeof CSSStyleSheet !== "undefined" && style instanceof CSSStyleSheet) {
++      sheets.push(style);
++      continue;
++    }
++    const cssText = style && typeof style.cssText === "string" ? style.cssText : "";
++    if (!cssText || typeof CSSStyleSheet === "undefined" || !("replaceSync" in CSSStyleSheet.prototype)) continue;
++    let sheet = style.styleSheet;
++    if (!(sheet instanceof CSSStyleSheet)) {
++      sheet = new CSSStyleSheet();
++      sheet.replaceSync(cssText);
++    }
++    sheets.push(sheet);
++  }
++  if (sheets.length > 0 && "adoptedStyleSheets" in renderRoot) {
++    renderRoot.adoptedStyleSheets = sheets;
++  }
++  renderRoot.querySelectorAll?.("style").forEach((node) => node.remove());
++}
++const createModalRenderRoot = LitElement.prototype.createRenderRoot;
++LitElement.prototype.createRenderRoot = function () {
++  const renderRoot = createModalRenderRoot.call(this);
++  adoptModalStyles(renderRoot, this);
++  return renderRoot;
++};
++
+ export { WcmModal, WcmQrCode };
+ //# sourceMappingURL=index.js.map
