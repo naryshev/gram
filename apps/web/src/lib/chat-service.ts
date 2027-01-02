@@ -445,6 +445,12 @@ export function isTransientNetworkError(cause: unknown): boolean {
   );
 }
 
+export function isTransientSyncError(cause: unknown): boolean {
+  if (isTransientNetworkError(cause)) return true;
+  if (cause instanceof ApiError && (cause.status === 429 || cause.status >= 500)) return true;
+  return cause instanceof Error && cause.message === CONNECTION_INTERRUPTED_MESSAGE;
+}
+
 export interface ChatServiceOptions {
   apiUrl?: string | null;
   fetch?: typeof fetch;
