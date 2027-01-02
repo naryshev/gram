@@ -13,4 +13,7 @@ coverage/
 .cursor/skills/verify-gram/evidence/**
 !.cursor/skills/verify-gram/evidence/sample/
 !.cursor/skills/verify-gram/evidence/sample/**
+.cursor/skills/verify-gram-payments-formal/.cache/
+.cursor/skills/verify-gram-payments-formal/model/states/
+.cursor/skills/verify-gram-payments-formal/model/*_TTrace_*.tla
 .gram-verify/
