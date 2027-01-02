@@ -1,0 +1,580 @@
+import { describe, expect, it } from "vitest";
+import bindings from "../vectors/bindings.json" with { type: "json" };
+import {
+  APP_SESSION_DEFAULT_TTL_MS,
+  APP_SESSION_DEVICE_SIGNATURE_BYTES,
+  APP_SESSION_DOMAIN,
+  APP_SESSION_GRANT_EXTENSION_TYPE,
+  APP_SESSION_GROUP_EXTENSION_TYPE,
+  APP_SESSION_HEADER,
+  APP_SESSION_MAX_TTL_MS,
+  APP_SESSION_POP_BYTES,
+  APP_SESSION_POP_DOMAIN,
+  APP_SESSION_PREFIX,
+  APP_SESSION_REVOKE_DOMAIN,
+  APP_SESSION_REVOKE_HEADER,
+  APP_SESSION_REVOKE_PREFIX,
+  APP_SESSION_SCOPE,
+  APP_SESSION_SERVICE_REVOKE_HEADER,
+  APP_SESSION_SERVICE_REVOKE_PREFIX,
+  DEVICE_CONTEXT_KEY_DOMAIN,
+  DEVICE_RESET_HEADER,
+  EMBED_SESSIONS_ENABLED,
+  EMBED_SESSIONS_PEER_ADD_ENABLED,
+  HISTORY_BACKUP_HEADER,
+  MANAGE_DEVICES_HEADER,
+  SESSION_CONTEXT_KEY_DOMAIN,
+  WALLET_SIGNIN_HEADER,
+  type AppSessionGrantFields,
+  type AppSessionRevokeFields,
+  type AppSessionServiceRevokeFields,
+  ProtocolError,
+  appSessionDeviceSigningBytes,
+  appSessionPopBytes,
+  appSessionRenewalPreservesGrant,
+  appSessionRevokeDeviceSigningBytes,
+  appSessionStarRevocationCovers,
+  buildAppSessionGrantText,
+  buildAppSessionRevokeText,
+  buildAppSessionServiceRevokeText,
+  buildBindingText,
+  decodeAppSessionLeafExtension,
+  deriveDeviceId,
+  encodeAppSessionCredential,
+  encodeAppSessionIdentity,
+  encodeAppSessionLeafExtension,
+  governingAppSessionGrant,
+  parseAppSessionCredential,
+  parseAppSessionGrantText,
+  parseAppSessionIdentity,
+  parseAppSessionRevokeText,
+  parseAppSessionServiceRevokeText,
+  parseBindingText,
+  parseDeviceIdentity,
+  parseRevocationText,
+  sessionContextKeySigningBytes,
+  validateAppSessionLeafExtensions,
+} from "../src/index.js";
+import { hexToBytes } from "./hex.js";
+
+const SESSION_SIGNING_KEY = "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29";
+const SESSION_ID = deriveDeviceId(hexToBytes(SESSION_SIGNING_KEY));
+const OTHER_SIGNING_KEY = "1111111111111111111111111111111111111111111111111111111111111111";
+const CONTEXT_KEY = "aa".repeat(32);
+const APP_ID = "dapp_0123456789abcdef0123456789abcdef";
+const OTHER_APP_ID = "dapp_ffffffffffffffffffffffffffffffff";
+const ACCOUNT = "0.0.9690555";
+const ORIGIN = "https://hashpop.io";
+const NONCE = "ab".repeat(16);
+const REQUEST_ID = "cd".repeat(16);
+
+const FOREIGN_HEADERS = [
+  HISTORY_BACKUP_HEADER,
+  WALLET_SIGNIN_HEADER,
+  "gram: link device",
+  "gram: revoke device",
+  MANAGE_DEVICES_HEADER,
+  DEVICE_RESET_HEADER,
+  APP_SESSION_HEADER,
+  APP_SESSION_REVOKE_HEADER,
+  APP_SESSION_SERVICE_REVOKE_HEADER,
+];
+
+const FOREIGN_DOMAINS = [
+  "gram/revoke/v1",
+  "gram/login-device/v2",
+  "gram/restore-device/v1",
+  "gram/app-session/v1",
+  "gram/app-session-revoke/v1",
+  "gram/app-session-pop/v1",
+  SESSION_CONTEXT_KEY_DOMAIN,
+  DEVICE_CONTEXT_KEY_DOMAIN,
+];
+
+function grantInput(overrides: Partial<AppSessionGrantFields> = {}): AppSessionGrantFields {
+  return {
+    network: "mainnet",
+    account: ACCOUNT,
+    appId: APP_ID,
+    origin: ORIGIN,
+    sessionId: SESSION_ID,
+    sessionSigningKeyHex: SESSION_SIGNING_KEY,
+    sessionContextKeyHex: CONTEXT_KEY,
+    scope: APP_SESSION_SCOPE,
+    purpose: "new",
+    firstIssuedAt: "2027-01-01T19:00:00Z",
+    requestId: REQUEST_ID,
+    grantor: "wallet",
+    issuedAt: "2027-01-01T19:00:00Z",
+    expiresAt: "2027-01-08T19:00:00Z",
+    nonce: NONCE,
+    ...overrides,
+  };
+}
+
+function renewalInput(overrides: Partial<AppSessionGrantFields> = {}): AppSessionGrantFields {
+  return grantInput({
+    purpose: "renew",
+    requestId: null,
+    issuedAt: "2027-01-08T19:00:00Z",
+    expiresAt: "2027-01-15T19:00:00Z",
+    nonce: "ef".repeat(16),
+    ...overrides,
+  });
+}
+
+function revokeInput(overrides: Partial<AppSessionRevokeFields> = {}): AppSessionRevokeFields {
+  return {
+    network: "mainnet",
+    account: ACCOUNT,
+    appId: APP_ID,
+    sessionId: SESSION_ID,
+    grantor: "device:0123456789abcdef",
+    issuedAt: "2027-01-02T10:00:00Z",
+    nonce: NONCE,
+    ...overrides,
+  };
+}
+
+function serviceInput(
+  overrides: Partial<AppSessionServiceRevokeFields> = {},
+): AppSessionServiceRevokeFields {
+  return {
+    network: "mainnet",
+    keyId: "0123456789abcdef",
+    account: ACCOUNT,
+    appId: APP_ID,
+    sessionId: SESSION_ID,
+    origin: null,
+    reason: "consent-revoked",
+    issuedAt: "2027-01-02T10:00:00Z",
+    nonce: NONCE,
+    ...overrides,
+  };
+}
+
+function dummySig(length = APP_SESSION_DEVICE_SIGNATURE_BYTES): Uint8Array {
+  return new Uint8Array(length).fill(7);
+}
+
+function dummyPop(): Uint8Array {
+  return new Uint8Array(APP_SESSION_POP_BYTES).fill(9);
+}
+
+function parsersReject(text: string): void {
+  expect(parseAppSessionGrantText(text)).toBeNull();
+  expect(parseAppSessionRevokeText(text)).toBeNull();
+  expect(parseAppSessionServiceRevokeText(text)).toBeNull();
+}
+
+describe("app session flags and headers", () => {
+  it("defaults both flags off and exports the signed-off headers", () => {
+    expect(EMBED_SESSIONS_ENABLED).toBe(false);
+    expect(EMBED_SESSIONS_PEER_ADD_ENABLED).toBe(false);
+    expect(APP_SESSION_HEADER).toBe("gram: app session v1");
+    expect(APP_SESSION_PREFIX).toBe("gram: app session v1\n");
+    expect(APP_SESSION_REVOKE_HEADER).toBe("gram: revoke app session v1");
+    expect(APP_SESSION_REVOKE_PREFIX).toBe("gram: revoke app session v1\n");
+    expect(APP_SESSION_SERVICE_REVOKE_HEADER).toBe("gram: service revoke app session v1");
+    expect(APP_SESSION_SERVICE_REVOKE_PREFIX).toBe("gram: service revoke app session v1\n");
+    expect(APP_SESSION_DOMAIN).toBe("gram/app-session/v1\n");
+    expect(APP_SESSION_REVOKE_DOMAIN).toBe("gram/app-session-revoke/v1\n");
+    expect(APP_SESSION_POP_DOMAIN).toBe("gram/app-session-pop/v1\n");
+    expect(SESSION_CONTEXT_KEY_DOMAIN).toBe("gram/context/session-key/v1");
+    expect(APP_SESSION_GRANT_EXTENSION_TYPE).toBe(0xff02);
+    expect(APP_SESSION_GROUP_EXTENSION_TYPE).toBe(0xff03);
+    expect(APP_SESSION_MAX_TTL_MS).toBe(30 * 24 * 60 * 60 * 1000);
+    expect(APP_SESSION_DEFAULT_TTL_MS).toBe(7 * 24 * 60 * 60 * 1000);
+  });
+});
+
+describe("app session grant text", () => {
+  it("round-trips the canonical grant vector", () => {
+    const text = buildAppSessionGrantText(grantInput());
+    expect(text.startsWith(APP_SESSION_PREFIX)).toBe(true);
+    expect(text.endsWith("\n")).toBe(false);
+    expect(text).toContain("session-context-key: " + CONTEXT_KEY);
+    expect(text).toContain("request-id: " + REQUEST_ID);
+    expect(text).toContain("first-issued-at: 2027-01-01T19:00:00Z");
+    expect(parseAppSessionGrantText(text)).toEqual(grantInput());
+    expect(parseAppSessionGrantText(buildAppSessionGrantText(grantInput({ sessionContextKeyHex: null, requestId: null })))?.sessionContextKeyHex).toBeNull();
+  });
+
+  it("accepts a 30-day lifetime and rejects one second more", () => {
+    const exact = grantInput({
+      issuedAt: "2027-01-01T00:00:00Z",
+      firstIssuedAt: "2027-01-01T00:00:00Z",
+      expiresAt: "2027-01-31T00:00:00Z",
+    });
+    expect(parseAppSessionGrantText(buildAppSessionGrantText(exact))?.expiresAt).toBe(
+      "2027-01-31T00:00:00Z",
+    );
+    expect(() =>
+      buildAppSessionGrantText(
+        grantInput({
+          issuedAt: "2027-01-01T00:00:00Z",
+          firstIssuedAt: "2027-01-01T00:00:00Z",
+          expiresAt: "2027-01-31T00:00:01Z",
+        }),
+      ),
+    ).toThrow(ProtocolError);
+  });
+
+  it("rejects a renewal whose expires-at is more than 30 days after first-issued-at", () => {
+    const renewal = renewalInput({
+      firstIssuedAt: "2027-01-01T00:00:00Z",
+      issuedAt: "2027-01-20T00:00:00Z",
+      expiresAt: "2027-01-31T00:00:00Z",
+    });
+    expect(parseAppSessionGrantText(buildAppSessionGrantText(renewal))?.purpose).toBe("renew");
+    expect(() =>
+      buildAppSessionGrantText(
+        renewalInput({
+          firstIssuedAt: "2027-01-01T00:00:00Z",
+          issuedAt: "2027-01-20T00:00:00Z",
+          expiresAt: "2027-01-31T00:00:01Z",
+        }),
+      ),
+    ).toThrow(ProtocolError);
+  });
+
+  it("rejects purpose new when first-issued-at differs from issued-at", () => {
+    expect(() =>
+      buildAppSessionGrantText(
+        grantInput({
+          purpose: "new",
+          firstIssuedAt: "2027-01-01T18:00:00Z",
+          issuedAt: "2027-01-01T19:00:00Z",
+        }),
+      ),
+    ).toThrow(ProtocolError);
+    const text = buildAppSessionGrantText(grantInput());
+    expect(
+      parseAppSessionGrantText(text.replace("first-issued-at: 2027-01-01T19:00:00Z", "first-issued-at: 2027-01-01T18:00:00Z")),
+    ).toBeNull();
+  });
+
+  it("rejects malformed and non-canonical grants", () => {
+    const text = buildAppSessionGrantText(grantInput());
+    const cases = [
+      `${text}\n`,
+      `\n${text}`,
+      text.replaceAll("\n", "\r\n"),
+      text.replace("network: mainnet", "network: testnet"),
+      text.replace("scope: chat:app-threads", "scope: chat:all"),
+      text.replace("purpose: new", "purpose: renew"),
+      text.replace("grantor: wallet", "grantor: Wallet"),
+      text.replace(SESSION_SIGNING_KEY, SESSION_SIGNING_KEY.toUpperCase()),
+      text.replace(`session-id: ${SESSION_ID}`, "session-id: 0000000000000000"),
+      text.replace("origin: https://hashpop.io", "origin: https://hashpop.io/"),
+      text.replace("origin: https://hashpop.io", "origin: http://hashpop.io"),
+      text.replace("expires-at: 2027-01-08T19:00:00Z", "expires-at: 2027-01-01T19:00:00Z"),
+      `${text}\ngram: link device`,
+      text.replace("v: 1", "v: 2"),
+      text + "\u00e9",
+    ];
+    for (const mutated of cases) {
+      expect(parseAppSessionGrantText(mutated), mutated).toBeNull();
+    }
+  });
+});
+
+describe("app session revocation texts", () => {
+  it("round-trips user and service revocation vectors", () => {
+    const user = buildAppSessionRevokeText(revokeInput());
+    expect(parseAppSessionRevokeText(user)).toEqual(revokeInput());
+    expect(user.endsWith("\n")).toBe(false);
+    const star = buildAppSessionRevokeText(revokeInput({ sessionId: "*" }));
+    expect(parseAppSessionRevokeText(star)?.sessionId).toBe("*");
+
+    const service = buildAppSessionServiceRevokeText(serviceInput());
+    expect(parseAppSessionServiceRevokeText(service)).toEqual(serviceInput());
+    const blocked = buildAppSessionServiceRevokeText(serviceInput({ reason: "owner-blocked" }));
+    expect(parseAppSessionServiceRevokeText(blocked)?.reason).toBe("owner-blocked");
+    const originRemoved = buildAppSessionServiceRevokeText(
+      serviceInput({ reason: "origin-removed", origin: ORIGIN, sessionId: "*" }),
+    );
+    expect(parseAppSessionServiceRevokeText(originRemoved)?.origin).toBe(ORIGIN);
+  });
+
+  it("rejects service statements whose origin does not match the reason", () => {
+    expect(() =>
+      buildAppSessionServiceRevokeText(serviceInput({ reason: "origin-removed", origin: null })),
+    ).toThrow(ProtocolError);
+    expect(() =>
+      buildAppSessionServiceRevokeText(serviceInput({ reason: "consent-revoked", origin: ORIGIN })),
+    ).toThrow(ProtocolError);
+    expect(() =>
+      buildAppSessionServiceRevokeText(serviceInput({ reason: "owner-blocked", origin: ORIGIN })),
+    ).toThrow(ProtocolError);
+  });
+});
+
+describe("cross-rejection of headers and domains", () => {
+  it("rejects every other gram header and domain", () => {
+    const grant = buildAppSessionGrantText(grantInput());
+    const revoke = buildAppSessionRevokeText(revokeInput());
+    const service = buildAppSessionServiceRevokeText(serviceInput());
+    expect(parseAppSessionGrantText(revoke)).toBeNull();
+    expect(parseAppSessionGrantText(service)).toBeNull();
+    expect(parseAppSessionRevokeText(grant)).toBeNull();
+    expect(parseAppSessionRevokeText(service)).toBeNull();
+    expect(parseAppSessionServiceRevokeText(grant)).toBeNull();
+    expect(parseAppSessionServiceRevokeText(revoke)).toBeNull();
+
+    for (const header of FOREIGN_HEADERS) {
+      if (header !== APP_SESSION_HEADER) {
+        expect(parseAppSessionGrantText(`${header}\n${grant.slice(grant.indexOf("\n") + 1)}`)).toBeNull();
+      }
+      if (header !== APP_SESSION_REVOKE_HEADER) {
+        expect(parseAppSessionRevokeText(`${header}\n${revoke.slice(revoke.indexOf("\n") + 1)}`)).toBeNull();
+      }
+      if (header !== APP_SESSION_SERVICE_REVOKE_HEADER) {
+        expect(
+          parseAppSessionServiceRevokeText(`${header}\n${service.slice(service.indexOf("\n") + 1)}`),
+        ).toBeNull();
+      }
+      parsersReject(`${header}\nv: 1\nnetwork: mainnet`);
+    }
+    for (const domain of FOREIGN_DOMAINS) {
+      parsersReject(`${domain}\n${grant}`);
+      parsersReject(domain);
+    }
+
+    expect(parseBindingText(grant)).toBeNull();
+    expect(parseRevocationText(revoke)).toBeNull();
+    expect(parseAppSessionGrantText(bindings.link.text)).toBeNull();
+    expect(parseAppSessionRevokeText(bindings.revoke.text)).toBeNull();
+    expect(parseAppSessionGrantText(buildBindingText({
+      network: "mainnet",
+      account: "0.0.12345",
+      deviceId: bindings.link.deviceId,
+      deviceSigningKeyHex: bindings.link.deviceSigningKeyHex,
+      inboxTopic: bindings.link.inboxTopic,
+      dirTopic: bindings.link.dirTopic,
+      issuedAt: bindings.link.issuedAt,
+      expiresAt: bindings.link.expiresAt,
+      nonce: bindings.link.nonce,
+    }))).toBeNull();
+  });
+});
+
+describe("signing domains and session context key", () => {
+  it("prefixes device signatures and hashes the grant for PoP", () => {
+    const grant = buildAppSessionGrantText(grantInput());
+    const signed = appSessionDeviceSigningBytes(grant);
+    expect(new TextDecoder().decode(signed).startsWith(APP_SESSION_DOMAIN)).toBe(true);
+    expect(new TextDecoder().decode(signed).slice(APP_SESSION_DOMAIN.length)).toBe(grant);
+    const pop = appSessionPopBytes(grant);
+    expect(new TextDecoder().decode(pop.subarray(0, APP_SESSION_POP_DOMAIN.length))).toBe(
+      APP_SESSION_POP_DOMAIN,
+    );
+    expect(pop.length).toBe(APP_SESSION_POP_DOMAIN.length + 32);
+    const revoke = buildAppSessionRevokeText(revokeInput());
+    expect(new TextDecoder().decode(appSessionRevokeDeviceSigningBytes(revoke)).startsWith(APP_SESSION_REVOKE_DOMAIN)).toBe(
+      true,
+    );
+    expect(() => appSessionDeviceSigningBytes(revoke)).toThrow(ProtocolError);
+    expect(() => appSessionPopBytes(revoke)).toThrow(ProtocolError);
+  });
+
+  it("uses a session context-key domain distinct from the device domain", () => {
+    const bytes = sessionContextKeySigningBytes({
+      account: ACCOUNT,
+      appId: APP_ID,
+      sessionId: SESSION_ID,
+      publicKeyHex: CONTEXT_KEY,
+    });
+    const payload = JSON.parse(new TextDecoder().decode(bytes)) as unknown[];
+    expect(payload[0]).toBe(SESSION_CONTEXT_KEY_DOMAIN);
+    expect(payload[0]).not.toBe(DEVICE_CONTEXT_KEY_DOMAIN);
+    expect(payload).toEqual([
+      "gram/context/session-key/v1",
+      "hedera:mainnet",
+      ACCOUNT,
+      APP_ID,
+      SESSION_ID,
+      CONTEXT_KEY,
+    ]);
+  });
+});
+
+describe("renewal preservation and star revocation bound", () => {
+  it("accepts a renewal that keeps first-issued-at, account, app, origin, and session key", () => {
+    const original = grantInput();
+    const renewal = renewalInput();
+    expect(appSessionRenewalPreservesGrant(original, renewal)).toBe(true);
+    expect(governingAppSessionGrant([original, renewal])?.expiresAt).toBe(renewal.expiresAt);
+  });
+
+  it("rejects a renewal that changes first-issued-at, account, app, origin, or session key", () => {
+    const original = grantInput();
+    expect(
+      appSessionRenewalPreservesGrant(original, renewalInput({ firstIssuedAt: "2027-01-01T18:00:00Z" })),
+    ).toBe(false);
+    expect(appSessionRenewalPreservesGrant(original, renewalInput({ account: "0.0.1" }))).toBe(false);
+    expect(appSessionRenewalPreservesGrant(original, renewalInput({ appId: OTHER_APP_ID }))).toBe(false);
+    expect(
+      appSessionRenewalPreservesGrant(original, renewalInput({ origin: "https://app2.example" })),
+    ).toBe(false);
+    const otherId = deriveDeviceId(hexToBytes(OTHER_SIGNING_KEY));
+    expect(
+      appSessionRenewalPreservesGrant(
+        original,
+        renewalInput({ sessionSigningKeyHex: OTHER_SIGNING_KEY, sessionId: otherId }),
+      ),
+    ).toBe(false);
+  });
+
+  it("covers a renewed session with a later star revocation using first-issued-at", () => {
+    const original = grantInput({
+      firstIssuedAt: "2027-01-01T00:00:00Z",
+      issuedAt: "2027-01-01T00:00:00Z",
+      expiresAt: "2027-01-08T00:00:00Z",
+    });
+    const renewal = renewalInput({
+      firstIssuedAt: "2027-01-01T00:00:00Z",
+      issuedAt: "2027-01-08T00:00:00Z",
+      expiresAt: "2027-01-15T00:00:00Z",
+    });
+    const star = revokeInput({ sessionId: "*", issuedAt: "2027-01-10T00:00:00Z" });
+    expect(renewal.issuedAt > star.issuedAt).toBe(false);
+    expect(appSessionStarRevocationCovers(original, star)).toBe(true);
+    expect(appSessionStarRevocationCovers(renewal, star)).toBe(true);
+    expect(governingAppSessionGrant([original, renewal])?.issuedAt).toBe(renewal.issuedAt);
+  });
+
+  it("does not let a renewal issued after the star revocation escape via issued-at", () => {
+    const renewal = renewalInput({
+      firstIssuedAt: "2027-01-01T00:00:00Z",
+      issuedAt: "2027-01-12T00:00:00Z",
+      expiresAt: "2027-01-19T00:00:00Z",
+    });
+    const star = {
+      account: ACCOUNT,
+      appId: APP_ID,
+      sessionId: "*" as const,
+      issuedAt: "2027-01-10T00:00:00Z",
+    };
+    expect(renewal.issuedAt > star.issuedAt).toBe(true);
+    expect(appSessionStarRevocationCovers(renewal, star)).toBe(true);
+  });
+
+  it("does not apply a star revocation to a session first issued after it", () => {
+    const later = grantInput({
+      firstIssuedAt: "2027-01-11T00:00:00Z",
+      issuedAt: "2027-01-11T00:00:00Z",
+      expiresAt: "2027-01-18T00:00:00Z",
+    });
+    expect(
+      appSessionStarRevocationCovers(later, {
+        account: ACCOUNT,
+        appId: APP_ID,
+        sessionId: "*",
+        issuedAt: "2027-01-10T00:00:00Z",
+      }),
+    ).toBe(false);
+    expect(
+      appSessionStarRevocationCovers(grantInput(), {
+        account: ACCOUNT,
+        appId: APP_ID,
+        sessionId: SESSION_ID,
+        issuedAt: "2027-01-10T00:00:00Z",
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("ses credential identity", () => {
+  it("encodes and parses /ses: credentials and full identities", () => {
+    expect(encodeAppSessionCredential(APP_ID, SESSION_ID)).toBe(`/ses:${APP_ID}:${SESSION_ID}`);
+    expect(parseAppSessionCredential(`/ses:${APP_ID}:${SESSION_ID}`)).toEqual({
+      dappId: APP_ID,
+      sessionId: SESSION_ID,
+    });
+    const identity = encodeAppSessionIdentity({
+      network: "mainnet",
+      account: ACCOUNT,
+      dappId: APP_ID,
+      sessionId: SESSION_ID,
+    });
+    expect(identity).toBe(`hedera:mainnet:${ACCOUNT}/ses:${APP_ID}:${SESSION_ID}`);
+    expect(parseAppSessionIdentity(identity)?.sessionId).toBe(SESSION_ID);
+    expect(parseAppSessionIdentity(`hedera:mainnet:${ACCOUNT}/dev:${SESSION_ID}`)).toBeNull();
+    expect(parseDeviceIdentity(`hedera:mainnet:${ACCOUNT}/dev:${SESSION_ID}`)?.deviceId).toBe(SESSION_ID);
+    expect(parseAppSessionCredential(`/dev:${SESSION_ID}`)).toBeNull();
+    expect(() => encodeAppSessionCredential("dapp_zz", SESSION_ID)).toThrow(ProtocolError);
+  });
+});
+
+describe("leaf grant extension codec", () => {
+  it("round-trips a deterministic grant, signature, and PoP encoding", () => {
+    const grantText = buildAppSessionGrantText(grantInput({ grantor: "device:0123456789abcdef" }));
+    const encoded = encodeAppSessionLeafExtension({
+      grants: [{ grantText, signature: dummySig(), pop: dummyPop() }],
+    });
+    const decoded = decodeAppSessionLeafExtension(encoded);
+    expect(decoded?.grants).toHaveLength(1);
+    expect(decoded?.grants[0]?.grantText).toBe(grantText);
+    expect(decoded?.grants[0]?.signature).toEqual(dummySig());
+    expect(decoded?.grants[0]?.pop).toEqual(dummyPop());
+    expect(encodeAppSessionLeafExtension({
+      grants: [{ grantText, signature: dummySig(), pop: dummyPop() }],
+    })).toEqual(encoded);
+  });
+
+  it("rejects trailing bytes, truncated input, and a bad version", () => {
+    const grantText = buildAppSessionGrantText(grantInput());
+    const encoded = encodeAppSessionLeafExtension({
+      grants: [{ grantText, signature: dummySig(80), pop: dummyPop() }],
+    });
+    const trailing = new Uint8Array(encoded.length + 1);
+    trailing.set(encoded);
+    trailing[encoded.length] = 0;
+    expect(decodeAppSessionLeafExtension(trailing)).toBeNull();
+    expect(decodeAppSessionLeafExtension(encoded.subarray(0, encoded.length - 1))).toBeNull();
+    const badVersion = encoded.slice();
+    badVersion[0] = 2;
+    expect(decodeAppSessionLeafExtension(badVersion)).toBeNull();
+  });
+
+  it("requires exactly one grant extension on a /ses: leaf and none on a /dev: leaf", () => {
+    const grantText = buildAppSessionGrantText(grantInput());
+    const data = encodeAppSessionLeafExtension({
+      grants: [{ grantText, signature: dummySig(80), pop: dummyPop() }],
+    });
+    const sessionId = encodeAppSessionIdentity({
+      network: "mainnet",
+      account: ACCOUNT,
+      dappId: APP_ID,
+      sessionId: SESSION_ID,
+    });
+    const deviceId = `hedera:mainnet:${ACCOUNT}/dev:${SESSION_ID}`;
+    const grantExt = { extensionType: APP_SESSION_GRANT_EXTENSION_TYPE, extensionData: data };
+    expect(validateAppSessionLeafExtensions(sessionId, [grantExt])?.kind).toBe("session");
+    expect(validateAppSessionLeafExtensions(sessionId, [])).toBeNull();
+    expect(validateAppSessionLeafExtensions(sessionId, [grantExt, grantExt])).toBeNull();
+    expect(validateAppSessionLeafExtensions(deviceId, [])?.kind).toBe("device");
+    expect(validateAppSessionLeafExtensions(deviceId, [grantExt])).toBeNull();
+    const trailing = new Uint8Array(data.length + 1);
+    trailing.set(data);
+    expect(
+      validateAppSessionLeafExtensions(sessionId, [
+        { extensionType: APP_SESSION_GRANT_EXTENSION_TYPE, extensionData: trailing },
+      ]),
+    ).toBeNull();
+  });
+
+  it("rejects a leaf whose renewal changes origin or first-issued-at", () => {
+    const original = buildAppSessionGrantText(grantInput());
+    const badOrigin = buildAppSessionGrantText(renewalInput({ origin: "https://app2.example" }));
+    expect(() =>
+      encodeAppSessionLeafExtension({
+        grants: [
+          { grantText: original, signature: dummySig(80), pop: dummyPop() },
+          { grantText: badOrigin, signature: dummySig(80), pop: dummyPop() },
+        ],
+      }),
+    ).toThrow(ProtocolError);
+  });
+});
