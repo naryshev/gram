@@ -4,6 +4,7 @@ import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import {
   EnvelopeKind,
+  decodeSignatureBase64Url,
   buildBindingText,
   buildRevocationText,
   deriveDeviceId,
@@ -860,9 +861,54 @@ describe("wallet sign-in v2", () => {
     const body = signed(account, s.device, s.ch, wallet);
     expectUnauthorized(await verify({ ...body, signature: encodeBase64Url(tooMany) }));
     expectUnauthorized(await verify({ ...body, signature: encodeBase64Url(empty) }));
-    expect(WalletSigninVerifyRequestSchema.safeParse({ ...body, signature: encodeBase64Url(new Uint8Array(3072).fill(0xfb)) }).success).toBe(true);
-    expect(WalletSigninVerifyRequestSchema.safeParse({ ...body, signature: "A".repeat(4097) }).success).toBe(false);
-    expect(verifyWalletSigninSignature({ text: s.ch.message, signatureB64url: "A".repeat(4097), key })).toBe(false);
+    // Pad an otherwise valid SignatureMap with an ignored length-delimited field inside its sigPair.
+    const varint = (n: number): number[] => {
+      const out: number[] = [];
+      let v = n;
+      while (v >= 0x80) {
+        out.push((v & 0x7f) | 0x80);
+        v >>>= 7;
+      }
+      out.push(v);
+      return out;
+    };
+    const padded = (totalBytes: number): Uint8Array => {
+      const inner = [0x0a, prefix.length, ...prefix, (3 << 3) | 2, sig.length, ...sig];
+      for (let pad = totalBytes - inner.length - 8; pad < totalBytes - inner.length; pad++) {
+        const candidateInner = [...inner, (4 << 3) | 2, ...varint(pad), ...new Array<number>(pad).fill(0xfb)];
+        const candidate = [0x0a, ...varint(candidateInner.length), ...candidateInner];
+        if (candidate.length === totalBytes) return Uint8Array.from(candidate);
+      }
+      throw new Error("could not construct padded SignatureMap");
+    };
+
+    // 3072 bytes encode to exactly 4096 characters. No canonical base64url value has 4097
+    // characters (length % 4 == 1), so 3073 bytes give the smallest valid oversized value: 4098.
+    const atLimitBytes = padded(3072);
+    const overLimitBytes = padded(3073);
+    const atLimit = encodeBase64Url(atLimitBytes);
+    const overLimit = encodeBase64Url(overLimitBytes);
+    expect(atLimit).toHaveLength(4096);
+    expect(overLimit).toHaveLength(4098);
+
+    const decoded = decodeSignatureBase64Url(overLimit);
+    expect(decoded).not.toBeNull();
+    expect(encodeBase64Url(decoded!)).toBe(overLimit);
+    const parsedOverLimit = signaturePairsFromMap(decoded!);
+    expect(parsedOverLimit).toHaveLength(1);
+    expect(parsedOverLimit![0]!.prefix).toEqual(prefix);
+    expect(ed25519.verify(parsedOverLimit![0]!.signature, prefixed(s.ch.message), wallet.publicKey, { zip215: false })).toBe(true);
+
+    expect(WalletSigninVerifyRequestSchema.safeParse({ ...body, signature: atLimit }).success).toBe(true);
+    expect(check(atLimitBytes)).toBe(true);
+    const rejected = WalletSigninVerifyRequestSchema.safeParse({ ...body, signature: overLimit });
+    expect(rejected.success).toBe(false);
+    if (!rejected.success) expect(rejected.error.issues.map((i) => i.code)).toEqual(["too_big"]);
+    expect(check(overLimitBytes)).toBe(false);
+    expectUnauthorized(await verify({ ...body, signature: overLimit }));
+
+    const accepted = await verify({ ...body, signature: atLimit });
+    expect(accepted.statusCode, accepted.body).toBe(200);
   });
 
   it("shares the prepare rate limit and scopes account limits to the source IP", async () => {
