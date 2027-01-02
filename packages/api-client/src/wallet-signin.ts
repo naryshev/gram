@@ -50,9 +50,7 @@ export const WalletSigninVerifyRequestSchema = z
     installationId: WalletSigninInstallationIdSchema,
     nonce: WalletSigninNonceSchema,
     /** Base64url Hedera SignatureMap (or bare signature), as for device registration. */
-    signature: WalletSignatureSchema.refine((value) => value.length <= 4096, {
-    message: "signature must be at most 4096 characters",
-  }),
+    signature: WalletSignatureSchema,
     /** Device Ed25519 signature over "gram/login-device/v2\n" + message. */
     deviceSignature: SignatureSchema,
     signatureType: z.enum(["ed25519", "ecdsa_secp256k1"]).optional(),
@@ -74,8 +72,8 @@ export const WalletSigninVerifyResponseSchema = z
 export const WalletSigninDeviceCapResponseSchema = z
   .object({
     error: z.object({ code: z.literal("DEVICE_CAP"), message: z.string() }).strict(),
-    /** Public directory fields only; device labels are never returned before authentication. */
-    devices: z.array(DeviceListItemSchema.omit({ label: true, revokedAt: true })),
+    /** Returned only by verify, after both signatures succeed. Challenges omit this field. */
+    devices: z.array(DeviceListItemSchema.omit({ label: true, revokedAt: true })).optional(),
   })
   .strict();
 
