@@ -297,6 +297,13 @@ import { createTopicSync, type TopicSync } from "./ws-sync.js";
 import { TYPING_SETTINGS_EVENT, TypingIndicators } from "./typing.js";
 import { markStartupEnd, markStartupStart } from "./startup-timing.js";
 import { installationId, INSTALLATION_HEADER } from "./installation.js";
+import {
+  PENDING_BIND_TTL_MS,
+  clearPendingBind,
+  readPendingBind,
+  writePendingBind,
+  type PersistedPendingBind,
+} from "./pending-bind.js";
 import { enqueuePendingRevoke, pendingRevokesFor, removePendingRevoke } from "./pending-revokes.js";
 import { readStoredTokens } from "./api-session.js";
 import { applyReceiptEvent, clearReceiptsStore, dropTopicReceipts, setConversationReceipts } from "./read-receipts.js";
@@ -479,6 +486,8 @@ export interface ChatService {
   ensureReady(session: WalletSession, options?: EnsureReadyOptions): Promise<void>;
   /** True when this browser's device still needs an interactive wallet signature to link. */
   deviceLinkPending?(): boolean;
+  /** True when an unexpired device-bind prepare is persisted from a prior attempt (e.g. reload mid-sign). */
+  hasPendingDeviceBind?(): boolean;
   openSelf(): Promise<{ topicId: string | null; status: string }>;
   openPeer(peer: AccountId): Promise<{ topicId: string | null; status: string }>;
   lookupWallet(raw: string): Promise<WalletLookup>;
@@ -4583,6 +4592,7 @@ export function createChatService(
     if (currentRow?.status === "active") {
       setUnverifiedDeviceRevocation(next.accountId, null);
       if (pendingDeviceRegistration?.accountId === next.accountId) pendingDeviceRegistration = null;
+      clearPendingBind(next.accountId, device.material.deviceId);
       rememberDirectoryTopic(
         parseBindingText(currentRow.binding.text)?.dirTopic ?? currentRow.hcs.topicId,
       );
@@ -4609,8 +4619,32 @@ export function createChatService(
         throw new Error(UNVERIFIED_REVOCATION_MESSAGE);
       }
       setUnverifiedDeviceRevocation(next.accountId, null);
+      clearPendingBind(next.accountId, device.material.deviceId);
       throw new RevokedDeviceError();
     }
+    const localDevicePk = devicePkB64(device);
+    const persisted = readPendingBind(next.accountId, device.material.deviceId, localDevicePk);
+
+    // If a reload happened after the wallet signed (before /register finished),
+    // finish registration passively without starting a new prepare or prompt.
+    if (persisted && !pendingDeviceRegistration && persisted.sig) {
+      const resumedSig = persisted.sig;
+      {
+        rememberDirectoryTopic(persisted.dirTopic);
+        inboxTopic = persisted.inboxTopic;
+        const resumed: PendingDeviceRegistration = {
+          accountId: persisted.accountId,
+          deviceId: persisted.deviceId,
+          text: persisted.template,
+          sig: resumedSig,
+          keyType: persisted.keyType,
+          ...(persisted.replaceRevokeEnvelope ? { replaceRevokeEnvelope: persisted.replaceRevokeEnvelope } : {}),
+          ...(persisted.resetRequiresRevocation ? { resetRequiresRevocation: true } : {}),
+        };
+        pendingDeviceRegistration = resumed;
+      }
+    }
+
     // An approved signature is waiting to be registered: finish it without prompting.
     const pending = pendingDeviceRegistration;
     if (
@@ -4625,6 +4659,7 @@ export function createChatService(
           if (cause instanceof ApiError && pendingDeviceRegistration === pending) {
             // Server rejected the stored binding (e.g. expired prepare): drop it.
             pendingDeviceRegistration = null;
+            clearPendingBind(next.accountId, device.material.deviceId);
           }
           deviceBindRequired = true; if (session) markAccountNeedsResign(session.accountId, true);
         }
@@ -4632,6 +4667,7 @@ export function createChatService(
       }
       if (!isStale(epoch, next.accountId)) {
         if (pendingDeviceRegistration === pending) pendingDeviceRegistration = null;
+        clearPendingBind(next.accountId, device.material.deviceId);
         deviceBindRequired = false;
         deviceLinkRejected = null;
       }
@@ -4675,26 +4711,61 @@ export function createChatService(
       replaceCandidate = await lookupReplaceCandidate(next.accountId);
     }
     let prepared: Awaited<ReturnType<typeof api.client.devicesPrepare>>;
-    try {
-      prepared = await api.client.devicesPrepare({
-        account: next.accountId,
-        devicePk: devicePkB64(device),
-      });
-    } catch (cause) {
-      if (!(replaceCandidate && cause instanceof ApiError && cause.status === 409) || !apiUrl) throw cause;
-      const response = await fetchImpl(`${apiUrl.replace(/\/$/, "")}/v1/devices/prepare`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-gram-replace-device": "1" },
-        body: JSON.stringify({ account: next.accountId, devicePk: devicePkB64(device) }),
-      });
-      if (!response.ok) throw cause;
-      prepared = (await response.json()) as typeof prepared;
+    let activePersisted: PersistedPendingBind | null = persisted;
+    if (activePersisted) {
+      prepared = {
+        inboxTopic: activePersisted.inboxTopic,
+        dirTopic: activePersisted.dirTopic,
+        network: "mainnet",
+        template: activePersisted.template,
+      };
+    } else {
+      try {
+        prepared = await api.client.devicesPrepare({
+          account: next.accountId,
+          devicePk: localDevicePk,
+        });
+      } catch (cause) {
+        if (!(replaceCandidate && cause instanceof ApiError && cause.status === 409) || !apiUrl) throw cause;
+        const response = await fetchImpl(`${apiUrl.replace(/\/$/, "")}/v1/devices/prepare`, {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-gram-replace-device": "1" },
+          body: JSON.stringify({ account: next.accountId, devicePk: localDevicePk }),
+        });
+        if (!response.ok) throw cause;
+        prepared = (await response.json()) as typeof prepared;
+      }
     }
+    if (isStale(epoch, next.accountId)) return;
     rememberDirectoryTopic(prepared.dirTopic);
     inboxTopic = prepared.inboxTopic;
     const account = await mirror.getAccount(next.accountId);
+    if (isStale(epoch, next.accountId)) return;
     if (!account || (account.keyType !== "ED25519" && account.keyType !== "ECDSA_SECP256K1")) {
       throw new Error("This account key type cannot sign a Gram device binding.");
+    }
+    const keyType = account.keyType === "ED25519" ? "ed25519" : "ecdsa";
+    const parsedPrepared = parseBindingText(prepared.template);
+    if (!activePersisted && parsedPrepared) {
+      const nowMs = Date.now();
+      const templateExpMs = Date.parse(parsedPrepared.expiresAt);
+      activePersisted = {
+        version: 1,
+        accountId: next.accountId,
+        deviceId: device.material.deviceId,
+        devicePk: localDevicePk,
+        nonce: parsedPrepared.nonce,
+        template: prepared.template,
+        inboxTopic: prepared.inboxTopic,
+        dirTopic: prepared.dirTopic,
+        keyType,
+        createdAtMs: nowMs,
+        expiresAtMs: Number.isFinite(templateExpMs)
+          ? Math.min(nowMs + PENDING_BIND_TTL_MS, templateExpMs)
+          : nowMs + PENDING_BIND_TTL_MS,
+        ...(resetRequiresRevocation ? { resetRequiresRevocation: true } : {}),
+      };
+      writePendingBind(activePersisted);
     }
     let signed: { signatureMapB64url: string };
     try {
@@ -4709,7 +4780,10 @@ export function createChatService(
       }
       throw new Error(DEVICE_LINK_REQUIRED_MESSAGE);
     }
-    const keyType = account.keyType === "ED25519" ? "ed25519" : "ecdsa";
+    if (activePersisted && !isStale(epoch, next.accountId)) {
+      activePersisted = { ...activePersisted, sig: signed.signatureMapB64url };
+      writePendingBind(activePersisted);
+    }
     let replaceRevokeEnvelope: string | undefined;
     if (replaceCandidate && replaceCandidate.deviceId !== device.material.deviceId) {
       replaceRevokeEnvelope = await signReplacementRevoke(
@@ -4742,7 +4816,16 @@ export function createChatService(
       ...(replaceRevokeEnvelope ? { replaceRevokeEnvelope } : {}),
       ...(resetRequiresRevocation ? { resetRequiresRevocation: true } : {}),
     };
-    if (!isStale(epoch, next.accountId)) pendingDeviceRegistration = approved;
+    if (!isStale(epoch, next.accountId)) {
+      pendingDeviceRegistration = approved;
+      if (activePersisted) {
+        writePendingBind({
+          ...activePersisted,
+          sig: signed.signatureMapB64url,
+          ...(replaceRevokeEnvelope ? { replaceRevokeEnvelope } : {}),
+        });
+      }
+    }
     try {
       await registerApprovedBinding(api, approved);
     } catch (cause) {
@@ -4750,12 +4833,14 @@ export function createChatService(
         deviceBindRequired = true; if (session) markAccountNeedsResign(session.accountId, true);
         if (cause instanceof ApiError && pendingDeviceRegistration === approved) {
           pendingDeviceRegistration = null;
+          clearPendingBind(next.accountId, device.material.deviceId);
         }
       }
       throw cause;
     }
     if (!isStale(epoch, next.accountId)) {
       if (pendingDeviceRegistration === approved) pendingDeviceRegistration = null;
+      clearPendingBind(next.accountId, device.material.deviceId);
       deviceBindRequired = false;
       deviceLinkRejected = null;
     }
@@ -7003,6 +7088,14 @@ export function createChatService(
       return deviceBindRequired;
     },
 
+    hasPendingDeviceBind() {
+      if (!session || !storedDevice) return false;
+      return (
+        readPendingBind(session.accountId, storedDevice.material.deviceId, devicePkB64(storedDevice)) !==
+        null
+      );
+    },
+
     async ensureReady(next, readyOptions) {
       let settleReady: () => void = () => {};
       readyPromise = new Promise<void>((resolve) => {
@@ -8208,7 +8301,7 @@ export function createChatService(
     },
 
     async pollInbox(pollOptions) {
-      return pollInboxInternal(pollOptions?.interactiveDeviceLink !== false);
+      return pollInboxInternal(pollOptions?.interactiveDeviceLink === true);
     },
 
     async listDevices() {
