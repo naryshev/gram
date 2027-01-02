@@ -5,7 +5,9 @@ import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { parseAccountId } from "../lib/account.js";
 import { APP_ORIGIN } from "../lib/config.js";
 import { bookmarkFriend, relationshipForAccount, unbookmarkFriend } from "../lib/friends.js";
+import { resolveGroupDisplay } from "../lib/group-settings.js";
 import { formatHandle } from "../lib/handles.js";
+import { mutualGroups } from "../lib/mutual-groups.js";
 import { formatTinybars } from "../lib/hbar.js";
 import { openOrStartDm } from "../lib/pending-dms-store.js";
 import { viewProfile } from "../lib/profile.js";
@@ -26,6 +28,8 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const friendRequests = useSession((state) => state.friendRequests);
+  const sessionGroups = useSession((state) => state.groups);
+  const groupSettings = useSession((state) => state.groupSettings);
   const profile = useWalletProfile(accountId);
   const requestPayment = useShell((state) => state.requestPayment);
   const navigate = useNavigate();
@@ -144,6 +148,12 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
 
   if (!parsed.ok || !view || !session) return null;
 
+  const sharedGroups = mutualGroups(
+    sessionGroups.length > 0 ? sessionGroups : runtime.chat.listGroups(),
+    session.accountId,
+    parsed.accountId,
+    (group) => resolveGroupDisplay(group, groupSettings[group.id]).name,
+  );
   const handle = formatHandle(view.displayName);
   const showImage = Boolean(view.avatarUrl) && !imageFailed;
   const initial = handle.slice(0, 1).toUpperCase();
@@ -348,6 +358,33 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
             {hbar === null ? "Balance unavailable" : `${hbar} ℏ`}
           </p>
           {view.bio ? <p className="profile-card-bio">{view.bio}</p> : null}
+          {!own ? (
+            <section className="profile-card-mutual" aria-label="Mutual groups">
+              <h3 className="profile-card-mutual-title">
+                {sharedGroups.length === 1 ? "1 mutual group" : String(sharedGroups.length) + " mutual groups"}
+              </h3>
+              {sharedGroups.length > 0 ? (
+                <ul className="profile-card-mutual-list">
+                  {sharedGroups.map((group) => (
+                    <li key={group.id}>
+                      <Link
+                        className="profile-card-mutual-link"
+                        to={"/groups/" + encodeURIComponent(group.id)}
+                        onClick={onClose}
+                      >
+                        <span className="avatar profile-card-mutual-avatar" aria-hidden="true">
+                          {group.name.trim().slice(0, 1).toUpperCase() || "#"}
+                        </span>
+                        <span className="profile-card-mutual-name">{group.name}</span>
+                      </Link>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="note">No mutual groups</p>
+              )}
+            </section>
+          ) : null}
           {own ? (
             <div className="profile-card-actions">
               <Link className="btn compact" to={`/chats/${session.accountId}`} onClick={onClose}>
