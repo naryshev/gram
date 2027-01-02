@@ -389,13 +389,33 @@ export function createFakeV1(options: { directoryTopic?: string; enableConversat
 
     if (method === "POST" && path === "/v1/topics") {
       if (!device) return error(401, "UNAUTHORIZED", "missing access token");
+      const members = [...new Set([device.account, ...((body.members as string[]) ?? [])])];
+      if (body.kind === "conversation" && members.length === 1 && members[0] === device.account) {
+        const key = `${device.account}:${device.account}`;
+        const existing = dms.get(key);
+        if (existing) return json({ ...existing, created: false });
+        const topicId = mintTopic();
+        const conversationId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
+        dms.set(key, { conversationId, topicId });
+        conversations.set(conversationId, {
+          topicId,
+          kind: "dm",
+          owner: device.account,
+          members: [device.account],
+          name: null,
+          avatar: null,
+          pendingMembers: [],
+          createdAt: new Date().toISOString(),
+        });
+        return json({ topicId, conversationId, created: true });
+      }
       const topicId = mintTopic();
       const conversationId = encodeBase64Url(crypto.getRandomValues(new Uint8Array(12)));
       conversations.set(conversationId, {
         topicId,
         kind: body.kind === "dm" ? "dm" : body.kind === "channel" ? "channel" : "group",
         owner: device.account,
-        members: [...new Set([device.account, ...((body.members as string[]) ?? [])])],
+        members,
         name: null,
         avatar: null,
         pendingMembers: [],
