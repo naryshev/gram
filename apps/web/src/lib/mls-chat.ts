@@ -190,9 +190,7 @@ async function assertBoundKeyPackage(
   const expectedIdentity = deviceIdentity("mainnet", input.account, input.deviceId);
   const credential = input.publicPackage.leafNode.credential;
   if (credential.credentialType !== defaultCredentialTypes.basic || !("identity" in credential)) {
-    throw new MlsKeyPackageBindingError(
-      "KeyPackage credential identity does not match the claimed account/device",
-    );
+    throw new MlsKeyPackageBindingError("KeyPackage credential type is not a Gram device identity");
   }
   const identity = new TextDecoder().decode(credential.identity);
   if (identity !== expectedIdentity) {
@@ -215,7 +213,7 @@ async function assertBoundKeyPackage(
   );
   if (!bound) {
     throw new MlsKeyPackageBindingError(
-      "KeyPackage signing key does not match the verified device key",
+      "KeyPackage is not bound to an active directory device",
     );
   }
   const signatureValid = await verifyMlsLabel(
