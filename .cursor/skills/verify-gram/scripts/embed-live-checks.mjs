@@ -87,8 +87,9 @@ export async function checkProdDevOrigins(repoRoot) {
   const prod = mod.parseDevOrigins("http://127.0.0.1:5190", { NODE_ENV: "production" });
   const vercel = mod.parseDevOrigins("http://127.0.0.1:5190", { VERCEL_ENV: "production" });
   const preview = mod.parseDevOrigins("http://127.0.0.1:5190", { VERCEL_ENV: "preview" });
-  if (prod.length !== 0 || vercel.length !== 0) {
-    return result("dev-origins-prod", "#127", "FAIL", "parseDevOrigins honored GRAM_EMBED_DEV_ORIGINS in production");
+  const unset = mod.parseDevOrigins("http://127.0.0.1:5190", {});
+  if (prod.length !== 0 || vercel.length !== 0 || unset.length !== 0) {
+    return result("dev-origins-prod", "#127", "FAIL", "parseDevOrigins honored GRAM_EMBED_DEV_ORIGINS in production or unset env");
   }
   if (preview[0] !== "http://127.0.0.1:5190") {
     return result("dev-origins-prod", "#127", "FAIL", "parseDevOrigins rejected a valid preview/dev origin");
@@ -369,39 +370,192 @@ async function waitForReady(page, timeoutMs = 8000) {
   return false;
 }
 
-async function pinIfNeeded(page) {
-  if (await waitForReady(page, 1500)) return { auto: true, pinned: true };
-  await page.evaluate(() => {
-    const iframe = document.querySelector("iframe");
-    const gramOrigin = window.__GRAM_VERIFY_HOST__.gramOrigin;
-    iframe.contentWindow.postMessage({ gram: "embed", v: 1, type: "setTheme", theme: "light" }, gramOrigin);
-  });
-  return { auto: false, pinned: await waitForReady(page, 4000) };
-}
-
 export async function checkHandshakeReady(browser, state) {
   const context = await browser.newContext();
   const page = await context.newPage();
+  const started = Date.now();
   await page.goto(state.HOST_URL, { waitUntil: "domcontentloaded" });
-  const auto = await waitForReady(page, 8000);
+  const auto = await waitForReady(page, 5000);
+  const elapsed = Date.now() - started;
   await context.close();
   if (!auto) {
-    return result(
-      "handshake-ready",
-      "#127",
-      "FAIL",
-      "loader boot setTheme on iframe load arrived before the widget listener; no ready after 8s",
-    );
+    return result("handshake-ready", "#127", "FAIL", `widget did not post ready within 5s of opening :5190`);
   }
-  return result("handshake-ready", "#127", "PASS", "widget posted ready after loader boot");
+  return result("handshake-ready", "#127", "PASS", `widget posted ready in ${elapsed}ms`);
+}
+
+export async function checkLoaderSilentUntilReady(browser, state) {
+  return withHostPage(browser, state.HOST_URL, async (page) => {
+    const posted = await page.evaluate(async (app) => {
+      if (window.__gramEmbed && typeof window.__gramEmbed.destroy === "function") {
+        window.__gramEmbed.destroy();
+      }
+      const mod = await import("/gram-embed-dev.js");
+      const root = document.createElement("div");
+      document.body.appendChild(root);
+      const gramOrigin = window.__GRAM_VERIFY_HOST__.gramOrigin;
+      const embed = mod.mount(root, { app, gramOrigin, theme: "dark" });
+      const iframe = root.querySelector("iframe");
+      const calls = [];
+      const fake = {
+        postMessage(data, targetOrigin) {
+          calls.push({ data, targetOrigin });
+        },
+      };
+      Object.defineProperty(iframe, "contentWindow", { configurable: true, value: fake });
+      iframe.dispatchEvent(new Event("load"));
+      embed.setTheme("light");
+      embed.open({ peer: "0.0.910002" });
+      const beforeReady = calls.slice();
+      const ready = new MessageEvent("message", {
+        data: { gram: "embed", v: 1, type: "ready" },
+        origin: gramOrigin,
+      });
+      Object.defineProperty(ready, "source", { value: fake });
+      window.dispatchEvent(ready);
+      const afterReady = calls.slice();
+      embed.destroy();
+      return { beforeReady, afterReady };
+    }, VERIFY_APP_ID);
+    if (posted.beforeReady.length !== 0) {
+      return result("loader-silent-load", "#126", "FAIL", `loader posted before ready: ${JSON.stringify(posted.beforeReady)}`);
+    }
+    const types = posted.afterReady.map((call) => call.data && call.data.type);
+    if (!types.includes("setTheme") || !types.includes("open")) {
+      return result("loader-silent-load", "#126", "FAIL", `queued setTheme/open not flushed after ready: ${JSON.stringify(types)}`);
+    }
+    return result("loader-silent-load", "#126", "PASS", "loader posted nothing on load and flushed queued setTheme/open after ready");
+  });
+}
+
+export async function checkQueuedAppliedAfterReady(browser, state) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto(state.HOST_URL, { waitUntil: "domcontentloaded" });
+  if (!(await waitForReady(page, 5000))) {
+    await context.close();
+    return result("queued-after-ready", "#127", "FAIL", "ready never arrived, so queued setTheme/open could not apply");
+  }
+  await page.waitForTimeout(500);
+  const chat = page.frames().find((frame) => frame.url().includes("/embed/chat"));
+  if (!chat) {
+    await context.close();
+    return result("queued-after-ready", "#127", "FAIL", "framed /embed/chat missing after ready");
+  }
+  const applied = await chat.evaluate(() => ({
+    theme: document.documentElement.dataset.theme || null,
+    context: document.getElementById("embed-context")?.textContent || null,
+    ready: document.documentElement.dataset.ready || null,
+  }));
+  await context.close();
+  if (applied.theme !== "light") {
+    return result("queued-after-ready", "#127", "FAIL", `queued setTheme not applied after ready: ${JSON.stringify(applied)}`);
+  }
+  if (!applied.context || !applied.context.includes("Oak desk lamp")) {
+    return result("queued-after-ready", "#127", "FAIL", `queued open context not applied after ready: ${JSON.stringify(applied)}`);
+  }
+  return result("queued-after-ready", "#127", "PASS", "queued setTheme and open applied after ready");
+}
+
+async function holdRegistry(page) {
+  let release = () => undefined;
+  const held = new Promise((resolve) => {
+    release = resolve;
+  });
+  await page.route("**/v1/apps/**/embed-origins", async (route) => {
+    await held;
+    await route.continue();
+  });
+  return () => release();
+}
+
+export async function checkPrePinBuffer(browser, state) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const release = await holdRegistry(page);
+  await page.goto(state.HOST_URL, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(800);
+  const framed = page.frames().some((frame) => frame.url().includes("/embed/chat"));
+  if (!framed) {
+    release();
+    await context.close();
+    return result("pre-pin-buffer", "#127", "FAIL", "iframe did not frame while registry fetch was held");
+  }
+  await page.evaluate(() => {
+    if (window.__gramEmbed && typeof window.__gramEmbed.destroy === "function") {
+      window.__gramEmbed.destroy();
+    }
+    const iframe = document.querySelector("iframe");
+    const gramOrigin = window.__GRAM_VERIFY_HOST__.gramOrigin;
+    for (let i = 1; i <= 9; i++) {
+      iframe.contentWindow.postMessage(
+        {
+          gram: "embed",
+          v: 1,
+          type: "open",
+          peer: "0.0.910002",
+          context: { kind: "listing", id: `buf-${i}`, title: `BUF${i}` },
+        },
+        gramOrigin,
+      );
+    }
+  });
+  release();
+  if (!(await waitForReady(page, 5000))) {
+    await context.close();
+    return result("pre-pin-buffer", "#127", "FAIL", "widget never posted ready after the held registry fetch");
+  }
+  await page.waitForTimeout(400);
+  const chat = page.frames().find((frame) => frame.url().includes("/embed/chat"));
+  const label = chat ? await chat.evaluate(() => document.getElementById("embed-context")?.textContent || "") : "";
+  await context.close();
+  if (label.includes("BUF9")) {
+    return result("pre-pin-buffer", "#127", "FAIL", `9th pre-pin message was applied: ${label}`);
+  }
+  if (!label.includes("BUF8")) {
+    return result("pre-pin-buffer", "#127", "FAIL", `pre-pin buffer did not apply the 8th parent message: ${label || "(empty)"}`);
+  }
+  return result("pre-pin-buffer", "#127", "PASS", "8th pre-pin parent message applied; 9th dropped");
+}
+
+export async function checkNonParentSilent(browser, state) {
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  const release = await holdRegistry(page);
+  await page.goto(state.HOST_URL, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(800);
+  const chat = page.frames().find((frame) => frame.url().includes("/embed/chat"));
+  if (!chat) {
+    release();
+    await context.close();
+    return result("non-parent-silent", "#127", "FAIL", "iframe did not frame while registry fetch was held");
+  }
+  await chat.evaluate(() => {
+    const stray = new MessageEvent("message", {
+      data: { gram: "embed", v: 1, type: "setTheme", theme: "dark" },
+      origin: "http://127.0.0.1:5190",
+    });
+    Object.defineProperty(stray, "source", { value: {} });
+    window.dispatchEvent(stray);
+  });
+  release();
+  const ready = await waitForReady(page, 5000);
+  const messages = await page.evaluate(() => window.__gramHostMessages || []);
+  await context.close();
+  if (!ready) {
+    return result("non-parent-silent", "#127", "FAIL", "non-parent message before pin prevented ready");
+  }
+  if (messages.some((row) => row.data && row.data.type === "error")) {
+    return result("non-parent-silent", "#127", "FAIL", `non-parent message produced a host error: ${JSON.stringify(messages)}`);
+  }
+  return result("non-parent-silent", "#127", "PASS", "non-parent message before pin was dropped; widget still posted ready");
 }
 
 export async function checkPostPinBadMessage(browser, state) {
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.goto(state.HOST_URL, { waitUntil: "domcontentloaded" });
-  const pin = await pinIfNeeded(page);
-  if (!pin.pinned) {
+  if (!(await waitForReady(page, 5000))) {
     await context.close();
     return result("post-pin-bad", "#127", "BLOCKED", "widget never posted ready, so post-pin BAD_MESSAGE is not drivable");
   }
@@ -429,8 +583,7 @@ export async function checkPostPinPeerAndRate(browser, state) {
   const context = await browser.newContext();
   const page = await context.newPage();
   await page.goto(state.HOST_URL, { waitUntil: "domcontentloaded" });
-  const pin = await pinIfNeeded(page);
-  if (!pin.pinned) {
+  if (!(await waitForReady(page, 5000))) {
     await context.close();
     return result("post-pin-rate", "#127", "BLOCKED", "widget never posted ready");
   }
@@ -519,6 +672,9 @@ export async function runLiveChecks({ repoRoot, state, browser }) {
   checks.push(await checkUnregisteredFrame(browser, state));
   checks.push(await checkDemoHostFrame(browser, state));
   checks.push(await checkHandshakeReady(browser, state));
+  checks.push(await checkQueuedAppliedAfterReady(browser, state));
+  checks.push(await checkPrePinBuffer(browser, state));
+  checks.push(await checkNonParentSilent(browser, state));
   checks.push(await checkPostPinBadMessage(browser, state));
   checks.push(await checkPostPinPeerAndRate(browser, state));
   checks.push(await checkRegistryRemoval(browser, state));
@@ -528,8 +684,9 @@ export async function runLiveChecks({ repoRoot, state, browser }) {
     checks.push(await checkLoaderOriginSource(browser, state));
     checks.push(await checkTargetOrigin(browser, state));
     checks.push(await checkOpenRateLimit(browser, state));
+    checks.push(await checkLoaderSilentUntilReady(browser, state));
   } else {
-    for (const id of ["dev-loader", "prod-loader", "loader-origin-source", "targetOrigin", "open-rate"]) {
+    for (const id of ["dev-loader", "prod-loader", "loader-origin-source", "targetOrigin", "open-rate", "loader-silent-load"]) {
       checks.push(result(id, "#126", "BLOCKED", "packages/embed/dist not built"));
     }
   }
