@@ -1,3 +1,4 @@
+import { BlockButton } from "./Blocks.js";
 import { confirmIfFramed, isEmbeddedWindow, runAfterFramedConfirmation } from "./FramedConfirm.js";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
@@ -458,6 +459,11 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
                   </>
                 )}
               </div>
+              {!own ? (
+                <div className="profile-card-actions profile-card-block">
+                  <BlockButton accountId={accountId} />
+                </div>
+              ) : null}
               {composingRequest && relationship.kind === "none" ? (
                 <FriendRequestInlineForm
                   targetLabel={label}

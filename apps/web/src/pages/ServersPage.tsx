@@ -1,3 +1,4 @@
+import { BlockAwareGroupMessages } from "../components/Blocks.js";
 import { Fragment, useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useThreadScroll } from "../hooks/useThreadScroll.js";
 import { ThreadLog } from "../components/ThreadLog.js";
@@ -258,7 +259,9 @@ export function ServersPage() {
                 </p>
               </div>
             ) : null}
-            {visibleBubbles.map((bubble, index) => {
+            <BlockAwareGroupMessages
+              messages={visibleBubbles}
+              renderMessage={(bubble, index) => {
               const mine = bubble.from === session.accountId;
               return (
                 <Fragment key={bubble.id ?? `${bubble.from}-${bubble.sentAt}`}>
@@ -276,7 +279,8 @@ export function ServersPage() {
                 </MessageRow>
                 </Fragment>
               );
-            })}
+              }}
+            />
           </ThreadLog>
 
           {canPostHere && activeChannelGroup ? (

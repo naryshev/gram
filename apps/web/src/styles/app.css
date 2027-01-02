@@ -7412,3 +7412,32 @@ dialog.framed-confirm-dialog::backdrop {
 .device-reset-confirm p {
   margin: 0 0 8px;
 }
+
+.blocked-dm-notice {
+  margin: 12px 16px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--surface-2, rgba(127, 127, 127, 0.12));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.blocked-dm-notice p {
+  margin: 0;
+}
+
+.blocked-run {
+  align-self: center;
+  margin: 6px 0;
+}
+
+.blocked-run-toggle {
+  border: 0;
+  background: transparent;
+  color: var(--muted, #8a8a8e);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
