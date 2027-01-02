@@ -10,6 +10,7 @@ import type {
   AccountId,
   BindingInput,
   Bytes,
+  AppManageMutation,
   DeviceResetFields,
   LedgerMessage,
   Network,
@@ -57,6 +58,30 @@ export interface WalletSession {
     text: string,
     options?: WalletSignOptions,
   ): Promise<Uint8Array>;
+  signAppAdmin?(
+    text: string,
+    options: { gesture: WalletGesture; signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  signAppRegistration?(
+    text: string,
+    options: { gesture: WalletGesture; signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  signAppManage?(
+    text: string,
+    options: { gesture: WalletGesture; signal?: AbortSignal; mutation: AppManageMutation },
+  ): Promise<{ signatureMapB64url: string }>;
+  signAppKeysRevokeAll?(
+    text: string,
+    options: { gesture: WalletGesture; signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  signBusinessDeviceRegistration?(
+    text: string,
+    options: { gesture: WalletGesture; signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  signBusinessDevicesRevokeAll?(
+    text: string,
+    options: { gesture: WalletGesture; signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
   disconnect(): Promise<void>;
 }
 
@@ -87,6 +112,36 @@ export interface WalletConnector {
     text: string,
     options?: WalletSignOptions,
   ): Promise<Uint8Array>;
+  signAppAdmin?(
+    accountId: string,
+    text: string,
+    options: { gesture: WalletGesture; signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  signAppRegistration?(
+    accountId: string,
+    text: string,
+    options: { gesture: WalletGesture; signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  signAppManage?(
+    accountId: string,
+    text: string,
+    options: { gesture: WalletGesture; signal?: AbortSignal; mutation: AppManageMutation },
+  ): Promise<{ signatureMapB64url: string }>;
+  signAppKeysRevokeAll?(
+    accountId: string,
+    text: string,
+    options: { gesture: WalletGesture; signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  signBusinessDeviceRegistration?(
+    accountId: string,
+    text: string,
+    options: { gesture: WalletGesture; signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  signBusinessDevicesRevokeAll?(
+    accountId: string,
+    text: string,
+    options: { gesture: WalletGesture; signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
 }
 
 /**

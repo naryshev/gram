@@ -8,6 +8,7 @@ import {
   APP_SESSION_SERVICE_REVOKE_PREFIX,
   HISTORY_BACKUP_HEADER,
   HISTORY_BACKUP_PREFIX,
+  WALLET_SIGN_KNOWN_HEADERS,
   WALLET_SIGN_MAX_BYTES,
   isWalletSignText,
   parseDeviceResetText,
@@ -26,6 +27,13 @@ describe("wallet sign text rules", () => {
     expect(APP_SESSION_REVOKE_PREFIX).toBe("gram: revoke app session v1\n");
     expect(APP_SESSION_SERVICE_REVOKE_HEADER).toBe("gram: service revoke app session v1");
     expect(APP_SESSION_SERVICE_REVOKE_PREFIX).toBe("gram: service revoke app session v1\n");
+    expect(WALLET_SIGN_KNOWN_HEADERS).toContain("gram/app/admin/v1");
+    expect(WALLET_SIGN_KNOWN_HEADERS).toContain("gram: register app v1");
+    expect(WALLET_SIGN_KNOWN_HEADERS).toContain("gram/app/manage/v1");
+    expect(WALLET_SIGN_KNOWN_HEADERS).toContain("gram/app/keys/revoke-all/v1");
+    expect(WALLET_SIGN_KNOWN_HEADERS).toContain("gram: register business server device v1");
+    expect(WALLET_SIGN_KNOWN_HEADERS).toContain("gram/business-devices/revoke-all/v1");
+    expect(WALLET_SIGN_KNOWN_HEADERS).not.toContain("gram/notify/admin/v1");
   });
 
   it("accepts printable ASCII plus LF and rejects controls and oversized text", () => {

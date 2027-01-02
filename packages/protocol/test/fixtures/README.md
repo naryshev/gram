@@ -1,0 +1,1 @@
+Golden vectors copied from `feat/msg-1-app-registry` at `8fc55558bfd89a71d57d61d818398981ff386c7f` (PR #135), path `apps/api/test/fixtures/app-signed-texts.json`. The JSON file is an unmodified copy of that blob.

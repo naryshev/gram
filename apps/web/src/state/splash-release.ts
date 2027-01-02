@@ -80,6 +80,24 @@ export function gateSessionUntilSplashRelease(session: WalletSession): WalletSes
   const signHistoryBackup = gateDefinedMethod(session, session.signHistoryBackup);
   if (signHistoryBackup) gated.signHistoryBackup = signHistoryBackup;
   else delete gated.signHistoryBackup;
+  const signAppAdmin = gateDefinedMethod(session, session.signAppAdmin);
+  if (signAppAdmin) gated.signAppAdmin = signAppAdmin;
+  else delete gated.signAppAdmin;
+  const signAppRegistration = gateDefinedMethod(session, session.signAppRegistration);
+  if (signAppRegistration) gated.signAppRegistration = signAppRegistration;
+  else delete gated.signAppRegistration;
+  const signAppManage = gateDefinedMethod(session, session.signAppManage);
+  if (signAppManage) gated.signAppManage = signAppManage;
+  else delete gated.signAppManage;
+  const signAppKeysRevokeAll = gateDefinedMethod(session, session.signAppKeysRevokeAll);
+  if (signAppKeysRevokeAll) gated.signAppKeysRevokeAll = signAppKeysRevokeAll;
+  else delete gated.signAppKeysRevokeAll;
+  const signBusinessDeviceRegistration = gateDefinedMethod(session, session.signBusinessDeviceRegistration);
+  if (signBusinessDeviceRegistration) gated.signBusinessDeviceRegistration = signBusinessDeviceRegistration;
+  else delete gated.signBusinessDeviceRegistration;
+  const signBusinessDevicesRevokeAll = gateDefinedMethod(session, session.signBusinessDevicesRevokeAll);
+  if (signBusinessDevicesRevokeAll) gated.signBusinessDevicesRevokeAll = signBusinessDevicesRevokeAll;
+  else delete gated.signBusinessDevicesRevokeAll;
   if (isHederaWalletSession(session)) {
     const hedera: HederaWalletSession = {
       ...gated,

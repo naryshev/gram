@@ -408,6 +408,36 @@ export function sessionForStoredAccount(
       if (!live.signHistoryBackup) throw new Error("WalletConnect signs only through typed domain methods.");
       return live.signHistoryBackup(gesture, text, options);
     },
+    async signAppAdmin(text, options) {
+      const live = await requireLive();
+      if (!live.signAppAdmin) throw new Error("WalletConnect signs only through typed domain methods.");
+      return live.signAppAdmin(text, options);
+    },
+    async signAppRegistration(text, options) {
+      const live = await requireLive();
+      if (!live.signAppRegistration) throw new Error("WalletConnect signs only through typed domain methods.");
+      return live.signAppRegistration(text, options);
+    },
+    async signAppManage(text, options) {
+      const live = await requireLive();
+      if (!live.signAppManage) throw new Error("WalletConnect signs only through typed domain methods.");
+      return live.signAppManage(text, options);
+    },
+    async signAppKeysRevokeAll(text, options) {
+      const live = await requireLive();
+      if (!live.signAppKeysRevokeAll) throw new Error("WalletConnect signs only through typed domain methods.");
+      return live.signAppKeysRevokeAll(text, options);
+    },
+    async signBusinessDeviceRegistration(text, options) {
+      const live = await requireLive();
+      if (!live.signBusinessDeviceRegistration) throw new Error("WalletConnect signs only through typed domain methods.");
+      return live.signBusinessDeviceRegistration(text, options);
+    },
+    async signBusinessDevicesRevokeAll(text, options) {
+      const live = await requireLive();
+      if (!live.signBusinessDevicesRevokeAll) throw new Error("WalletConnect signs only through typed domain methods.");
+      return live.signBusinessDevicesRevokeAll(text, options);
+    },
     async executeTransaction(transactionBytes: Uint8Array, options?: { beforeRequest?: () => void }) {
       return (await requireLive()).executeTransaction(transactionBytes, options);
     },

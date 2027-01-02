@@ -3,6 +3,13 @@ import { parseAccountId } from "./account.js";
 export const MIRROR_BASE = "https://mainnet-public.mirrornode.hedera.com/api/v1";
 export const APP_ORIGIN = "https://app.usegram.app";
 
+/** Domain written into wallet challenges. Same value login and app signers require. */
+export function walletSigninDomain(): string {
+  const value = import.meta.env.VITE_WALLET_SIGNIN_DOMAIN;
+  if (typeof value === "string" && value.trim().length > 0) return value.trim();
+  return "app.usegram.app";
+}
+
 export function reownProjectId(): string | null {
   const value = import.meta.env.VITE_REOWN_PROJECT_ID;
   return typeof value === "string" && value.trim().length > 0 ? value.trim() : null;

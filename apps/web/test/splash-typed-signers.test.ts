@@ -72,6 +72,28 @@ describe("splash gate typed signers", () => {
     expect(gated.signManageDevices).toBeUndefined();
     expect(gated.signDeviceReset).toBeUndefined();
     expect(gated.signHistoryBackup).toBeUndefined();
+    expect(gated.signAppAdmin).toBeUndefined();
+    expect(gated.signAppRegistration).toBeUndefined();
+    expect(gated.signAppManage).toBeUndefined();
+    expect(gated.signAppKeysRevokeAll).toBeUndefined();
+    expect(gated.signBusinessDeviceRegistration).toBeUndefined();
+    expect(gated.signBusinessDevicesRevokeAll).toBeUndefined();
+  });
+
+  it("waits for splash release before an app signer runs, and keeps the gesture check", async () => {
+    holdForSplash();
+    const signAppAdmin = vi.fn(async () => ({ signatureMapB64url: "AQID" }));
+    const session = Object.assign(createMemorySession({ accountId: "0.0.1234" }), { signAppAdmin });
+    const gated = gateSessionUntilSplashRelease(session);
+    expect(gated.signAppAdmin).toEqual(expect.any(Function));
+    const gesture = { createdAt: Date.now() };
+    const pending = gated.signAppAdmin!("[]", { gesture });
+    await Promise.resolve();
+    expect(signAppAdmin).not.toHaveBeenCalled();
+    releaseSplash();
+    await pending;
+    expect(signAppAdmin).toHaveBeenCalledTimes(1);
+    expect(signAppAdmin).toHaveBeenCalledWith("[]", { gesture });
   });
 
   it("calls a WalletConnect typed signBinding once after splash release", async () => {
