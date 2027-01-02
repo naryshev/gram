@@ -4213,7 +4213,9 @@ export function createChatService(
           return;
         }
         if (event?.type === "receipt") {
-          applyReceiptEvent(event);
+          if (apiSession === realtimeApi && lifecycle === realtimeEpoch) {
+            applyReceiptEvent(event);
+          }
           return;
         }
         if (event?.type === "msg") {
@@ -4227,9 +4229,10 @@ export function createChatService(
         // Reconnects and the first connection both re-read the server as the source of truth.
         if (apiSession === realtimeApi && lifecycle === realtimeEpoch) {
           markSyncStart("ws-reconnect-backfill", "ws");
-          void syncChatStateInternal();
           notifyRealtime();
-          markSyncEnd("ws-reconnect-backfill", "ws");
+          void syncChatStateInternal().finally(() => {
+            markSyncEnd("ws-reconnect-backfill", "ws");
+          });
         }
       },
     });

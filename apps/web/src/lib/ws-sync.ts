@@ -24,6 +24,7 @@ export function createTopicSync(options: {
   let stopped = true;
   let attempt = 0;
   let generation = 0;
+  let connectingGen: number | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let cleanupLifecycle: (() => void) | null = null;
 
@@ -59,8 +60,10 @@ export function createTopicSync(options: {
 
   async function connect(gen: number): Promise<void> {
     if (stopped || !Socket || gen !== generation) return;
+    connectingGen = gen;
     try {
       const ticket = await options.client.wsTicket();
+      if (connectingGen === gen) connectingGen = null;
       if (stopped || gen !== generation) return;
       const url = options.client.wsUrl(ticket.ticket);
       detachSocket();
@@ -91,17 +94,18 @@ export function createTopicSync(options: {
         next.close();
       });
     } catch {
+      if (connectingGen === gen) connectingGen = null;
       if (!stopped && gen === generation) scheduleReconnect(gen);
     }
   }
 
   function reconnectIfDisconnected(): void {
     if (stopped || !Socket) return;
+    if (connectingGen === generation) return;
     if (socket && (socket.readyState === Socket.OPEN || socket.readyState === Socket.CONNECTING)) {
       return;
     }
     clearTimer();
-    attempt = 0;
     generation += 1;
     void connect(generation);
   }
@@ -128,6 +132,7 @@ export function createTopicSync(options: {
       topics = [...new Set(nextTopics)];
       stopped = false;
       attempt = 0;
+      connectingGen = null;
       clearTimer();
       detachSocket();
       generation += 1;
@@ -147,6 +152,7 @@ export function createTopicSync(options: {
     },
     stop() {
       stopped = true;
+      connectingGen = null;
       generation += 1;
       clearTimer();
       cleanupLifecycle?.();

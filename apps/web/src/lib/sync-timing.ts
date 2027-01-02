@@ -13,6 +13,8 @@ export interface SyncLatencyStats {
 }
 
 const MAX_SAMPLES = 200;
+const MAX_INFLIGHT = 500;
+const INFLIGHT_TTL_MS = 60_000;
 const inflight = new Map<string, number>();
 const samples: Record<SyncTimingKind, number[]> = {
   "send-to-render": [],
@@ -34,7 +36,23 @@ function devLogging(): boolean {
 
 export function markSyncStart(kind: SyncTimingKind, key: string): void {
   const mapKey = `${kind}:${key}`;
-  if (!inflight.has(mapKey)) inflight.set(mapKey, now());
+  if (inflight.has(mapKey)) return;
+  const t = now();
+  if (inflight.size >= MAX_INFLIGHT) {
+    for (const [k, started] of inflight) {
+      if (t - started >= INFLIGHT_TTL_MS) inflight.delete(k);
+    }
+    while (inflight.size >= MAX_INFLIGHT) {
+      const oldest = inflight.keys().next().value;
+      if (oldest === undefined) break;
+      inflight.delete(oldest);
+    }
+  }
+  inflight.set(mapKey, t);
+}
+
+export function inflightSyncTimingCount(): number {
+  return inflight.size;
 }
 
 export function markSyncEnd(kind: SyncTimingKind, key: string): number | null {

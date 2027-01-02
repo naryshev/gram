@@ -11,6 +11,7 @@ import type { AppRuntime } from "../src/adapters/runtime.js";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { createTopicSync } from "../src/lib/ws-sync.js";
 import {
+  inflightSyncTimingCount,
   markSyncEnd,
   markSyncStart,
   resetSyncTimingsForTests,
@@ -497,8 +498,73 @@ describe("sync realtime reconnect & latency hardening", () => {
     // Simulate WS open (e.g., reconnect after offline).
     sockets[sockets.length - 1]!.emit("open");
     expect(realtimeCount).toBeGreaterThanOrEqual(1);
+    await new Promise((r) => setTimeout(r, 40));
     expect(syncLatencyStats("ws-reconnect-backfill").count).toBeGreaterThanOrEqual(1);
 
     off();
+  });
+
+  it("N1: skips online/visibility reconnect while a ticket request is already in flight and preserves backoff", async () => {
+    vi.useFakeTimers();
+    let resolveTicket: (v: { ticket: string; expiresInSeconds: number }) => void = () => {};
+    let ticketCalls = 0;
+    const sockets: MockSocket[] = [];
+    class TrackedSocket extends MockSocket {
+      constructor(url: string) {
+        super(url);
+        sockets.push(this);
+      }
+    }
+    const client = {
+      wsTicket: vi.fn(async () => {
+        ticketCalls += 1;
+        if (ticketCalls === 1) throw new Error("fail once to bump backoff");
+        return await new Promise<{ ticket: string; expiresInSeconds: number }>((resolve) => {
+          resolveTicket = resolve;
+        });
+      }),
+      wsUrl: (ticket: string) => `wss://example.invalid/v1/ws?ticket=${ticket}`,
+    } as unknown as Parameters<typeof createTopicSync>[0]["client"];
+
+    const sync = createTopicSync({
+      client,
+      onEvent: () => {},
+      WebSocketImpl: TrackedSocket as unknown as typeof WebSocket,
+    });
+    sync.start(["0.0.1"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ticketCalls).toBe(1);
+
+    window.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ticketCalls).toBe(2);
+
+    window.dispatchEvent(new Event("online"));
+    Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(ticketCalls).toBe(2);
+
+    resolveTicket({ ticket: "t2", expiresInSeconds: 60 });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sockets.length).toBe(1);
+    sockets[0]!.emit("close");
+    await vi.advanceTimersByTimeAsync(600);
+    expect(ticketCalls).toBe(2);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(ticketCalls).toBe(3);
+
+    sync.stop();
+    vi.useRealTimers();
+  });
+
+  it("N2: bounds the inflight sync-timing map so unopened topics cannot grow memory unbounded", () => {
+    resetSyncTimingsForTests();
+    for (let i = 0; i < 650; i += 1) {
+      markSyncStart("ws-to-render", `0.0.${i}`);
+    }
+    expect(inflightSyncTimingCount()).toBeLessThanOrEqual(500);
+    expect(markSyncEnd("ws-to-render", "0.0.0")).toBeNull();
+    expect(markSyncEnd("ws-to-render", "0.0.649")).not.toBeNull();
   });
 });
