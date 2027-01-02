@@ -38,6 +38,9 @@ function mergeTwoBubbles(existing: ChatBubble, incoming: ChatBubble): ChatBubble
     editRev: Math.max(existingRev, incomingRev) || undefined,
     ...(editHistory ? { editHistory } : {}),
     reactions: existing.reactions ?? incoming.reactions,
+    ...(incoming.paymentRequest || existing.paymentRequest
+      ? { paymentRequest: incoming.paymentRequest ?? existing.paymentRequest }
+      : {}),
     pending: stillPending,
   };
 }

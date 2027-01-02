@@ -17,7 +17,8 @@ async function openPayment(user: ReturnType<typeof userEvent.setup>) {
   await screen.findByPlaceholderText("Beta — unaudited. Don't use for sensitive information.");
   await user.click(screen.getByRole("button", { name: /composer actions/i }));
   await user.click(screen.getByRole("menuitem", { name: /send payment/i }));
-  await user.click(screen.getByRole("button", { name: /^send ℏ$/i }));
+  await user.type(screen.getByLabelText("HBAR amount"), "1");
+  await user.click(screen.getByRole("button", { name: /^send$/i }));
 }
 
 describe("payment error copy", () => {

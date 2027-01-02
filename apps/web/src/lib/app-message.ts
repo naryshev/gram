@@ -1,3 +1,5 @@
+import { parsePaymentRequestPayload, type PaymentRequestPayload } from "./payment-request.js";
+
 /** Highest accepted edit revision. Keeps a sender from pinning a huge rev on a message. */
 export const MAX_EDIT_REV = 1_000_000;
 
@@ -8,6 +10,7 @@ export interface TextAppMessage {
   body: string;
   re: null;
   sentAt?: string;
+  paymentRequest?: PaymentRequestPayload;
 }
 
 export interface PaymentAppMessage {
@@ -73,13 +76,15 @@ function pad128(text: string): Uint8Array {
 
 export function encodeTextMessage(
   body: string,
-  idOrOptions?: string | { id?: string; sentAt?: string },
+  idOrOptions?: string | { id?: string; sentAt?: string; paymentRequest?: PaymentRequestPayload },
 ): Uint8Array {
   const id =
     typeof idOrOptions === "string"
       ? idOrOptions
       : (idOrOptions?.id ?? crypto.randomUUID());
   const sentAt = typeof idOrOptions === "object" ? idOrOptions?.sentAt : undefined;
+  const paymentRequest =
+    typeof idOrOptions === "object" ? idOrOptions?.paymentRequest : undefined;
   const message: TextAppMessage = {
     v: 1,
     t: "text",
@@ -87,6 +92,7 @@ export function encodeTextMessage(
     body,
     re: null,
     ...(sentAt ? { sentAt } : {}),
+    ...(paymentRequest ? { paymentRequest } : {}),
   };
   return pad128(JSON.stringify(message));
 }
@@ -182,6 +188,9 @@ export function decodeAppMessage(
   try {
     const value = JSON.parse(text) as Partial<GramAppMessage>;
     if (value.v === 1 && value.t === "text" && typeof value.body === "string") {
+      const paymentRequest = parsePaymentRequestPayload(
+        (value as { paymentRequest?: unknown }).paymentRequest,
+      );
       return {
         v: 1,
         t: "text",
@@ -191,6 +200,7 @@ export function decodeAppMessage(
         ...(typeof value.sentAt === "string" && value.sentAt.length > 0
           ? { sentAt: value.sentAt }
           : {}),
+        ...(paymentRequest ? { paymentRequest } : {}),
       };
     }
     if (

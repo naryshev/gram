@@ -219,8 +219,9 @@ describe("Profile Cards", () => {
     await user.click(await screen.findByRole("button", { name: /open profile for maya/i }));
     await user.click(await within(await openDialog()).findByRole("button", { name: "Send HBAR" }));
     expect(await screen.findByRole("dialog", { name: "Send HBAR payment" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Decrease amount" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Increase amount" })).toBeInTheDocument();
+    const payDialog = screen.getByRole("dialog", { name: "Send HBAR payment" });
+    expect(within(payDialog).getByRole("button", { name: "Send" })).toBeInTheDocument();
+    expect(within(payDialog).getByRole("button", { name: "Cancel" })).toBeInTheDocument();
   });
 
   it("shows Invite for wallets that are not on Gram and toggles Friends with aria-pressed", async () => {

@@ -48,12 +48,12 @@ describe("PR #9 review blockers", () => {
     await user.click(screen.getByRole("link", { name: "0.0.5678" }));
     await user.click(screen.getByRole("button", { name: /composer actions/i }));
     await user.click(screen.getByRole("menuitem", { name: /send payment/i }));
-    await user.click(screen.getByRole("button", { name: /increase amount/i }));
-    expect(screen.getByText("2 ℏ")).toBeInTheDocument();
+    await user.type(screen.getByLabelText("HBAR amount"), "2");
+    expect(screen.getByLabelText("HBAR amount")).toHaveValue("2");
     await user.click(screen.getByRole("link", { name: "0.0.9999" }));
     expect(await screen.findByRole("region", { name: "Chat with 0.0.9999" })).toBeInTheDocument();
     expect(screen.getByPlaceholderText("Beta — unaudited. Don't use for sensitive information.")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /^send ℏ$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("dialog", { name: "Send HBAR payment" })).not.toBeInTheDocument();
     expect(sendHbar).not.toHaveBeenCalled();
   });
 
@@ -86,13 +86,14 @@ describe("PR #9 review blockers", () => {
     await screen.findByPlaceholderText("Beta — unaudited. Don't use for sensitive information.");
     await user.click(screen.getByRole("button", { name: /composer actions/i }));
     await user.click(screen.getByRole("menuitem", { name: /send payment/i }));
-    const send = screen.getByRole("button", { name: /^send ℏ$/i });
+    await user.type(screen.getByLabelText("HBAR amount"), "1");
+    const send = screen.getByRole("button", { name: /^send$/i });
     fireEvent.click(send);
     fireEvent.click(send);
     fireEvent.click(send);
     expect(sendHbar).toHaveBeenCalledTimes(1);
     release?.();
-    await waitFor(() => expect(screen.queryByRole("button", { name: /^send ℏ$/i })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Send HBAR payment" })).not.toBeInTheDocument());
   });
 
   it("restores attachment upload progress and moves focus into the + menu", async () => {
@@ -124,8 +125,8 @@ describe("PR #9 review blockers", () => {
     await screen.findByPlaceholderText("Beta — unaudited. Don't use for sensitive information.");
     await user.click(screen.getByRole("button", { name: /composer actions/i }));
     await user.click(screen.getByRole("menuitem", { name: /send payment/i }));
-    await user.click(screen.getByRole("button", { name: /increase amount/i }));
-    await user.click(screen.getByRole("button", { name: /increase amount/i }));
-    expect(screen.getByText("2.5 ℏ", { selector: ".pay-amt" })).toBeInTheDocument();
+    await user.type(screen.getByLabelText("HBAR amount"), "3");
+    expect(screen.getByRole("button", { name: /^send$/i })).toBeDisabled();
+    expect(screen.getByRole("alert")).toHaveTextContent(/more than the wallet balance/);
   });
 });

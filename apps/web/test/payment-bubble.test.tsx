@@ -25,7 +25,7 @@ describe("payment bubble states", () => {
     const { rerender } = render(<PaymentBubble message={bubble("pending")} mine />);
     expect(screen.getByText("Still confirming")).toBeInTheDocument();
     rerender(<PaymentBubble message={bubble("confirmed")} mine />);
-    expect(screen.getByText("1 ℏ sent · Confirmed")).toBeInTheDocument();
+    expect(screen.getByText("Sent · Confirmed")).toBeInTheDocument();
     rerender(
       <PaymentBubble
         message={bubble("failed", { paymentError: "INSUFFICIENT_PAYER_BALANCE" })}
