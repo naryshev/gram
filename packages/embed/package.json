@@ -1,0 +1,41 @@
+{
+  "name": "@gram/embed",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Tiny host loader for the Gram chat widget iframe",
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./dev": {
+      "types": "./dist/dev.d.ts",
+      "import": "./dist/dev.js"
+    },
+    "./iife": "./dist/embed.iife.js"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": ["dist"],
+  "scripts": {
+    "build": "node ./build.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint src test build.mjs"
+  },
+  "dependencies": {
+    "@gram/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@eslint/js": "9.39.5",
+    "@types/node": "22.19.7",
+    "esbuild": "0.28.2",
+    "eslint": "9.39.5",
+    "jsdom": "31.3.0",
+    "typescript": "5.9.3",
+    "typescript-eslint": "8.75.0",
+    "vitest": "5.1.2"
+  }
+}
