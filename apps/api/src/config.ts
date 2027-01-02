@@ -25,6 +25,9 @@ export interface ApiConfig {
   walletSigninV2Enabled: boolean;
   /** Domain pinned in the v2 sign-in message. Never taken from Origin. */
   walletSigninDomain: string;
+  notifyApiEnabled: boolean;
+  notifyAdminAccounts: string[];
+  notifyMaxStoredPerRecipient: number;
   hcs: {
     live: boolean;
     backend: "hedera" | "postgres" | "fake";
@@ -212,6 +215,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     relayMsgsPerMin: Number(env.RELAY_MSGS_PER_MIN ?? "30"),
     walletSigninV2Enabled: parseBooleanFlag(env.WALLET_SIGNIN_V2_ENABLED) ?? false,
     walletSigninDomain: env.WALLET_SIGNIN_DOMAIN?.trim() || "app.usegram.app",
+    notifyApiEnabled: env.NOTIFY_API_ENABLED?.trim() === "true",
+    notifyAdminAccounts: parseAdminAccounts(env.NOTIFY_ADMIN_ACCOUNTS),
+    notifyMaxStoredPerRecipient: parsePositiveInt(env, "NOTIFY_MAX_STORED_PER_RECIPIENT", "1000"),
     hcs: {
       live,
       backend,
@@ -227,4 +233,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     exploreCacheTtlMs: parsePositiveInt(env, "EXPLORE_CACHE_TTL_MS", String(15 * 60 * 1000)),
     verifyEnabled: verifyRequested && allowDevFallbacks,
   };
+}
+
+function parseAdminAccounts(raw: string | undefined): string[] {
+  if (!raw) return [];
+  const accountRe = /^0\.0\.(0|[1-9][0-9]*)$/;
+  const out: string[] = [];
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    if (!accountRe.test(trimmed)) {
+      throw new Error(`NOTIFY_ADMIN_ACCOUNTS contains invalid account: ${trimmed}`);
+    }
+    if (!out.includes(trimmed)) out.push(trimmed);
+  }
+  return out;
 }

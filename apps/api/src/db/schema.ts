@@ -1,6 +1,7 @@
 import { sql } from "drizzle-orm";
 import {
   bigint,
+  bigserial,
   boolean,
   customType,
   check,
@@ -492,3 +493,163 @@ export const walletSigninChallenges = pgTable("wallet_signin_challenges", {
   sessionJti: text("session_jti"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+export const notifyAdmins = pgTable("notify_admins", {
+  account: text("account").primaryKey(),
+  grantedBy: text("granted_by").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const notifyDapps = pgTable("notify_dapps", {
+  dappId: text("dapp_id").primaryKey(),
+  account: text("account").notNull(),
+  name: text("name").notNull(),
+  nameSkeleton: text("name_skeleton").notNull(),
+  domains: jsonb("domains").$type<string[]>().notNull(),
+  status: text("status").notNull(),
+  senderClass: text("sender_class").notNull().default("standard"),
+  signingKeyId: text("signing_key_id").notNull(),
+  signingPublicKey: text("signing_public_key").notNull(),
+  signingKeySignature: text("signing_key_signature").notNull(),
+  registrationText: text("registration_text").notNull(),
+  walletSignature: text("wallet_signature").notNull(),
+  walletKeyType: text("wallet_key_type").notNull(),
+  walletPublicKeyHex: text("wallet_public_key_hex").notNull(),
+  revision: integer("revision").notNull().default(1),
+  approvedAt: timestamp("approved_at", { withTimezone: true }),
+  lastVerifiedAt: timestamp("last_verified_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const notifyChallenges = pgTable("notify_challenges", {
+  challengeId: text("challenge_id").primaryKey(),
+  kind: text("kind").notNull(),
+  dappId: text("dapp_id"),
+  account: text("account").notNull(),
+  payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+  text: text("text").notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  consumedAt: timestamp("consumed_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const notifyApiKeys = pgTable("notify_api_keys", {
+  keyId: text("key_id").primaryKey(),
+  dappId: text("dapp_id")
+    .notNull()
+    .references(() => notifyDapps.dappId, { onDelete: "cascade" }),
+  keyHash: text("key_hash").notNull().unique(),
+  scope: text("scope").notNull().default("notify:send"),
+  expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const notifyDeviceKeys = pgTable(
+  "notify_device_keys",
+  {
+    account: text("account").notNull(),
+    deviceId: text("device_id").notNull(),
+    publicKey: text("public_key").notNull(),
+    signature: text("signature").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.account, table.deviceId] })],
+);
+
+export const notifySubscriptions = pgTable(
+  "notify_subscriptions",
+  {
+    recipientAccount: text("recipient_account").notNull(),
+    dappId: text("dapp_id")
+      .notNull()
+      .references(() => notifyDapps.dappId, { onDelete: "cascade" }),
+    dappOwnerAccount: text("dapp_owner_account").notNull(),
+    state: text("state").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.recipientAccount, table.dappId] })],
+);
+
+export const notifyMessages = pgTable(
+  "notify_messages",
+  {
+    dappId: text("dapp_id")
+      .notNull()
+      .references(() => notifyDapps.dappId, { onDelete: "cascade" }),
+    notificationId: text("notification_id").notNull(),
+    recipientAccount: text("recipient_account").notNull(),
+    box: text("box").notNull(),
+    silent: boolean("silent").notNull().default(false),
+    senderTimestamp: timestamp("sender_timestamp", { withTimezone: true }).notNull(),
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.dappId, table.notificationId] })],
+);
+
+export const notifyDeliveries = pgTable(
+  "notify_deliveries",
+  {
+    dappId: text("dapp_id").notNull(),
+    notificationId: text("notification_id").notNull(),
+    recipientAccount: text("recipient_account").notNull(),
+    deviceId: text("device_id").notNull(),
+    envelope: jsonb("envelope").notNull(),
+    ackedAt: timestamp("acked_at", { withTimezone: true }),
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.dappId, table.notificationId, table.deviceId] })],
+);
+
+export const notifySeenIds = pgTable(
+  "notify_seen_ids",
+  {
+    dappId: text("dapp_id")
+      .notNull()
+      .references(() => notifyDapps.dappId, { onDelete: "cascade" }),
+    notificationId: text("notification_id").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.dappId, table.notificationId] })],
+);
+
+export const notifyIdempotency = pgTable(
+  "notify_idempotency",
+  {
+    dappId: text("dapp_id")
+      .notNull()
+      .references(() => notifyDapps.dappId, { onDelete: "cascade" }),
+    idempotencyKey: text("idempotency_key").notNull(),
+    requestHash: text("request_hash").notNull(),
+    response: jsonb("response").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.dappId, table.idempotencyKey] })],
+);
+
+export const notifyAdminAudit = pgTable("notify_admin_audit", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  actorAccount: text("actor_account").notNull(),
+  actorDeviceId: text("actor_device_id"),
+  action: text("action").notNull(),
+  dappId: text("dapp_id").notNull(),
+  revision: integer("revision").notNull(),
+  proofResult: jsonb("proof_result"),
+  senderClass: text("sender_class"),
+  note: text("note"),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const notifyRateLimits = pgTable(
+  "notify_rate_limits",
+  {
+    bucketKey: text("bucket_key").notNull(),
+    windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
+    count: integer("count").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.bucketKey, table.windowStart] })],
+);

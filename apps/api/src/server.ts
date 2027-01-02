@@ -16,6 +16,7 @@ import { EphemeralCleanupWorker } from "./db/cleanup.js";
 import { HttpError, retryAfterSeconds, sendError, zodToHttpError } from "./errors.js";
 import { authRoutes } from "./routes/auth.js";
 import { walletSigninRoutes } from "./routes/wallet-signin.js";
+import { notifyRoutes, type NotifyRoutesOptions } from "./notify/routes.js";
 import { DeviceCapError } from "./auth/wallet-signin.js";
 import { blobRoutes } from "./routes/blobs.js";
 import { deviceRoutes } from "./routes/devices.js";
@@ -174,9 +175,28 @@ const redactPaths = [
   "*.sig",
   "*.ticket",
   "*.authorization",
+  "apiKey",
+  "*.apiKey",
+  "sealed",
+  "*.sealed",
+  "ct",
+  "*.ct",
+  "enc",
+  "*.enc",
+  "walletSignature",
+  "*.walletSignature",
+  "signingKeySignature",
+  "*.signingKeySignature",
+  "text",
+  "*.text",
 ];
 
-export async function buildServer(config: ApiConfig, db: Database, runtime?: ApiRuntime) {
+export async function buildServer(
+  config: ApiConfig,
+  db: Database,
+  runtime?: ApiRuntime,
+  extra?: { domainProofFetch?: NotifyRoutesOptions["domainProofFetch"] },
+) {
   const fastifyOptions: FastifyServerOptions = {
     // Pass the configured value through unchanged. Fastify 5 treats a numeric
     // hop count as fail-closed; do not wrap it in a custom hop callback.
@@ -339,6 +359,11 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   });
 
   app.get("/healthz", async () => ({ ok: true }));
+  app.get("/v1/capabilities", async () => ({ notifyApi: config.notifyApiEnabled }));
+
+  app.setNotFoundHandler((_request, reply) => {
+    return sendError(reply, 404, ErrorCode.NOT_FOUND, "not found");
+  });
 
   if (config.openApiEnabled) {
     app.get("/v1/openapi.json", async () => app.swagger());
@@ -348,6 +373,15 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
 
   await app.register(diagnosticRoutes);
   await app.register(authRoutes, { db, jwtSecret: config.jwtSecret });
+  if (config.notifyApiEnabled) {
+    await app.register(notifyRoutes, {
+      db,
+      jwtSecret: config.jwtSecret,
+      runtime: resolved,
+      config,
+      domainProofFetch: extra?.domainProofFetch,
+    });
+  }
   if (config.walletSigninV2Enabled) {
     await app.register(walletSigninRoutes, {
       db,

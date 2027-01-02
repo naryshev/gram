@@ -6,6 +6,11 @@ import {
   devicePrepares,
   idempotency,
   refreshTokens,
+  notifyChallenges,
+  notifyIdempotency,
+  notifyMessages,
+  notifyRateLimits,
+  notifySeenIds,
   walletSigninChallenges,
   wsTickets,
 } from "./schema.js";
@@ -21,6 +26,11 @@ export interface CleanupCounts {
   refreshTokens: number;
   idempotency: number;
   pendingDms: number;
+  notifyChallenges: number;
+  notifyIdempotency: number;
+  notifyMessages: number;
+  notifySeenIds: number;
+  notifyRateLimits: number;
 }
 
 export async function cleanupEphemeralTables(
@@ -30,7 +40,20 @@ export async function cleanupEphemeralTables(
   const idempotencyCutoff = new Date(now.getTime() - IDEMPOTENCY_TTL_MS);
   const revokedCutoff = new Date(now.getTime() - REVOKED_TOKEN_RETENTION_MS);
 
-  const [challenges, tickets, prepares, tokens, idemp, sweptPendingDms, walletChallenges] = await Promise.all([
+  const [
+    challenges,
+    tickets,
+    prepares,
+    tokens,
+    idemp,
+    sweptPendingDms,
+    walletChallenges,
+    nChallenges,
+    nIdemp,
+    nMessages,
+    nSeen,
+    nRates,
+  ] = await Promise.all([
     db
       .delete(authChallenges)
       .where(lte(authChallenges.expiresAt, now))
@@ -56,6 +79,26 @@ export async function cleanupEphemeralTables(
       .delete(walletSigninChallenges)
       .where(lte(walletSigninChallenges.expiresAt, now))
       .returning({ id: walletSigninChallenges.nonce }),
+    db
+      .delete(notifyChallenges)
+      .where(lte(notifyChallenges.expiresAt, now))
+      .returning({ id: notifyChallenges.challengeId }),
+    db
+      .delete(notifyIdempotency)
+      .where(lte(notifyIdempotency.expiresAt, now))
+      .returning({ id: notifyIdempotency.idempotencyKey }),
+    db
+      .delete(notifyMessages)
+      .where(lte(notifyMessages.expiresAt, now))
+      .returning({ id: notifyMessages.notificationId }),
+    db
+      .delete(notifySeenIds)
+      .where(lte(notifySeenIds.expiresAt, now))
+      .returning({ id: notifySeenIds.notificationId }),
+    db
+      .delete(notifyRateLimits)
+      .where(lte(notifyRateLimits.expiresAt, now))
+      .returning({ id: notifyRateLimits.bucketKey }),
   ]);
 
   return {
@@ -66,6 +109,11 @@ export async function cleanupEphemeralTables(
     refreshTokens: tokens.length,
     idempotency: idemp.length,
     pendingDms: sweptPendingDms,
+    notifyChallenges: nChallenges.length,
+    notifyIdempotency: nIdemp.length,
+    notifyMessages: nMessages.length,
+    notifySeenIds: nSeen.length,
+    notifyRateLimits: nRates.length,
   };
 }
 

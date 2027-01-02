@@ -108,6 +108,15 @@ export const WsChatStateEventSchema = z
   })
   .strict();
 
+export const WsNotifyEventSchema = z
+  .object({
+    type: z.literal("notify"),
+    box: z.enum(["inbox", "requests"]),
+    dappId: z.string().regex(/^dapp_[0-9a-f]{32}$/),
+    notificationId: z.string().regex(/^ntf_[0-9a-f]{32}$/),
+  })
+  .strict();
+
 export const WsServerEventSchema = z.discriminatedUnion("type", [
   WsMsgEventSchema,
   WsDirEventSchema,
@@ -115,6 +124,7 @@ export const WsServerEventSchema = z.discriminatedUnion("type", [
   WsConversationDetachedEventSchema,
   WsTypingEventSchema,
   WsChatStateEventSchema,
+  WsNotifyEventSchema,
 ]);
 
 export type WsTicketResponse = z.infer<typeof WsTicketResponseSchema>;
@@ -124,6 +134,7 @@ export type WsDirEvent = z.infer<typeof WsDirEventSchema>;
 export type WsReceiptEvent = z.infer<typeof WsReceiptEventSchema>;
 export type WsConversationDetachedEvent = z.infer<typeof WsConversationDetachedEventSchema>;
 export type WsChatStateEvent = z.infer<typeof WsChatStateEventSchema>;
+export type WsNotifyEvent = z.infer<typeof WsNotifyEventSchema>;
 export type WsServerEvent = z.infer<typeof WsServerEventSchema>;
 export type WsTypingClientMessage = z.infer<typeof WsTypingClientMessageSchema>;
 export type WsTypingEvent = z.infer<typeof WsTypingEventSchema>;

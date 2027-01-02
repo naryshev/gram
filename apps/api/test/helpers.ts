@@ -69,7 +69,13 @@ export async function issueAccess(
   return token.json() as { access: string; refresh: string };
 }
 
-export async function setupApi(options?: { mirror?: MirrorFetcher }) {
+export async function setupApi(options?: {
+  mirror?: MirrorFetcher;
+  notifyApiEnabled?: boolean;
+  notifyAdminAccounts?: string[];
+  notifyMaxStoredPerRecipient?: number;
+  domainProofFetch?: typeof fetch;
+}) {
   process.env.NODE_ENV = "test";
   process.env.DATABASE_URL = TEST_DATABASE_URL;
   process.env.JWT_SECRET = process.env.JWT_SECRET ?? "test-jwt-secret-value-32bytes-min";
@@ -78,7 +84,14 @@ export async function setupApi(options?: { mirror?: MirrorFetcher }) {
   await migrate(TEST_DATABASE_URL);
   rateLimiter.reset();
   resetChunkIndex();
-  const config = loadConfig();
+  const baseConfig = loadConfig();
+  const config = {
+    ...baseConfig,
+    notifyApiEnabled: options?.notifyApiEnabled ?? baseConfig.notifyApiEnabled,
+    notifyAdminAccounts: options?.notifyAdminAccounts ?? baseConfig.notifyAdminAccounts,
+    notifyMaxStoredPerRecipient:
+      options?.notifyMaxStoredPerRecipient ?? baseConfig.notifyMaxStoredPerRecipient,
+  };
   const { db, sql } = createDb(TEST_DATABASE_URL);
   await sql`
     TRUNCATE TABLE
@@ -101,6 +114,18 @@ export async function setupApi(options?: { mirror?: MirrorFetcher }) {
       idempotency,
       auth_challenges,
       wallet_signin_challenges,
+  notify_rate_limits,
+  notify_admin_audit,
+  notify_idempotency,
+  notify_seen_ids,
+  notify_deliveries,
+  notify_messages,
+  notify_subscriptions,
+  notify_device_keys,
+  notify_api_keys,
+  notify_challenges,
+  notify_dapps,
+  notify_admins,
       refresh_tokens,
       push_subs,
       relay_state,
@@ -111,7 +136,9 @@ export async function setupApi(options?: { mirror?: MirrorFetcher }) {
   `;
   const mirror = options?.mirror ?? new MemoryMirrorFetcher();
   const runtime = await createRuntime(config, db, { mirror });
-  const app = await buildServer(config, db, runtime);
+  const app = await buildServer(config, db, runtime, {
+    domainProofFetch: options?.domainProofFetch,
+  });
   const guards = createAuthGuards(db, config.jwtSecret);
   app.get(
     "/__test/session",
