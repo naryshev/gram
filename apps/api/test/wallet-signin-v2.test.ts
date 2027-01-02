@@ -27,7 +27,7 @@ import {
   parseWalletSigninMessage,
 } from "../src/auth/wallet-signin-message.js";
 import { buildServer } from "../src/server.js";
-import { generateAccountKey, generateDevice, setupApi, signWalletText } from "./helpers.js";
+import { generateAccountKey, generateDevice, insertActiveDevice, setupApi, signWalletText } from "./helpers.js";
 
 type Challenge = {
   nonce: string;
@@ -282,10 +282,12 @@ describe("wallet sign-in v2", () => {
     expect(rows[0]!.inboxTopic).toBe(before.inboxTopic);
   });
 
-  it("returns 409 DEVICE_CAP with the device list at challenge time", async () => {
+  it("returns bare 409 DEVICE_CAP at challenge time and the device list after signed verification", async () => {
     const account = "0.0.7008";
     const wallet = generateAccountKey();
     ctx.fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
+    const pending = await start(account);
+    expect(pending.res.statusCode, pending.res.body).toBe(200);
     const ids: string[] = [];
     for (let i = 0; i < 5; i++) {
       const s = await start(account, "install-cap-" + String(i).padStart(8, "0"));
@@ -297,13 +299,25 @@ describe("wallet sign-in v2", () => {
     await ctx.db.update(devices).set({ label: "Private device label", deviceLabel: "Private device label" }).where(eq(devices.account, account));
     const sixth = await start(account, "install-cap-00000009");
     expect(sixth.res.statusCode, sixth.res.body).toBe(409);
-    expect(sixth.res.json().error.code).toBe("DEVICE_CAP");
-    expect(sixth.res.body).not.toContain("Private device label");
+    expect(sixth.res.json()).toEqual({
+      error: { code: "DEVICE_CAP", message: "account already has 5 active devices" },
+    });
     expect(WalletSigninDeviceCapResponseSchema.safeParse(sixth.res.json()).success).toBe(true);
-    for (const d of sixth.res.json().devices as Array<Record<string, unknown>>) {
+
+    const pendingBody = signed(account, pending.device, pending.ch, wallet);
+    const unsigned = await verify({ ...pendingBody, deviceSignature: deviceProof(generateDevice(), pending.ch.message) });
+    expect(unsigned.statusCode).toBe(401);
+    expect(unsigned.json().devices).toBeUndefined();
+
+    const verified = await verify(pendingBody);
+    expect(verified.statusCode, verified.body).toBe(409);
+    expect(verified.json().error.code).toBe("DEVICE_CAP");
+    expect(verified.body).not.toContain("Private device label");
+    expect(WalletSigninDeviceCapResponseSchema.safeParse(verified.json()).success).toBe(true);
+    for (const d of verified.json().devices as Array<Record<string, unknown>>) {
       expect(Object.keys(d).sort()).toEqual(["deviceId", "inboxTopic", "linkedAt"]);
     }
-    expect((sixth.res.json().devices as Array<{ deviceId: string }>).map((d) => d.deviceId).sort()).toEqual([...ids].sort());
+    expect((verified.json().devices as Array<{ deviceId: string }>).map((d) => d.deviceId).sort()).toEqual([...ids].sort());
 
     const replace = await start(account, "install-cap-00000009", { revokeDeviceId: ids[0] });
     expect(replace.res.statusCode, replace.res.body).toBe(200);
@@ -312,12 +326,34 @@ describe("wallet sign-in v2", () => {
     expect(ok.json().replaced).toBe(true);
   });
 
-  it("rejects threshold or key-list account keys with UNSUPPORTED_KEY_TYPE", async () => {
+  it("returns the same generic challenge error for unsupported accounts and unavailable device keys", async () => {
     const account = "0.0.7009";
-    ctx.fakeRelay.setAccountKey(account, { type: "UNSUPPORTED" });
-    const { res } = await start(account);
-    expect(res.statusCode).toBe(400);
-    expect(res.json().error.code).toBe("UNSUPPORTED_KEY_TYPE");
+    const generic = {
+      error: { code: "INVALID_REQUEST", message: "wallet sign-in is unavailable for this account or device" },
+    };
+    for (const key of [
+      { type: "UNSUPPORTED" as const },
+      { type: "ED25519" as const, keyHex: "01" + "00".repeat(31) },
+    ]) {
+      ctx.fakeRelay.setAccountKey(account, key);
+      const { res } = await start(account);
+      expect(res.statusCode, res.body).toBe(400);
+      expect(res.json()).toEqual(generic);
+    }
+
+    const wallet = generateAccountKey();
+    ctx.fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
+    const elsewhere = generateDevice();
+    const revoked = generateDevice();
+    await insertActiveDevice(ctx.db, "0.0.7099", elsewhere, "active");
+    await insertActiveDevice(ctx.db, account, revoked, "revoked");
+    for (const device of [elsewhere, revoked]) {
+      const res = await challenge({ account, devicePubKey: device.devicePk, installationId: INSTALL });
+      expect(res.statusCode, res.body).toBe(400);
+      expect(res.json()).toEqual(generic);
+    }
+    const stored = await ctx.sql`SELECT nonce FROM wallet_signin_challenges WHERE account = ${account}`;
+    expect(stored).toHaveLength(0);
   });
 
   it("uses only the sigPair whose pubKeyPrefix matches the Mirror Node key", async () => {
@@ -492,7 +528,7 @@ describe("wallet sign-in v2", () => {
           deviceSigningKeyHex: Buffer.from(s.device.publicKey).toString("hex"),
           inboxTopic: before.inboxTopic!,
           dirTopic: before.dirTopic!,
-          issuedAt: before.linkedAt!.toISOString().replace(/\.\d{3}Z$/, "Z"),
+          issuedAt: parseWalletSigninMessage(equal.message)!.issuedAt,
           expiresAt: equalExpiry.toISOString().replace(/\.\d{3}Z$/, "Z"),
           nonce: "cd".repeat(16),
         }),

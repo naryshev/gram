@@ -39,11 +39,17 @@ export const WALLET_SIGNIN_NETWORK = "hedera:mainnet";
 const INSTALLATION_ID = /^[A-Za-z0-9_-]{16,80}$/;
 
 export class DeviceCapError extends HttpError {
-  readonly devices: Array<Record<string, unknown>>;
-  constructor(devices: Array<Record<string, unknown>>) {
+  readonly devices: Array<Record<string, unknown>> | undefined;
+  /** Device details are included only after both signatures have been verified. */
+  constructor(devices?: Array<Record<string, unknown>>) {
     super(409, "DEVICE_CAP", "account already has 5 active devices");
     this.devices = devices;
   }
+}
+
+/** Same response for every pre-signature state rejection, so challenges do not enumerate accounts or devices. */
+function challengeUnavailable(): HttpError {
+  return new HttpError(400, ErrorCode.INVALID_REQUEST, "wallet sign-in is unavailable for this account or device");
 }
 
 /** Uniform 401 for the client; the reason is for the server log only. */
@@ -86,11 +92,7 @@ async function accountKeyOrThrow(runtime: ApiRuntime, account: string) {
   const key = await runtime.relay.getAccountKey(account);
   const keyType = keyTypeFromMirror(key);
   if (!keyType || (key.type === "ED25519" && !isUsableEd25519Key(Uint8Array.from(Buffer.from(key.keyHex, "hex"))))) {
-    throw new HttpError(
-      400,
-      "UNSUPPORTED_KEY_TYPE",
-      "account key must be a single ED25519 or ECDSA secp256k1 key",
-    );
+    throw challengeUnavailable();
   }
   return { key, keyType };
 }
@@ -123,11 +125,8 @@ export async function createWalletSigninChallenge(
   await accountKeyOrThrow(runtime, input.account);
 
   const bound = await db.select().from(devices).where(eq(devices.devicePk, input.devicePubKey)).limit(1);
-  if (bound[0] && bound[0].account !== input.account) {
-    throw new HttpError(409, ErrorCode.CONFLICT, "device signing key is already bound to another identity");
-  }
-  if (bound[0]?.status === "revoked") {
-    throw new HttpError(409, ErrorCode.CONFLICT, "revoked device keys cannot be rebound");
+  if (bound[0] && (bound[0].account !== input.account || bound[0].status === "revoked")) {
+    throw challengeUnavailable();
   }
   const sameActive = bound[0]?.status === "active" ? bound[0] : null;
 
@@ -145,7 +144,7 @@ export async function createWalletSigninChallenge(
       throw new HttpError(409, ErrorCode.CONFLICT, "revoke target has no usable signing key");
     }
   } else if (!sameActive && active.length >= MAX_DEVICES_PER_ACCOUNT) {
-    throw new DeviceCapError(active.map(deviceListItem));
+    throw new DeviceCapError();
   }
 
   // Inbox topic: keep an active device's inbox; otherwise reuse the prepared topic like /v1/devices/prepare.
