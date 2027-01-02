@@ -69,9 +69,13 @@ export function GroupsPage() {
     let cancelled = false;
     const key = groupThreadKey(group.id);
     const tick = async () => {
-      await runtime.chat.pollInbox();
-      const loaded = await runtime.chat.loadGroupThread(group.id);
-      if (!cancelled && loaded.length > 0) mergeThread(key, loaded);
+      try {
+        await runtime.chat.pollInbox();
+        const loaded = await runtime.chat.loadGroupThread(group.id);
+        if (!cancelled && loaded.length > 0) mergeThread(key, loaded);
+      } catch {
+        // Transient offline/reconnect failure; the next poll retries.
+      }
     };
     void tick();
     const timer = window.setInterval(() => void tick(), 4000);

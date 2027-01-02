@@ -185,8 +185,12 @@ export function ServersPage() {
     let cancelled = false;
     const key = groupThreadKey(activeChannelGroup.id);
     const tick = async () => {
-      const loaded = await runtime.chat.loadGroupThread(activeChannelGroup.id);
-      if (!cancelled && loaded.length > 0) mergeThread(key, loaded);
+      try {
+        const loaded = await runtime.chat.loadGroupThread(activeChannelGroup.id);
+        if (!cancelled && loaded.length > 0) mergeThread(key, loaded);
+      } catch {
+        // Transient offline/reconnect failure; the next poll retries.
+      }
     };
     void tick();
     const timer = window.setInterval(() => void tick(), 4000);

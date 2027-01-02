@@ -352,19 +352,35 @@ export function ChatsPage() {
   useEffect(() => {
     if (!session || !peerId || !splashReleased) return;
     let cancelled = false;
+    let running = false;
+    let rerun = false;
     const tick = async () => {
-      await runtime.chat.pollInbox();
-      const loaded = await runtime.chat.loadThread(peerId);
-      if (cancelled) return;
-      if (peerId === session.accountId) {
-        // Never blank a self chat that already shows cached notes.
-        const local = useSession.getState().threads[peerId] ?? [];
-        if (loaded.length > 0 || local.length === 0) setThread(peerId, loaded);
+      if (running) {
+        rerun = true;
         return;
       }
-      if (loaded.length > 0) {
-        const local = useSession.getState().threads[peerId] ?? [];
-        setThread(peerId, mergeChatBubbles(local, loaded));
+      running = true;
+      try {
+        do {
+          rerun = false;
+          try {
+            await runtime.chat.pollInbox();
+            const loaded = await runtime.chat.loadThread(peerId);
+            if (cancelled) return;
+            if (peerId === session.accountId) {
+              // Never blank a self chat that already shows cached notes.
+              const local = useSession.getState().threads[peerId] ?? [];
+              if (loaded.length > 0 || local.length === 0) setThread(peerId, loaded);
+            } else if (loaded.length > 0) {
+              const local = useSession.getState().threads[peerId] ?? [];
+              setThread(peerId, mergeChatBubbles(local, loaded));
+            }
+          } catch {
+            // Transient offline/reconnect failure; the next realtime event or poll retries.
+          }
+        } while (rerun && !cancelled);
+      } finally {
+        running = false;
       }
     };
     void tick();
@@ -708,7 +724,7 @@ export function ChatsPage() {
                   selected={msgActions.isSelected(message)}
                   onToggleSelect={msgActions.toggleSelect}
                   onQueueRetried={() => {
-                    if (peerId) void runtime.chat.loadThread(peerId).then((rows) => setThread(peerId, rows));
+                    if (peerId) void runtime.chat.loadThread(peerId).then((rows) => setThread(peerId, rows)).catch(() => {});
                   }}
                 >
                   {message.attachment ? (
@@ -783,7 +799,7 @@ export function ChatsPage() {
                         message.transactionId
                           ? () => {
                               runtime.chat.dismissPayment?.(peerId, message.transactionId!);
-                              void runtime.chat.loadThread(peerId).then((rows) => setThread(peerId, rows));
+                              void runtime.chat.loadThread(peerId).then((rows) => setThread(peerId, rows)).catch(() => {});
                             }
                           : undefined
                       }
