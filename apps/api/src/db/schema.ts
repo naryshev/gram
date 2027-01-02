@@ -546,6 +546,18 @@ export const historyBackupWrappers = pgTable(
   ],
 );
 
+export const historyBackupManifestRefs = pgTable(
+  "history_backup_manifest_refs",
+  {
+    account: text("account")
+      .notNull()
+      .references(() => accounts.account),
+    generation: integer("generation").notNull(),
+    chunkId: text("chunk_id").notNull(),
+  },
+  (table) => [primaryKey({ columns: [table.account, table.generation, table.chunkId] })],
+);
+
 export const historyBackupWrapKeys = pgTable(
   "history_backup_wrap_keys",
   {

@@ -298,7 +298,7 @@ export interface ApiClient {
   historyBackupDeleteChunk(chunkId: string): Promise<void>;
   historyBackupPutWrapper(
     slot: string,
-    body: { ciphertext: string; sha256: string },
+    body: { ciphertext: string; sha256: string; appendChunkIds?: string[] },
     options?: { ifMatch?: string; ifNoneMatch?: string },
   ): Promise<{
     wrapperId: string;

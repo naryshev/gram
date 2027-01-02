@@ -19,6 +19,7 @@ import {
   devices,
   historyBackupAccounts,
   historyBackupChunks,
+  historyBackupManifestRefs,
   historyBackupObjects,
   historyBackupWrapKeys,
   historyBackupWrappers,
@@ -40,7 +41,10 @@ export type HistoryBackupTestHooks = {
   beforeSweepDelete?: (key: string) => Promise<void>;
   beforeWrapperCommit?: () => Promise<void>;
   beforeWrapperDelete?: () => Promise<void>;
+  beforeManifestCommit?: () => Promise<void>;
 };
+
+export const HISTORY_BACKUP_ORPHAN_GRACE_MS = 24 * 60 * 60 * 1000;
 
 let testHooks: HistoryBackupTestHooks = {};
 
@@ -683,7 +687,7 @@ export async function putHistoryBackupWrapper(
   store: BlobStore,
   account: string,
   slot: string,
-  input: { ciphertext: string; sha256: string },
+  input: { ciphertext: string; sha256: string; appendChunkIds?: string[] },
   precondition: { ifMatch?: string; ifNoneMatch?: string } = {},
 ) {
   if (!isHistoryBackupWrapperSlot(slot)) {
@@ -765,6 +769,9 @@ export async function putHistoryBackupWrapper(
   try {
     await putObjectWithHooks(store, prepared.key, bytes);
     if (testHooks.beforeWrapperCommit) await testHooks.beforeWrapperCommit();
+    if (manifestGeneration(slot) !== null && testHooks.beforeManifestCommit) {
+      await testHooks.beforeManifestCommit();
+    }
     const inserted = await db.transaction(async (tx) => {
       await lockAccount(tx, account);
       const row = await loadAccount(tx, account);
@@ -796,6 +803,19 @@ export async function putHistoryBackupWrapper(
         }
         if (current[0] && current[0].revision !== prepared.expectedRevision) {
           throw new HttpError(412, ErrorCode.CONFLICT, "manifest revision does not match");
+        }
+        for (const chunkId of input.appendChunkIds ?? []) {
+          const chunks = await tx
+            .select()
+            .from(historyBackupChunks)
+            .where(and(eq(historyBackupChunks.account, account), eq(historyBackupChunks.chunkId, chunkId)))
+            .for("update")
+            .limit(1);
+          const chunk = chunks[0];
+          const object = chunk ? await loadObject(tx, account, chunk.objectKey, true) : null;
+          if (!chunk || !object || object.state !== "live" || object.generation !== prepared.generation) {
+            throw new HttpError(409, ErrorCode.CONFLICT, "history backup chunk is not live");
+          }
         }
       }
       const liveSlots = await tx
@@ -848,6 +868,14 @@ export async function putHistoryBackupWrapper(
             eq(historyBackupObjects.attemptId, prepared.attemptId),
           ),
         );
+      if (manifestGeneration(slot) !== null) {
+        for (const chunkId of input.appendChunkIds ?? []) {
+          await tx
+            .insert(historyBackupManifestRefs)
+            .values({ account, generation: prepared.generation, chunkId })
+            .onConflictDoNothing();
+        }
+      }
       await reconcileWrapperQuota(tx, account);
       const stored = await tx
         .select()
@@ -932,7 +960,28 @@ export async function deleteHistoryBackupChunk(
       .limit(1);
     const row = rows[0];
     if (!row) return null;
+    const accountRow = await loadAccount(tx, account);
+    const referenced = await tx
+      .select({ chunkId: historyBackupManifestRefs.chunkId })
+      .from(historyBackupManifestRefs)
+      .where(
+        and(
+          eq(historyBackupManifestRefs.account, account),
+          eq(historyBackupManifestRefs.generation, accountRow?.generation ?? 1),
+          eq(historyBackupManifestRefs.chunkId, chunkId),
+        ),
+      )
+      .limit(1);
+    if (referenced[0]) {
+      throw new HttpError(409, ErrorCode.CONFLICT, "history backup chunk is referenced by the manifest");
+    }
     const object = await loadObject(tx, account, row.objectKey, true);
+    if (!object || object.state !== "live") {
+      throw new HttpError(409, ErrorCode.CONFLICT, "history backup chunk is not live");
+    }
+    if (Date.now() - row.createdAt.getTime() < HISTORY_BACKUP_ORPHAN_GRACE_MS) {
+      throw new HttpError(409, ErrorCode.CONFLICT, "history backup chunk is inside the orphan grace window");
+    }
     await tx
       .delete(historyBackupChunks)
       .where(and(eq(historyBackupChunks.account, account), eq(historyBackupChunks.chunkId, chunkId)));
@@ -1016,6 +1065,7 @@ export async function deleteHistoryBackup(db: Database, store: BlobStore, accoun
         .where(eq(historyBackupObjects.account, account));
     }
     await tx.delete(historyBackupChunks).where(eq(historyBackupChunks.account, account));
+    await tx.delete(historyBackupManifestRefs).where(eq(historyBackupManifestRefs.account, account));
     await tx.delete(historyBackupWrappers).where(eq(historyBackupWrappers.account, account));
     await tx.delete(historyBackupWrapKeys).where(eq(historyBackupWrapKeys.account, account));
     if (current && !current.enabled) {

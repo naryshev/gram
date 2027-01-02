@@ -14,6 +14,7 @@ import {
   restoreHistoryBackupWithTap,
   setHistoryBackupClockForTests,
   setHistoryBackupBeforeAppendForTests,
+  setHistoryBackupGcIntervalForTests,
   setHistoryBackupOrphanGraceForTests,
   setHistoryBackupStoreNamespaceForTests,
   trySilentHistoryBackupRestore,
@@ -91,6 +92,7 @@ function memoryApi(): ApiClient & {
   deviceId: string;
   now: () => number;
   generation: number;
+  refs: Set<string>;
 } {
   const slots = new Map<string, Uint8Array>();
   const revisions = new Map<string, number>();
@@ -119,6 +121,7 @@ function memoryApi(): ApiClient & {
       chunks.clear();
       slots.clear();
       revisions.clear();
+      api.refs.clear();
       wrappers.length = 0;
       api.generation += 1;
     },
@@ -153,12 +156,21 @@ function memoryApi(): ApiClient & {
         ciphertext: found.ciphertext,
       };
     },
+    refs: new Set<string>(),
     async historyBackupDeleteChunk(chunkId: string) {
+      if (api.refs.has(chunkId)) {
+        throw Object.assign(new Error("409 history backup chunk is referenced by the manifest"), { status: 409 });
+      }
+      const found = chunks.get(chunkId);
+      if (!found) return;
+      if (api.now() - Date.parse(found.createdAt) < 24 * 60 * 60 * 1000) {
+        throw Object.assign(new Error("409 history backup chunk is inside the orphan grace window"), { status: 409 });
+      }
       chunks.delete(chunkId);
     },
     async historyBackupPutWrapper(
       slot: string,
-      body: { ciphertext: string },
+      body: { ciphertext: string; appendChunkIds?: string[] },
       options?: { ifMatch?: string; ifNoneMatch?: string },
     ) {
       const bytes = decodeBase64Url(body.ciphertext);
@@ -171,6 +183,12 @@ function memoryApi(): ApiClient & {
         }
         if (current !== undefined && options?.ifMatch !== `"${current}"`) {
           throw Object.assign(new Error("412 manifest revision does not match"), { status: 412 });
+        }
+        for (const chunkId of body.appendChunkIds ?? []) {
+          if (!chunks.has(chunkId)) {
+            throw Object.assign(new Error("409 history backup chunk is not live"), { status: 409 });
+          }
+          api.refs.add(chunkId);
         }
         revisions.set(slot, (current ?? 0) + 1);
       }
@@ -239,6 +257,7 @@ describe("history backup flow guards", () => {
     setHistoryBackupStoreNamespaceForTests("");
     setHistoryBackupClockForTests(() => Date.now());
     setHistoryBackupOrphanGraceForTests(24 * 60 * 60 * 1000);
+    setHistoryBackupGcIntervalForTests(0);
     setHistoryBackupBeforeAppendForTests(null);
     localStorage.clear();
     Object.defineProperty(navigator, "userActivation", {
@@ -1644,5 +1663,140 @@ describe("history backup flow guards", () => {
       }),
     ).rejects.toThrow(/manifest rolled back/);
     expect(readHistoryBackupFloorForTests(accountId)).toEqual(floor);
+  });
+
+  it("keeps a committed backup when orphan GC fails", async () => {
+    const api = memoryApi();
+    const accountId = "0.0.520";
+    const device = deviceSigner();
+    api.deviceId = device.deviceId;
+    setHistoryBackupStoreNamespaceForTests(device.deviceId);
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({ "0.0.521": [{ from: "0.0.521", text: "kept", id: "m1" }] }),
+    );
+    const originalDelete = api.historyBackupDeleteChunk.bind(api);
+    api.historyBackupDeleteChunk = async () => {
+      throw Object.assign(new Error("429 rate limited"), { status: 429 });
+    };
+    const enabled = await enableHistoryBackup({
+      api,
+      gesture: createWalletGesture(accountId, "history-backup"),
+      accountId,
+      device,
+    });
+    expect(enabled.needsConfirm).toBe(true);
+    api.historyBackupDeleteChunk = originalDelete;
+    expect(api.chunks.size).toBe(1);
+    await confirmHistoryBackupEnable({
+      api,
+      gesture: createWalletGesture(accountId, "history-backup"),
+      accountId,
+    });
+    setHistoryBackupStoreNamespaceForTests("fresh-520");
+    localStorage.removeItem("gram-bubbles:" + accountId);
+    const restored = await restoreHistoryBackupWithTap({
+      api,
+      gesture: createWalletGesture(accountId, "history-backup"),
+      accountId,
+      device: deviceSigner(),
+    });
+    expect(restored["0.0.521"]?.[0]?.text).toBe("kept");
+  });
+
+  it("runs orphan GC on a sync with no new chunks", async () => {
+    const api = memoryApi();
+    const accountId = "0.0.530";
+    const device = deviceSigner();
+    let now = Date.parse("2027-01-02T00:00:00.000Z");
+    api.now = () => now;
+    setHistoryBackupClockForTests(() => now);
+    api.deviceId = device.deviceId;
+    setHistoryBackupStoreNamespaceForTests(device.deviceId);
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({ "0.0.531": [{ from: "0.0.531", text: "kept", id: "m1" }] }),
+    );
+    await enableHistoryBackup({
+      api,
+      gesture: createWalletGesture(accountId, "history-backup"),
+      accountId,
+      device,
+    });
+    await confirmHistoryBackupEnable({
+      api,
+      gesture: createWalletGesture(accountId, "history-backup"),
+      accountId,
+    });
+    api.chunks.set("orphan-old", {
+      ciphertext: "eA",
+      keyId: "11".repeat(16),
+      createdAt: new Date(now).toISOString(),
+    });
+    now += 25 * 60 * 60 * 1000;
+    await enableHistoryBackup({
+      api,
+      gesture: createWalletGesture(accountId, "history-backup"),
+      accountId,
+      device,
+    });
+    expect(api.chunks.has("orphan-old")).toBe(false);
+  });
+
+  it("runs orphan GC before retrying an upload that exceeded quota", async () => {
+    const api = memoryApi();
+    const accountId = "0.0.540";
+    const device = deviceSigner();
+    let now = Date.parse("2027-01-02T00:00:00.000Z");
+    api.now = () => now;
+    setHistoryBackupClockForTests(() => now);
+    api.deviceId = device.deviceId;
+    setHistoryBackupStoreNamespaceForTests(device.deviceId);
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({ "0.0.541": [{ from: "0.0.541", text: "kept", id: "m1" }] }),
+    );
+    await enableHistoryBackup({
+      api,
+      gesture: createWalletGesture(accountId, "history-backup"),
+      accountId,
+      device,
+    });
+    await confirmHistoryBackupEnable({
+      api,
+      gesture: createWalletGesture(accountId, "history-backup"),
+      accountId,
+    });
+    api.chunks.set("orphan-quota", {
+      ciphertext: "eA",
+      keyId: "11".repeat(16),
+      createdAt: new Date(now).toISOString(),
+    });
+    now += 25 * 60 * 60 * 1000;
+    const originalPut = api.historyBackupPutChunk.bind(api);
+    let blocked = false;
+    api.historyBackupPutChunk = async (body) => {
+      if (!blocked && api.chunks.has("orphan-quota")) {
+        blocked = true;
+        throw new Error("413 history backup quota exceeded");
+      }
+      return originalPut(body);
+    };
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.541": [{ from: "0.0.541", text: "kept", id: "m1" }],
+        "0.0.542": [{ from: "0.0.542", text: "more", id: "m2" }],
+      }),
+    );
+    await enableHistoryBackup({
+      api,
+      gesture: createWalletGesture(accountId, "history-backup"),
+      accountId,
+      device,
+    });
+    expect(blocked).toBe(true);
+    expect(api.chunks.has("orphan-quota")).toBe(false);
+    expect(api.chunks.size).toBe(2);
   });
 });

@@ -328,16 +328,22 @@ async function putWrapper(
   api: ApiClient,
   slot: string,
   bytes: Uint8Array,
-  options?: { ifMatch?: string; ifNoneMatch?: string },
+  options?: { ifMatch?: string; ifNoneMatch?: string; appendChunkIds?: string[] },
 ): Promise<{ revision: number }> {
   return api.historyBackupPutWrapper(
     slot,
     {
       ciphertext: encodeBase64Url(bytes),
       sha256: encodeBase64Url(sha256(bytes)),
+      ...(options?.appendChunkIds ? { appendChunkIds: options.appendChunkIds } : {}),
     },
     options,
   );
+}
+
+function isChunkNotLive(cause: unknown): boolean {
+  const message = cause instanceof Error ? cause.message : "";
+  return /chunk is not live/.test(message);
 }
 
 async function listWrapperBytes(api: ApiClient): Promise<Uint8Array[]> {
@@ -636,11 +642,15 @@ async function writeManifestCas(
         api,
         `manifest:${generation}`,
         encodeManifestWrapper(hexToBytes(keyId) ?? new Uint8Array(16), manifestSeq, manifest),
-        remote.revision === null ? { ifNoneMatch: "*" } : { ifMatch: `"${remote.revision}"` },
+        {
+          ...(remote.revision === null ? { ifNoneMatch: "*" } : { ifMatch: `"${remote.revision}"` }),
+          appendChunkIds: local.map((chunk) => chunk.chunkId),
+        },
       );
-      await gcHistoryBackupOrphans(api, accountId, key, generation);
+      await gcHistoryBackupOrphans(api, accountId, key, generation, { force: true });
       return { revision: stored.revision, manifestSeq, chunks };
     } catch (cause) {
+      if (isChunkNotLive(cause)) throw cause;
       if (!isPreconditionFailed(cause) || attempt === 4) throw cause;
       await sleep(30 * 2 ** attempt + Math.floor(Math.random() * 30));
     }
@@ -648,21 +658,41 @@ async function writeManifestCas(
   throw new HistoryBackupClientError("wrong-key", "backup manifest changed during upload");
 }
 
+const HISTORY_BACKUP_GC_INTERVAL_MS = 60 * 60 * 1000;
+let gcIntervalMs = HISTORY_BACKUP_GC_INTERVAL_MS;
+
+export function setHistoryBackupGcIntervalForTests(intervalMs: number): void {
+  gcIntervalMs = intervalMs;
+}
+
 async function gcHistoryBackupOrphans(
   api: ApiClient,
   accountId: string,
   key: Uint8Array,
   generation: number,
+  options?: { force?: boolean },
 ): Promise<void> {
   if (!api.historyBackupDeleteChunk) return;
-  const latest = await readRemoteManifest(api, accountId, key, generation);
-  const referenced = new Set(latest.chunks.map((chunk) => chunk.chunkId));
-  const listed = await api.historyBackupListChunks();
-  for (const chunk of listed.chunks) {
-    if (referenced.has(chunk.chunkId)) continue;
-    const created = Date.parse(chunk.createdAt);
-    if (!Number.isFinite(created) || backupNow() - created < orphanGraceMs) continue;
-    await api.historyBackupDeleteChunk(chunk.chunkId);
+  const stampKey = `gram-history-backup-gc:${accountId}`;
+  const last = Number(localStorage.getItem(stampKey) ?? "0");
+  if (!options?.force && Number.isFinite(last) && backupNow() - last < gcIntervalMs) return;
+  try {
+    const latest = await readRemoteManifest(api, accountId, key, generation);
+    const referenced = new Set(latest.chunks.map((chunk) => chunk.chunkId));
+    const listed = await api.historyBackupListChunks();
+    for (const chunk of listed.chunks) {
+      if (referenced.has(chunk.chunkId)) continue;
+      const created = Date.parse(chunk.createdAt);
+      if (!Number.isFinite(created) || backupNow() - created < orphanGraceMs) continue;
+      try {
+        await api.historyBackupDeleteChunk(chunk.chunkId);
+      } catch (cause) {
+        console.error("history backup orphan delete failed", chunk.chunkId, cause);
+      }
+    }
+    localStorage.setItem(stampKey, String(backupNow()));
+  } catch (cause) {
+    console.error("history backup orphan GC failed", cause);
   }
 }
 
@@ -1151,19 +1181,33 @@ async function uploadLocalHistory(
         });
       } catch (cause) {
         const message = cause instanceof Error ? cause.message : "";
-        if (!/reservation expired|being deleted|409/.test(message)) throw cause;
-        await api.historyBackupPutChunk({
-          ciphertext: encodeBase64Url(ciphertext),
-          sha256: chunkId,
-          keyId,
-        });
+        if (/quota|413/.test(message)) {
+          await gcHistoryBackupOrphans(api, accountId, key, generation, { force: true });
+          await api.historyBackupPutChunk({
+            ciphertext: encodeBase64Url(ciphertext),
+            sha256: chunkId,
+            keyId,
+          });
+        } else if (!/reservation expired|being deleted|409/.test(message)) {
+          throw cause;
+        } else {
+          await api.historyBackupPutChunk({
+            ciphertext: encodeBase64Url(ciphertext),
+            sha256: chunkId,
+            keyId,
+          });
+        }
       }
       if (beforeManifestAppend) await beforeManifestAppend();
       if (!(await chunkStillPresent(api, chunkId))) continue;
-      committed = await writeManifestCas(api, accountId, key, keyId, generation, [
-        { chunkId, chunkNonce, ctLen: ciphertext.byteLength },
-      ]);
-      appended = true;
+      try {
+        committed = await writeManifestCas(api, accountId, key, keyId, generation, [
+          { chunkId, chunkNonce, ctLen: ciphertext.byteLength },
+        ]);
+        appended = true;
+      } catch (cause) {
+        if (!isChunkNotLive(cause)) throw cause;
+      }
     }
     if (!appended) {
       throw new HistoryBackupClientError("wrong-key", "backup chunk disappeared before it was appended");
@@ -1177,6 +1221,7 @@ async function uploadLocalHistory(
     listLen: committed.chunks.length,
     chunkIds: committed.chunks.map((chunk) => chunk.chunkId),
   });
+  await gcHistoryBackupOrphans(api, accountId, key, generation);
 }
 
 async function downloadHistory(
