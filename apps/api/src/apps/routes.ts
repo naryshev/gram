@@ -23,7 +23,6 @@ import {
   AppRevokeAllResponseSchema,
   AppSchema,
   OwnerAppsResponseSchema,
-  PublicAppSchema,
 } from "@gram/api-client";
 import type { ApiConfig } from "../config.js";
 import { createAuthGuards } from "../auth/middleware.js";

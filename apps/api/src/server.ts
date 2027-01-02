@@ -346,6 +346,8 @@ export async function buildServer(
     return sendError(reply, 500, "INTERNAL", "internal error");
   });
 
+  app.setNotFoundHandler((_request, reply) => sendError(reply, 404, ErrorCode.NOT_FOUND, "not found"));
+
   app.get("/healthz", async () => ({ ok: true }));
 
   if (config.openApiEnabled) {

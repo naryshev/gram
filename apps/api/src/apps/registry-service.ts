@@ -412,6 +412,16 @@ function originHost(origin: string): string {
   return new URL(origin).hostname.toLowerCase();
 }
 
+
+async function rejectConsumedAdminChallenge(db: Database, challengeId: string): Promise<void> {
+  const rows = await db
+    .select({ consumedAt: appChallenges.consumedAt })
+    .from(appChallenges)
+    .where(and(eq(appChallenges.challengeId, challengeId), eq(appChallenges.kind, "admin_action")))
+    .limit(1);
+  if (rows[0]?.consumedAt) throw new HttpError(401, ErrorCode.UNAUTHORIZED, "admin wallet signature failed");
+}
+
 export async function approveApp(
   db: Database,
   runtime: ApiRuntime,
@@ -422,6 +432,7 @@ export async function approveApp(
   fetchImpl: DomainProofFetch = fetch,
   now = new Date(),
 ): Promise<App> {
+  await rejectConsumedAdminChallenge(db, input.challengeId);
   const existing = (await db.select().from(apps).where(eq(apps.appId, appId)).limit(1))[0];
   if (!existing) throw notFoundError();
   if (existing.revision !== input.revision) throw new HttpError(409, ErrorCode.CONFLICT, "revision conflict");
@@ -495,6 +506,7 @@ async function adminTransition(
 ): Promise<App> {
   return db.transaction(async (tx) => {
     const txDb = tx as unknown as Database;
+    await rejectConsumedAdminChallenge(txDb, input.challengeId);
     const existing = (await txDb.select().from(apps).where(eq(apps.appId, appId)).limit(1))[0];
     if (!existing) throw notFoundError();
     const allowed = action === "reject" ? existing.status === "pending" : existing.status === "approved";
