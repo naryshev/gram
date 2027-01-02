@@ -73,7 +73,7 @@ export function ConnectPage() {
   }
 
   return (
-    <section className="card stack">
+    <section className="card stack connect-page">
       <h2>Connect a Hedera wallet</h2>
       <p>
         Connect HashPack, Blade, or another standard Hedera wallet through WalletConnect.

@@ -601,7 +601,7 @@ export function NetworkPage() {
 
   if (!session) {
     return (
-      <section className="card stack">
+      <section className="card stack network-signin">
         <h2>Connect to explore wallets</h2>
         <p>Sign in with a Hedera wallet to browse the Gram directory and add Friends.</p>
         <Link className="btn" to="/connect">
