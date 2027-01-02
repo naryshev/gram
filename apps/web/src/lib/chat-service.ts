@@ -3034,9 +3034,10 @@ export function createChatService(
           if (hex !== binding.deviceSigningKeyHex) continue;
           keyPackageMissUntil.delete(key);
           toAdd.push(
-            mls.importPeer({
+            await mls.importPeer({
               account: binding.account,
               deviceId: binding.deviceId,
+              deviceSigningKeyHex: binding.deviceSigningKeyHex,
               keyPackage,
             }),
           );
@@ -5379,14 +5380,19 @@ export function createChatService(
       for (const binding of peerActive) {
         const keyPackage = await findPeerKeyPackage(binding, explicit);
         if (!keyPackage) continue;
-        peerDevices.push(
-          mls.importPeer({
-            account: binding.account,
-            deviceId: binding.deviceId,
-            keyPackage,
-          }),
-        );
-        inboxes.push(binding.inboxTopic);
+        try {
+          peerDevices.push(
+            await mls.importPeer({
+              account: binding.account,
+              deviceId: binding.deviceId,
+              deviceSigningKeyHex: binding.deviceSigningKeyHex,
+              keyPackage,
+            }),
+          );
+          inboxes.push(binding.inboxTopic);
+        } catch {
+          // Skip a KeyPackage that does not match this verified device.
+        }
       }
       if (peerDevices.length === 0) {
         return {
@@ -5406,9 +5412,10 @@ export function createChatService(
         try {
           const keyPackage = await findPeerKeyPackage(binding, explicit);
           if (!keyPackage) continue;
-          const imported = mls.importPeer({
+          const imported = await mls.importPeer({
             account: binding.account,
             deviceId: binding.deviceId,
+            deviceSigningKeyHex: binding.deviceSigningKeyHex,
             keyPackage,
           });
           const hpke = encodeBase64Url(imported.publicPackage.leafNode.hpkePublicKey);
@@ -9969,16 +9976,23 @@ export function createChatService(
           if (tolerateMissing) continue;
           throw new Error(`${account} has a verified binding, but no KeyPackage is available yet.`);
         }
-        accountInboxes.push(binding.inboxTopic);
-        accountDevices.push(
-          mls.importPeer({
+        try {
+          const imported = await mls.importPeer({
             account: binding.account,
             deviceId: binding.deviceId,
+            deviceSigningKeyHex: binding.deviceSigningKeyHex,
             keyPackage,
-          }),
-        );
+          });
+          accountInboxes.push(binding.inboxTopic);
+          accountDevices.push(imported);
+        } catch {
+          // Skip a KeyPackage that does not match this verified device.
+        }
       }
       if (accountDevices.length === 0) {
+        if (!tolerateMissing) {
+          throw new Error(`${account} has a verified binding, but no KeyPackage is available yet.`);
+        }
         missing.push(account);
         continue;
       }

@@ -10,6 +10,16 @@ import {
   type DeviceMaterial,
 } from "@gram/crypto";
 import {
+  defaultCapabilities,
+  defaultCredentialTypes,
+  encode,
+  generateKeyPackageWithKey,
+  generateSignatureKeyPair,
+  mlsMessageEncoder,
+  protocolVersions,
+  wireformats,
+} from "ts-mls";
+import {
   decodeEnvelope,
   encodeEnvelope,
   encodeRatchetTreeReference,
@@ -83,6 +93,35 @@ function ledger(topicId: string, seq: number, payload: Uint8Array, ts?: string):
 
 function text(bytes: Uint8Array | null): string | null {
   return bytes ? new TextDecoder().decode(bytes) : null;
+}
+
+function signingKeyHex(device: { material: DeviceMaterial }): string {
+  return [...device.material.publicPackage.leafNode.signaturePublicKey]
+    .map((byte) => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function encodeKeyPackageBytes(keyPackage: DeviceMaterial["publicPackage"]): Uint8Array {
+  return encode(mlsMessageEncoder, {
+    wireformat: wireformats.mls_key_package,
+    version: protocolVersions.mls10,
+    keyPackage,
+  });
+}
+
+async function keyPackageWithIdentity(identity: string): Promise<Uint8Array> {
+  const suite = await loadSuite();
+  const signatureKeyPair = await generateSignatureKeyPair(suite);
+  const generated = await generateKeyPackageWithKey({
+    credential: {
+      credentialType: defaultCredentialTypes.basic,
+      identity: new TextEncoder().encode(identity),
+    },
+    cipherSuite: suite,
+    capabilities: defaultCapabilities(),
+    signatureKeyPair,
+  });
+  return encodeKeyPackageBytes(generated.publicPackage);
 }
 
 async function pair(api: MlsCharacterizationApi): Promise<{
@@ -427,9 +466,10 @@ export function defineMlsCharacterizationTests(api: MlsCharacterizationApi): voi
       trailingKp.set(alice.engine.encodeOwnKeyPackage());
       expect(() => api.decodeKeyPackageBytes(trailingKp)).toThrow(/trailing bytes/);
 
-      const imported = alice.engine.importPeer({
+      const imported = await alice.engine.importPeer({
         account: bob.material.account,
         deviceId: bob.material.deviceId,
+        deviceSigningKeyHex: signingKeyHex(bob),
         keyPackage: bob.engine.encodeOwnKeyPackage(),
       });
       expect(imported.identity).toBe(`hedera:mainnet:${bob.material.account}/dev:${bob.material.deviceId}`);
@@ -503,16 +543,57 @@ export function defineMlsCharacterizationTests(api: MlsCharacterizationApi): voi
       expect(ignored.sender).toBeNull();
     });
 
-    it.fails("rejects importPeer when the KeyPackage does not match the claimed account and device", async () => {
-      // KNOWN-BUG: importPeer stamps the caller-supplied account/deviceId onto DeviceMaterial without checking the KeyPackage credential or signing key
+    it("rejects importPeer when the KeyPackage does not match the claimed account and device", async () => {
       const { alice, bob } = await pair(api);
-      expect(() =>
+      await expect(
         alice.engine.importPeer({
           account: "0.0.5999",
           deviceId: "ffffffffffffffff",
+          deviceSigningKeyHex: signingKeyHex(bob),
           keyPackage: bob.engine.encodeOwnKeyPackage(),
         }),
-      ).toThrow(/does not match|mismatch|identity|device/i);
+      ).rejects.toThrow(/does not match|mismatch|identity|device/i);
+    });
+
+    it("rejects importPeer when the KeyPackage credential identity does not match the claimed device", async () => {
+      const { alice, bob } = await pair(api);
+      await expect(
+        alice.engine.importPeer({
+          account: alice.material.account,
+          deviceId: alice.material.deviceId,
+          deviceSigningKeyHex: signingKeyHex(alice),
+          keyPackage: bob.engine.encodeOwnKeyPackage(),
+        }),
+      ).rejects.toMatchObject({ name: "MlsKeyPackageBindingError" });
+    });
+
+    it("rejects importPeer when the KeyPackage signing key does not match the verified device key", async () => {
+      const { alice, bob } = await pair(api);
+      const spoofed = await keyPackageWithIdentity(bob.material.identity);
+      await expect(
+        alice.engine.importPeer({
+          account: bob.material.account,
+          deviceId: bob.material.deviceId,
+          deviceSigningKeyHex: signingKeyHex(bob),
+          keyPackage: spoofed,
+        }),
+      ).rejects.toMatchObject({ name: "MlsKeyPackageBindingError" });
+    });
+
+    it("accepts importPeer when the KeyPackage matches the claimed account, device, and verified signing key", async () => {
+      const { alice, bob } = await pair(api);
+      const imported = await alice.engine.importPeer({
+        account: bob.material.account,
+        deviceId: bob.material.deviceId,
+        deviceSigningKeyHex: signingKeyHex(bob),
+        keyPackage: bob.engine.encodeOwnKeyPackage(),
+      });
+      expect(imported.account).toBe(bob.material.account);
+      expect(imported.deviceId).toBe(bob.material.deviceId);
+      expect(imported.identity).toBe(bob.material.identity);
+      expect(imported.publicPackage.leafNode.signaturePublicKey).toEqual(
+        bob.material.publicPackage.leafNode.signaturePublicKey,
+      );
     });
 
     it.fails("lets a member remove their own account from the group", async () => {
