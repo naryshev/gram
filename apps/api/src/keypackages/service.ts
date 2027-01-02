@@ -12,6 +12,15 @@ import { randomNonce } from "../auth/crypto.js";
 
 const MAX_KEYPACKAGE_BYTES = 4096;
 
+function isLockTimeout(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current && typeof current === "object"; depth++) {
+    if ("code" in current && (current as { code?: string }).code === "55P03") return true;
+    current = "cause" in current ? (current as { cause?: unknown }).cause : undefined;
+  }
+  return false;
+}
+
 export async function putKeyPackages(
   db: Database,
   account: string,
@@ -30,7 +39,13 @@ export async function putKeyPackages(
   if (!device[0] || device[0].status !== "active") {
     throw new HttpError(401, ErrorCode.DEVICE_NOT_ACTIVE, "device is not active");
   }
-  let stored = 0;
+  const rows: Array<{
+    id: string;
+    account: string;
+    deviceId: string;
+    blob: string;
+    lastResort: boolean;
+  }> = [];
   for (let i = 0; i < packages.length; i++) {
     const blob = packages[i];
     if (!blob) continue;
@@ -38,29 +53,44 @@ export async function putKeyPackages(
     if (!raw || raw.length === 0 || raw.length > MAX_KEYPACKAGE_BYTES) {
       throw new HttpError(400, ErrorCode.INVALID_REQUEST, "key package bytes are invalid");
     }
-    const isLast = lastResort && i === packages.length - 1;
-    if (isLast) {
-      await db
-        .delete(keyPackages)
-        .where(
-          and(
-            eq(keyPackages.account, account),
-            eq(keyPackages.deviceId, deviceId),
-            eq(keyPackages.lastResort, true),
-            isNull(keyPackages.claimedAt),
-          ),
-        );
-    }
-    await db.insert(keyPackages).values({
+    rows.push({
       id: randomNonce(),
       account,
       deviceId,
       blob,
-      lastResort: isLast,
+      lastResort: lastResort && i === packages.length - 1,
     });
-    stored += 1;
   }
-  return { stored };
+  if (rows.length === 0) return { stored: 0 };
+
+  const hasLastResort = rows.some((row) => row.lastResort);
+  try {
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`SET LOCAL lock_timeout = '3s'`);
+      if (hasLastResort) {
+        await tx.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${`gram:kp:${account}:${deviceId}`}, 0))`,
+        );
+        await tx
+          .delete(keyPackages)
+          .where(
+            and(
+              eq(keyPackages.account, account),
+              eq(keyPackages.deviceId, deviceId),
+              eq(keyPackages.lastResort, true),
+              isNull(keyPackages.claimedAt),
+            ),
+          );
+      }
+      await tx.insert(keyPackages).values(rows);
+    });
+  } catch (error) {
+    if (isLockTimeout(error)) {
+      throw new HttpError(409, ErrorCode.CONFLICT, "key package upload is busy; retry", Date.now() + 1000);
+    }
+    throw error;
+  }
+  return { stored: rows.length };
 }
 
 async function claimOne(
