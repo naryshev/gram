@@ -92,7 +92,7 @@ describe("frame diagnostics", () => {
       {
         tag: "csp_violation",
         effectiveDirective: "frame-ancestors",
-        violatedDirective: "frame-ancestors https://wallet.hashpack.app",
+        violatedDirective: "frame-ancestors",
         blockedUri: "https://app.usegram.app",
         documentUri: "https://app.usegram.app",
         referrer: "https://mobile.example",
@@ -163,9 +163,7 @@ describe("frame diagnostics", () => {
       "userAgent",
     ]) {
       expect(reports("csp_violation")[0]?.[field]).toBe(
-        ["effectiveDirective", "violatedDirective", "userAgent"].includes(field)
-          ? "x".repeat(512)
-          : "https://example.com",
+        field === "userAgent" ? "x".repeat(512) : field.includes("Directive") ? "" : "https://example.com",
       );
     }
 
@@ -449,8 +447,8 @@ describe("frame diagnostics", () => {
       "application/csp-report",
     );
     expect(reports("csp_violation")[0]).toMatchObject({
-      effectiveDirective: "abcd",
-      violatedDirective: "abcd",
+      effectiveDirective: "",
+      violatedDirective: "",
       blockedUri: "inline",
       documentUri: "https://app.usegram.app",
     });
@@ -541,6 +539,42 @@ describe("frame diagnostics", () => {
     expect(reports("csp_violation")).toHaveLength(0);
     expect(reports("frame_diag")).toHaveLength(0);
     expect((await ctx.app.inject({ method: "GET", url: "/healthz" })).statusCode).toBe(200);
+  });
+
+  it("strips bidi and line separators and allowlists directive names", async () => {
+    const dirty = "frame-ancestors\u2028\u202e\u2066\u200e\u200f\u061c";
+    await post(
+      "/v1/csp-report",
+      {
+        "csp-report": {
+          "effective-directive": "script-src",
+          "violated-directive": "frame-ancestors https://wallet.hashpack.app",
+          "blocked-uri": "inline",
+        },
+      },
+      "application/csp-report",
+      { "user-agent": "ua\u2029x\u202ay" },
+    );
+    expect(reports("csp_violation")[0]).toMatchObject({
+      effectiveDirective: "script-src",
+      violatedDirective: "frame-ancestors",
+      userAgent: "uaxy",
+    });
+    await post(
+      "/v1/csp-report",
+      {
+        "csp-report": {
+          "effective-directive": "https://app.usegram.app/i/SECRET-INVITE-CODE",
+          "violated-directive": dirty,
+        },
+      },
+      "application/csp-report",
+    );
+    expect(reports("csp_violation")[1]).toMatchObject({
+      effectiveDirective: "",
+      violatedDirective: "frame-ancestors",
+    });
+    expect(JSON.stringify(reports("csp_violation"))).not.toContain("SECRET");
   });
 
   it("does not add diagnostic content types to other routes", async () => {

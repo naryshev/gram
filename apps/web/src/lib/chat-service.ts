@@ -5521,7 +5521,6 @@ export function createChatService(
     const store = keyStoreFor(accountId + ":device") as DeviceKeyStore;
     const selected = options.previousDeviceId;
     const hasChoice = selected !== undefined;
-    if (selected === "") throw new Error("Choose the previous device before resetting this device. This device was not reset.");
     const check = () => {
       if (isStale(epoch, accountId) || (options.isCurrent && !options.isCurrent())) {
         throw new Error("The active account changed. This device was not reset.");
@@ -5531,6 +5530,9 @@ export function createChatService(
       }
     };
     try {
+      if (selected === "") {
+        throw new Error("Choose the previous device before resetting this device. This device was not reset.");
+      }
       const before = await readDeviceRecord(store);
       const account = await mirror.getAccount(accountId);
       check();
@@ -5551,6 +5553,16 @@ export function createChatService(
           check();
           if (!readable && !hasChoice && previous.ambiguous) {
             throw new Error("Choose the previous device to revoke, or register a new device without revoking. This device was not reset.");
+          }
+          // Reject an unknown or mismatched selection before the first wallet prompt.
+          if (hasChoice && selected !== null) {
+            if (previous.row) {
+              if (selected !== previous.row.deviceId) {
+                throw new Error("The selected previous device doesn't match this browser. This device was not reset.");
+              }
+            } else if (!previous.active.some((row) => row.deviceId === selected)) {
+              throw new Error("The selected previous device is no longer active. This device was not reset.");
+            }
           }
         }
       }
@@ -5781,6 +5793,13 @@ export function createChatService(
           throw cause;
         }
         discardConversationMemory(accountId);
+        // Drop this account's cached plaintext history and saved notes.
+        try {
+          localStorage.removeItem(accountStorageKey(BUBBLE_KEY, accountId));
+          localStorage.removeItem(accountStorageKey(SELF_BUBBLE_KEY, accountId));
+        } catch {
+          // Storage may be unavailable; the reset itself already committed.
+        }
         if (atomicCleanup) conversationResetGenerations.set(accountId, generation);
         try {
           if (!atomicCleanup) await finishConversationCleanup(accountId, fresh.material.deviceId);
