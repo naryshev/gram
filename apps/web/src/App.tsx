@@ -214,11 +214,13 @@ export function App({ runtime }: { runtime: AppRuntime }) {
           })
           .catch(() => {});
         if (!isSplashReleased()) {
-          // Device linking and relay authentication may prompt HashPack: wait for "Tap to enter".
+          // Wait for "Tap to enter" before restore continues. Reload itself does not prompt.
           await waitForSplashRelease();
           if (cancelled || useSession.getState().session !== session) return;
         }
-        await runtime.chat.ensureReady(session);
+        // Reload restores the WalletConnect session. Device-link signing stays
+        // on an explicit Connect / Try again tap, never on this passive path.
+        await runtime.chat.ensureReady(session, { interactiveDeviceLink: false });
         await runtime.chat.openSelf();
       } catch (cause) {
         // Keep device recovery visible in the app shell, including after restoring a session.
