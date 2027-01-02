@@ -23,7 +23,7 @@ export const WsTicketResponseSchema = z
 
 export const WsSubscribeMessageSchema = z
   .object({
-    sub: z.array(TopicIdSchema).min(1),
+    sub: z.array(TopicIdSchema).min(1).max(200),
   })
   .strict();
 

@@ -775,8 +775,23 @@ export async function submitTopicMessage(
     return { response, submitted, tBeforeSubmit, tAfterSubmit };
   };
 
+  const markDone = async (executor: DbExecutor, response: SubmitResponse) => {
+    if (!idempotencyKey) return;
+    await executor
+      .update(idempotency)
+      .set({ status: "done", response })
+      .where(
+        and(
+          eq(idempotency.account, caller.account),
+          eq(idempotency.topicId, topicId),
+          eq(idempotency.key, idempotencyKey),
+        ),
+      );
+  };
+
   const fanoutAndFinalize = async (
     result: Awaited<ReturnType<typeof submitAndPersist>>,
+    finalized = false,
   ) => {
     const { response, submitted, tBeforeSubmit, tAfterSubmit } = result;
     // Fan out only after durable commit so subscribers never observe uncommitted/rolled-back rows.
@@ -790,18 +805,7 @@ export async function submitTopicMessage(
       payload: envelopeB64,
     });
     const tAfterFanout = performance.now();
-    if (idempotencyKey) {
-      await db
-        .update(idempotency)
-        .set({ status: "done", response })
-        .where(
-          and(
-            eq(idempotency.account, caller.account),
-            eq(idempotency.topicId, topicId),
-            eq(idempotency.key, idempotencyKey),
-          ),
-        );
-    }
+    if (!finalized) await markDone(db, response);
     log?.info(
       {
         event: "msg_fanout",
@@ -817,22 +821,24 @@ export async function submitTopicMessage(
     return response;
   };
 
+  let committed: Awaited<ReturnType<typeof submitAndPersist>>;
   try {
-    let persisted: Awaited<ReturnType<typeof submitAndPersist>>;
     if (info.kind === "conversation" && info.conversation.isAnnouncement && info.conversation.serverId) {
       // C9: hold a share lock on the community row across the submit so a concurrent
       // demotion/removal (which takes FOR UPDATE on the same row) cannot slip a post through.
       const conversation = info.conversation;
       const serverId = info.conversation.serverId;
-      persisted = await db.transaction(async (tx) => {
+      committed = await db.transaction(async (tx) => {
         await tx.execute(sql`SELECT id FROM servers WHERE id = ${serverId} FOR SHARE`);
         await assertAnnouncementPoster(tx, conversation, caller.account);
-        return submitAndPersist(tx, runtime.relay.withDb?.(tx) ?? runtime.relay);
+        const result = await submitAndPersist(tx, runtime.relay.withDb?.(tx) ?? runtime.relay);
+        await markDone(tx, result.response);
+        return result;
       });
     } else {
-      persisted = await submitAndPersist(db);
+      const persisted = await submitAndPersist(db);
+      return await fanoutAndFinalize(persisted);
     }
-    return await fanoutAndFinalize(persisted);
   } catch (error) {
     if (idempotencyKey) {
       await db
@@ -848,6 +854,10 @@ export async function submitTopicMessage(
     }
     throw error;
   }
+
+  // The announcement and its idempotency result are committed together.
+  // A post-commit fan-out or logging error must not remove that result.
+  return fanoutAndFinalize(committed, true);
 }
 
 export async function getTopicMessages(
