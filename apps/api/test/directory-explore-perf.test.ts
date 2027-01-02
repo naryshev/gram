@@ -178,17 +178,17 @@ describe("directory batching, explore search fast-path, and profile Mirror resil
     const { access: access1 } = await registerRealDevice(a1);
     const { access: access2 } = await registerRealDevice(a2);
 
-    // Unauthenticated gets public cache-control
+    // Unauthenticated reads must fetch the current directory
     const anonRes = await api().app.inject({
       method: "GET",
       url: `/v1/directory/${a1}`,
       remoteAddress: "10.20.1.1",
     });
     expect(anonRes.statusCode).toBe(200);
-    expect(anonRes.headers["cache-control"]).toBe("public, max-age=15, stale-while-revalidate=30");
+    expect(anonRes.headers["cache-control"]).toBe("private, no-store");
     expect(anonRes.headers["vary"]).toContain("Authorization");
 
-    // Authenticated gets private cache-control and per-account bucket > 120/min
+    // Authenticated reads are not cached and use a per-account bucket > 120/min
     for (let i = 0; i < 130; i++) {
       const r = await api().app.inject({
         method: "GET",
@@ -198,7 +198,7 @@ describe("directory batching, explore search fast-path, and profile Mirror resil
       });
       expect(r.statusCode).toBe(200);
       if (i === 0) {
-        expect(r.headers["cache-control"]).toBe("private, max-age=15, stale-while-revalidate=30");
+        expect(r.headers["cache-control"]).toBe("private, no-store");
         expect(r.headers["vary"]).toContain("Authorization");
       }
     }
@@ -211,5 +211,62 @@ describe("directory batching, explore search fast-path, and profile Mirror resil
       remoteAddress: "10.20.1.2",
     });
     expect(otherRes.statusCode).toBe(200);
+  });
+  it("returns current devices on every directory read without allowing HTTP caching", async () => {
+    rateLimiter.reset();
+    const account = `0.0.${Date.now()}91`;
+    const urls = [
+      "/v1/directory/" + account,
+      "/v1/directory?accounts=" + account,
+    ];
+    const readDirectory = async () => {
+      const results: Array<Array<{ deviceId: string; status: string }>> = [];
+      for (const url of urls) {
+        const res = await api().app.inject({ method: "GET", url, remoteAddress: "10.20.9.2" });
+        expect(res.statusCode, res.body).toBe(200);
+        expect(res.headers["cache-control"]).toBe("private, no-store");
+        expect(res.headers["vary"]).toContain("Authorization");
+        const body = res.json();
+        results.push((body.results ? body.results[0].directory : body).devices);
+      }
+      const batch = await api().app.inject({
+        method: "POST",
+        url: "/v1/directory/batch",
+        remoteAddress: "10.20.9.2",
+        payload: { accounts: [account] },
+      });
+      expect(batch.statusCode, batch.body).toBe(200);
+      expect(batch.headers["cache-control"]).toBe("private, no-store");
+      results.push(batch.json().results[0].directory.devices);
+      return results;
+    };
+
+    for (const devices of await readDirectory()) expect(devices).toEqual([]);
+    const { device, access } = await registerRealDevice(account);
+    for (const devices of await readDirectory()) {
+      expect(devices).toEqual([expect.objectContaining({ deviceId: device.deviceId, status: "active" })]);
+    }
+    for (const url of urls) {
+      const owner = await api().app.inject({
+        method: "GET",
+        url,
+        headers: { authorization: "Bearer " + access },
+        remoteAddress: "10.20.9.2",
+      });
+      expect(owner.statusCode, owner.body).toBe(200);
+      expect(owner.headers["cache-control"]).toBe("private, no-store");
+    }
+
+    for (const url of ["/v1/directory/invalid", "/v1/directory?accounts=invalid", "/v1/directory"]) {
+      const res = await api().app.inject({ method: "GET", url, remoteAddress: "10.20.9.2" });
+      expect(res.statusCode, res.body).toBe(400);
+      expect(res.headers["cache-control"]).toBe("private, no-store");
+    }
+    rateLimiter.reset();
+    for (let i = 0; i < 120; i++) rateLimiter.hit("directory-read:10.20.9.2", 120, 60_000);
+    const limited = await api().app.inject({ method: "GET", url: urls[0]!, remoteAddress: "10.20.9.2" });
+    expect(limited.statusCode, limited.body).toBe(429);
+    expect(limited.headers["cache-control"]).toBe("private, no-store");
+    rateLimiter.reset();
   });
 });

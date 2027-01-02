@@ -256,7 +256,10 @@ export async function buildServer(
     reply.header("Referrer-Policy", "no-referrer");
     reply.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
     if (request.url.startsWith("/v1/")) {
-      if (!reply.getHeader("cache-control")) {
+      const path = request.url.split("?", 1)[0]!;
+      if (path === "/v1/directory" || path.startsWith("/v1/directory/")) {
+        reply.header("Cache-Control", "private, no-store");
+      } else if (!reply.getHeader("cache-control")) {
         reply.header("Cache-Control", "private, no-store");
       }
       reply.header("Vary", appendVaryHeader(reply.getHeader("vary"), "Authorization"));
