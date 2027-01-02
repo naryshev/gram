@@ -1,0 +1,27 @@
+name: Embed Chromium e2e
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  embed-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @gram/web exec playwright install --with-deps chromium
+      - run: pnpm --filter @gram/web build
+        env:
+          VITE_REOWN_PROJECT_ID: ${{ secrets.VITE_REOWN_PROJECT_ID }}
+      - run: pnpm --filter @gram/web test:e2e
+        env:
+          VITE_REOWN_PROJECT_ID: ${{ secrets.VITE_REOWN_PROJECT_ID }}

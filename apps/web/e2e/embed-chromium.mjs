@@ -108,9 +108,12 @@ const parent = createServer((req, res) => {
   }
   const mode = url.searchParams.get("answers") === "repeat" ? "repeat" : "once";
   const margin = url.searchParams.get("margin") === "8" ? "8px" : "0";
+  const referrerPolicy =
+    url.searchParams.get("referrer") === "none" ? ' referrerpolicy="no-referrer"' : "";
   const html = parentHtml(mode)
     .replace("EMBED_SRC", `http://127.0.0.1:${appPort}/embed`)
-    .replace('style="margin:0"', `style="margin:${margin}"`);
+    .replace('style="margin:0"', `style="margin:${margin}"`)
+    .replace('border:0"', `border:0"${referrerPolicy}`);
   send(res, 200, html, "text/html");
 });
 
@@ -210,6 +213,43 @@ try {
     );
   }
   {
+    const page = await browser.newPage();
+    // Chromium exposes ancestorOrigins as a non-configurable own property, so
+    // this route simulates a browser that does not provide the list.
+    await page.route("**/assets/embed-*.js", async (route) => {
+      const response = await route.fetch();
+      const body = (await response.text()).replaceAll("location.ancestorOrigins", "undefined");
+      await route.fulfill({ response, body });
+    });
+    await page.goto(`http://127.0.0.1:${parentPort}/?answers=once&referrer=none`, {
+      waitUntil: "networkidle",
+    });
+    await page.waitForFunction(() => window.__gramE2eWalletReady === true, null, {
+      timeout: 15000,
+    });
+    const frame = await embedFrame(page);
+    const banner = await frame.$eval('[role="status"]', (node) => node.textContent ?? "");
+    await waitEnabled(frame, "Connect");
+    await frame.getByRole("button", { name: "Connect" }).click();
+    await waitEnabled(frame, "Confirm pairing");
+    await frame.getByRole("button", { name: "Confirm pairing" }).click();
+    await frame.getByText(/Confirm that origin|Confirm pairing with/).waitFor({ timeout: 15000 });
+    const revealed = await frame.$eval('[role="status"]', (node) => node.textContent ?? "");
+    await waitEnabled(frame, "Confirm pairing");
+    await frame.getByRole("button", { name: "Confirm pairing" }).click();
+    await frame.getByText("0.0.1234").waitFor({ timeout: 20000 });
+    const queries = await page.evaluate(() => window.__queries);
+    record(
+      "R2-1 unknown parent answers once and the second Confirm pairs",
+      banner.includes("unknown app") &&
+        revealed.includes(`127.0.0.1:${parentPort}`) &&
+        queries === 1,
+      `banner=${banner} revealed=${revealed} queries=${queries}`,
+    );
+    await page.close();
+  }
+
+  {
     const repeat = await pair("repeat");
     record(
       "N2 parent answers repeatedly and pairing succeeds",
@@ -303,6 +343,16 @@ try {
     await page.waitForTimeout(200);
     const disabled = await frame.$eval("button", (button) => button.disabled);
     record("B1 hidden tab disables Connect", disabled, `disabled=${disabled}`);
+    await frame.evaluate(() => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        get: () => "visible",
+      });
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new Event("blur"));
+    });
+    await waitEnabled(frame, "Connect");
+    record("R2-2 Connect re-enables after the tab is shown again", true, "enabled");
     await page.close();
   }
 

@@ -4,7 +4,6 @@ import {
   embedParentOriginChanged,
   grantEmbedConsent,
   installEmbedIframeGuard,
-  markEmbedLibraryListening,
   pinnedEmbedParentOrigin,
   replayEmbedParentAnswer,
   revokeEmbedConsent,
@@ -70,8 +69,6 @@ async function loadConnector(projectId: string): Promise<ConnectorLike> {
     [HederaSessionEvent.ChainChanged, HederaSessionEvent.AccountsChanged],
     [HederaChainId.Mainnet],
   ) as unknown as ConnectorLike;
-  // findExtensions registers the iframe listener in the constructor.
-  markEmbedLibraryListening();
   // DAppConnector.init auto-connects when an iframe wallet answers. The embed
   // page pairs only after the consent click, so that init path is disabled.
   connector.checkIframeConnect = async () => undefined;

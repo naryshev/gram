@@ -1,0 +1,11 @@
+# Embed Chromium e2e
+
+`pnpm --filter @gram/web test:e2e` runs `e2e/embed-chromium.mjs` against `apps/web/dist`.
+
+1. Install dependencies with `pnpm install`.
+2. Install the Playwright browser with `pnpm --filter @gram/web exec playwright install --with-deps chromium`.
+3. Build the production embed with a WalletConnect project ID:
+   `VITE_REOWN_PROJECT_ID=... pnpm --filter @gram/web build`
+4. Run `VITE_REOWN_PROJECT_ID=... pnpm --filter @gram/web test:e2e`.
+
+CI does the same in `.github/workflows/embed-e2e.yml`. The workflow reads `VITE_REOWN_PROJECT_ID` from the repository secret of that name.

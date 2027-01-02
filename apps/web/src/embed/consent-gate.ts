@@ -101,17 +101,38 @@ export function createConsentDwell(options: {
     timer = setTimeout(() => schedule(), dwellMs - elapsed);
   };
 
+  const frameInteractable = () =>
+    document.visibilityState === "visible" &&
+    (!track || watched.every((target) => visibleTargets.has(target)));
+
+  const restartIfInteractable = () => {
+    if (document.visibilityState !== "visible") {
+      reset("hidden");
+      return;
+    }
+    // Returning to the tab does not always focus the frame. Restart the dwell
+    // when the frame is focused or still interactable. Clicks still require
+    // isTrusted, visibility, and focus.
+    if ((document.hasFocus && document.hasFocus()) || frameInteractable()) schedule();
+  };
+
   const onVis = () => {
     if (document.visibilityState !== "visible") reset("hidden");
-    else schedule();
+    else restartIfInteractable();
   };
-  const onBlur = () => reset("blur");
+  const onBlur = () => {
+    reset("blur");
+    // Tab hide/show can blur the frame and never fire focus again.
+    if (document.visibilityState === "visible") restartIfInteractable();
+  };
   const onFocus = () => schedule();
+  const onPointerEnter = () => restartIfInteractable();
 
   return {
     start(targets) {
       watched = targets;
       document.addEventListener("visibilitychange", onVis);
+      document.addEventListener("pointerenter", onPointerEnter);
       window.addEventListener("blur", onBlur);
       window.addEventListener("focus", onFocus);
       if (track && typeof IntersectionObserver !== "undefined") {
@@ -140,6 +161,7 @@ export function createConsentDwell(options: {
       clearTimer();
       observer?.disconnect();
       document.removeEventListener("visibilitychange", onVis);
+      document.removeEventListener("pointerenter", onPointerEnter);
       window.removeEventListener("blur", onBlur);
       window.removeEventListener("focus", onFocus);
     },

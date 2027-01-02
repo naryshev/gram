@@ -47,12 +47,33 @@ describe("embed consent gate", () => {
     expect(dwell.isReady()).toBe(false);
     window.dispatchEvent(new Event("blur"));
     expect(dwell.isReady()).toBe(false);
-    window.dispatchEvent(new Event("focus"));
     await vi.advanceTimersByTimeAsync(300);
     expect(dwell.isReady()).toBe(false);
     await vi.advanceTimersByTimeAsync(300);
     expect(dwell.isReady()).toBe(true);
     dwell.stop();
     expect(states.at(-1)).toBe(true);
+  });
+
+  it("restarts the dwell when a hidden tab becomes visible again", async () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    const dwell = createConsentDwell({
+      dwellMs: 600,
+      onChange: () => undefined,
+    });
+    dwell.start([]);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(dwell.isReady()).toBe(true);
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(dwell.isReady()).toBe(false);
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(dwell.isReady()).toBe(false);
+    await vi.advanceTimersByTimeAsync(600);
+    expect(dwell.isReady()).toBe(true);
+    dwell.stop();
   });
 });

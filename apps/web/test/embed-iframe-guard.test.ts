@@ -5,7 +5,6 @@ import {
   embedParentOriginChanged,
   grantEmbedConsent,
   installEmbedIframeGuard,
-  markEmbedLibraryListening,
   pinnedEmbedParentOrigin,
   replayEmbedParentAnswer,
   resetEmbedIframeGuardForTests,
@@ -102,10 +101,14 @@ describe("embed iframe pairing guard", () => {
     window.addEventListener("message", onMessage);
     respond("https://wallet.example", parent);
     expect(seen).toEqual(["https://wallet.example"]);
-    markEmbedLibraryListening();
+    replayEmbedParentAnswer();
     replayEmbedParentAnswer();
     window.removeEventListener("message", onMessage);
-    expect(seen).toEqual(["https://wallet.example", "https://wallet.example"]);
+    expect(seen).toEqual([
+      "https://wallet.example",
+      "https://wallet.example",
+      "https://wallet.example",
+    ]);
     expect(pinnedEmbedParentOrigin()).toBe("https://wallet.example");
   });
 
