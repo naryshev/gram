@@ -2824,6 +2824,8 @@ export function createChatService(
     activeDevices.clear();
     deviceLabels.clear();
     keyPackageMissUntil.clear();
+    directoryFreshAt.clear();
+    directorySyncInFlight = null;
   }
 
   function hasUndecryptableFor(accountId: string, threadKey: string): boolean {
@@ -3193,9 +3195,11 @@ export function createChatService(
     }
   }
 
-  let directorySyncInFlight: { key: string; promise: Promise<void> } | null = null;
+  const DIRECTORY_FRESH_TTL_MS = 15_000;
+  const directoryFreshAt = new Map<string, number>();
+  let directorySyncInFlight: { accounts: ReadonlySet<string>; force: boolean; promise: Promise<void> } | null = null;
 
-  function directorySyncAccountKey(): string {
+  function directorySyncAccounts(): string[] {
     const accounts = new Set<string>(watchedAccounts);
     if (session) accounts.add(session.accountId);
     for (const peer of threads.keys()) {
@@ -3204,42 +3208,74 @@ export function createChatService(
     for (const group of groups.values()) {
       for (const member of group.members) accounts.add(member);
     }
-    return [...accounts].sort().join(",");
+    return [...accounts].sort();
   }
 
-  async function syncDirectory(): Promise<void> {
-    const key = directorySyncAccountKey();
-    if (directorySyncInFlight && directorySyncInFlight.key === key) {
+  async function syncDirectory(force = false): Promise<void> {
+    if (!engine) return;
+    const epoch = lifecycle;
+    const accountId = session?.accountId ?? "";
+    const allAccounts = directorySyncAccounts();
+    if (apiSession) {
+      if (allAccounts.length === 0) return;
+      const now = Date.now();
+      const targetAccounts = force
+        ? allAccounts
+        : allAccounts.filter((acc) => now - (directoryFreshAt.get(acc) ?? 0) >= DIRECTORY_FRESH_TTL_MS);
+      if (targetAccounts.length === 0) return;
+      if (
+        !force &&
+        directorySyncInFlight &&
+        targetAccounts.every((acc) => directorySyncInFlight!.accounts.has(acc))
+      ) {
+        return directorySyncInFlight.promise;
+      }
+      const targetSet = new Set(targetAccounts);
+      const promise = syncDirectoryInternal(targetAccounts, epoch, accountId).finally(() => {
+        if (directorySyncInFlight?.promise === promise) directorySyncInFlight = null;
+      });
+      directorySyncInFlight = { accounts: targetSet, force, promise };
+      return promise;
+    }
+    if (!force && directorySyncInFlight) {
       return directorySyncInFlight.promise;
     }
-    const promise = syncDirectoryInternal().finally(() => {
+    const targetSet = new Set(allAccounts);
+    const promise = syncDirectoryInternal(allAccounts, epoch, accountId).finally(() => {
       if (directorySyncInFlight?.promise === promise) directorySyncInFlight = null;
     });
-    directorySyncInFlight = { key, promise };
+    directorySyncInFlight = { accounts: targetSet, force, promise };
     return promise;
   }
 
-  async function syncDirectoryInternal(): Promise<void> {
+  async function syncDirectoryInternal(
+    targetAccounts: readonly string[],
+    epoch: number,
+    accountId: string,
+  ): Promise<void> {
     if (!engine) return;
+    const stale = () => Boolean(accountId) && isStale(epoch, accountId);
     if (apiSession) {
-      const accounts = new Set<string>(watchedAccounts);
-      if (session) accounts.add(session.accountId);
-      for (const peer of threads.keys()) {
-        if (!peer.startsWith("group:")) accounts.add(peer);
-      }
-      for (const group of groups.values()) {
-        for (const member of group.members) accounts.add(member);
-      }
-      const list = [...accounts];
-      if (list.length === 0) return;
-      if (list.length === 1) {
-        const account = list[0]!;
-        await ingestDirectory(account, await apiSession.client.directoryGet(account));
+      if (targetAccounts.length === 0) return;
+      if (targetAccounts.length === 1) {
+        const account = targetAccounts[0]!;
+        const snapshot = await apiSession.client.directoryGet(account);
+        if (stale()) return;
+        await ingestDirectory(account, snapshot);
+        if (!stale()) directoryFreshAt.set(account, Date.now());
         return;
       }
-      const batch = await apiSession.client.directoryBatch(list.slice(0, 50));
-      for (const row of batch.results) {
-        await ingestDirectory(row.account, row.directory);
+      for (let i = 0; i < targetAccounts.length; i += 50) {
+        if (stale()) return;
+        const chunk = targetAccounts.slice(i, i + 50);
+        const batch = await apiSession.client.directoryBatch(chunk);
+        if (stale()) return;
+        const syncedAt = Date.now();
+        for (const row of batch.results) {
+          if (stale()) return;
+          await ingestDirectory(row.account, row.directory);
+          if (!stale()) directoryFreshAt.set(row.account, syncedAt);
+        }
       }
       return;
     }
@@ -3247,7 +3283,9 @@ export function createChatService(
     const messages = await mirror.getMessages(activeDirectoryTopic, {
       afterSequence: directoryCursor,
     });
+    if (stale()) return;
     for (const message of messages) {
+      if (stale()) return;
       const binding = await applyDirectoryMessage({
         directory: engine.directory,
         mirror,
@@ -4182,6 +4220,9 @@ export function createChatService(
         if (event?.type === "receipt") {
           applyReceiptEvent(event);
           return;
+        }
+        if (event?.type === "dir") {
+          directoryFreshAt.delete(event.account);
         }
         notifyRealtime();
       },
@@ -8168,7 +8209,7 @@ export function createChatService(
 
     async listDevices() {
       const current = requireSession();
-      await syncDirectory();
+      await syncDirectory(true);
       const rows = deviceRows(
         bindings,
         revoked,
@@ -8204,7 +8245,7 @@ export function createChatService(
       const current = requireSession();
       if (!apiSession) throw new Error(MISSING_API_NOTICE);
       if (!activeDirectoryTopic) throw new Error(MISSING_API_NOTICE);
-      await syncDirectory();
+      await syncDirectory(true);
       const target = bindings.find(
         (binding) =>
           binding.account === current.accountId &&
@@ -9604,7 +9645,7 @@ export function createChatService(
       const api = apiSession;
       if (api && !(deviceBindRequired && !api.tokens?.access)) {
         if (isStale(epoch, accountId) || apiSession !== api) return;
-        await syncDirectory();
+        await syncDirectory(true);
         if (isStale(epoch, accountId) || apiSession !== api) return;
         try {
           await pollInboxInternal(false);

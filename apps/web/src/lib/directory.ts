@@ -518,6 +518,19 @@ export async function applyDirectorySnapshot(input: {
   activeDevices: Map<string, Set<string>>;
   revoked: Set<string>;
 }): Promise<VerifiedBinding[]> {
+  const baseMirror = input.mirror;
+  const accountPromises = new Map<string, ReturnType<MirrorClient["getAccount"]>>();
+  const snapshotMirror: MirrorClient = {
+    ...baseMirror,
+    getAccount(accountId: string) {
+      const existing = accountPromises.get(accountId);
+      if (existing) return existing;
+      const pending = baseMirror.getAccount(accountId);
+      accountPromises.set(accountId, pending);
+      return pending;
+    },
+  };
+  input = { ...input, mirror: snapshotMirror };
   const locallyRevokedAtStart = new Set(input.revoked);
   const ordered = [...input.devices].sort(
     (a, b) => a.hcs.sequence - b.hcs.sequence || a.deviceId.localeCompare(b.deviceId),
