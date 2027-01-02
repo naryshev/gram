@@ -97,8 +97,38 @@ type InFlightSign = {
   message: string;
   epoch: number;
   promise: Promise<{ signatureMapB64url: string; raw: Uint8Array }>;
+  reject: (error: Error) => void;
 };
 const inFlightSigns = new Map<string, InFlightSign>();
+const pairingFirstSeen = new Map<string, number>();
+let connectHandoffArmed = false;
+const gestureTokens = new WeakSet<object>();
+
+export const HISTORY_BACKUP_HEADER = "gram: history-backup v1";
+export const HISTORY_BACKUP_PREFIX = "gram: history-backup v1\n";
+export const WALLET_SIGN_HEADER_MESSAGE =
+  "Wallet signatures are limited to a known Gram message header.";
+export const HISTORY_BACKUP_TEXT_MESSAGE =
+  "History-backup signing accepts only ASCII text that starts with \"gram: history-backup v1\\n\" and has no other gram: line.";
+
+export class HistoryBackupSignError extends Error {
+  readonly code = "history_backup_sign_rejected";
+  constructor(message = HISTORY_BACKUP_TEXT_MESSAGE) {
+    super(message);
+    this.name = "HistoryBackupSignError";
+  }
+}
+
+const KNOWN_SIGN_HEADERS = [
+  "gram: link device",
+  "gram: revoke device",
+  "gram: sign in and link device",
+  "gram: history-backup v1",
+  "gram: manage devices v: 1",
+  "Gram: reset this device",
+] as const;
+const PAIRING_NO_EXPIRY_MAX_AGE_MS = 5 * 60_000;
+const PAIRING_SEEN_PREFIX = "gram-wc-pairing-seen:";
 
 export class WalletConnectInitError extends Error {
   readonly code = "walletconnect_init_failed";
@@ -224,6 +254,8 @@ export function resetWalletConnectStateForTests(): void {
   preparedConnect = null;
   preparingConnect = null;
   inFlightSigns.clear();
+  pairingFirstSeen.clear();
+  connectHandoffArmed = false;
   activeConnector = null;
 }
 
@@ -265,9 +297,33 @@ function pairingExpiryMs(pairing: PairingRecord): number | null {
   return pairing.expiry > 1e12 ? pairing.expiry : pairing.expiry * 1000;
 }
 
+function pairingSeenAt(topic: string, now: number): number {
+  const cached = pairingFirstSeen.get(topic);
+  if (cached) return cached;
+  try {
+    const raw = sessionStorage.getItem(PAIRING_SEEN_PREFIX + topic);
+    const parsed = raw ? Number(raw) : NaN;
+    if (Number.isFinite(parsed) && parsed > 0) {
+      pairingFirstSeen.set(topic, parsed);
+      return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  pairingFirstSeen.set(topic, now);
+  try {
+    sessionStorage.setItem(PAIRING_SEEN_PREFIX + topic, String(now));
+  } catch {
+    // ignore
+  }
+  return now;
+}
+
 function pairingIsExpired(pairing: PairingRecord, now = Date.now()): boolean {
   const expiry = pairingExpiryMs(pairing);
-  return expiry !== null && expiry <= now;
+  if (expiry !== null) return expiry <= now;
+  const seen = pairingSeenAt(pairing.topic, now);
+  return now - seen > PAIRING_NO_EXPIRY_MAX_AGE_MS;
 }
 
 function sessionIsExpired(session: { expiry?: number }, now = Date.now()): boolean {
@@ -277,7 +333,7 @@ function sessionIsExpired(session: { expiry?: number }, now = Date.now()): boole
 function sessionMatchesAccount(session: SessionRecord | PeerSession, accountId: string): boolean {
   const expected = hip30SignerAccountId(accountId);
   const accounts = session.namespaces?.hedera?.accounts;
-  if (!accounts || accounts.length === 0) return true;
+  if (!accounts || accounts.length === 0) return false;
   return accounts.some((raw) => raw === expected);
 }
 
@@ -289,7 +345,7 @@ function keepMainnetSigners(connector: ConnectorHandle): void {
       sessions
         .filter((session) => {
           const accounts = session.namespaces?.hedera?.accounts ?? [];
-          if (accounts.length === 0) return true;
+          if (accounts.length === 0) return false;
           return accounts.some((raw) => {
             const parsed = parseSignerAccountId(raw);
             return parsed.ok && raw === hip30SignerAccountId(parsed.accountId);
@@ -391,8 +447,8 @@ export async function cleanupStalePairings(connector: ConnectorHandle): Promise<
         seenLive.add(p.topic);
         return false;
       }
-      if (pairingIsExpired(p, now)) return true;
       if (pendingTopics.has(p.topic)) return false;
+      if (pairingIsExpired(p, now)) return true;
       // Unexpired pairing with no session is still pending approval.
       return false;
     });
@@ -767,13 +823,13 @@ function signerMatchesAccount(
   if (raw !== accountId && raw !== expected) return false;
   const ledger = signer.getLedgerId?.()?.toString?.();
   if (ledger && ledger !== "mainnet") return false;
-  if (!signer.topic) return raw === expected || raw === accountId;
   const sessions = (connector.walletConnectClient?.session?.getAll?.() ?? []) as PeerSession[];
+  if (!signer.topic) return sessions.length === 0 && (raw === expected || raw === accountId);
   const session = sessions.find((item) => item.topic === signer.topic);
-  if (!session) return raw === expected || raw === accountId;
+  if (!session) return sessions.length === 0;
   if (sessionIsExpired(session)) return false;
   const accounts = session.namespaces?.hedera?.accounts;
-  if (!accounts || accounts.length === 0) return true;
+  if (!accounts || accounts.length === 0) return false;
   return accounts.includes(expected);
 }
 
@@ -803,8 +859,16 @@ function readActiveAccountId(): string | null {
   }
 }
 
+function clearInFlightSign(accountId: string, reason = WALLET_SIGN_ACCOUNT_CHANGED_MESSAGE): void {
+  const pending = inFlightSigns.get(accountId);
+  if (!pending) return;
+  inFlightSigns.delete(accountId);
+  pending.reject(new Error(reason));
+}
+
 function bumpSigningEpoch(accountId: string): void {
   signingEpoch.set(accountId, (signingEpoch.get(accountId) ?? 0) + 1);
+  clearInFlightSign(accountId);
 }
 
 function currentSigningEpoch(accountId: string): number {
@@ -921,7 +985,10 @@ function peerSessions(connector: ConnectorHandle | null | undefined, accountId?:
       if (!item?.topic) return false;
       if (item.expiry && item.expiry * 1000 <= Date.now()) return false;
       const accounts = item.namespaces?.hedera?.accounts;
-      if (accountId && accounts && !accounts.some((a) => matchesAccount(a, accountId))) return false;
+      if (accountId) {
+        if (!accounts || accounts.length === 0) return false;
+        if (!accounts.some((a) => a === hip30SignerAccountId(accountId))) return false;
+      }
       return true;
     });
   } catch {
@@ -1040,9 +1107,14 @@ function pairingDeepLink(uri: string, accountId?: string): string {
  */
 export function openHashPackForConnect(): boolean {
   if (typeof window === "undefined") return false;
+  if (connectHandoffArmed) return false;
   try {
     if (!isMobileBrowser() || isFramedWallet()) return false;
     if (hasLiveWalletSession(activeConnector)) return false;
+    connectHandoffArmed = true;
+    queueMicrotask(() => {
+      connectHandoffArmed = false;
+    });
     const prepared = preparedConnect;
     window.location.href = prepared ? pairingDeepLink(prepared.uri) : HASHPACK_WC_UNIVERSAL_LINK;
     return Boolean(prepared);
@@ -1080,6 +1152,41 @@ function asciiBytesToString(bytes: Uint8Array): string {
   return text;
 }
 
+function assertHistoryBackupText(text: string): void {
+  if (!isAsciiString(text)) throw new HistoryBackupSignError();
+  if (!text.startsWith(HISTORY_BACKUP_PREFIX)) throw new HistoryBackupSignError();
+  const lines = text.split("\n");
+  for (let i = 1; i < lines.length; i++) {
+    if ((lines[i] ?? "").startsWith("gram: ")) throw new HistoryBackupSignError();
+  }
+}
+
+function messageHeader(message: string): string {
+  return message.split("\n", 1)[0] ?? "";
+}
+
+function assertKnownSignHeader(message: string, allowed: readonly string[] = KNOWN_SIGN_HEADERS): void {
+  const header = messageHeader(message);
+  if (!allowed.includes(header)) throw new Error(WALLET_SIGN_HEADER_MESSAGE);
+}
+
+/**
+ * Create a single-use gesture token synchronously inside a tap or click handler,
+ * before any await. History-backup signing requires this token.
+ */
+export function createWalletGesture(): { readonly createdAt: number } {
+  const gesture = { createdAt: Date.now() };
+  gestureTokens.add(gesture);
+  return gesture;
+}
+
+function consumeWalletGesture(gesture: { readonly createdAt: number } | undefined): void {
+  if (!gesture || !gestureTokens.has(gesture)) {
+    throw new Error(SIGN_REQUIRES_USER_GESTURE_MESSAGE);
+  }
+  gestureTokens.delete(gesture);
+}
+
 function rawSignatureFromMap(signatureMapB64url: string): Uint8Array {
   const raw = decodeSignatureBase64Url(signatureMapB64url);
   if (!raw) throw new Error("Wallet returned a signature Gram could not normalize");
@@ -1089,12 +1196,19 @@ function rawSignatureFromMap(signatureMapB64url: string): Uint8Array {
   return raw;
 }
 
-function assertUserGestureForSign(): void {
-  if (typeof navigator === "undefined") return;
-  const activation = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation;
-  if (activation && activation.isActive === false) {
-    throw new Error(SIGN_REQUIRES_USER_GESTURE_MESSAGE);
-  }
+function abortError(signal?: AbortSignal): Error {
+  return signal?.reason instanceof Error ? signal.reason : new DOMException("Aborted", "AbortError");
+}
+
+function waitForAbort(signal?: AbortSignal): Promise<never> | null {
+  if (!signal) return null;
+  return new Promise((_, reject) => {
+    if (signal.aborted) {
+      reject(abortError(signal));
+      return;
+    }
+    signal.addEventListener("abort", () => reject(abortError(signal)), { once: true });
+  });
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
@@ -1111,12 +1225,14 @@ async function requestHederaSignature(
 ): Promise<{ signatureMapB64url: string; raw: Uint8Array }> {
   throwIfAborted(options?.signal);
   if (!isAsciiString(message)) throw new Error(WALLET_SIGN_NON_ASCII_MESSAGE);
+  assertKnownSignHeader(message);
 
   const existing = inFlightSigns.get(accountId);
   if (existing) {
     // Try again while HashPack still holds the request: do not send a second one.
     openHashPackApp(accountId);
-    const settled = await existing.promise;
+    const abortWait = waitForAbort(options?.signal);
+    const settled = abortWait ? await Promise.race([existing.promise, abortWait]) : await existing.promise;
     if (existing.message === message && existing.epoch === currentSigningEpoch(accountId)) {
       return settled;
     }
@@ -1125,6 +1241,10 @@ async function requestHederaSignature(
 
   const epoch = currentSigningEpoch(accountId);
   const signerAccountId = hip30SignerAccountId(accountId);
+  let rejectTracked: (error: Error) => void = () => undefined;
+  const cancelled = new Promise<never>((_, reject) => {
+    rejectTracked = reject;
+  });
   const work = (async () => {
     const stopWatching = watchRelayResumeWhileSigning(connector);
     let result: unknown;
@@ -1145,10 +1265,14 @@ async function requestHederaSignature(
         }),
       );
       request.catch(() => undefined);
+      const abortWait = waitForAbort(options?.signal);
       try {
-        await awaitApproval(connector, request, WALLET_SIGN_TIMEOUT_MS, WALLET_CONNECT_RETURN_GRACE_MS);
-        result = await request;
+        const approval = awaitApproval(connector, request, WALLET_SIGN_TIMEOUT_MS, WALLET_CONNECT_RETURN_GRACE_MS);
+        await Promise.race(abortWait ? [approval, cancelled, abortWait] : [approval, cancelled]);
+        result = await Promise.race(abortWait ? [request, cancelled, abortWait] : [request, cancelled]);
       } catch (cause) {
+        if (options?.signal?.aborted) throw abortError(options.signal);
+        if (cause instanceof Error && cause.message === WALLET_SIGN_ACCOUNT_CHANGED_MESSAGE) throw cause;
         const recovered = await recoverLateWalletResult(connector, request, WALLET_CONNECT_RETURN_GRACE_MS);
         if (recovered.ok) result = recovered.value;
         else throw cause;
@@ -1161,6 +1285,9 @@ async function requestHederaSignature(
       }
     } catch (cause) {
       lastFailedRequestAccount = accountId;
+      if (cause instanceof Error && (cause.message === WALLET_SIGN_ACCOUNT_CHANGED_MESSAGE || cause.name === "AbortError")) {
+        throw cause;
+      }
       throw describeSignFailure(cause);
     } finally {
       stopWatching();
@@ -1171,8 +1298,9 @@ async function requestHederaSignature(
     return { signatureMapB64url, raw: rawSignatureFromMap(signatureMapB64url) };
   })();
 
-  const tracked: InFlightSign = { accountId, message, epoch, promise: work };
+  const tracked: InFlightSign = { accountId, message, epoch, promise: work, reject: rejectTracked };
   inFlightSigns.set(accountId, tracked);
+  work.catch(() => undefined);
   try {
     return await work;
   } finally {
@@ -1197,26 +1325,33 @@ export async function signLoginMessage(
 ): Promise<{ signatureMapB64url: string }> {
   const parsed = parseAccountId(accountId);
   if (!parsed.ok) throw new Error(parsed.message);
+  assertKnownSignHeader(messageString, ["gram: sign in and link device", "gram: link device"]);
   const bytes = new TextEncoder().encode(messageString);
-  const signed = await signMessageInternal(parsed.accountId, bytes, options, { requireGesture: false });
+  const signed = await signMessageInternal(parsed.accountId, bytes, options);
   return { signatureMapB64url: signed.signatureMapB64url };
 }
 
 /**
- * Sign ASCII bytes with the exact `hedera:mainnet:<account>` signer and return
- * the raw signature bytes. The history-backup client uses this result as local
- * key material.
- *
- * Call this only from a user gesture (a tap or click handler), before any await.
- * Never call it from background work, timers, restore, or effects. The HashPack
- * deep link is fired synchronously at the start of this call.
+ * Sign history-backup unlock text and return the raw signer signature.
+ * The crypto package owns the text; this adapter only checks that it is ASCII,
+ * starts with exactly "gram: history-backup v1\n", and has no other line
+ * starting with "gram: ". Anything else is rejected before a wallet request.
+ * Create `gesture` with `createWalletGesture()` synchronously inside the tap
+ * handler, before any await. Each token allows exactly one sign.
+ * Never call this from background work, timers, restore, or effects.
  */
-export async function signMessage(
+export async function signHistoryBackupMessage(
   accountId: string,
-  bytes: Uint8Array,
+  gesture: { readonly createdAt: number },
+  text: string,
   options: WalletSignOptions = {},
 ): Promise<Uint8Array> {
-  const signed = await signMessageInternal(accountId, bytes, options, { requireGesture: true });
+  assertHistoryBackupText(text);
+  consumeWalletGesture(gesture);
+  const parsed = parseAccountId(accountId);
+  if (!parsed.ok) throw new Error(parsed.message);
+  const bytes = new TextEncoder().encode(text);
+  const signed = await signMessageInternal(parsed.accountId, bytes, options);
   return signed.raw;
 }
 
@@ -1224,9 +1359,7 @@ async function signMessageInternal(
   accountId: string,
   bytes: Uint8Array,
   options: WalletSignOptions,
-  flags: { requireGesture: boolean },
 ): Promise<{ signatureMapB64url: string; raw: Uint8Array }> {
-  if (flags.requireGesture) assertUserGestureForSign();
   // Deep link must fire before any await so iOS still treats it as the tap.
   openHashPackApp(accountId);
   throwIfAborted(options.signal);
@@ -1621,6 +1754,7 @@ async function connectFresh(
   projectId: string,
   timeoutMs: number,
   graceMs: number,
+  options: { requiredAccount?: string; forcePair?: boolean } = {},
 ): Promise<HederaWalletSession> {
   const connector = await loadConnector(projectId);
   const generation = connectGeneration;
@@ -1642,8 +1776,12 @@ async function connectFresh(
   } else {
     // A previous attempt may have been approved after we stopped waiting (e.g. the
     // user came back from HashPack late). Reuse that session instead of re-pairing.
-    const already = existingSession(connector);
-    if (already) return already;
+    if (!options.forcePair) {
+      const already = options.requiredAccount
+        ? existingSessionForAccount(connector, options.requiredAccount)
+        : existingSession(connector);
+      if (already) return already;
+    }
 
     await cleanupStalePairings(connector);
   }
@@ -1698,11 +1836,22 @@ async function connectFresh(
   }
   keepMainnetSigners(connector);
   writePendingPairingTopic(null);
-  const picked = existingSession(connector);
+  const picked = options.requiredAccount
+    ? existingSessionForAccount(connector, options.requiredAccount)
+    : existingSession(connector);
   if (!picked) {
+    for (const session of (connector.walletConnectClient?.session?.getAll?.() ?? []) as PeerSession[]) {
+      for (const raw of session.namespaces?.hedera?.accounts ?? []) {
+        const parsed = parseSignerAccountId(raw);
+        if (!parsed.ok) throw new Error(parsed.message);
+      }
+    }
     for (const signer of connector.signers ?? []) {
       const parsed = parseSignerAccountId(signer.getAccountId().toString());
       if (!parsed.ok) throw new Error(parsed.message);
+    }
+    if (options.requiredAccount) {
+      throw new Error("You connected a different account. Reconnect with " + options.requiredAccount + ".");
     }
     throw new Error("WalletConnect did not return a Hedera account");
   }
@@ -1728,7 +1877,13 @@ export function prepareConnectPairing(): void {
     try {
       const connector = await loadConnector(projectId);
       if (existingSession(connector) || !connector.connectURI) return;
-      const pendingTopic = readPendingPairingTopic() ?? undefined;
+      const storedTopic = readPendingPairingTopic();
+      const pendingPairing = storedTopic
+        ? connector.walletConnectClient?.core?.pairing?.getPairings?.().find((item) => item.topic === storedTopic)
+        : undefined;
+      const pendingTopic =
+        storedTopic && pendingPairing && !pairingIsExpired(pendingPairing) ? storedTopic : undefined;
+      if (storedTopic && !pendingTopic) writePendingPairingTopic(null);
       const created = await connector.connectURI(pendingTopic);
       const { uri, approval } = created;
       if (!uri) return;
@@ -1882,10 +2037,11 @@ export function createWalletConnectConnector(
         const connector = await loadConnector(projectId);
         const wanted = target ?? readActiveAccountId();
         if (wanted) {
-          const live = existingSessionForAccount(connector, wanted);
-          if (live) return live;
+          // Explicit reconnect always drops this account's local signer, including a
+          // zombie session HashPack already killed, and pairs that account again.
           await dropAccountSession(connector, wanted);
           bumpSigningEpoch(wanted);
+          return connectFresh(projectId, timeoutMs, graceMs, { requiredAccount: wanted, forcePair: true });
         }
         return connectFresh(projectId, timeoutMs, graceMs);
       })();
@@ -1918,7 +2074,7 @@ export function createWalletConnectConnector(
       await dropAccountSession(connector, accountId);
     },
     signLoginMessage,
-    signMessage,
+    signHistoryBackupMessage,
   };
 }
 

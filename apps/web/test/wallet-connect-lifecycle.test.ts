@@ -166,15 +166,16 @@ import {
   HASHPACK_WC_UNIVERSAL_LINK,
   SIGN_REQUIRES_USER_GESTURE_MESSAGE,
   WALLET_SIGN_ACCOUNT_CHANGED_MESSAGE,
-  WALLET_SIGN_NON_ASCII_MESSAGE,
   cleanupStalePairings,
   createWalletConnectConnector,
   openHashPackForConnect,
   prepareConnectPairing,
   resetWalletConnectStateForTests,
   sessionState,
+  HistoryBackupSignError,
+  createWalletGesture,
+  signHistoryBackupMessage,
   signLoginMessage,
-  signMessage,
 } from "../src/adapters/wallet-connect.js";
 import { isHederaWalletSession } from "../src/adapters/hedera-session.js";
 
@@ -299,10 +300,10 @@ describe("WalletConnect lifecycle outcomes", () => {
     h.restoreSessionsOnInit = true;
     const preferred = await createWalletConnectConnector("project").restore();
     expect(preferred?.accountId).toBe("0.0.1234");
-    await signLoginMessage("0.0.1234", "gram login v2");
+    await signLoginMessage("0.0.1234", "gram: sign in and link device\nv: 2");
     expect(h.signCalls.at(-1)).toEqual({
       signerAccountId: "hedera:mainnet:0.0.1234",
-      message: "gram login v2",
+      message: "gram: sign in and link device\nv: 2",
     });
   });
 
@@ -359,7 +360,7 @@ describe("WalletConnect lifecycle outcomes", () => {
     await expect(pending).rejects.toThrow(WALLET_SIGN_ACCOUNT_CHANGED_MESSAGE);
   });
 
-  it("reconnects only the requested account and does not cancel a live session", async () => {
+  it("reconnects only the requested account with a fresh pairing", async () => {
     h.restoreSessionsOnInit = true;
     h.sessions = [
       {
@@ -372,9 +373,30 @@ describe("WalletConnect lifecycle outcomes", () => {
     await connector.restore();
     const next = await connector.reconnect!("0.0.1234");
     expect(next.accountId).toBe("0.0.1234");
-    expect(h.openModalCalls).toBe(0);
-    expect(h.deletedSessions).toEqual([]);
+    expect(h.openModalCalls).toBe(1);
+    expect(h.deletedSessions).toContain("live");
     expect(sessionState("0.0.1234")).toBe("live");
+  });
+
+  it("pairs the requested account when another account is already connected", async () => {
+    const connector = createWalletConnectConnector("project");
+    h.account = "0.0.100";
+    await connector.connect();
+    h.sessions = [
+      {
+        topic: "session-a",
+        expiry: Math.floor(Date.now() / 1000) + 3600,
+        namespaces: { hedera: { accounts: ["hedera:mainnet:0.0.100"] } },
+      },
+    ];
+    const instance = h.instances.at(-1) as {
+      signers: Array<{ topic?: string; getAccountId(): { toString(): string } }>;
+    };
+    instance.signers = [{ topic: "session-a", getAccountId: () => ({ toString: () => "0.0.100" }) }];
+    h.account = "0.0.200";
+    const next = await connector.reconnect!("0.0.200");
+    expect(next.accountId).toBe("0.0.200");
+    expect(h.openModalCalls).toBe(2);
   });
 
   it("opens HashPack with the universal pairing link synchronously on a mobile Connect tap", async () => {
@@ -432,33 +454,159 @@ describe("WalletConnect lifecycle outcomes", () => {
   });
 });
 
-describe("history-backup signMessage", () => {
+describe("history-backup signHistoryBackupMessage", () => {
   it("is documented as a user-gesture-only API and rejects background calls", async () => {
-    const source = await import("node:fs").then((fs) =>
-      fs.readFileSync("/agent/repos/gram/apps/web/src/adapters/wallet-connect.ts", "utf8"),
-    );
-    expect(source).toMatch(/Call this only from a user gesture/);
-    expect(source).toMatch(/Never call it from background work/);
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const source = readFileSync(join(process.cwd(), "src/adapters/wallet-connect.ts"), "utf8");
+    expect(source).toMatch(/Create `gesture` with/);
+    expect(source).toMatch(/Never call this from background work/);
+    expect(source).not.toMatch(/buildHistoryBackupUnlockText/);
+    expect(source).not.toMatch(/@gram\/crypto/);
     await createWalletConnectConnector("project").connect();
     Object.defineProperty(navigator, "userActivation", {
       configurable: true,
-      value: { isActive: false },
+      value: undefined,
     });
-    await expect(signMessage("0.0.1234", new TextEncoder().encode("gram/history-backup/v1"))).rejects.toThrow(
-      SIGN_REQUIRES_USER_GESTURE_MESSAGE,
-    );
+    await expect(
+      signHistoryBackupMessage("0.0.1234", { createdAt: Date.now() }, "gram: history-backup v1\naccount: 0.0.1234"),
+    ).rejects.toThrow(SIGN_REQUIRES_USER_GESTURE_MESSAGE);
     expect(h.signCalls).toEqual([]);
   });
 
-  it("rejects non-ASCII bytes and returns raw signature bytes for an ASCII message", async () => {
+  it("signs only backup text and rejects binding, revocation, and login text before a wallet request", async () => {
     await createWalletConnectConnector("project").connect();
-    await expect(signMessage("0.0.1234", Uint8Array.from([0x67, 0x80]))).rejects.toThrow(WALLET_SIGN_NON_ASCII_MESSAGE);
-    const raw = await signMessage("0.0.1234", new TextEncoder().encode("gram/history-backup/v1 0.0.1234 mainnet"));
+    const backup = "gram: history-backup v1\naccount: 0.0.1234\nnetwork: hedera:mainnet";
+    const gesture = createWalletGesture();
+    const raw = await signHistoryBackupMessage("0.0.1234", gesture, backup);
     expect(raw).toBeInstanceOf(Uint8Array);
     expect(Array.from(raw)).toEqual([1, 2, 3]);
-    const login = await signLoginMessage("0.0.1234", "server built login");
-    expect(login).toEqual({ signatureMapB64url: "AQID" });
-    expect(h.signCalls.at(-1)?.message).toBe("server built login");
-    expect(h.signCalls.at(-1)?.signerAccountId).toBe("hedera:mainnet:0.0.1234");
+    expect(h.signCalls.at(-1)?.message).toBe(backup);
+    await expect(signHistoryBackupMessage("0.0.1234", gesture, backup)).rejects.toThrow(SIGN_REQUIRES_USER_GESTURE_MESSAGE);
+
+    const rejected = [
+      "gram: link device\nv: 1\naccount: 0.0.1234",
+      "gram: revoke device\nv: 1\naccount: 0.0.1234",
+      "gram: sign in and link device\nv: 2\naccount: 0.0.1234",
+      "gram: history-backup v1\naccount: 0.0.1234\ngram: link device",
+      "gram: history-backup v1",
+      "gram: history-backup v1\naccount: 0.0.1234\u00e9",
+    ];
+    for (const text of rejected) {
+      const before = h.signCalls.length;
+      await expect(signHistoryBackupMessage("0.0.1234", createWalletGesture(), text)).rejects.toBeInstanceOf(
+        HistoryBackupSignError,
+      );
+      expect(h.signCalls).toHaveLength(before);
+    }
+  });
+
+  it("rejects a login call whose header is not a known Gram header", async () => {
+    await createWalletConnectConnector("project").connect();
+    await expect(signLoginMessage("0.0.1234", "server built login")).rejects.toThrow(/known Gram message header/);
+  });
+});
+
+describe("WalletConnect review follow-ups", () => {
+  it("clears an in-flight signature on disconnect so the next sign is not wedged", async () => {
+    const connector = createWalletConnectConnector("project");
+    const session = await connector.connect();
+    let release: (() => void) | undefined;
+    h.signGate = () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    const pending = session.signMessage("gram: link device");
+    await vi.waitFor(() => expect(h.signCalls).toHaveLength(1));
+    await connector.disconnect?.("0.0.1234");
+    await expect(pending).rejects.toThrow(WALLET_SIGN_ACCOUNT_CHANGED_MESSAGE);
+    h.signGate = null;
+    const again = await connector.connect();
+    await expect(again.signMessage("gram: link device")).resolves.toEqual({ signatureMapB64url: "AQID" });
+    release?.();
+  });
+
+  it("honors AbortSignal while a signature is in flight and frees the slot", async () => {
+    const session = await createWalletConnectConnector("project").connect();
+    h.signGate = () => new Promise(() => undefined);
+    const abort = new AbortController();
+    const pending = signLoginMessage("0.0.1234", "gram: sign in and link device\nv: 2", { signal: abort.signal });
+    await vi.waitFor(() => expect(h.signCalls).toHaveLength(1));
+    abort.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    h.signGate = null;
+    await expect(session.signMessage("gram: link device")).resolves.toEqual({ signatureMapB64url: "AQID" });
+  });
+
+  it("does not match or disconnect a session with empty Hedera accounts", async () => {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [
+      {
+        topic: "empty",
+        expiry: Math.floor(Date.now() / 1000) + 3600,
+        namespaces: { hedera: { accounts: [] } },
+      },
+      {
+        topic: "keep",
+        expiry: Math.floor(Date.now() / 1000) + 3600,
+        namespaces: { hedera: { accounts: ["hedera:mainnet:0.0.200"] } },
+      },
+    ];
+    h.account = "0.0.200";
+    const connector = createWalletConnectConnector("project");
+    await connector.restore();
+    await connector.disconnect?.("0.0.100");
+    expect(h.deletedSessions).not.toContain("empty");
+    expect(h.deletedSessions).not.toContain("keep");
+    expect(h.sessions.map((session) => session.topic).sort()).toEqual(["empty", "keep"]);
+  });
+
+  it("prunes an expiry-less pairing after the bounded age unless it is still pending", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    sessionStorage.setItem("gram-wc-pairing-seen:old-no-expiry", String(now - 6 * 60_000));
+    const connector = {
+      signers: [],
+      walletConnectClient: {
+        session: { getAll: () => [] },
+        core: {
+          pairing: {
+            getPairings: () => h.pairings,
+            disconnect: async ({ topic }: { topic: string }) => {
+              h.disconnectedPairings.push(topic);
+              h.pairings = h.pairings.filter((pairing) => pairing.topic !== topic);
+            },
+          },
+        },
+      },
+    };
+    h.pairings = [
+      { topic: "old-no-expiry", expiry: 0, active: false },
+      { topic: "pending-no-expiry", expiry: 0, active: false },
+    ];
+    sessionStorage.setItem("gram-wc-pending-pairing", "pending-no-expiry");
+    await cleanupStalePairings(connector as never);
+    expect(h.disconnectedPairings).toEqual(["old-no-expiry"]);
+    expect(h.pairings.map((pairing) => pairing.topic)).toEqual(["pending-no-expiry"]);
+  });
+
+  it("opens HashPack only once when Connect fires the deep link twice in one tap", async () => {
+    setUserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)");
+    const hrefs: string[] = [];
+    Object.defineProperty(window, "location", {
+      configurable: true,
+      value: {
+        set href(value: string) {
+          hrefs.push(value);
+        },
+        get href() {
+          return "https://app.usegram.app/connect";
+        },
+        origin: "https://app.usegram.app",
+      },
+    });
+    expect(openHashPackForConnect()).toBe(false);
+    expect(openHashPackForConnect()).toBe(false);
+    expect(hrefs).toHaveLength(1);
   });
 });

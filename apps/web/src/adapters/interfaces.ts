@@ -23,6 +23,11 @@ export interface WalletSignOptions {
   signal?: AbortSignal;
 }
 
+/** Single-use token created synchronously inside a tap handler. */
+export interface WalletGesture {
+  readonly createdAt: number;
+}
+
 export interface WalletConnector {
   connect(): Promise<WalletSession>;
   /**
@@ -39,10 +44,15 @@ export interface WalletConnector {
     options?: WalletSignOptions,
   ): Promise<{ signatureMapB64url: string }>;
   /**
-   * History-backup and other client-only signatures. Call only from a user
-   * gesture; never from background work.
+   * History-backup signature. `text` must be the crypto-owned unlock text.
+   * `gesture` must be created synchronously in the tap handler and is single-use.
    */
-  signMessage?(accountId: string, bytes: Uint8Array, options?: WalletSignOptions): Promise<Uint8Array>;
+  signHistoryBackupMessage?(
+    accountId: string,
+    gesture: WalletGesture,
+    text: string,
+    options?: WalletSignOptions,
+  ): Promise<Uint8Array>;
 }
 
 /**

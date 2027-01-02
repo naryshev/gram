@@ -18,13 +18,15 @@ export interface WalletConnectLifecycle {
     options?: { signal?: AbortSignal },
   ): Promise<{ signatureMapB64url: string }>;
   /**
-   * Sign ASCII bytes and return the raw signer signature. Call only from a
-   * user gesture, never from background code. The history-backup client uses
-   * this for local key material; login keeps using `signLoginMessage`.
+   * Sign caller-supplied history-backup unlock text and return the raw signer
+   * signature. The adapter does not build that text. Call only from a user
+   * gesture with a token from `createWalletGesture()`, never from background
+   * code. Login keeps using `signLoginMessage`.
    */
-  signMessage(
+  signHistoryBackupMessage(
     accountId: string,
-    bytes: Uint8Array,
+    gesture: { readonly createdAt: number },
+    text: string,
     options?: { signal?: AbortSignal },
   ): Promise<Uint8Array>;
   sessionState(accountId: string): "live" | "unknown" | "gone";
