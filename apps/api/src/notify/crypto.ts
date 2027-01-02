@@ -117,7 +117,7 @@ export function isUsableX25519Key(key: Uint8Array): boolean {
 
 export function deriveSigningKeyId(ed25519PubKey: Uint8Array): string {
   const hash = createHash("sha256").update(ed25519PubKey).digest();
-  return encodeBase64Url(hash).slice(0, 22);
+  return encodeBase64Url(hash.subarray(0, 16));
 }
 
 export function generateDappId(): string {

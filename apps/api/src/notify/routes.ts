@@ -14,14 +14,39 @@ import {
   DappRegistryChallengeResponseSchema,
   DappSchema,
   ErrorBodySchema,
+  NotifyAuthChallengeRequestSchema,
+  NotifyAuthChallengeResponseSchema,
+  NotifyAuthKeyResponseSchema,
+  NotifyAuthKeysRequestSchema,
+  NotifyAuthRevokeAllResponseSchema,
+  NotifyAuthRotateRequestSchema,
+  NotifyDeviceKeyPutRequestSchema,
+  NotifyDeviceKeySchema,
   NotifyPaginationQuerySchema,
+  NotifyRecipientLookupResponseSchema,
+  NotifyRecipientParamsSchema,
 } from "@gram/api-client";
 import type { ApiConfig } from "../config.js";
 import { createAuthGuards } from "../auth/middleware.js";
 import type { Database } from "../db/client.js";
 import type { ApiRuntime } from "../runtime.js";
 import type { DomainProofFetch } from "./crypto.js";
-import { hitNotifyQuota } from "./quotas.js";
+import { hitNotifyDailyQuota, hitNotifyQuota } from "./quotas.js";
+import {
+  authenticateDappBearer,
+  createDappAuthChallenge,
+  createRevokeAllChallenge,
+  issueDappApiKey,
+  revokeAllDappApiKeys,
+  revokeCurrentDappApiKey,
+  rotateDappApiKey,
+  type AuthenticatedDapp,
+} from "./auth-service.js";
+import {
+  getDeviceNotifyKey,
+  lookupRecipientDevices,
+  putDeviceNotifyKey,
+} from "./device-keys-service.js";
 import {
   approveDapp,
   createAdminChallenge,
@@ -63,6 +88,142 @@ export const notifyRoutes: FastifyPluginAsync<NotifyRoutesOptions> = async (app,
       throw notFoundError();
     }
   }
+
+  async function requireDapp(request: FastifyRequest): Promise<AuthenticatedDapp> {
+    return authenticateDappBearer(opts.db, request.headers.authorization);
+  }
+
+  // dApp auth & key management routes
+  typed.post(
+    "/v1/notify/auth/challenge",
+    {
+      schema: {
+        body: NotifyAuthChallengeRequestSchema,
+        response: { 200: NotifyAuthChallengeResponseSchema, 404: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      await hitNotifyQuota(opts.db, `notify:auth-challenge:${request.ip}`, 10, HOUR_MS);
+      return createDappAuthChallenge(opts.db, opts.config, request.body.dappId);
+    },
+  );
+
+  typed.post(
+    "/v1/notify/auth/keys",
+    {
+      schema: {
+        body: NotifyAuthKeysRequestSchema,
+        response: { 201: NotifyAuthKeyResponseSchema, 401: ErrorBodySchema },
+      },
+    },
+    async (request, reply) => {
+      await hitNotifyQuota(opts.db, `notify:auth-keys:${request.ip}`, 10, HOUR_MS);
+      const issued = await issueDappApiKey(opts.db, opts.runtime, request.body);
+      return reply.status(201).send(issued);
+    },
+  );
+
+  typed.post(
+    "/v1/notify/auth/keys/rotate",
+    {
+      schema: {
+        body: NotifyAuthRotateRequestSchema,
+        response: { 201: NotifyAuthKeyResponseSchema, 401: ErrorBodySchema },
+      },
+    },
+    async (request, reply) => {
+      const dapp = await requireDapp(request);
+      const rotated = await rotateDappApiKey(opts.db, dapp);
+      return reply.status(201).send(rotated);
+    },
+  );
+
+  typed.delete(
+    "/v1/notify/auth/keys/current",
+    {},
+    async (request, reply) => {
+      const dapp = await requireDapp(request);
+      await revokeCurrentDappApiKey(opts.db, dapp);
+      return reply.status(204).send();
+    },
+  );
+
+  typed.post(
+    "/v1/notify/auth/revoke-challenge",
+    {
+      schema: {
+        body: NotifyAuthChallengeRequestSchema,
+        response: { 200: NotifyAuthChallengeResponseSchema, 404: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      await hitNotifyQuota(opts.db, `notify:revoke-challenge:${request.ip}`, 10, HOUR_MS);
+      return createRevokeAllChallenge(opts.db, opts.config, request.body.dappId);
+    },
+  );
+
+  typed.post(
+    "/v1/notify/auth/keys/revoke-all",
+    {
+      schema: {
+        body: NotifyAuthKeysRequestSchema,
+        response: { 200: NotifyAuthRevokeAllResponseSchema, 401: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      await hitNotifyQuota(opts.db, `notify:revoke-all:${request.ip}`, 10, HOUR_MS);
+      return revokeAllDappApiKeys(opts.db, opts.runtime, request.body);
+    },
+  );
+
+  // Device notification key routes (User JWT only)
+  typed.put(
+    "/v1/notify/devices/current/key",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        body: NotifyDeviceKeyPutRequestSchema,
+        response: { 200: NotifyDeviceKeySchema, 400: ErrorBodySchema, 401: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      const caller = request.device!;
+      await hitNotifyQuota(opts.db, `notify:user-write:${caller.account}`, 60, MIN_MS);
+      return putDeviceNotifyKey(opts.db, caller, request.body);
+    },
+  );
+
+  typed.get(
+    "/v1/notify/devices/current/key",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        response: { 200: NotifyDeviceKeySchema, 404: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      const caller = request.device!;
+      await hitNotifyQuota(opts.db, `notify:user-read:${caller.account}`, 120, MIN_MS);
+      return getDeviceNotifyKey(opts.db, caller);
+    },
+  );
+
+  // Recipient lookup route (Dapp API key only; 120/min + 5,000/day in Postgres)
+  typed.get(
+    "/v1/notify/recipients/:account",
+    {
+      schema: {
+        params: NotifyRecipientParamsSchema,
+        response: { 200: NotifyRecipientLookupResponseSchema, 401: ErrorBodySchema, 404: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      const dapp = await requireDapp(request);
+      await hitNotifyQuota(opts.db, `notify:dapp-lookup-min:${dapp.dappId}`, 120, MIN_MS);
+      await hitNotifyDailyQuota(opts.db, `notify:dapp-lookup-day:${dapp.dappId}`, 5000);
+      return lookupRecipientDevices(opts.db, opts.runtime, dapp, request.params.account);
+    },
+  );
 
   // Public registry routes
   typed.post(
