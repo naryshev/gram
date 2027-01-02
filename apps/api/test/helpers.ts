@@ -107,6 +107,7 @@ export async function setupApi(options?: { mirror?: MirrorFetcher }) {
       relay_topics,
       ws_tickets,
       wallet_directory,
+      history_backup_objects,
       history_backup_pending_deletes,
       history_backup_chunks,
       history_backup_wrappers,

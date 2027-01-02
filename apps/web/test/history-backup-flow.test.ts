@@ -77,6 +77,7 @@ function memoryApi(): ApiClient & {
     wrapKeys,
     chunks,
     deviceId: "local",
+    generation: 1,
     async historyBackupGet() {
       return {
         enabled: true,
@@ -84,8 +85,13 @@ function memoryApi(): ApiClient & {
         chunkCount: chunks.size,
         lastBackupAt: chunks.size > 0 ? "2027-01-02T00:00:00.000Z" : null,
         updatedAt: "2027-01-02T00:00:00.000Z",
-        generation: 1,
+        generation: api.generation,
       };
+    },
+    async historyBackupDelete() {
+      chunks.clear();
+      wrappers.length = 0;
+      api.generation += 1;
     },
     async historyBackupPut() {
       return api.historyBackupGet();
@@ -494,6 +500,120 @@ describe("history backup flow guards", () => {
         device: deviceSigner(),
       }),
     ).rejects.toThrow(/rolled back/);
+  });
+
+  it("uploads history again after a server-side delete and re-enable", async () => {
+    const api = memoryApi();
+    const accountId = "0.0.95";
+    const device = deviceSigner();
+    api.deviceId = device.deviceId;
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({ "0.0.96": [{ from: "0.0.96", text: "again", id: "m1" }] }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device,
+    });
+    expect(api.chunks.size).toBe(1);
+    await api.historyBackupDelete();
+    const again = await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device,
+    });
+    expect(again.needsConfirm).toBe(true);
+    expect(api.chunks.size).toBe(1);
+  });
+
+  async function seedThreeChunks(accountId: string) {
+    const api = memoryApi();
+    const device = deviceSigner();
+    api.deviceId = device.deviceId;
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.201": [{ from: "0.0.201", text: "one", id: "m1" }],
+        "0.0.202": [{ from: "0.0.202", text: "two", id: "m2" }],
+        "0.0.203": [{ from: "0.0.203", text: "three", id: "m3" }],
+      }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device,
+    });
+    await confirmHistoryBackupEnable({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+    });
+    setHistoryBackupStoreNamespaceForTests("fresh-" + accountId);
+    localStorage.removeItem("gram-bubbles:" + accountId);
+    return api;
+  }
+
+  it("rejects restore when chunk 3 is omitted, chunks are reordered, chunks are duplicated, or the manifest is missing", async () => {
+    const omitted = await seedThreeChunks("0.0.301");
+    const omittedEntries = [...omitted.chunks.entries()];
+    omitted.chunks.delete(omittedEntries[2]![0]);
+    await expect(
+      restoreHistoryBackupWithTap({
+        api: omitted,
+        signer: fakeSigner(),
+        gesture: createWalletGesture("0.0.301"),
+        accountId: "0.0.301",
+        device: deviceSigner(),
+      }),
+    ).rejects.toThrow(/gap|reordered|missing|manifest/);
+
+    const reordered = await seedThreeChunks("0.0.302");
+    const order = [...reordered.chunks.entries()].reverse();
+    reordered.chunks.clear();
+    for (const [id, row] of order) reordered.chunks.set(id, row);
+    await expect(
+      restoreHistoryBackupWithTap({
+        api: reordered,
+        signer: fakeSigner(),
+        gesture: createWalletGesture("0.0.302"),
+        accountId: "0.0.302",
+        device: deviceSigner(),
+      }),
+    ).rejects.toThrow(/reordered|missing|gap/);
+
+    const duplicated = await seedThreeChunks("0.0.303");
+    const listed = await duplicated.historyBackupListChunks();
+    duplicated.historyBackupListChunks = async () => ({ chunks: [...listed.chunks, ...listed.chunks] });
+    await expect(
+      restoreHistoryBackupWithTap({
+        api: duplicated,
+        signer: fakeSigner(),
+        gesture: createWalletGesture("0.0.303"),
+        accountId: "0.0.303",
+        device: deviceSigner(),
+      }),
+    ).rejects.toThrow(/duplicate/);
+
+    const missing = await seedThreeChunks("0.0.304");
+    const kept = missing.wrappers.filter((wrapper) => wrapper[0] !== 4);
+    missing.wrappers.splice(0, missing.wrappers.length, ...kept);
+    await expect(
+      restoreHistoryBackupWithTap({
+        api: missing,
+        signer: fakeSigner(),
+        gesture: createWalletGesture("0.0.304"),
+        accountId: "0.0.304",
+        device: deviceSigner(),
+      }),
+    ).rejects.toThrow(/manifest is missing/);
   });
 
   it("does not store the wrap secret in localStorage", async () => {

@@ -12,6 +12,7 @@ export function HistoryBackupSettings() {
   const mergeThread = useSession((state) => state.mergeThread);
   const [enabled, setEnabled] = useState(true);
   const [lastBackupAt, setLastBackupAt] = useState<string | null>(null);
+  const [generation, setGeneration] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [confirmOff, setConfirmOff] = useState(false);
@@ -25,6 +26,7 @@ export function HistoryBackupSettings() {
     void runtime.chat.historyBackupStatus().then((next) => {
       setEnabled(next.enabled);
       setLastBackupAt(next.lastBackupAt);
+      setGeneration(next.generation ?? 1);
     });
     return () => {
       abandonHistoryBackupConfirm();
@@ -71,6 +73,7 @@ export function HistoryBackupSettings() {
                   if (!next) return;
                   setEnabled(next.enabled);
                   setLastBackupAt(next.lastBackupAt);
+                  setGeneration(next.generation ?? 1);
                 })
                 .catch((cause: unknown) => {
                   const message = cause instanceof Error ? cause.message : "Could not turn backup on.";
@@ -126,6 +129,9 @@ export function HistoryBackupSettings() {
           </span>
           <span className="ios-row-text">
             <span className="ios-row-label">Restore history</span>
+            <span className="ios-row-detail">
+              Generation {generation}. Last backup {lastBackupAt ? new Date(lastBackupAt).toLocaleString() : "none"}.
+            </span>
           </span>
         </button>
       </div>

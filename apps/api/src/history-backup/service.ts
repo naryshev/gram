@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, lt, lte, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, lt, lte, or, sql } from "drizzle-orm";
 import {
   HISTORY_BACKUP_MAX_ACCOUNT_BYTES,
   HISTORY_BACKUP_MAX_CHUNK_BYTES,
@@ -18,7 +18,7 @@ import {
   devices,
   historyBackupAccounts,
   historyBackupChunks,
-  historyBackupPendingDeletes,
+  historyBackupObjects,
   historyBackupWrapKeys,
   historyBackupWrappers,
 } from "../db/schema.js";
@@ -28,14 +28,15 @@ import type { BlobStore } from "../blobs/store.js";
 const NOT_FOUND = "backup object not found";
 const SWEEP_MAX_ATTEMPTS = 8;
 export const HISTORY_BACKUP_SWEEP_GRACE_MS = 15 * 60 * 1000;
-const GIVE_UP_AT = new Date("9999-01-01T00:00:00.000Z");
 
 type Tx = Parameters<Parameters<Database["transaction"]>[0]>[0];
-type PendingKind = "chunk" | "wrapper";
+type ObjectKind = "chunk" | "wrapper";
+type ObjectRow = typeof historyBackupObjects.$inferSelect;
 
 export type HistoryBackupTestHooks = {
   beforePutObject?: (key: string) => Promise<void>;
   afterPutObject?: (key: string) => Promise<void>;
+  beforeSweepDelete?: (key: string) => Promise<void>;
 };
 
 let testHooks: HistoryBackupTestHooks = {};
@@ -44,7 +45,7 @@ export function setHistoryBackupTestHooks(hooks: HistoryBackupTestHooks): void {
   testHooks = hooks;
 }
 
-function objectKey(account: string, kind: PendingKind, id: string, generation: number): string {
+function objectKey(account: string, kind: ObjectKind, id: string, generation: number): string {
   return `history-backup/${account}/${kind}/${id}/g${generation}`;
 }
 
@@ -133,7 +134,16 @@ function decodeCiphertext(ciphertext: string, expectedHash: string): Uint8Array 
   return bytes;
 }
 
-async function liveObjectKey(db: Database | Tx, objectKeyValue: string): Promise<boolean> {
+async function loadAccount(tx: Tx, account: string) {
+  const rows = await tx
+    .select()
+    .from(historyBackupAccounts)
+    .where(eq(historyBackupAccounts.account, account))
+    .limit(1);
+  return rows[0] ?? null;
+}
+
+async function liveIndexKey(db: Database | Tx, objectKeyValue: string): Promise<boolean> {
   const chunk = await db
     .select({ objectKey: historyBackupChunks.objectKey })
     .from(historyBackupChunks)
@@ -148,83 +158,29 @@ async function liveObjectKey(db: Database | Tx, objectKeyValue: string): Promise
   return Boolean(wrapper[0]);
 }
 
-async function reservePending(
-  tx: Tx,
-  input: {
-    account: string;
-    key: string;
-    kind: PendingKind;
-    size: number;
-  },
-): Promise<boolean> {
-  const pending = await tx
+async function loadObject(tx: Tx, account: string, key: string, forUpdate = false): Promise<ObjectRow | null> {
+  const query = tx
     .select()
-    .from(historyBackupPendingDeletes)
-    .where(eq(historyBackupPendingDeletes.objectKey, input.key))
+    .from(historyBackupObjects)
+    .where(and(eq(historyBackupObjects.account, account), eq(historyBackupObjects.objectKey, key)))
     .limit(1);
-  if (pending[0]?.state === "pending") {
-    await tx
-      .update(historyBackupPendingDeletes)
-      .set({ notBefore: graceDeadline(), nextAttemptAt: graceDeadline() })
-      .where(eq(historyBackupPendingDeletes.objectKey, input.key));
-    return false;
-  }
-  await tx
-    .insert(historyBackupPendingDeletes)
-    .values({
-      objectKey: input.key,
-      account: input.account,
-      state: "pending",
-      notBefore: graceDeadline(),
-      nextAttemptAt: graceDeadline(),
-      size: input.size,
-      kind: input.kind,
-    })
-    .onConflictDoUpdate({
-      target: historyBackupPendingDeletes.objectKey,
-      set: {
-        state: "pending",
-        notBefore: graceDeadline(),
-        size: input.size,
-        kind: input.kind,
-        attempts: 0,
-        nextAttemptAt: graceDeadline(),
-      },
-    });
-  if (input.kind === "chunk") {
-    await tx
-      .update(historyBackupAccounts)
-      .set({
-        totalBytes: sql`${historyBackupAccounts.totalBytes} + ${input.size}`,
-        chunkCount: sql`${historyBackupAccounts.chunkCount} + 1`,
-        updatedAt: new Date(),
-      })
-      .where(eq(historyBackupAccounts.account, input.account));
-  } else {
-    await tx
-      .update(historyBackupAccounts)
-      .set({
-        totalBytes: sql`${historyBackupAccounts.totalBytes} + ${input.size}`,
-        wrapperCount: sql`${historyBackupAccounts.wrapperCount} + 1`,
-        updatedAt: new Date(),
-      })
-      .where(eq(historyBackupAccounts.account, input.account));
-  }
-  return true;
+  const rows = forUpdate ? await query.for("update") : await query;
+  return rows[0] ?? null;
 }
 
-async function releaseReservation(
+async function adjustQuota(
   tx: Tx,
   account: string,
-  kind: PendingKind,
-  size: number,
+  kind: ObjectKind,
+  bytes: number,
+  count: number,
 ): Promise<void> {
   if (kind === "chunk") {
     await tx
       .update(historyBackupAccounts)
       .set({
-        totalBytes: sql`greatest(${historyBackupAccounts.totalBytes} - ${size}, 0)`,
-        chunkCount: sql`greatest(${historyBackupAccounts.chunkCount} - 1, 0)`,
+        totalBytes: sql`greatest(${historyBackupAccounts.totalBytes} + ${bytes}, 0)`,
+        chunkCount: sql`greatest(${historyBackupAccounts.chunkCount} + ${count}, 0)`,
         updatedAt: new Date(),
       })
       .where(eq(historyBackupAccounts.account, account));
@@ -232,34 +188,174 @@ async function releaseReservation(
     await tx
       .update(historyBackupAccounts)
       .set({
-        totalBytes: sql`greatest(${historyBackupAccounts.totalBytes} - ${size}, 0)`,
-        wrapperCount: sql`greatest(${historyBackupAccounts.wrapperCount} - 1, 0)`,
+        totalBytes: sql`greatest(${historyBackupAccounts.totalBytes} + ${bytes}, 0)`,
+        wrapperCount: sql`greatest(${historyBackupAccounts.wrapperCount} + ${count}, 0)`,
         updatedAt: new Date(),
       })
       .where(eq(historyBackupAccounts.account, account));
   }
 }
 
-async function markTombstone(tx: Tx, key: string): Promise<void> {
+async function reserveObject(
+  tx: Tx,
+  input: { account: string; key: string; generation: number; kind: ObjectKind; size: number },
+): Promise<void> {
+  const existing = await loadObject(tx, input.account, input.key);
+  if (existing?.state === "live") return;
+  if (existing?.state === "pending" && existing.generation === input.generation && existing.refcount > 0) {
+    await tx
+      .update(historyBackupObjects)
+      .set({
+        refcount: existing.refcount + 1,
+        notBefore: graceDeadline(),
+        nextAttemptAt: graceDeadline(),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(historyBackupObjects.account, input.account), eq(historyBackupObjects.objectKey, input.key)));
+    return;
+  }
   await tx
-    .update(historyBackupPendingDeletes)
-    .set({ state: "tombstone", notBefore: new Date(), nextAttemptAt: new Date() })
-    .where(eq(historyBackupPendingDeletes.objectKey, key));
+    .insert(historyBackupObjects)
+    .values({
+      account: input.account,
+      objectKey: input.key,
+      state: "pending",
+      generation: input.generation,
+      refcount: 1,
+      reservedBytes: input.size,
+      kind: input.kind,
+      notBefore: graceDeadline(),
+      nextAttemptAt: graceDeadline(),
+      attempts: 0,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: [historyBackupObjects.account, historyBackupObjects.objectKey],
+      set: {
+        state: "pending",
+        generation: input.generation,
+        refcount: 1,
+        reservedBytes: input.size,
+        kind: input.kind,
+        notBefore: graceDeadline(),
+        nextAttemptAt: graceDeadline(),
+        attempts: 0,
+        updatedAt: new Date(),
+      },
+    });
+  await adjustQuota(tx, input.account, input.kind, input.size, 1);
 }
 
-async function abortUpload(
-  db: Database,
+async function releaseReservation(
+  tx: Tx,
   account: string,
   key: string,
-  kind: PendingKind,
-  size: number,
-  reserved: boolean,
+  generation: number,
+): Promise<ObjectRow | null> {
+  const row = await loadObject(tx, account, key);
+  if (!row) {
+    await markDeleting(tx, account, key, generation, key.includes("/wrapper/") ? "wrapper" : "chunk");
+    return null;
+  }
+  if (row.generation !== generation) return row;
+  const accountRow = await loadAccount(tx, account);
+  const current = accountRow?.generation === generation;
+  const nextRef = Math.max(row.refcount - 1, 0);
+  if (row.state === "live") {
+    await tx
+      .update(historyBackupObjects)
+      .set({ refcount: nextRef, updatedAt: new Date() })
+      .where(and(eq(historyBackupObjects.account, account), eq(historyBackupObjects.objectKey, key)));
+    return { ...row, refcount: nextRef };
+  }
+  if (nextRef > 0) {
+    await tx
+      .update(historyBackupObjects)
+      .set({ refcount: nextRef, updatedAt: new Date() })
+      .where(and(eq(historyBackupObjects.account, account), eq(historyBackupObjects.objectKey, key)));
+    return { ...row, refcount: nextRef };
+  }
+  if (current && row.reservedBytes > 0) {
+    await adjustQuota(tx, account, row.kind === "wrapper" ? "wrapper" : "chunk", -row.reservedBytes, -1);
+  }
+  await tx
+    .insert(historyBackupObjects)
+    .values({
+      account,
+      objectKey: key,
+      state: "deleting",
+      generation,
+      refcount: 0,
+      reservedBytes: 0,
+      kind: row.kind,
+      notBefore: new Date(),
+      nextAttemptAt: new Date(),
+      attempts: 0,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: [historyBackupObjects.account, historyBackupObjects.objectKey],
+      set: {
+        state: "deleting",
+        refcount: 0,
+        reservedBytes: 0,
+        notBefore: new Date(),
+        nextAttemptAt: new Date(),
+        updatedAt: new Date(),
+      },
+    });
+  return { ...row, state: "deleting", refcount: 0, reservedBytes: 0 };
+}
+
+async function markDeleting(
+  tx: Tx,
+  account: string,
+  key: string,
+  generation: number,
+  kind: ObjectKind,
 ): Promise<void> {
+  await tx
+    .insert(historyBackupObjects)
+    .values({
+      account,
+      objectKey: key,
+      state: "deleting",
+      generation,
+      refcount: 0,
+      reservedBytes: 0,
+      kind,
+      notBefore: new Date(),
+      nextAttemptAt: new Date(),
+      attempts: 0,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: [historyBackupObjects.account, historyBackupObjects.objectKey],
+      set: {
+        state: "deleting",
+        refcount: 0,
+        reservedBytes: 0,
+        notBefore: new Date(),
+        nextAttemptAt: new Date(),
+        attempts: 0,
+        updatedAt: new Date(),
+      },
+    });
+}
+
+async function abortUpload(db: Database, account: string, key: string, generation: number): Promise<void> {
   await db.transaction(async (tx) => {
     await lockAccount(tx, account);
-    if (await liveObjectKey(tx, key)) return;
-    if (reserved) await releaseReservation(tx, account, kind, size);
-    await markTombstone(tx, key);
+    const row = await loadObject(tx, account, key, true);
+    const accountRow = await loadAccount(tx, account);
+    if (!row) {
+      await markDeleting(tx, account, key, generation, key.includes("/wrapper/") ? "wrapper" : "chunk");
+      return;
+    }
+    if (row.state !== "pending" || row.generation !== generation || accountRow?.generation !== generation) {
+      return;
+    }
+    await releaseReservation(tx, account, key, generation);
   });
 }
 
@@ -267,6 +363,16 @@ async function putObjectWithHooks(store: BlobStore, key: string, bytes: Uint8Arr
   if (testHooks.beforePutObject) await testHooks.beforePutObject(key);
   await store.putObject(key, bytes);
   if (testHooks.afterPutObject) await testHooks.afterPutObject(key);
+}
+
+function reservationOpen(row: ObjectRow | null, generation: number, now: Date): boolean {
+  return Boolean(
+    row &&
+      row.generation === generation &&
+      row.state === "pending" &&
+      row.refcount > 0 &&
+      row.notBefore > now,
+  );
 }
 
 export async function putHistoryBackupChunk(
@@ -279,41 +385,34 @@ export async function putHistoryBackupChunk(
   const prepared = await db.transaction(async (tx) => {
     await lockAccount(tx, account);
     await ensureAccountRow(tx, account);
+    const row = await loadAccount(tx, account);
+    if (!row) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is missing");
+    if (!row.enabled) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is turned off");
+    const key = objectKey(account, "chunk", input.sha256, row.generation);
     const existing = await tx
       .select()
       .from(historyBackupChunks)
       .where(and(eq(historyBackupChunks.account, account), eq(historyBackupChunks.chunkId, input.sha256)))
       .limit(1);
-    if (existing[0]) {
-      return { existing: existing[0], key: existing[0].objectKey, reserved: false, generation: 0 };
+    if (existing[0] && existing[0].objectKey === key) {
+      return { existing: existing[0], key, generation: row.generation };
     }
-    const rows = await tx
-      .select()
-      .from(historyBackupAccounts)
-      .where(eq(historyBackupAccounts.account, account))
-      .limit(1);
-    const row = rows[0]!;
-    if (!row.enabled) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is turned off");
-    const key = objectKey(account, "chunk", input.sha256, row.generation);
-    const inflight = await tx
-      .select({ state: historyBackupPendingDeletes.state })
-      .from(historyBackupPendingDeletes)
-      .where(eq(historyBackupPendingDeletes.objectKey, key))
-      .limit(1);
+    const inflight = await loadObject(tx, account, key);
     if (
-      inflight[0]?.state !== "pending" &&
+      !(inflight?.state === "pending" && inflight.generation === row.generation && inflight.refcount > 0) &&
       (row.chunkCount + 1 > HISTORY_BACKUP_MAX_CHUNKS ||
         Number(row.totalBytes) + bytes.byteLength > HISTORY_BACKUP_MAX_ACCOUNT_BYTES)
     ) {
       throw new HttpError(413, ErrorCode.PAYLOAD_TOO_LARGE, "history backup quota exceeded");
     }
-    const reserved = await reservePending(tx, {
+    await reserveObject(tx, {
       account,
       key,
+      generation: row.generation,
       kind: "chunk",
       size: bytes.byteLength,
     });
-    return { existing: null, key, reserved, generation: row.generation };
+    return { existing: null, key, generation: row.generation };
   });
   if (prepared.existing) {
     const present = await store.getObject(prepared.key);
@@ -330,25 +429,26 @@ export async function putHistoryBackupChunk(
     await putObjectWithHooks(store, prepared.key, bytes);
     const inserted = await db.transaction(async (tx) => {
       await lockAccount(tx, account);
+      const row = await loadAccount(tx, account);
+      if (!row || !row.enabled) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is turned off");
+      if (row.generation !== prepared.generation) {
+        throw new HttpError(409, ErrorCode.CONFLICT, "history backup changed during upload");
+      }
+      const reservation = await loadObject(tx, account, prepared.key, true);
       const existing = await tx
         .select()
         .from(historyBackupChunks)
         .where(and(eq(historyBackupChunks.account, account), eq(historyBackupChunks.chunkId, input.sha256)))
         .limit(1);
-      if (existing[0]) {
-        if (prepared.reserved) await releaseReservation(tx, account, "chunk", bytes.byteLength);
-        await tx.delete(historyBackupPendingDeletes).where(eq(historyBackupPendingDeletes.objectKey, prepared.key));
+      if (existing[0] && existing[0].objectKey === prepared.key) {
+        await releaseReservation(tx, account, prepared.key, prepared.generation);
         return existing[0];
       }
-      const rows = await tx
-        .select()
-        .from(historyBackupAccounts)
-        .where(eq(historyBackupAccounts.account, account))
-        .limit(1);
-      const row = rows[0];
-      if (!row || !row.enabled) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is turned off");
-      if (row.generation !== prepared.generation) {
-        throw new HttpError(409, ErrorCode.CONFLICT, "history backup changed during upload");
+      if (!reservation || reservation.state !== "pending" || reservation.generation !== prepared.generation) {
+        throw new HttpError(409, ErrorCode.CONFLICT, "history backup upload reservation expired");
+      }
+      if (!reservationOpen(reservation, prepared.generation, new Date())) {
+        throw new HttpError(409, ErrorCode.CONFLICT, "history backup upload reservation expired");
       }
       const seqRows = await tx
         .select({ n: sql<number>`coalesce(max(${historyBackupChunks.seq}), 0)` })
@@ -373,11 +473,18 @@ export async function putHistoryBackupChunk(
           .from(historyBackupChunks)
           .where(and(eq(historyBackupChunks.account, account), eq(historyBackupChunks.chunkId, input.sha256)))
           .limit(1);
-        if (prepared.reserved) await releaseReservation(tx, account, "chunk", bytes.byteLength);
-        await tx.delete(historyBackupPendingDeletes).where(eq(historyBackupPendingDeletes.objectKey, prepared.key));
+        await releaseReservation(tx, account, prepared.key, prepared.generation);
         return again[0]!;
       }
-      await tx.delete(historyBackupPendingDeletes).where(eq(historyBackupPendingDeletes.objectKey, prepared.key));
+      await tx
+        .update(historyBackupObjects)
+        .set({
+          state: "live",
+          refcount: 0,
+          reservedBytes: 0,
+          updatedAt: new Date(),
+        })
+        .where(and(eq(historyBackupObjects.account, account), eq(historyBackupObjects.objectKey, prepared.key)));
       return insertedRows[0];
     });
     return {
@@ -388,7 +495,7 @@ export async function putHistoryBackupChunk(
       createdAt: inserted.createdAt.toISOString(),
     };
   } catch (cause) {
-    await abortUpload(db, account, prepared.key, "chunk", bytes.byteLength, prepared.reserved);
+    await abortUpload(db, account, prepared.key, prepared.generation);
     throw cause;
   }
 }
@@ -448,39 +555,34 @@ export async function putHistoryBackupWrapper(
   const prepared = await db.transaction(async (tx) => {
     await lockAccount(tx, account);
     await ensureAccountRow(tx, account);
+    const row = await loadAccount(tx, account);
+    if (!row) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is missing");
+    if (!row.enabled) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is turned off");
+    const key = objectKey(account, "wrapper", input.sha256, row.generation);
     const existing = await tx
       .select()
       .from(historyBackupWrappers)
       .where(and(eq(historyBackupWrappers.account, account), eq(historyBackupWrappers.wrapperId, input.sha256)))
       .limit(1);
-    if (existing[0]) return { existing: existing[0], key: existing[0].objectKey, reserved: false, generation: 0 };
-    const rows = await tx
-      .select()
-      .from(historyBackupAccounts)
-      .where(eq(historyBackupAccounts.account, account))
-      .limit(1);
-    const row = rows[0]!;
-    if (!row.enabled) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is turned off");
-    const key = objectKey(account, "wrapper", input.sha256, row.generation);
-    const inflight = await tx
-      .select({ state: historyBackupPendingDeletes.state })
-      .from(historyBackupPendingDeletes)
-      .where(eq(historyBackupPendingDeletes.objectKey, key))
-      .limit(1);
+    if (existing[0] && existing[0].objectKey === key) {
+      return { existing: existing[0], key, generation: row.generation };
+    }
+    const inflight = await loadObject(tx, account, key);
     if (
-      inflight[0]?.state !== "pending" &&
+      !(inflight?.state === "pending" && inflight.generation === row.generation && inflight.refcount > 0) &&
       (row.wrapperCount >= HISTORY_BACKUP_MAX_WRAPPERS ||
         Number(row.totalBytes) + bytes.byteLength > HISTORY_BACKUP_MAX_ACCOUNT_BYTES)
     ) {
       throw new HttpError(413, ErrorCode.PAYLOAD_TOO_LARGE, "history backup quota exceeded");
     }
-    const reserved = await reservePending(tx, {
+    await reserveObject(tx, {
       account,
       key,
+      generation: row.generation,
       kind: "wrapper",
       size: bytes.byteLength,
     });
-    return { existing: null, key, reserved, generation: row.generation };
+    return { existing: null, key, generation: row.generation };
   });
   if (prepared.existing) {
     const present = await store.getObject(prepared.key);
@@ -496,26 +598,27 @@ export async function putHistoryBackupWrapper(
     await putObjectWithHooks(store, prepared.key, bytes);
     const inserted = await db.transaction(async (tx) => {
       await lockAccount(tx, account);
+      const row = await loadAccount(tx, account);
+      if (!row) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is missing");
+      if (!row.enabled) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is turned off");
+      if (row.generation !== prepared.generation) {
+        throw new HttpError(409, ErrorCode.CONFLICT, "history backup changed during upload");
+      }
+      const reservation = await loadObject(tx, account, prepared.key, true);
       const existing = await tx
         .select()
         .from(historyBackupWrappers)
         .where(and(eq(historyBackupWrappers.account, account), eq(historyBackupWrappers.wrapperId, input.sha256)))
         .limit(1);
-      if (existing[0]) {
-        if (prepared.reserved) await releaseReservation(tx, account, "wrapper", bytes.byteLength);
-        await tx.delete(historyBackupPendingDeletes).where(eq(historyBackupPendingDeletes.objectKey, prepared.key));
+      if (existing[0] && existing[0].objectKey === prepared.key) {
+        await releaseReservation(tx, account, prepared.key, prepared.generation);
         return existing[0];
       }
-      const rows = await tx
-        .select()
-        .from(historyBackupAccounts)
-        .where(eq(historyBackupAccounts.account, account))
-        .limit(1);
-      const row = rows[0];
-      if (!row) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is missing");
-      if (!row.enabled) throw new HttpError(409, ErrorCode.CONFLICT, "history backup is turned off");
-      if (row.generation !== prepared.generation) {
-        throw new HttpError(409, ErrorCode.CONFLICT, "history backup changed during upload");
+      if (!reservation || reservation.state !== "pending" || reservation.generation !== prepared.generation) {
+        throw new HttpError(409, ErrorCode.CONFLICT, "history backup upload reservation expired");
+      }
+      if (!reservationOpen(reservation, prepared.generation, new Date())) {
+        throw new HttpError(409, ErrorCode.CONFLICT, "history backup upload reservation expired");
       }
       const seqRows = await tx
         .select({ n: sql<number>`coalesce(max(${historyBackupWrappers.seq}), 0)` })
@@ -539,11 +642,13 @@ export async function putHistoryBackupWrapper(
           .from(historyBackupWrappers)
           .where(and(eq(historyBackupWrappers.account, account), eq(historyBackupWrappers.wrapperId, input.sha256)))
           .limit(1);
-        if (prepared.reserved) await releaseReservation(tx, account, "wrapper", bytes.byteLength);
-        await tx.delete(historyBackupPendingDeletes).where(eq(historyBackupPendingDeletes.objectKey, prepared.key));
+        await releaseReservation(tx, account, prepared.key, prepared.generation);
         return again[0]!;
       }
-      await tx.delete(historyBackupPendingDeletes).where(eq(historyBackupPendingDeletes.objectKey, prepared.key));
+      await tx
+        .update(historyBackupObjects)
+        .set({ state: "live", refcount: 0, reservedBytes: 0, updatedAt: new Date() })
+        .where(and(eq(historyBackupObjects.account, account), eq(historyBackupObjects.objectKey, prepared.key)));
       return insertedRows[0];
     });
     return {
@@ -553,7 +658,7 @@ export async function putHistoryBackupWrapper(
       createdAt: inserted.createdAt.toISOString(),
     };
   } catch (cause) {
-    await abortUpload(db, account, prepared.key, "wrapper", bytes.byteLength, prepared.reserved);
+    await abortUpload(db, account, prepared.key, prepared.generation);
     throw cause;
   }
 }
@@ -604,65 +709,17 @@ export async function getHistoryBackupWrapper(
 export async function deleteHistoryBackup(db: Database, store: BlobStore, account: string): Promise<void> {
   const keys = await db.transaction(async (tx) => {
     await lockAccount(tx, account);
-    const accountRows = await tx
+    const current = await loadAccount(tx, account);
+    const objects = await tx
       .select()
-      .from(historyBackupAccounts)
-      .where(eq(historyBackupAccounts.account, account))
-      .limit(1);
-    const chunks = await tx
-      .select({ objectKey: historyBackupChunks.objectKey, size: historyBackupChunks.size })
-      .from(historyBackupChunks)
-      .where(eq(historyBackupChunks.account, account));
-    const wrappers = await tx
-      .select({ objectKey: historyBackupWrappers.objectKey, size: historyBackupWrappers.size })
-      .from(historyBackupWrappers)
-      .where(eq(historyBackupWrappers.account, account));
-    const pending = await tx
-      .select()
-      .from(historyBackupPendingDeletes)
-      .where(eq(historyBackupPendingDeletes.account, account));
-    const tombstones = [
-      ...chunks.map((row) => ({ objectKey: row.objectKey, size: row.size, kind: "chunk" as const })),
-      ...wrappers.map((row) => ({ objectKey: row.objectKey, size: row.size, kind: "wrapper" as const })),
-      ...pending.map((row) => ({
-        objectKey: row.objectKey,
-        size: row.size,
-        kind: (row.kind === "wrapper" ? "wrapper" : "chunk") as PendingKind,
-      })),
-    ];
-    const seen = new Set<string>();
-    const unique = tombstones.filter((row) => {
-      if (seen.has(row.objectKey)) return false;
-      seen.add(row.objectKey);
-      return true;
-    });
-    if (unique.length > 0) {
-      await tx
-        .insert(historyBackupPendingDeletes)
-        .values(
-          unique.map((row) => ({
-            objectKey: row.objectKey,
-            account,
-            state: "tombstone",
-            notBefore: new Date(),
-            nextAttemptAt: new Date(),
-            size: row.size,
-            kind: row.kind,
-          })),
-        )
-        .onConflictDoUpdate({
-          target: historyBackupPendingDeletes.objectKey,
-          set: {
-            state: "tombstone",
-            notBefore: new Date(),
-            nextAttemptAt: new Date(),
-          },
-        });
+      .from(historyBackupObjects)
+      .where(eq(historyBackupObjects.account, account));
+    for (const row of objects) {
+      await markDeleting(tx, account, row.objectKey, row.generation, row.kind === "wrapper" ? "wrapper" : "chunk");
     }
     await tx.delete(historyBackupChunks).where(eq(historyBackupChunks.account, account));
     await tx.delete(historyBackupWrappers).where(eq(historyBackupWrappers.account, account));
     await tx.delete(historyBackupWrapKeys).where(eq(historyBackupWrapKeys.account, account));
-    const current = accountRows[0];
     if (current && !current.enabled) {
       await tx
         .update(historyBackupAccounts)
@@ -687,13 +744,20 @@ export async function deleteHistoryBackup(db: Database, store: BlobStore, accoun
         })
         .where(eq(historyBackupAccounts.account, account));
     }
-    return unique.map((row) => row.objectKey);
+    return objects.map((row) => row.objectKey);
   });
   if (keys.length > 0) {
     void sweepHistoryBackupDeletes(db, store, keys).catch((cause) => {
       console.error("history backup delete sweep failed", cause);
     });
   }
+}
+
+function sweepable(row: ObjectRow, now: Date): boolean {
+  if (row.state === "failed" || row.state === "live") return false;
+  if (row.state === "pending" && row.notBefore > now) return false;
+  if (row.state === "pending" && row.refcount > 0 && row.notBefore > now) return false;
+  return row.state === "deleting" || (row.state === "pending" && row.notBefore <= now);
 }
 
 export async function sweepHistoryBackupDeletes(
@@ -704,62 +768,98 @@ export async function sweepHistoryBackupDeletes(
   const now = new Date();
   const rows = await db
     .select()
-    .from(historyBackupPendingDeletes)
+    .from(historyBackupObjects)
     .where(
       and(
-        lte(historyBackupPendingDeletes.nextAttemptAt, now),
-        lt(historyBackupPendingDeletes.attempts, SWEEP_MAX_ATTEMPTS),
-        only && only.length > 0 ? inArray(historyBackupPendingDeletes.objectKey, only) : sql`true`,
+        lte(historyBackupObjects.nextAttemptAt, now),
+        lt(historyBackupObjects.attempts, SWEEP_MAX_ATTEMPTS),
+        or(eq(historyBackupObjects.state, "deleting"), eq(historyBackupObjects.state, "pending")),
+        only && only.length > 0 ? inArray(historyBackupObjects.objectKey, only) : sql`true`,
       ),
     );
-  const byAccount = new Map<string, typeof rows>();
+  const byAccount = new Map<string, ObjectRow[]>();
   for (const row of rows) {
     const list = byAccount.get(row.account) ?? [];
     list.push(row);
     byAccount.set(row.account, list);
   }
   for (const [account, accountRows] of byAccount) {
+    const doomed: ObjectRow[] = [];
     await db.transaction(async (tx) => {
       await lockAccount(tx, account);
       for (const queued of accountRows) {
-        const currentRows = await tx
-          .select()
-          .from(historyBackupPendingDeletes)
-          .where(eq(historyBackupPendingDeletes.objectKey, queued.objectKey))
-          .limit(1);
-        const row = currentRows[0];
-        if (!row) continue;
-        if (row.attempts >= SWEEP_MAX_ATTEMPTS) continue;
-        if (row.state === "pending" && row.notBefore > now) continue;
-        if (await liveObjectKey(tx, row.objectKey)) {
-          await tx.delete(historyBackupPendingDeletes).where(eq(historyBackupPendingDeletes.objectKey, row.objectKey));
-          continue;
-        }
-        try {
-          await store.deleteObject(row.objectKey);
-          if (row.state === "pending") {
-            await releaseReservation(tx, account, row.kind === "wrapper" ? "wrapper" : "chunk", row.size);
+        const row = await loadObject(tx, account, queued.objectKey);
+        if (!row || !sweepable(row, now)) continue;
+        if (row.state === "pending" && row.refcount > 0 && row.notBefore <= now) {
+          const accountRow = await loadAccount(tx, account);
+          if (accountRow?.generation === row.generation && row.reservedBytes > 0) {
+            await adjustQuota(tx, account, row.kind === "wrapper" ? "wrapper" : "chunk", -row.reservedBytes, -1);
           }
-          await tx.delete(historyBackupPendingDeletes).where(eq(historyBackupPendingDeletes.objectKey, row.objectKey));
-        } catch (cause) {
-          const attempts = row.attempts + 1;
+          await markDeleting(tx, account, row.objectKey, row.generation, row.kind === "wrapper" ? "wrapper" : "chunk");
+        }
+        const fresh = await loadObject(tx, account, queued.objectKey);
+        if (!fresh || fresh.state === "live" || (fresh.state === "pending" && fresh.refcount > 0)) continue;
+        if (await liveIndexKey(tx, fresh.objectKey)) continue;
+        doomed.push(fresh);
+      }
+    });
+    for (const row of doomed) {
+      try {
+        if (testHooks.beforeSweepDelete) await testHooks.beforeSweepDelete(row.objectKey);
+        await store.deleteObject(row.objectKey);
+        await db.transaction(async (tx) => {
+          await lockAccount(tx, account);
+          const fresh = await loadObject(tx, account, row.objectKey);
+          if (!fresh) return;
+          if (fresh.state === "live" || (fresh.state === "pending" && fresh.refcount > 0)) return;
+          if (await liveIndexKey(tx, fresh.objectKey)) return;
+          await tx
+            .delete(historyBackupObjects)
+            .where(and(eq(historyBackupObjects.account, account), eq(historyBackupObjects.objectKey, row.objectKey)));
+        });
+      } catch (cause) {
+        await db.transaction(async (tx) => {
+          await lockAccount(tx, account);
+          const fresh = await loadObject(tx, account, row.objectKey);
+          if (!fresh) return;
+          const attempts = fresh.attempts + 1;
           console.error("history backup sweep failed", row.objectKey, cause);
           if (attempts >= SWEEP_MAX_ATTEMPTS) {
             console.error("history backup sweep giving up", row.objectKey);
+            const accountRow = await loadAccount(tx, account);
+            if (
+              accountRow?.generation === fresh.generation &&
+              fresh.reservedBytes > 0 &&
+              fresh.state !== "live"
+            ) {
+              await adjustQuota(
+                tx,
+                account,
+                fresh.kind === "wrapper" ? "wrapper" : "chunk",
+                -fresh.reservedBytes,
+                -1,
+              );
+            }
             await tx
-              .update(historyBackupPendingDeletes)
-              .set({ attempts, nextAttemptAt: GIVE_UP_AT })
-              .where(eq(historyBackupPendingDeletes.objectKey, row.objectKey));
+              .update(historyBackupObjects)
+              .set({
+                state: "failed",
+                attempts,
+                refcount: 0,
+                reservedBytes: 0,
+                updatedAt: new Date(),
+              })
+              .where(and(eq(historyBackupObjects.account, account), eq(historyBackupObjects.objectKey, row.objectKey)));
           } else {
             const delayMs = Math.min(60 * 60 * 1000, 1000 * 2 ** Math.min(attempts, 10));
             await tx
-              .update(historyBackupPendingDeletes)
-              .set({ attempts, nextAttemptAt: new Date(Date.now() + delayMs) })
-              .where(eq(historyBackupPendingDeletes.objectKey, row.objectKey));
+              .update(historyBackupObjects)
+              .set({ attempts, nextAttemptAt: new Date(Date.now() + delayMs), updatedAt: new Date() })
+              .where(and(eq(historyBackupObjects.account, account), eq(historyBackupObjects.objectKey, row.objectKey)));
           }
-        }
+        });
       }
-    });
+    }
   }
 }
 

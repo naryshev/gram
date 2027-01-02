@@ -8,6 +8,8 @@ import {
   deriveHistoryBackupKek,
   deriveHistoryBackupRecoveryKek,
   encryptHistoryBackupChunk,
+  encryptHistoryBackupManifest,
+  decryptHistoryBackupManifest,
   generateHistoryBackupDek,
   generateHistoryBackupKeyId,
   generateHistoryBackupRecoveryCode,
@@ -205,6 +207,7 @@ async function sealToDevice(input: {
   account: string;
   recipientDeviceId: string;
   keyId: Uint8Array;
+  generation?: number;
 }): Promise<Uint8Array> {
   const eph = x25519.utils.randomSecretKey();
   const ephPk = x25519.getPublicKey(eph);
@@ -214,13 +217,18 @@ async function sealToDevice(input: {
   const wrapKey = hkdf(sha256, shared, salt, info, 32);
   const cryptoKey = await crypto.subtle.importKey("raw", bufferOf(wrapKey), { name: "AES-GCM" }, false, ["encrypt"]);
   const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const payload = new Uint8Array(4 + 16 + input.key.byteLength);
+  new DataView(payload.buffer).setUint32(0, input.generation ?? 1);
+  payload.set(input.keyId, 4);
+  payload.set(input.key, 20);
   const cipher = new Uint8Array(
     await crypto.subtle.encrypt(
       { name: "AES-GCM", iv: bufferOf(nonce), additionalData: bufferOf(info) },
       cryptoKey,
-      bufferOf(input.key),
+      bufferOf(payload),
     ),
   );
+  payload.fill(0);
   const out = new Uint8Array(1 + 16 + 32 + 12 + cipher.byteLength);
   out[0] = WRAP_VERSION;
   out.set(salt, 1);
@@ -239,7 +247,7 @@ async function openFromDevice(input: {
   account: string;
   recipientDeviceId: string;
   keyId: Uint8Array;
-}): Promise<Uint8Array> {
+}): Promise<{ key: Uint8Array; generation: number; keyId: Uint8Array }> {
   if (input.wrapped[0] !== WRAP_VERSION || input.wrapped.byteLength < 61 + 16) {
     throw new HistoryBackupClientError("wrong-key", "device wrap has a bad version");
   }
@@ -260,7 +268,17 @@ async function openFromDevice(input: {
   );
   shared.fill(0);
   wrapKey.fill(0);
-  return opened;
+  if (opened.byteLength === 32) {
+    return { key: opened, generation: 1, keyId: input.keyId };
+  }
+  if (opened.byteLength !== 52) {
+    throw new HistoryBackupClientError("wrong-key", "device wrap payload is the wrong length");
+  }
+  return {
+    key: opened.subarray(20),
+    generation: new DataView(opened.buffer, opened.byteOffset, 4).getUint32(0),
+    keyId: opened.subarray(4, 20),
+  };
 }
 
 export function requireVerifiedBinding(
@@ -370,7 +388,7 @@ async function tryDeviceHandoff(
   api: ApiClient,
   accountId: string,
   device: DeviceWrapSigner,
-): Promise<{ key: Uint8Array; keyId: Uint8Array } | null> {
+): Promise<{ key: Uint8Array; keyId: Uint8Array; generation: number } | null> {
   const keyId = await resolveKeyId(api, accountId);
   await publishWrapKey(api, accountId, device, keyId);
   const secret = await wrapSecret(accountId);
@@ -385,7 +403,12 @@ async function tryDeviceHandoff(
           recipientDeviceId: device.deviceId,
           keyId: blob.subarray(1, 17),
         });
-        return { key: opened, keyId: blob.subarray(1, 17) };
+        const floor = lastSeenGeneration(accountId);
+        if (floor !== null && opened.generation < floor) {
+          throw new HistoryBackupClientError("wrong-key", "backup generation rolled back");
+        }
+        localStorage.setItem(`${GENERATION_KEY}:${accountId}`, String(Math.max(floor ?? 0, opened.generation)));
+        return { key: opened.key, keyId: opened.keyId, generation: opened.generation };
       } catch {
         // Try the next wrapper.
       }
@@ -414,6 +437,11 @@ function rememberGeneration(accountId: string, generation: number): void {
 async function currentGeneration(api: ApiClient, accountId: string): Promise<number> {
   const meta = await api.historyBackupGet();
   const generation = meta.generation ?? 1;
+  const last = lastSeenGeneration(accountId);
+  if (last !== null && generation !== last) {
+    localStorage.removeItem(`${UPLOADED_KEY}:${accountId}`);
+    await saveNextChunkIndex(accountId, 1);
+  }
   rememberGeneration(accountId, generation);
   return generation;
 }
@@ -581,13 +609,14 @@ export async function enableHistoryBackup(input: {
     await input.api.historyBackupPut({ enabled: true });
     await publishWrapKey(input.api, input.accountId, input.device, keyId);
     const secret = await wrapSecret(input.accountId);
-    const selfWrap = await sealToDevice({
-      recipientPk: x25519.getPublicKey(secret),
-      key,
-      account: input.accountId,
-      recipientDeviceId: input.device.deviceId,
-      keyId,
-    });
+  const selfWrap = await sealToDevice({
+    recipientPk: x25519.getPublicKey(secret),
+    key,
+    account: input.accountId,
+    recipientDeviceId: input.device.deviceId,
+    keyId,
+    generation,
+  });
     secret.fill(0);
     await putWrapper(input.api, encodeWrapper(2, keyId, selfWrap));
     await uploadLocalHistory(input.api, input.accountId, key, generation);
@@ -725,6 +754,7 @@ export async function handoffHistoryBackupKey(input: {
       account: input.accountId,
       recipientDeviceId: input.recipientDeviceId,
       keyId,
+      generation: lastSeenGeneration(input.accountId) ?? 1,
     });
     await putWrapper(input.api, encodeWrapper(2, keyId, sealed));
   } finally {
@@ -739,9 +769,9 @@ export async function trySilentHistoryBackupRestore(input: {
   device: DeviceWrapSigner;
 }): Promise<boolean> {
   if (await hasCachedKey(input.accountId)) return true;
-  await currentGeneration(input.api, input.accountId);
   const handed = await tryDeviceHandoff(input.api, input.accountId, input.device);
   if (!handed) return false;
+  await currentGeneration(input.api, input.accountId);
   await cacheKey(input.accountId, handed.key, handed.keyId);
   await downloadHistory(input.api, input.accountId, handed.key);
   handed.key.fill(0);
@@ -869,16 +899,36 @@ async function uploadLocalHistory(
       generation,
       plaintext: { v: 1, conversationId, messages },
     });
-    await api.historyBackupPutChunk({
-      ciphertext: encodeBase64Url(ciphertext),
-      sha256: encodeBase64Url(sha256(ciphertext)),
-      keyId,
-    });
+    try {
+      await api.historyBackupPutChunk({
+        ciphertext: encodeBase64Url(ciphertext),
+        sha256: encodeBase64Url(sha256(ciphertext)),
+        keyId,
+      });
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "";
+      if (!/reservation expired|409/.test(message)) throw cause;
+      await api.historyBackupPutChunk({
+        ciphertext: encodeBase64Url(ciphertext),
+        sha256: encodeBase64Url(sha256(ciphertext)),
+        keyId,
+      });
+    }
     uploaded[conversationId] = fingerprint;
     index += 1;
   }
   localStorage.setItem(`${UPLOADED_KEY}:${accountId}`, JSON.stringify(uploaded));
   await saveNextChunkIndex(accountId, index);
+  const lastIndex = Math.max(0, index - 1);
+  const manifest = await encryptHistoryBackupManifest({
+    backupKey: key,
+    account: accountId,
+    keyId,
+    generation,
+    chunkCount: lastIndex,
+    lastIndex,
+  });
+  await putWrapper(api, encodeWrapper(4, hexToBytes(keyId) ?? new Uint8Array(16), manifest));
 }
 
 async function downloadHistory(
@@ -891,6 +941,8 @@ async function downloadHistory(
   const history = readLocalHistory(accountId);
   const uploaded = readJson<Record<string, string>>(`${UPLOADED_KEY}:${accountId}`, {});
   let nextIndex = await loadNextChunkIndex(accountId);
+  const seen = new Set<number>();
+  const keyId = hexOf((await loadKeyId(accountId)) ?? (await keyIdFromServer(api)) ?? new Uint8Array(16));
   for (const chunk of listed.chunks) {
     const got = await api.historyBackupGetChunk(chunk.chunkId);
     const bytes = decodeBase64Url(got.ciphertext);
@@ -907,8 +959,17 @@ async function downloadHistory(
         generation,
         ciphertext: bytes,
       });
-      nextIndex = Math.max(nextIndex, historyBackupChunkIndex(bytes) + 1);
+      const chunkIndex = historyBackupChunkIndex(bytes);
+      if (seen.has(chunkIndex)) {
+        throw new HistoryBackupClientError("wrong-key", "backup restore found a duplicate chunk index");
+      }
+      if (chunkIndex !== seen.size + 1) {
+        throw new HistoryBackupClientError("wrong-key", "backup restore found reordered or missing chunks");
+      }
+      seen.add(chunkIndex);
+      nextIndex = Math.max(nextIndex, chunkIndex + 1);
     } catch (cause) {
+      if (cause instanceof HistoryBackupClientError) throw cause;
       throw new HistoryBackupClientError(
         "wrong-key",
         cause instanceof Error ? cause.message : "backup chunk failed to restore",
@@ -934,6 +995,35 @@ async function downloadHistory(
       opened.conversationId,
       history[opened.conversationId] ?? [],
     );
+  }
+  const indexes = [...seen].sort((a, b) => a - b);
+  if (indexes.some((value, offset) => value !== offset + 1)) {
+    throw new HistoryBackupClientError("wrong-key", "backup restore found a gap in chunk indexes");
+  }
+  let manifest: { chunkCount: number; lastIndex: number } | null = null;
+  for (const blob of await listWrapperBytes(api)) {
+    if (blob[0] !== 4) continue;
+    try {
+      const opened = await decryptHistoryBackupManifest({
+        backupKey: key,
+        account: accountId,
+        keyId: hexOf(blob.subarray(1, 17)),
+        generation,
+        ciphertext: blob.subarray(17),
+      });
+      if (!manifest || opened.lastIndex > manifest.lastIndex) manifest = opened;
+    } catch {
+      continue;
+    }
+  }
+  if (!manifest) {
+    throw new HistoryBackupClientError("wrong-key", "backup manifest is missing");
+  }
+  if (manifest.chunkCount !== indexes.length || manifest.lastIndex !== (indexes.at(-1) ?? 0)) {
+    throw new HistoryBackupClientError("wrong-key", "backup manifest does not match the restored chunks");
+  }
+  if (keyId && manifest.chunkCount < 0) {
+    throw new HistoryBackupClientError("wrong-key", "backup manifest is not valid");
   }
   const self = history[accountId] ?? [];
   const rest = { ...history };

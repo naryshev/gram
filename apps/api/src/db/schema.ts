@@ -573,3 +573,26 @@ export const historyBackupPendingDeletes = pgTable(
   },
   (table) => [index("history_backup_pending_deletes_account_idx").on(table.account)],
 );
+
+export const historyBackupObjects = pgTable(
+  "history_backup_objects",
+  {
+    account: text("account")
+      .notNull()
+      .references(() => accounts.account),
+    objectKey: text("object_key").notNull(),
+    state: text("state").notNull(),
+    generation: integer("generation").notNull(),
+    refcount: integer("refcount").notNull().default(0),
+    reservedBytes: integer("reserved_bytes").notNull().default(0),
+    kind: text("kind").notNull(),
+    notBefore: timestamp("not_before", { withTimezone: true }).notNull().defaultNow(),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.account, table.objectKey] }),
+    index("history_backup_objects_sweep_idx").on(table.state, table.nextAttemptAt),
+  ],
+);

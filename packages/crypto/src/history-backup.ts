@@ -271,6 +271,39 @@ function u32be(value: number): Uint8Array {
   return out;
 }
 
+function manifestAad(account: string, keyId: string, generation: number): Uint8Array {
+  return textEncoder.encode(`${HISTORY_BACKUP_APP_TAG}/manifest|${account}|${keyId}|${generation}`);
+}
+
+export async function encryptHistoryBackupManifest(input: {
+  backupKey: Uint8Array;
+  account: string;
+  keyId: string;
+  generation: number;
+  chunkCount: number;
+  lastIndex: number;
+}): Promise<Uint8Array> {
+  const plain = textEncoder.encode(
+    JSON.stringify({ v: 1, chunkCount: input.chunkCount, lastIndex: input.lastIndex }),
+  );
+  return seal(input.backupKey, plain, manifestAad(input.account, input.keyId, input.generation));
+}
+
+export async function decryptHistoryBackupManifest(input: {
+  backupKey: Uint8Array;
+  account: string;
+  keyId: string;
+  generation: number;
+  ciphertext: Uint8Array;
+}): Promise<{ chunkCount: number; lastIndex: number }> {
+  const plain = await open(input.backupKey, input.ciphertext, manifestAad(input.account, input.keyId, input.generation));
+  const parsed = JSON.parse(textDecoder.decode(plain)) as { v?: number; chunkCount?: number; lastIndex?: number };
+  if (parsed.v !== 1 || !Number.isInteger(parsed.chunkCount) || !Number.isInteger(parsed.lastIndex)) {
+    throw new HistoryBackupError("malformed", "backup manifest is not valid");
+  }
+  return { chunkCount: parsed.chunkCount!, lastIndex: parsed.lastIndex! };
+}
+
 function chunkAad(account: string, chunkIndex: number, keyId = "", generation = 1): Uint8Array {
   return concat([
     new Uint8Array([HISTORY_BACKUP_VERSION]),

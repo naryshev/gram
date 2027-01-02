@@ -83,7 +83,22 @@ Stored fields beyond size, created_at, and seq:
 - `totalBytes`, `chunkCount`, `wrapperCount`, `updatedAt`: quota and ETag.
 - wrap-key `deviceId`, `wrapPk`, `wrapSig`, `keyId`: the signed handoff record. The server stores the signature opaquely and does not verify it. The sender verifies it against the directory binding.
 
-List ETags are a hash of the listed ids. PUT, DELETE, wrap-key publish, and sweep take a per-account advisory lock. Quota is reserved before the S3 put. An in-flight upload writes a `pending` sweep row with `not_before = now + 15 minutes`. Sweep skips live keys and unexpired pending keys. A rejected commit leaves a tombstone queue row. Sweep runs once at boot from the cleanup worker. After 8 failed deletes the row stops retrying. Chunk AEAD binds a stable per-chunk index stored in the ciphertext header and AAD, plus `keyId` and `generation`. Restore reads that header index and does not use the server seq. Concurrent uploads and re-enable keep encrypt and decrypt in agreement because the index travels with the blob. A restored device reuses the existing `keyId` and `K`. The client rejects a server generation lower than the last generation it has seen. A device that has never seen this account still trusts the first generation the server reports.
+List ETags are a hash of the listed ids. PUT, DELETE, wrap-key publish, and sweep take a per-account advisory lock. Quota is reserved before the S3 put. Each S3 object has one `history_backup_objects` row keyed by `(account, object_key)`. The client clears its uploaded-conversation set when the server generation changes, so re-enable after DELETE uploads history again.
+
+| State | Meaning | Next |
+| --- | --- | --- |
+| `pending` | Upload reserved the key. `refcount` is the number of in-flight attempts. `not_before` is 15 minutes ahead. | Commit with a live reservation and current generation becomes `live`. Last failed attempt, or an expired reservation, becomes `deleting`. |
+| `live` | The chunk or wrapper row points at this key. | DELETE marks it `deleting` and bumps the account generation. |
+| `deleting` | S3 delete is owed. Sweep skips the key while it is live or another pending reservation remains. | Successful S3 delete removes the row. After 8 failed deletes the row becomes `failed`. A new DELETE resets attempts and returns it to `deleting`. |
+| `failed` | Sweep gave up, logged the key, and freed any reservation for the current generation. | A new DELETE resets attempts and moves it back to `deleting`. |
+
+Reservations release quota only when their generation is still current. DELETE bumps the generation, so a stale release is a no-op. Sweep collects keys under the account lock, deletes them in S3 outside the lock, then rechecks and finalizes under the lock. Sweep runs once at boot from the cleanup worker.
+
+Chunk AEAD binds a stable per-chunk index stored in the ciphertext header and AAD, plus `keyId` and `generation`. Restore reads that header index and does not use the server seq. Concurrent uploads and re-enable keep encrypt and decrypt in agreement because the index travels with the blob. A restored device reuses the existing `keyId` and `K`. The client rejects a server generation lower than the last generation it has seen.
+
+Each upload also writes an encrypted manifest bound to `(account, keyId, generation)` with the chunk count and last index. Restore requires indexes `1..N` in order, with no gaps or duplicates, and a manifest that matches. A missing manifest, omitted chunk, reorder, or duplicate fails with a clear error. The restore UI shows the generation and last backup time.
+
+A fresh device that restores only from the server still trusts the first generation the server reports. Device handoff now carries `(generation, keyId)` inside the verified wrap, so a handed-off device takes its generation floor from the other device. The recommended follow-up is to anchor `(generation, keyId)` in a signed record on the account HCS directory topic and verify it with the directory bindings.
 
 ## Login hook
 

@@ -668,6 +668,7 @@ export interface ChatService {
   historyBackupStatus?(): Promise<{
     enabled: boolean;
     lastBackupAt: string | null;
+    generation: number;
     wrapScheme: "ed25519-kek" | "device-wrap" | null;
     hasLocalKey: boolean;
   }>;
@@ -9901,7 +9902,7 @@ export function createChatService(
       const current = session;
       const api = apiSession;
       if (!current || !api) {
-        return { enabled: true, lastBackupAt: null, wrapScheme: null, hasLocalKey: false };
+        return { enabled: true, lastBackupAt: null, generation: 1, wrapScheme: null, hasLocalKey: false };
       }
       await ensureApiAuthenticated(false, false);
       const meta = await explicitApiClient(api).historyBackupGet();
@@ -9909,6 +9910,7 @@ export function createChatService(
       return {
         enabled: readHistoryBackupEnabled(current.accountId) && meta.enabled,
         lastBackupAt: meta.lastBackupAt,
+        generation: meta.generation,
         wrapScheme: null,
         hasLocalKey: false,
       };

@@ -68,6 +68,8 @@ export {
   deriveHistoryBackupKek,
   deriveHistoryBackupRecoveryKek,
   encryptHistoryBackupChunk,
+  encryptHistoryBackupManifest,
+  decryptHistoryBackupManifest,
   generateHistoryBackupDek,
   generateHistoryBackupKeyId,
   generateHistoryBackupRecoveryCode,
