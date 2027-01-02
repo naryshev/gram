@@ -6,6 +6,7 @@ import {
   grantEmbedConsent,
   installEmbedIframeGuard,
   pinnedEmbedParentOrigin,
+  replayEmbedParentAnswer,
   resetEmbedIframeGuardForTests,
   waitForEmbedParentAnswer,
 } from "../src/embed/iframe-guard.js";
@@ -48,7 +49,7 @@ describe("embed iframe pairing guard", () => {
       expect(embedConsentGranted()).toBe(false);
       window.parent.postMessage({ type: "hedera-iframe-query" }, "*");
       window.parent.postMessage({ type: "hedera-iframe-connect", pairingString: "wc:1" }, "*");
-        expect(posted).not.toHaveBeenCalled();
+      expect(posted).not.toHaveBeenCalled();
       vi.useFakeTimers();
       const pending = waitForEmbedParentAnswer(50);
       await vi.advanceTimersByTimeAsync(50);
@@ -57,6 +58,58 @@ describe("embed iframe pairing guard", () => {
     } finally {
       window.postMessage = original;
     }
+  });
+
+  it("ignores a response without metadata", () => {
+    const parent = { postMessage: vi.fn() };
+    setFramed(parent);
+    installEmbedIframeGuard();
+    grantEmbedConsent();
+    const event = new MessageEvent("message", {
+      data: { type: "hedera-iframe-response" },
+      origin: "https://wallet.example",
+    });
+    Object.defineProperty(event, "source", { value: parent });
+    window.dispatchEvent(event);
+    expect(embedParentAnswered()).toBe(false);
+    expect(pinnedEmbedParentOrigin()).toBeNull();
+  });
+
+  it("clears the wallet-connect allow flag when consent is revoked", async () => {
+    const { revokeEmbedConsent } = await import("../src/embed/iframe-guard.js");
+    grantEmbedConsent();
+    expect((globalThis as { __gramAllowIframeWallet?: boolean }).__gramAllowIframeWallet).toBe(
+      true,
+    );
+    revokeEmbedConsent();
+    expect((globalThis as { __gramAllowIframeWallet?: boolean }).__gramAllowIframeWallet).toBe(
+      false,
+    );
+  });
+
+  it("replays a one-time parent answer after the wallet library starts listening", () => {
+    const parent = { postMessage: vi.fn() };
+    setFramed(parent);
+    installEmbedIframeGuard();
+    grantEmbedConsent();
+    const seen: string[] = [];
+    const onMessage = (event: MessageEvent) => {
+      if ((event.data as { type?: string } | null)?.type === "hedera-iframe-response") {
+        seen.push(event.origin);
+      }
+    };
+    window.addEventListener("message", onMessage);
+    respond("https://wallet.example", parent);
+    expect(seen).toEqual(["https://wallet.example"]);
+    replayEmbedParentAnswer();
+    replayEmbedParentAnswer();
+    window.removeEventListener("message", onMessage);
+    expect(seen).toEqual([
+      "https://wallet.example",
+      "https://wallet.example",
+      "https://wallet.example",
+    ]);
+    expect(pinnedEmbedParentOrigin()).toBe("https://wallet.example");
   });
 
   it("pins the first parent origin and rejects a later origin change", () => {

@@ -46,7 +46,7 @@ describe("embed bundle isolation", () => {
     const embedHtmlPath = join(dist, "embed.html");
     expect(existsSync(embedHtmlPath), "run the web build before this test").toBe(true);
     const html = readFileSync(embedHtmlPath, "utf8");
-    expect(html).toContain("Connect HashPack");
+    expect(html).toContain("Connect wallet");
     expect(html).not.toContain("crossorigin");
     const pending = scriptsFromHtml(html).map((src) =>
       src.startsWith("/") ? join(dist, src.slice(1)) : join(dist, src),
@@ -75,6 +75,9 @@ describe("embed bundle isolation", () => {
       expect(blob, marker).not.toContain(marker);
     }
     expect(files.some((file) => file.includes("boot-app"))).toBe(false);
+    expect(files.some((file) => /(^|\/)crypto-/.test(file))).toBe(false);
+    expect(blob).not.toContain("ts-mls");
+    expect(blob).not.toContain("gram-keystore");
     expect(blob).toContain("hedera-iframe-connect");
     const mainHtml = readFileSync(join(dist, "index.html"), "utf8");
     expect(mainHtml).not.toContain("embed.html");

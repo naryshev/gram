@@ -25,7 +25,10 @@ body,
 body {
   background: var(--backdrop);
   color: var(--ink);
-  font: 400 17px/1.55 Figtree, system-ui, sans-serif;
+  font:
+    400 17px/1.55 Figtree,
+    system-ui,
+    sans-serif;
 }
 
 .embed-shell {
@@ -82,9 +85,16 @@ h1 {
   cursor: pointer;
 }
 
-.embed-btn:disabled {
-  opacity: 0.55;
+.embed-btn:disabled,
+.embed-btn[aria-disabled="true"] {
+  background: #efe6d6;
+  color: #5f436e;
+  border: 1px solid #2b123866;
   cursor: not-allowed;
+}
+
+.embed-consent-target {
+  display: inline-flex;
 }
 
 .embed-hint,
@@ -98,4 +108,14 @@ h1 {
 
 .embed-hint a {
   color: inherit;
+}
+
+.embed-chain {
+  font-weight: 400;
+}
+
+.embed-confirm-slot {
+  margin-top: 48px;
+  display: flex;
+  justify-content: flex-end;
 }

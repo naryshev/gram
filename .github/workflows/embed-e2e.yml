@@ -1,0 +1,28 @@
+name: Embed Chromium e2e
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  embed-e2e:
+    # Playwright 1.57 does not install Chromium on ubuntu-26.04.
+    runs-on: ubuntu-24.04
+    env:
+      # Reown project IDs are public client identifiers. app.usegram.app already
+      # ships this one. A repository secret of the same name overrides it.
+      VITE_REOWN_PROJECT_ID: ${{ secrets.VITE_REOWN_PROJECT_ID || '57c1291b958effea8197d331bff10639' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @gram/web exec playwright install --with-deps chromium
+      - run: pnpm turbo run build --filter=@gram/web
+      - run: pnpm --filter @gram/web test:e2e

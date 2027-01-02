@@ -6,9 +6,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "build": "tsc -p tsconfig.json --noEmit && vite build && node ./scripts/assert-embed-build.mjs",
     "preview": "vite preview",
     "test": "vitest run",
+    "test:e2e": "node ./e2e/embed-chromium.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "eslint src test vite.config.ts vitest.config.ts"
   },
@@ -43,7 +44,9 @@
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.4.0",
+    "esbuild": "0.28.2",
     "jsdom": "31.3.0",
+    "playwright": "1.57.0",
     "typescript": "5.9.3",
     "vite": "8.4.2",
     "vitest": "5.1.2"

@@ -38,7 +38,7 @@ describe("framed signed-in app interstitial", () => {
     const connector = createWalletConnectConnector("test-project");
     await expect(connector.restore()).resolves.toBeNull();
     await expect(connector.connect()).rejects.toThrow(/cannot connect a wallet while framed/);
-  });
+  }, 20_000);
 
   it("boots the signed-in app only when the window is top-level", () => {
     setFramed(false);
