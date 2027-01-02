@@ -1,0 +1,60 @@
+import { importWrappedState } from "@gram/crypto";
+import { nodeTypes, type ClientState } from "ts-mls";
+import { indexedDbKeyStore } from "./keystore-idb.js";
+import { useSession } from "../state/session.js";
+
+const APP_SESSION_IDENTITY = /^hedera:mainnet:0\.0\.(?:0|[1-9][0-9]*)\/ses:(dapp_[0-9a-f]{32}):[0-9a-f]{16}$/;
+
+/** App ids from `/ses:<dappId>:<sessionId>` leaves in the MLS tree of `state`. */
+export function sessionAppsFromState(state: ClientState): string[] {
+  const apps = new Set<string>();
+  for (let i = 0; i < state.ratchetTree.length; i += 2) {
+    const node = state.ratchetTree[i];
+    if (!node || node.nodeType !== nodeTypes.leaf) continue;
+    const identity = node.leaf.credential;
+    if (identity.credentialType !== 1 || !("identity" in identity)) continue;
+    const match = APP_SESSION_IDENTITY.exec(new TextDecoder().decode(identity.identity));
+    if (match?.[1]) apps.add(match[1]);
+  }
+  return [...apps];
+}
+
+function readAccountJson<T>(key: string, accountId: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(`${key}:${accountId}`);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function topicFor(account: string, threadKey: string): string | null {
+  const threads = readAccountJson<Record<string, unknown>>("gram-threads", account, {});
+  const stored = threads && typeof threads === "object" ? threads[threadKey] : undefined;
+  if (typeof stored === "string" && stored) return stored;
+  if (!threadKey.startsWith("group:")) return null;
+  const id = threadKey.slice("group:".length);
+  const groups = readAccountJson<unknown>("gram-groups", account, []);
+  if (!Array.isArray(groups)) return null;
+  const hit = groups.find((g) => g && typeof g === "object" && (g as { id?: unknown }).id === id) as
+    | { topicId?: unknown }
+    | undefined;
+  return typeof hit?.topicId === "string" && hit.topicId ? hit.topicId : null;
+}
+
+/**
+ * Read-only view of the saved MLS state for a thread (`group:<id>` or DM peer).
+ * Never writes; returns [] when there is no saved state or the account changed.
+ */
+export async function readThreadSessionApps(account: string, threadKey: string): Promise<string[]> {
+  if (useSession.getState().session?.accountId !== account) return [];
+  const topicId = topicFor(account, threadKey);
+  if (!topicId) return [];
+  try {
+    const state = await importWrappedState(indexedDbKeyStore(`${account}:${topicId}`));
+    if (useSession.getState().session?.accountId !== account) return [];
+    return sessionAppsFromState(state);
+  } catch {
+    return [];
+  }
+}

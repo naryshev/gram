@@ -1,3 +1,4 @@
+import { ConnectedAppsSection } from "../components/AppConsent.js";
 import QRCode from "qrcode";
 import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -785,6 +786,7 @@ function PrivacyPage() {
           {typingError}
         </p>
       ) : null}
+      <ConnectedAppsSection />
     </>
   );
 }
