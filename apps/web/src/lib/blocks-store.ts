@@ -39,37 +39,74 @@ export function useBlocks(): BlocksState {
     () => state,
   );
   const account = useSession((s) => s.session?.accountId ?? null);
-  return snap.accountId === account ? snap : EMPTY;
+  if (snap.accountId === account) return snap;
+  return account ? (readPersisted(account) ?? EMPTY) : EMPTY;
 }
 
 export function isBlockedIn(s: BlocksState, account: string | null | undefined): boolean {
   return Boolean(s.enabled && account && s.blocked.has(account));
 }
 
-function current(account: string) {
-  return state.accountId === account ? state : EMPTY;
+const STORAGE_PREFIX = "gram-blocks:";
+
+function readPersisted(account: string): BlocksState | null {
+  try {
+    const raw = localStorage.getItem(STORAGE_PREFIX + account);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { enabled?: unknown; blocked?: unknown };
+    if (typeof parsed.enabled !== "boolean" || !Array.isArray(parsed.blocked)) return null;
+    const blocked = parsed.blocked.filter(
+      (a): a is string => typeof a === "string" && parseAccountId(a).ok && a !== account,
+    );
+    return { accountId: account, enabled: parsed.enabled, blocked: new Set(blocked) };
+  } catch {
+    return null;
+  }
+}
+
+function writePersisted(next: BlocksState) {
+  if (!next.accountId) return;
+  try {
+    localStorage.setItem(
+      STORAGE_PREFIX + next.accountId,
+      JSON.stringify({ enabled: next.enabled, blocked: [...next.blocked] }),
+    );
+  } catch {
+    // Storage unavailable: in-memory state still applies for this session.
+  }
+}
+
+/** Last known state for this account: in memory, else the persisted copy, else empty. */
+function current(account: string): BlocksState {
+  if (state.accountId === account) return state;
+  return readPersisted(account) ?? { ...EMPTY, accountId: account };
+}
+
+function commit(next: BlocksState) {
+  writePersisted(next);
+  emit(next);
 }
 
 export async function refreshBlocks(account: string): Promise<void> {
   if (!parseAccountId(account).ok) return;
   const gen = ++generation;
   const stale = () => gen !== generation || useSession.getState().session?.accountId !== account;
-  if (!api.configured()) {
-    if (!stale()) emit(EMPTY);
-    return;
-  }
-  let enabled = false;
+  if (state.accountId !== account) emit(current(account));
+  if (!api.configured()) return;
+  let capability: "on" | "off" | "unknown" = "unknown";
   try {
     const caps = await api.get("", "/v1/capabilities", false);
-    enabled = isObject(caps) && caps.userBlocks === true;
+    if (isObject(caps) && caps.userBlocks === true) capability = "on";
+    else if (isObject(caps) && caps.userBlocks === false) capability = "off";
   } catch {
-    enabled = false;
+    capability = "unknown";
   }
   if (stale()) return;
-  if (!enabled) {
-    emit({ accountId: account, enabled: false, blocked: new Set() });
+  if (capability === "off") {
+    commit({ accountId: account, enabled: false, blocked: new Set() });
     return;
   }
+  if (capability === "unknown") return;
   const blocked = new Set<string>();
   let cursor: string | null = null;
   try {
@@ -86,11 +123,10 @@ export async function refreshBlocks(account: string): Promise<void> {
       if (!cursor) break;
     }
   } catch {
-    if (!stale()) emit({ accountId: account, enabled: true, blocked: current(account).blocked });
     return;
   }
   if (stale()) return;
-  emit({ accountId: account, enabled: true, blocked });
+  commit({ accountId: account, enabled: true, blocked });
 }
 
 export async function setBlocked(account: string, target: string, blocked: boolean): Promise<void> {
@@ -101,13 +137,13 @@ export async function setBlocked(account: string, target: string, blocked: boole
   const next = new Set(current(account).blocked);
   if (blocked) next.add(target);
   else next.delete(target);
-  emit({ accountId: account, enabled: true, blocked: next });
+  commit({ accountId: account, enabled: true, blocked: next });
   await refreshBlocks(account);
 }
 
 /** Non-hook read for unread/notification counters; empty unless loaded for this account. */
 export function blockedAccountsFor(accountId: string): ReadonlySet<string> {
-  if (!state.enabled || state.accountId !== accountId) return new Set();
   if (useSession.getState().session?.accountId !== accountId) return new Set();
-  return state.blocked;
+  const known = current(accountId);
+  return known.enabled ? known.blocked : new Set();
 }

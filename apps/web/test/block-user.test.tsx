@@ -6,6 +6,7 @@ import { useSession } from "../src/state/session.js";
 import { writeStoredTokens } from "../src/lib/api-session.js";
 import { blockedAccountsFor, resetBlocks } from "../src/lib/blocks-store.js";
 import { groupBlockedRuns } from "../src/components/Blocks.js";
+import { setPendingDmsAccount, setServerPendingDmsSnapshot } from "../src/lib/pending-dms-store.js";
 import { composerRuntime } from "./composer-runtime.js";
 import { renderApp } from "./render-app.js";
 
@@ -21,6 +22,7 @@ interface Server {
 }
 let server: Server;
 let holdOther: Promise<void> | null = null;
+let capsMode: "ok" | "fail" | "missing" = "ok";
 
 function json(body: unknown, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -32,6 +34,7 @@ function signIn(account: string) {
 }
 
 beforeEach(() => {
+  capsMode = "ok";
   server = { enabled: true, blocks: { [SELF]: [PEER], [OTHER]: [] }, calls: [] };
   sessionStorage.clear();
   localStorage.clear();
@@ -62,7 +65,11 @@ beforeEach(() => {
       const auth = new Headers(init?.headers).get("authorization");
       server.calls.push({ method, path: url.pathname, auth });
       const p = url.pathname;
-      if (p === "/v1/capabilities") return json({ userBlocks: server.enabled });
+      if (p === "/v1/capabilities") {
+        if (capsMode === "fail") return json({ error: { code: "INTERNAL" } }, 503);
+        if (capsMode === "missing") return json({});
+        return json({ userBlocks: server.enabled });
+      }
       const account = auth?.startsWith("Bearer access-") ? auth.slice("Bearer access-".length) : "";
       if (p === "/v1/me/blocks" && account === OTHER && holdOther) await holdOther;
       if (p === "/v1/me/blocks") return json({ blocks: (server.blocks[account] ?? []).map((a) => ({ account: a })), nextCursor: null });
@@ -244,6 +251,110 @@ describe("block user", () => {
     await new Promise((r) => setTimeout(r, 50));
     expect(screen.queryByRole("button", { name: "Block" })).toBeNull();
     expect(server.calls.some((c) => c.path === "/v1/me/blocks")).toBe(false);
+  });
+
+  it("keeps blocked content hidden when the capabilities request fails or omits the flag", async () => {
+    renderApp(`/chats/${PEER}`, runtime());
+    await blocksLoaded();
+    await screen.findByTestId("blocked-dm-notice");
+    const capsCalls = () => server.calls.filter((c) => c.path === "/v1/capabilities").length;
+    for (const mode of ["fail", "missing"] as const) {
+      capsMode = mode;
+      const before = capsCalls();
+      window.dispatchEvent(new Event("focus"));
+      await waitFor(() => expect(capsCalls()).toBeGreaterThan(before));
+      await new Promise((r) => setTimeout(r, 50));
+      expect(screen.getByTestId("blocked-dm-notice")).toBeInTheDocument();
+      expect(screen.queryByText("blocked dm text")).toBeNull();
+      expect([...blockedAccountsFor(SELF)]).toEqual([PEER]);
+    }
+    capsMode = "ok";
+    server.enabled = false;
+    window.dispatchEvent(new Event("focus"));
+    expect(await screen.findByText("blocked dm text")).toBeInTheDocument();
+  });
+
+  it("uses the persisted block list when the first capabilities load fails", async () => {
+    localStorage.setItem(`gram-blocks:${SELF}`, JSON.stringify({ enabled: true, blocked: [PEER] }));
+    capsMode = "fail";
+    renderApp(`/chats/${PEER}`, runtime());
+    expect(await screen.findByTestId("blocked-dm-notice")).toBeInTheDocument();
+    expect(screen.queryByText("blocked dm text")).toBeNull();
+  });
+
+  it("hides waiting DMs from blocked senders in the sidebar and the thread banner", async () => {
+    server.blocks[SELF] = [PEER, "0.0.7777"];
+    setPendingDmsAccount(SELF);
+    setServerPendingDmsSnapshot(
+      SELF,
+      [],
+      [
+        { sender: PEER, count: 3, firstAt: "2026-12-30T11:00:00.000Z" },
+        { sender: "0.0.7777", count: 2, firstAt: "2026-12-30T11:00:00.000Z" },
+        { sender: "0.0.6666", count: 1, firstAt: "2026-12-30T11:00:00.000Z" },
+      ],
+    );
+    const view = renderApp("/chats", runtime());
+    await blocksLoaded();
+    const section = await screen.findByTestId("pending-incoming-section");
+    expect(within(section).getByText("1 message waiting from 0.0.6666")).toBeInTheDocument();
+    expect(within(section).queryByText(/waiting from 0\.0\.7777/)).toBeNull();
+    expect(within(section).queryByText(/waiting from 0\.0\.5678/)).toBeNull();
+    view.unmount();
+    renderApp(`/chats/${PEER}`, runtime());
+    await screen.findByTestId("blocked-dm-notice");
+    expect(screen.queryByTestId("incoming-pending-banner")).toBeNull();
+  });
+
+  it("does not list blocked chats or blocked senders' snippets in search", async () => {
+    const user = userEvent.setup();
+    useSession.setState({
+      threads: {
+        ...useSession.getState().threads,
+        [PEER]: [{ from: PEER, text: "needle blocked dm", id: "d1" }],
+        [FRIEND]: [{ from: FRIEND, text: "needle friend dm", id: "f1" }],
+        "group:group-1": [
+          { from: FRIEND, text: "needle group friend", id: "g1" },
+          { from: PEER, text: "needle group blocked", id: "g2" },
+        ],
+      },
+    });
+    renderApp("/chats", runtime());
+    await blocksLoaded();
+    await user.type(await screen.findByLabelText("Search chats or 0.0.x"), "needle");
+    expect((await screen.findAllByText("needle friend dm")).length).toBeGreaterThan(0);
+    expect(screen.getAllByText("needle group friend").length).toBeGreaterThan(0);
+    expect(screen.queryByText("needle blocked dm")).toBeNull();
+    expect(screen.queryByText("needle group blocked")).toBeNull();
+  });
+
+  it("never collapses system notices from a blocked member", async () => {
+    useSession.setState({
+      threads: {
+        ...useSession.getState().threads,
+        "group:group-1": [
+          { from: PEER, text: "blocked group one", id: "g2" },
+          {
+            from: PEER,
+            text: "",
+            id: "g5",
+            systemEvent: { kind: "rename", actor: PEER, text: "0.0.5678 renamed the group to Claim prize" },
+          } as never,
+          { from: PEER, text: "blocked group two", id: "g3" },
+        ],
+      },
+    });
+    renderApp("/groups/group-1", runtime());
+    await blocksLoaded();
+    expect(await screen.findByText("0.0.5678 renamed the group to Claim prize")).toBeInTheDocument();
+    expect(screen.getAllByTestId("blocked-run")).toHaveLength(2);
+  });
+
+  it("says blocking hides accounts on this device only", async () => {
+    renderApp("/settings/privacy", runtime());
+    const section = await screen.findByTestId("blocked-accounts");
+    expect(within(section).getByText(/hidden on this device only/)).toBeInTheDocument();
+    expect(within(section).queryByText(/can't message you/)).toBeNull();
   });
 
   it("groups consecutive blocked senders and never hides own messages", () => {

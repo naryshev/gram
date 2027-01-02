@@ -91,7 +91,7 @@ type GroupItem =
 export function groupBlockedRuns(messages: readonly ChatBubble[], blocked: ReadonlySet<string>, self: string): GroupItem[] {
   const out: GroupItem[] = [];
   messages.forEach((bubble, index) => {
-    const hide = bubble.from !== self && blocked.has(bubble.from);
+    const hide = bubble.from !== self && !bubble.systemEvent && blocked.has(bubble.from);
     if (!hide) {
       out.push({ kind: "message", bubble, index });
       return;
@@ -140,7 +140,7 @@ export function BlockedAccountsSection() {
           ))
         )}
       </div>
-      <p className="ios-group-footer">Blocked accounts can't message you or send you requests, in Gram or in any app.</p>
+      <p className="ios-group-footer">Blocked accounts are hidden on this device only. Blocking is not enforced by the server yet.</p>
     </section>
   );
 }

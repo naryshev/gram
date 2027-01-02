@@ -621,7 +621,7 @@ export function ChatsPage() {
               </span>
             </div>
           ) : null}
-          {incomingPending && visibleMessages.length === 0 ? (
+          {incomingPending && !peerBlocked && visibleMessages.length === 0 ? (
             <div className="pending-dm-banner" role="status" data-testid="incoming-pending-banner">
               <span className="pending-dm-banner-icon" aria-hidden="true">
                 <svg viewBox="0 0 16 16" width="15" height="15" focusable="false">

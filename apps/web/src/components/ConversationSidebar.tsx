@@ -569,6 +569,7 @@ export function ConversationSidebar() {
   }
   const dmIds = [...dmIdSet];
   const waitingIncoming = pendingDms.incoming.filter((item) => {
+    if (blocks.enabled && blocks.blocked.has(item.sender)) return false;
     const existing = threads[item.sender] ?? [];
     return existing.filter((m) => !m.pending).length === 0;
   });
