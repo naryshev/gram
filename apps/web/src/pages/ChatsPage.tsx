@@ -203,6 +203,7 @@ export function ChatsPage() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
+  const threadActivity = useSession((state) => state.threadActivity);
   const friendRequests = useSession((state) => state.friendRequests);
   const openThread = useSession((state) => state.openThread);
   const appendMessage = useSession((state) => state.appendMessage);
@@ -318,7 +319,7 @@ export function ChatsPage() {
 
   useEffect(() => {
     if (!session || !peerId || !splashReleased || peerId === session.accountId) return;
-    if (runtime.chat.hasActiveDm?.(peerId)) return;
+    if (runtime.chat.hasActiveDm?.(peerId) || runtime.chat.hasKnownDm?.(peerId)) return;
     let cancelled = false;
     setPendingDmsAccount(session.accountId);
     void runtime.chat
@@ -686,6 +687,13 @@ export function ChatsPage() {
             }}
           >
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>
+            {peerId &&
+            (runtime.chat.hasUndecryptableMessages?.(peerId) ||
+              (visibleMessages.length === 0 && (threadActivity[peerId]?.messageCount ?? 0) > 0)) ? (
+              <p className="encrypt-pill undecryptable-notice" role="status">
+                Messages from before this device was linked can&apos;t be shown
+              </p>
+            ) : null}
             {visibleMessages.map((message, index) => {
               const mine = message.from === current.accountId;
               return (

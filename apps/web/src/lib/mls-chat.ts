@@ -16,6 +16,7 @@ import {
   exportedRatchetTree,
   leafIndicesForAccount,
   mlsContext,
+  POLICY_EXTENSION_TYPE,
   parseGramIdentity,
   policyExtension,
   process,
@@ -50,6 +51,26 @@ export interface OpenDirectResult {
   tree: Uint8Array;
 }
 
+export interface SyncMembersResult {
+  state: ClientState;
+  commitEnvelope: Uint8Array;
+  welcomeBytes?: Uint8Array;
+  tree?: Uint8Array;
+}
+
+export interface CommitPolicy {
+  isDm: boolean;
+  revoked: Set<string>;
+  admins?: Set<string>;
+}
+
+export class MlsPolicyError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "MlsPolicyError";
+  }
+}
+
 export interface MlsEngine {
   ctx: SpikeContext;
   directory: LiveDirectory;
@@ -63,7 +84,8 @@ export interface MlsEngine {
   }): DeviceMaterial;
   openDirect(peer: DeviceMaterial): Promise<OpenDirectResult>;
   createGroup(peers: DeviceMaterial[]): Promise<OpenDirectResult>;
-  addMembers(state: ClientState, peers: DeviceMaterial[]): Promise<OpenDirectResult>;
+  addMembers(state: ClientState, peers: DeviceMaterial[], removeIndices?: number[]): Promise<OpenDirectResult>;
+  syncMembers(state: ClientState, peers: DeviceMaterial[], removeIndices: number[]): Promise<SyncMembersResult>;
   removeAccounts(
     state: ClientState,
     accounts: string[],
@@ -75,6 +97,7 @@ export interface MlsEngine {
     state: ClientState,
     topicId: string,
     message: LedgerMessage,
+    policy?: CommitPolicy,
   ): Promise<{ state: ClientState; plaintext: Uint8Array | null; sender: string | null }>;
 }
 
@@ -213,15 +236,18 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
         tree: await exportedRatchetTree(ctx, state),
       };
     },
-    async addMembers(state, peers) {
+    async addMembers(state, peers, removeIndices = []) {
       if (peers.length === 0) throw new Error("Choose at least one member to add.");
       const asOf = directory.head();
-      const proposals = await addProposals(
-        ctx,
-        state,
-        peers.map((peer) => peer.publicPackage),
-        asOf,
-      );
+      const proposals = [
+        ...(removeIndices.length > 0 ? removeProposals(removeIndices) : []),
+        ...(await addProposals(
+          ctx,
+          state,
+          peers.map((peer) => peer.publicPackage),
+          asOf,
+        )),
+      ];
       const committed = await createCommit({
         context: mlsContext(ctx, state, asOf),
         state,
@@ -239,6 +265,47 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
         }),
         welcomeBytes: encode(mlsMessageEncoder, committed.welcome),
         tree: await exportedRatchetTree(ctx, committed.newState),
+      };
+    },
+    async syncMembers(state, peers, removeIndices) {
+      if (peers.length === 0 && removeIndices.length === 0) {
+        throw new Error("Choose at least one device to add or remove.");
+      }
+      const asOf = directory.head();
+      const proposals = [
+        ...(removeIndices.length > 0 ? removeProposals(removeIndices) : []),
+        ...(peers.length > 0
+          ? await addProposals(
+              ctx,
+              state,
+              peers.map((peer) => peer.publicPackage),
+              asOf,
+            )
+          : []),
+      ];
+      const committed = await createCommit({
+        context: mlsContext(ctx, state, asOf),
+        state,
+        extraProposals: proposals,
+        ratchetTreeExtension: false,
+      });
+      if (peers.length > 0 && !committed.welcome) {
+        throw new Error("MLS commit did not produce a Welcome");
+      }
+      return {
+        state: committed.newState,
+        commitEnvelope: encodeEnvelope({
+          ver: 1,
+          kind: EnvelopeKind.MLS_COMMIT,
+          offchain: false,
+          body: encode(mlsMessageEncoder, committed.commit),
+        }),
+        ...(committed.welcome
+          ? {
+              welcomeBytes: encode(mlsMessageEncoder, committed.welcome),
+              tree: await exportedRatchetTree(ctx, committed.newState),
+            }
+          : {}),
       };
     },
     async removeAccounts(state, accounts) {
@@ -309,7 +376,7 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
         }),
       };
     },
-    async decryptApp(state, topicId, message) {
+    async decryptApp(state, topicId, message, policy) {
       const envelope = decodeEnvelope(message.payload);
       if (!envelope) return { state, plaintext: null, sender: null };
       if (envelope.kind !== EnvelopeKind.MLS_COMMIT && envelope.kind !== EnvelopeKind.MLS_APP) {
@@ -319,6 +386,9 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
       const result = await process({ ctx, state, topicId, message });
       const next = "newState" in result && result.newState ? result.newState : state;
       const sender = senderAccount(before, result.senderLeafIndex);
+      if (envelope.kind === EnvelopeKind.MLS_COMMIT && policy && next !== before) {
+        assertCommitPolicy(before, next, sender, policy);
+      }
       if (result.kind !== "applicationMessage") return { state: next, plaintext: null, sender };
       return { state: next, plaintext: result.message, sender };
     },
@@ -355,6 +425,132 @@ export function accountsFromState(state: ClientState): string[] {
     if (parsed) accounts.add(parsed.account);
   }
   return [...accounts];
+}
+
+/** Returns every `<account>/<deviceId>` leaf currently in `state.ratchetTree`. */
+export function devicesInState(state: ClientState): Set<string> {
+  const found = new Set<string>();
+  for (let i = 0; i < state.ratchetTree.length; i += 2) {
+    const node = state.ratchetTree[i];
+    if (!node || node.nodeType !== nodeTypes.leaf) continue;
+    const identity = node.leaf.credential;
+    if (identity.credentialType !== 1 || !("identity" in identity)) continue;
+    const parsed = parseGramIdentity(new TextDecoder().decode(identity.identity));
+    if (parsed) found.add(`${parsed.account}/${parsed.deviceId}`);
+  }
+  return found;
+}
+
+/** Returns leaf indices in `state.ratchetTree` whose `<account>/<deviceId>` is in `targets` (excluding our own leaf). */
+export function leafIndicesForDevices(state: ClientState, targets: Set<string>): number[] {
+  const indices: number[] = [];
+  for (let i = 0; i < state.ratchetTree.length; i += 2) {
+    const leafIndex = i / 2;
+    if (leafIndex === state.privatePath.leafIndex) continue;
+    const node = state.ratchetTree[i];
+    if (!node || node.nodeType !== nodeTypes.leaf) continue;
+    const identity = node.leaf.credential;
+    if (identity.credentialType !== 1 || !("identity" in identity)) continue;
+    const parsed = parseGramIdentity(new TextDecoder().decode(identity.identity));
+    if (parsed && targets.has(`${parsed.account}/${parsed.deviceId}`)) {
+      indices.push(leafIndex);
+    }
+  }
+  return indices;
+}
+
+function policyAdminsFromState(state: ClientState): Set<string> {
+  const admins = new Set<string>();
+  for (const ext of state.groupContext.extensions) {
+    if (ext.extensionType !== POLICY_EXTENSION_TYPE) continue;
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(ext.extensionData)) as {
+        owner?: unknown;
+        admins?: unknown;
+      };
+      if (typeof parsed.owner === "string") admins.add(parsed.owner);
+      if (Array.isArray(parsed.admins)) {
+        for (const admin of parsed.admins) {
+          if (typeof admin === "string") admins.add(admin);
+        }
+      }
+    } catch {
+      // Ignore malformed policy extension.
+    }
+  }
+  return admins;
+}
+
+function assertCommitPolicy(
+  before: ClientState,
+  next: ClientState,
+  sender: string | null,
+  policy: CommitPolicy,
+): void {
+  const beforeDevices = devicesInState(before);
+  const nextDevices = devicesInState(next);
+  const beforeAccounts = new Set(accountsFromState(before));
+  const admins = new Set<string>([
+    ...policyAdminsFromState(before),
+    ...(policy.admins ?? []),
+  ]);
+
+  // 1. Check added leaves: same-account device adds are allowed for any existing member;
+  //    adding a new account is only allowed in a group by a group admin.
+  for (const key of nextDevices) {
+    if (beforeDevices.has(key)) continue;
+    const account = key.split("/")[0] ?? "";
+    if (!beforeAccounts.has(account)) {
+      if (policy.isDm || !sender || !admins.has(sender)) {
+        throw new MlsPolicyError(`Commit tried to add unauthorized account ${account}.`);
+      }
+    }
+  }
+
+  // 2. Check removed leaves: allowed if the leaf has a verified signed revocation,
+  //    or the sender is removing their own account (self-leave), or a group admin is removing a member.
+  for (const key of beforeDevices) {
+    if (nextDevices.has(key)) continue;
+    const account = key.split("/")[0] ?? "";
+    const allowedByRevocation = policy.revoked.has(key);
+    const allowedBySelfLeave = sender !== null && sender === account;
+    const allowedByGroupAdmin = !policy.isDm && sender !== null && admins.has(sender);
+    if (!allowedByRevocation && !allowedBySelfLeave && !allowedByGroupAdmin) {
+      throw new MlsPolicyError(`Commit tried to remove active device ${key} without a verified revocation.`);
+    }
+  }
+}
+
+/** Inspect groupId + epoch of an MLS PrivateMessage envelope without mutating state. */
+export function peekPrivateMessageEpoch(
+  payload: Uint8Array,
+): { groupId: Uint8Array; epoch: bigint } | null {
+  const envelope = decodeEnvelope(payload);
+  if (!envelope || envelope.offchain) return null;
+  if (envelope.kind !== EnvelopeKind.MLS_COMMIT && envelope.kind !== EnvelopeKind.MLS_APP) return null;
+  try {
+    const decoded = mlsMessageDecoder(envelope.body, 0);
+    if (!decoded) return null;
+    const [msg, consumed] = decoded;
+    if (consumed !== envelope.body.length) return null;
+    if (msg.wireformat !== wireformats.mls_private_message) return null;
+    return {
+      groupId: msg.privateMessage.groupId,
+      epoch: msg.privateMessage.epoch,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function sameGroupId(a: ClientState, b: ClientState): boolean {
+  const ga = a.groupContext.groupId;
+  const gb = b.groupContext.groupId;
+  if (ga.length !== gb.length) return false;
+  for (let i = 0; i < ga.length; i += 1) {
+    if (ga[i] !== gb[i]) return false;
+  }
+  return true;
 }
 
 export function peerAccountFromState(state: ClientState, ownAccount: string): string | null {
