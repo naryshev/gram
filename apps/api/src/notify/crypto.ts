@@ -168,7 +168,7 @@ export function buildDappRegistrationKeyProof(registrationText: string): Uint8Ar
 }
 
 export function buildAdminActionText(input: {
-  action: "approve" | "reject" | "suspend";
+  action: "approve" | "reject" | "suspend" | "setSenderClass";
   dappId: string;
   revision: number;
   nonce: string;

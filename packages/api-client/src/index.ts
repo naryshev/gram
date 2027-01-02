@@ -413,6 +413,7 @@ export {
   AdminAuditListResponseSchema,
   AdminDappActionRequestSchema,
   AdminDappApproveRequestSchema,
+  AdminDappSenderClassRequestSchema,
   AdminDappsListQuerySchema,
   AdminDappsListResponseSchema,
   AdminNotifyActionSchema,

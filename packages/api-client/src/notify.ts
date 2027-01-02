@@ -170,7 +170,7 @@ export const AdminDappsListResponseSchema = z
   })
   .strict();
 
-export const AdminNotifyActionSchema = z.enum(["approve", "reject", "suspend"]);
+export const AdminNotifyActionSchema = z.enum(["approve", "reject", "suspend", "setSenderClass"]);
 
 export const AdminNotifyChallengeRequestSchema = z
   .object({
@@ -203,6 +203,16 @@ export const AdminDappActionRequestSchema = z
     revision: z.number().int().min(1),
     challengeId: NotifyChallengeIdSchema,
     walletSignature: WalletSignatureSchema,
+    auditNote: z.string().min(1).max(200).optional(),
+  })
+  .strict();
+
+export const AdminDappSenderClassRequestSchema = z
+  .object({
+    revision: z.number().int().min(1),
+    challengeId: NotifyChallengeIdSchema,
+    walletSignature: WalletSignatureSchema,
+    senderClass: DappSenderClassSchema,
     auditNote: z.string().min(1).max(200).optional(),
   })
   .strict();
@@ -409,13 +419,13 @@ export const AdminAuditEntrySchema = z
   .object({
     id: z.number().int().min(1),
     actorAccount: AccountIdSchema,
-    actorDeviceId: z.string().nullable(),
+    actorDevice: z.string().nullable(),
     action: z.string().min(1),
     dappId: DappIdSchema,
     revision: z.number().int().min(1),
-    proofResult: z.unknown().nullable(),
-    senderClass: DappSenderClassSchema.nullable(),
-    note: z.string().nullable(),
+    domainProof: z.unknown().optional(),
+    senderClass: DappSenderClassSchema.optional(),
+    auditNote: z.string().optional(),
     createdAt: UtcSecondSchema,
   })
   .strict();

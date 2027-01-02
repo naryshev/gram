@@ -4,6 +4,7 @@ import {
   AdminAuditListResponseSchema,
   AdminDappActionRequestSchema,
   AdminDappApproveRequestSchema,
+  AdminDappSenderClassRequestSchema,
   AdminDappsListQuerySchema,
   AdminDappsListResponseSchema,
   AdminNotifyChallengeRequestSchema,
@@ -33,6 +34,7 @@ import {
   notFoundError,
   registerDapp,
   rejectDapp,
+  setDappSenderClass,
   suspendDapp,
 } from "./registry-service.js";
 
@@ -197,6 +199,23 @@ export const notifyRoutes: FastifyPluginAsync<NotifyRoutesOptions> = async (app,
       const actor = { account: request.device!.account, deviceId: request.device!.deviceId };
       await hitNotifyQuota(opts.db, `notify:admin-write:${actor.account}`, 60, MIN_MS);
       return suspendDapp(opts.db, opts.runtime, actor, request.params.dappId, request.body);
+    },
+  );
+
+  typed.post(
+    "/v1/admin/notify/dapps/:dappId/sender-class",
+    {
+      preHandler: requireAdmin,
+      schema: {
+        params: DappIdParamsSchema,
+        body: AdminDappSenderClassRequestSchema,
+        response: { 200: DappSchema, 401: ErrorBodySchema, 404: ErrorBodySchema, 409: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      const actor = { account: request.device!.account, deviceId: request.device!.deviceId };
+      await hitNotifyQuota(opts.db, "notify:admin-write:" + actor.account, 60, MIN_MS);
+      return setDappSenderClass(opts.db, opts.runtime, actor, request.params.dappId, request.body);
     },
   );
 };

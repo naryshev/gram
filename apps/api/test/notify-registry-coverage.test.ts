@@ -7,8 +7,8 @@ import postgres from "postgres";
 import { encodeBase64Url } from "@gram/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { migrate } from "../src/db/migrate.js";
-import { notifyAdminAudit, notifyChallenges, notifyDapps } from "../src/db/schema.js";
-import { buildDappRegistrationKeyProof } from "../src/notify/crypto.js";
+import { notifyAdminAudit, notifyApiKeys, notifyChallenges, notifyDapps } from "../src/db/schema.js";
+import { buildDappRegistrationKeyProof, generateDappId } from "../src/notify/crypto.js";
 import { reverifyApprovedDapps } from "../src/notify/registry-service.js";
 import { generateDevice, issueAccess, setupApi, TEST_DATABASE_URL } from "./helpers.js";
 
@@ -183,6 +183,7 @@ describe("Notifications API PR 1 coverage: registry, admin, audit, flag, migrati
       ["POST", "/v1/admin/notify/dapps/dapp_00000000000000000000000000000000/approve"],
       ["POST", "/v1/admin/notify/dapps/dapp_00000000000000000000000000000000/reject"],
       ["POST", "/v1/admin/notify/dapps/dapp_00000000000000000000000000000000/suspend"],
+      ["POST", "/v1/admin/notify/dapps/dapp_00000000000000000000000000000000/sender-class"],
       ["GET", "/v1/notify/anything/else"],
     ];
     for (const [method, url] of routes) {
@@ -825,5 +826,250 @@ describe("Notifications API PR 1 coverage: registry, admin, audit, flag, migrati
     } finally {
       if (previous !== undefined) process.env.NOTIFY_API_ENABLED = previous;
     }
+  });
+  it("dappId format: generated and returned dappIds match ^dapp_[0-9a-f]{32}$, and other forms are rejected", async () => {
+    const proofs = new Map<string, ProofEntry>();
+    const ctx = await setup(proofs);
+    const wallet = makeWallet(ctx, DAPP_ACCOUNT);
+    const { ch, reg } = await registerPending(ctx, DAPP_ACCOUNT, wallet, "SaucerSwap");
+    expect(reg.statusCode).toBe(201);
+    expect(ch.dappId).toMatch(/^dapp_[0-9a-f]{32}$/);
+    expect((reg.json() as { dappId: string }).dappId).toMatch(/^dapp_[0-9a-f]{32}$/);
+    for (let i = 0; i < 200; i++) {
+      expect(generateDappId()).toMatch(/^dapp_[0-9a-f]{32}$/);
+    }
+    for (const bad of [
+      "dapp_" + "a".repeat(31),
+      "dapp_" + "a".repeat(33),
+      "dapp_" + "A".repeat(32),
+      "dapp-" + "a".repeat(32),
+      "a".repeat(32),
+      "dapp_" + "g".repeat(32),
+    ]) {
+      const res = await ctx.app.inject({ method: "GET", url: "/v1/notify/dapps/" + encodeURIComponent(bad) });
+      expect(res.statusCode, bad).toBe(400);
+    }
+  });
+
+  it("admin audit list: returns the Client entry shape, newest first, cursor pagination, limit <= 100, identical 404 for non-admins", async () => {
+    const proofs = new Map<string, ProofEntry>();
+    const ctx = await setup(proofs);
+    const adminLogin = await issueAccess(ctx, ADMIN_ACCOUNT, generateDevice());
+    const adminWallet = makeWallet(ctx, ADMIN_ACCOUNT);
+    const otherLogin = await issueAccess(ctx, OTHER_ACCOUNT, generateDevice());
+    const wallet = makeWallet(ctx, DAPP_ACCOUNT);
+    const { ch, reg } = await registerPending(ctx, DAPP_ACCOUNT, wallet, "SaucerSwap");
+    expect(reg.statusCode).toBe(201);
+    proofs.set(PROOF_URL, { status: 200, body: { dappId: ch.dappId, account: DAPP_ACCOUNT } });
+    expect((await adminAct(ctx, adminLogin.access, adminWallet, "approve", ch.dappId, 1, { auditNote: "ok" })).res.statusCode).toBe(200);
+    expect((await adminAct(ctx, adminLogin.access, adminWallet, "suspend", ch.dappId, 2)).res.statusCode).toBe(200);
+    expect((await adminAct(ctx, adminLogin.access, adminWallet, "approve", ch.dappId, 3)).res.statusCode).toBe(200);
+
+    const auth = { authorization: "Bearer " + adminLogin.access };
+    const all = await ctx.app.inject({ method: "GET", url: "/v1/admin/notify/audit", headers: auth });
+    expect(all.statusCode).toBe(200);
+    const body = all.json() as { entries: Array<Record<string, unknown>>; nextCursor: string | null };
+    expect(body.nextCursor).toBeNull();
+    expect(body.entries.map((e) => e.action)).toEqual(["reapprove", "suspend", "approve"]);
+    const ids = body.entries.map((e) => e.id as number);
+    expect([...ids].sort((a, b) => b - a)).toEqual(ids);
+
+    const approveEntry = body.entries[2]!;
+    expect(Object.keys(approveEntry).sort()).toEqual(
+      ["action", "actorAccount", "actorDevice", "auditNote", "createdAt", "dappId", "domainProof", "id", "revision", "senderClass"].sort(),
+    );
+    expect(approveEntry.actorAccount).toBe(ADMIN_ACCOUNT);
+    expect(typeof approveEntry.actorDevice).toBe("string");
+    expect(approveEntry.auditNote).toBe("ok");
+    expect(approveEntry.domainProof).toBeTruthy();
+    expect(approveEntry.senderClass).toBe("standard");
+    expect(approveEntry.createdAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    const suspendEntry = body.entries[1]!;
+    expect(suspendEntry.domainProof).toBeUndefined();
+    expect(suspendEntry.auditNote).toBeUndefined();
+
+    // Cursor pagination, newest first
+    const p1 = await ctx.app.inject({ method: "GET", url: "/v1/admin/notify/audit?limit=2", headers: auth });
+    const b1 = p1.json() as { entries: Array<{ id: number }>; nextCursor: string | null };
+    expect(b1.entries.map((e) => e.id)).toEqual(ids.slice(0, 2));
+    expect(b1.nextCursor).toBeTruthy();
+    const p2 = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/admin/notify/audit?limit=2&cursor=" + encodeURIComponent(b1.nextCursor!),
+      headers: auth,
+    });
+    const b2 = p2.json() as { entries: Array<{ id: number }>; nextCursor: string | null };
+    expect(b2.entries.map((e) => e.id)).toEqual(ids.slice(2));
+    expect(b2.nextCursor).toBeNull();
+
+    for (const q of ["limit=101", "limit=0", "limit=abc", "cursor=***"]) {
+      const res = await ctx.app.inject({ method: "GET", url: "/v1/admin/notify/audit?" + q, headers: auth });
+      expect(res.statusCode, q).toBe(400);
+    }
+    expect((await ctx.app.inject({ method: "GET", url: "/v1/admin/notify/audit?limit=100", headers: auth })).statusCode).toBe(200);
+
+    const missing = await ctx.app.inject({ method: "GET", url: "/v1/notify/dapps/dapp_ffffffffffffffffffffffffffffffff" });
+    const nonAdmin = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/admin/notify/audit",
+      headers: { authorization: "Bearer " + otherLogin.access },
+    });
+    const anon = await ctx.app.inject({ method: "GET", url: "/v1/admin/notify/audit" });
+    expect(nonAdmin.statusCode).toBe(404);
+    expect(nonAdmin.body).toBe(missing.body);
+    expect(anon.statusCode).toBe(404);
+    expect(anon.body).toBe(missing.body);
+  });
+
+  it("B18 setSenderClass: admin wallet signature sets standard|official without changing status, revision or keys; single-use, action-bound, audited", async () => {
+    const proofs = new Map<string, ProofEntry>();
+    const ctx = await setup(proofs);
+    const adminLogin = await issueAccess(ctx, ADMIN_ACCOUNT, generateDevice());
+    const adminWallet = makeWallet(ctx, ADMIN_ACCOUNT);
+    const otherLogin = await issueAccess(ctx, OTHER_ACCOUNT, generateDevice());
+    const wallet = makeWallet(ctx, DAPP_ACCOUNT);
+    const { ch, reg } = await registerPending(ctx, DAPP_ACCOUNT, wallet, "SaucerSwap");
+    expect(reg.statusCode).toBe(201);
+    proofs.set(PROOF_URL, { status: 200, body: { dappId: ch.dappId, account: DAPP_ACCOUNT } });
+    expect((await adminAct(ctx, adminLogin.access, adminWallet, "approve", ch.dappId, 1)).res.statusCode).toBe(200);
+
+    // Give the dApp an active API key row to prove keys are untouched
+    await ctx.db.insert(notifyApiKeys).values({
+      keyId: "ab".repeat(16),
+      dappId: ch.dappId,
+      keyHash: "cd".repeat(32),
+      expiresAt: new Date(Date.now() + 86_400_000),
+    });
+    const before = (await ctx.db.select().from(notifyDapps).where(eq(notifyDapps.dappId, ch.dappId)))[0]!;
+    const url = "/v1/admin/notify/dapps/" + ch.dappId + "/sender-class";
+    const auth = { authorization: "Bearer " + adminLogin.access };
+
+    const challenge = async (action: string, revision: number) => {
+      const res = await ctx.app.inject({
+        method: "POST",
+        url: "/v1/admin/notify/challenge",
+        headers: auth,
+        payload: { action, dappId: ch.dappId, revision },
+      });
+      expect(res.statusCode).toBe(200);
+      return res.json() as { challengeId: string; text: string };
+    };
+
+    // Non-admin gets the identical 404
+    const missing = await ctx.app.inject({ method: "GET", url: "/v1/notify/dapps/dapp_ffffffffffffffffffffffffffffffff" });
+    const nonAdmin = await ctx.app.inject({
+      method: "POST",
+      url,
+      headers: { authorization: "Bearer " + otherLogin.access },
+      payload: { revision: 2, challengeId: encodeBase64Url(new Uint8Array(16)), walletSignature: signWallet(wallet.priv, "x"), senderClass: "official" },
+    });
+    expect(nonAdmin.statusCode).toBe(404);
+    expect(nonAdmin.body).toBe(missing.body);
+
+    // Admin JWT alone (no signature) is rejected by the schema
+    expect((await ctx.app.inject({ method: "POST", url, headers: auth, payload: { revision: 2, senderClass: "official" } })).statusCode).toBe(400);
+    // Invalid senderClass
+    const cBad = await challenge("setSenderClass", 2);
+    expect((await ctx.app.inject({
+      method: "POST",
+      url,
+      headers: auth,
+      payload: { revision: 2, challengeId: cBad.challengeId, walletSignature: signWallet(adminWallet.priv, cBad.text), senderClass: "security" },
+    })).statusCode).toBe(400);
+
+    // A challenge signed for "suspend" cannot be used for setSenderClass
+    const cSuspend = await challenge("suspend", 2);
+    const crossAction = await ctx.app.inject({
+      method: "POST",
+      url,
+      headers: auth,
+      payload: { revision: 2, challengeId: cSuspend.challengeId, walletSignature: signWallet(adminWallet.priv, cSuspend.text), senderClass: "official" },
+    });
+    expect(crossAction.statusCode).toBe(401);
+
+    // Signed text binds the action name
+    const c1 = await challenge("setSenderClass", 2);
+    expect(JSON.parse(c1.text)[1]).toBe("setSenderClass");
+
+    // Wrong signer
+    const wrongSigner = await ctx.app.inject({
+      method: "POST",
+      url,
+      headers: auth,
+      payload: { revision: 2, challengeId: c1.challengeId, walletSignature: signWallet(wallet.priv, c1.text), senderClass: "official" },
+    });
+    expect(wrongSigner.statusCode).toBe(401);
+
+    // Stale revision
+    const stale = await ctx.app.inject({
+      method: "POST",
+      url,
+      headers: auth,
+      payload: { revision: 1, challengeId: c1.challengeId, walletSignature: signWallet(adminWallet.priv, c1.text), senderClass: "official" },
+    });
+    expect(stale.statusCode).toBe(409);
+
+    // Expired challenge
+    const cExp = await challenge("setSenderClass", 2);
+    await ctx.db.update(notifyChallenges).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(notifyChallenges.challengeId, cExp.challengeId));
+    const expired = await ctx.app.inject({
+      method: "POST",
+      url,
+      headers: auth,
+      payload: { revision: 2, challengeId: cExp.challengeId, walletSignature: signWallet(adminWallet.priv, cExp.text), senderClass: "official" },
+    });
+    expect(expired.statusCode).toBe(401);
+
+    // Valid: standard -> official
+    const ok = await ctx.app.inject({
+      method: "POST",
+      url,
+      headers: auth,
+      payload: { revision: 2, challengeId: c1.challengeId, walletSignature: signWallet(adminWallet.priv, c1.text), senderClass: "official", auditNote: "wallet partner" },
+    });
+    expect(ok.statusCode).toBe(200);
+    expect(ok.json().senderClass).toBe("official");
+    expect(ok.json().status).toBe("approved");
+    expect(ok.json().revision).toBe(2);
+
+    // Replay fails (single-use)
+    const replay = await ctx.app.inject({
+      method: "POST",
+      url,
+      headers: auth,
+      payload: { revision: 2, challengeId: c1.challengeId, walletSignature: signWallet(adminWallet.priv, c1.text), senderClass: "standard" },
+    });
+    expect(replay.statusCode).toBe(401);
+
+    // Revoke official without suspend + reapprove
+    const c2 = await challenge("setSenderClass", 2);
+    const revoke = await ctx.app.inject({
+      method: "POST",
+      url,
+      headers: auth,
+      payload: { revision: 2, challengeId: c2.challengeId, walletSignature: signWallet(adminWallet.priv, c2.text), senderClass: "standard" },
+    });
+    expect(revoke.statusCode).toBe(200);
+    expect(revoke.json().senderClass).toBe("standard");
+    expect(revoke.json().status).toBe("approved");
+
+    const after = (await ctx.db.select().from(notifyDapps).where(eq(notifyDapps.dappId, ch.dappId)))[0]!;
+    expect(after.status).toBe(before.status);
+    expect(after.revision).toBe(before.revision);
+    const keys = await ctx.db.select().from(notifyApiKeys).where(eq(notifyApiKeys.dappId, ch.dappId));
+    expect(keys).toHaveLength(1);
+    expect(keys[0]!.revokedAt).toBeNull();
+
+    const audit = await ctx.db.select().from(notifyAdminAudit).where(eq(notifyAdminAudit.dappId, ch.dappId));
+    const setRows = audit.filter((a) => a.action === "setSenderClass");
+    expect(setRows.map((a) => a.senderClass)).toEqual(["official", "standard"]);
+    expect(setRows[0]!.note).toBe("wallet partner");
+    expect(setRows[0]!.actorAccount).toBe(ADMIN_ACCOUNT);
+
+    const list = await ctx.app.inject({ method: "GET", url: "/v1/admin/notify/audit", headers: auth });
+    const entries = (list.json() as { entries: Array<{ action: string; senderClass?: string; auditNote?: string }> }).entries;
+    expect(entries[0]!.action).toBe("setSenderClass");
+    expect(entries[0]!.senderClass).toBe("standard");
+    expect(entries[1]!.auditNote).toBe("wallet partner");
   });
 });

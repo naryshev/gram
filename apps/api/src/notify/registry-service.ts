@@ -316,10 +316,12 @@ export async function listAdminDapps(
   return { dapps: page.map(rowToDapp), nextCursor };
 }
 
+export type AdminAction = "approve" | "reject" | "suspend" | "setSenderClass";
+
 export async function createAdminChallenge(
   db: Database,
   adminAccount: string,
-  input: { action: "approve" | "reject" | "suspend"; dappId: string; revision: number },
+  input: { action: AdminAction; dappId: string; revision: number },
   now = new Date(),
 ) {
   const target = await db
@@ -366,7 +368,7 @@ async function verifyAndConsumeAdminChallenge(
   runtime: ApiRuntime,
   input: {
     adminAccount: string;
-    action: "approve" | "reject" | "suspend";
+    action: AdminAction;
     dappId: string;
     revision: number;
     challengeId: string;
@@ -690,13 +692,13 @@ export async function listAdminAudit(
     entries: page.map((r) => ({
       id: r.id,
       actorAccount: r.actorAccount,
-      actorDeviceId: r.actorDeviceId,
+      actorDevice: r.actorDeviceId,
       action: r.action,
       dappId: r.dappId,
       revision: r.revision,
-      proofResult: r.proofResult ?? null,
-      senderClass: (r.senderClass as DappSenderClass | null) ?? null,
-      note: r.note ?? null,
+      ...(r.proofResult !== null && r.proofResult !== undefined ? { domainProof: r.proofResult } : {}),
+      ...(r.senderClass !== null ? { senderClass: r.senderClass as DappSenderClass } : {}),
+      ...(r.note !== null ? { auditNote: r.note } : {}),
       createdAt: formatUtcSecond(r.createdAt),
     })),
     nextCursor,
@@ -783,4 +785,64 @@ export async function reverifyApprovedDapps(
     }
   }
   return { checked: approved.length, suspended };
+}
+
+export async function setDappSenderClass(
+  db: Database,
+  runtime: ApiRuntime,
+  actor: { account: string; deviceId: string },
+  dappId: string,
+  input: {
+    revision: number;
+    challengeId: string;
+    walletSignature: string;
+    senderClass: DappSenderClass;
+    auditNote?: string;
+  },
+  now = new Date(),
+): Promise<Dapp> {
+  return db.transaction(async (tx) => {
+    const txDb = tx as unknown as Database;
+    const rows = await txDb.select().from(notifyDapps).where(eq(notifyDapps.dappId, dappId)).limit(1);
+    const existing = rows[0];
+    if (!existing) throw notFoundError();
+    if (existing.revision !== input.revision) {
+      throw new HttpError(409, ErrorCode.CONFLICT, "revision conflict");
+    }
+
+    await verifyAndConsumeAdminChallenge(
+      txDb,
+      runtime,
+      {
+        adminAccount: actor.account,
+        action: "setSenderClass",
+        dappId,
+        revision: input.revision,
+        challengeId: input.challengeId,
+        walletSignature: input.walletSignature,
+      },
+      now,
+    );
+
+    const updated = await txDb
+      .update(notifyDapps)
+      .set({ senderClass: input.senderClass, updatedAt: now })
+      .where(and(eq(notifyDapps.dappId, dappId), eq(notifyDapps.revision, input.revision)))
+      .returning();
+    if (!updated[0]) throw new HttpError(409, ErrorCode.CONFLICT, "revision conflict");
+
+    await txDb.insert(notifyAdminAudit).values({
+      actorAccount: actor.account,
+      actorDeviceId: actor.deviceId,
+      action: "setSenderClass",
+      dappId,
+      revision: updated[0].revision,
+      proofResult: null,
+      senderClass: input.senderClass,
+      note: input.auditNote ?? null,
+      createdAt: now,
+    });
+
+    return rowToDapp(updated[0]);
+  });
 }
