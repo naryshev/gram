@@ -1511,6 +1511,7 @@ function sessionFromConnector(connector: ConnectorHandle, accountId: string): He
   return {
     accountId,
     network: "mainnet",
+    kind: "walletconnect",
     walletName: "Hedera wallet",
     async signMessage() {
       throw new Error(WALLET_SIGN_TYPED_ONLY_MESSAGE);

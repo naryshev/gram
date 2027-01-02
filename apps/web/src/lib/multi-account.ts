@@ -374,6 +374,10 @@ export function sessionForStoredAccount(
   const stored: HederaWalletSession = {
     accountId: entry.accountId,
     network: entry.network,
+    get kind() {
+      const live = getLiveWalletSession(entry.accountId);
+      return live?.kind ?? "walletconnect";
+    },
     walletName: entry.walletName,
     async signMessage(ascii: string) {
       return (await requireLive()).signMessage(ascii);

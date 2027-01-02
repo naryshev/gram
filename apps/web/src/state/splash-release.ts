@@ -55,13 +55,14 @@ export function gateSessionUntilSplashRelease(session: WalletSession): WalletSes
   markSessionNotLive(session);
   const gated: WalletSession = {
     ...session,
+    kind: session.kind,
     async signMessage(ascii) {
       await waitForSplashRelease();
       return session.signMessage(ascii);
     },
   };
   // Only wrap methods the inner session actually defines. A missing method must
-  // stay missing so signWalletBinding can fall back to signMessage.
+  // stay missing. Memory and DEV sessions may then fall back to signMessage.
   const signBinding = gateDefinedMethod(session, session.signBinding);
   if (signBinding) gated.signBinding = signBinding;
   else delete gated.signBinding;
