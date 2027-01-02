@@ -429,6 +429,17 @@ export interface EnsureReadyOptions {
   explicitDeviceLink?: boolean;
 }
 
+/** Max 100-envelope pages drained per backfill pass (20,000 envelopes; larger gaps resume from persisted cursor). */
+export const MAX_TOPIC_BACKFILL_PAGES = 200;
+/** Smaller per-poll page cap for inbox drains (e.g. when inbox cursor is held on transient Welcome errors). */
+export const MAX_INBOX_POLL_PAGES = 20;
+/** Hard upper bound on messages accepted per topic page (defends against oversized server pages). */
+export const MAX_TOPIC_PAGE_MESSAGES = 100;
+/** Max decoded envelope payload size in bytes (protocol MAX_CHUNKS 6 * CHUNK_SIZE 1024 = 6 KiB). */
+export const MAX_TOPIC_ENVELOPE_BYTES = 6 * 1024;
+/** Per-pass wall-clock budget for multi-page backfill; stops cleanly and resumes from persisted cursor. */
+export const MAX_BACKFILL_PASS_MS = 10_000;
+
 export const CONNECTION_INTERRUPTED_MESSAGE =
   "Connection interrupted while returning from your wallet. Tap Refresh or try again.";
 
@@ -2913,10 +2924,13 @@ export function createChatService(
     afterSeq: number,
     interactive: boolean,
     maxSeqLimit?: number,
+    maxPages = MAX_TOPIC_BACKFILL_PAGES,
   ): Promise<LedgerMessage[]> {
     const collected: LedgerMessage[] = [];
     let pageCursor = afterSeq;
-    for (let page = 0; page < 10; page += 1) {
+    const passStartedAt = Date.now();
+    for (let page = 0; page < maxPages; page += 1) {
+      if (page > 0 && Date.now() - passStartedAt >= MAX_BACKFILL_PASS_MS) break;
       const batch = await readTopic(topicId, pageCursor, interactive);
       if (batch.length === 0) break;
       let maxSeq = pageCursor;
@@ -2928,7 +2942,7 @@ export function createChatService(
         }
       }
       if (maxSeqLimit !== undefined && maxSeq >= maxSeqLimit) break;
-      if (batch.length < 100 || maxSeq <= pageCursor) break;
+      if (batch.length < MAX_TOPIC_PAGE_MESSAGES || maxSeq <= pageCursor) break;
       pageCursor = maxSeq;
     }
     return collected;
@@ -3378,9 +3392,9 @@ export function createChatService(
             topicId,
             query,
           );
-      return result.messages.flatMap((message) => {
+      return result.messages.slice(0, MAX_TOPIC_PAGE_MESSAGES).flatMap((message) => {
         const payload = decodeBase64Url(message.payload);
-        if (!payload) return [];
+        if (!payload || payload.byteLength > MAX_TOPIC_ENVELOPE_BYTES) return [];
         return [
           {
             topicId,
@@ -3392,7 +3406,9 @@ export function createChatService(
         ];
       });
     }
-    return mirror.getMessages(topicId, { afterSequence, limit: 100 });
+    return (await mirror.getMessages(topicId, { afterSequence, limit: MAX_TOPIC_PAGE_MESSAGES }))
+      .slice(0, MAX_TOPIC_PAGE_MESSAGES)
+      .filter((message) => message.payload.byteLength <= MAX_TOPIC_ENVELOPE_BYTES);
   }
 
   function localSelfNotes(accountId: string): LocalEnvelope[] {
@@ -7334,7 +7350,9 @@ export function createChatService(
       const messages: LedgerMessage[] = [];
       try {
         let pageCursor = thread.cursor;
-        for (let page = 0; page < 10; page += 1) {
+        const passStartedAt = Date.now();
+        for (let page = 0; page < MAX_TOPIC_BACKFILL_PAGES; page += 1) {
+          if (page > 0 && Date.now() - passStartedAt >= MAX_BACKFILL_PASS_MS) break;
           const batch = await readTopic(thread.topicId, pageCursor, interactive);
           if (batch.length === 0) break;
           messages.push(...batch);
@@ -7343,7 +7361,7 @@ export function createChatService(
             maxSeq = Math.max(maxSeq, m.lastSeq);
             topicHeadSeq.set(thread.topicId, Math.max(topicHeadSeq.get(thread.topicId) ?? 0, m.lastSeq));
           }
-          if (batch.length < 100 || maxSeq <= pageCursor) break;
+          if (batch.length < MAX_TOPIC_PAGE_MESSAGES || maxSeq <= pageCursor) break;
           pageCursor = maxSeq;
         }
       } finally {
