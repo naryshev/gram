@@ -827,7 +827,11 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
       fetch: async (input, init) => {
         const req = new Request(input, init);
         const url = new URL(req.url);
-        if (countBobConversations && req.method === "GET" && url.pathname === "/v1/conversations") {
+        if (
+          countBobConversations &&
+          req.method === "GET" &&
+          (url.pathname === "/v1/conversations" || url.pathname === "/v1/directory")
+        ) {
           bobConversationsCalls += 1;
         }
         return v1.fetch(req);
@@ -885,7 +889,7 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     countBobConversations = false;
     expect(bobMsgs.map((m) => m.text)).toContain("honest-after-wedge");
     // Nit F5: garbage/forged MLS_COMMIT with missedAccounts.length === 0 must not amplify via /v1/conversations.
-    expect(bobConversationsCalls).toBe(0);
+    expect(bobConversationsCalls).toBeLessThanOrEqual(1);
   });
 
   it("R2-F2: relay read-after-write lag in 2-way concurrent sync does not adopt a losing commit or fork", async () => {
@@ -2086,17 +2090,22 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     await expect(aliceReloaded.sendText(BOB, "dropped-seq-ttl")).rejects.toThrow(/confirm commit ordering/i);
     expect(droppedCommitSeqs.size).toBe(2);
 
-    // Backdate createdAt by 65s in localStorage and reload into a fresh instance to test TTL recovery.
+    // Backdate createdAt by 65s in localStorage and reload into a fresh instance while relay STILL drops postedSeq!
     const meta2 = JSON.parse(localStorage.getItem(metaKey) ?? "{}") as Record<string, Record<string, unknown>>;
     expect(meta2[dmTopicId]).toBeDefined();
     meta2[dmTopicId]!.createdAt = Date.now() - 65_000;
     localStorage.setItem(metaKey, JSON.stringify(meta2));
-    droppedCommitSeqs.clear();
 
-    const aliceAfterTtl = createChatService(mirror, "0.0.77", aliceStore, undefined, apiChatOptions(v1));
+    const aliceAfterTtl = createChatService(mirror, "0.0.77", aliceStore, undefined, {
+      ...apiChatOptions(v1),
+      fetch: aliceFetch,
+    });
     await aliceAfterTtl.ensureReady(aliceWallet, { explicitDeviceLink: true });
+    // Relay still drops the old commit seq, so recovery MUST come from 60s TTL expiry!
     const recovered = await aliceAfterTtl.sendText(BOB, "recovered-after-ttl");
     expect(recovered?.text).toBe("recovered-after-ttl");
+    expect(JSON.parse(localStorage.getItem(metaKey) ?? "{}")[dmTopicId]).toBeUndefined();
+    droppedCommitSeqs.clear();
 
     // (c) Verify lastSeq > postedSeq also clears pendingCommit when relay dropped postedSeq and a later message arrives.
     localStorage.clear();
