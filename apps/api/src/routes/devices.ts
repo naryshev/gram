@@ -60,6 +60,9 @@ const DirectoryBatchBodySchema = z
   })
   .strict();
 
+export const PREPARE_RATE_LIMIT_PER_ACCOUNT = 20;
+export const PREPARE_RATE_LIMIT_PER_IP = 30;
+
 export const deviceRoutes: FastifyPluginAsync<{
   db: Database;
   jwtSecret: string;
@@ -77,7 +80,8 @@ export const deviceRoutes: FastifyPluginAsync<{
       },
     },
     async (request) => {
-      rateLimiter.hit(`prepare:${request.ip}`, 5, 60 * 60 * 1000);
+      rateLimiter.hit(`prepare:acct:${request.body.account}`, PREPARE_RATE_LIMIT_PER_ACCOUNT, 60 * 60 * 1000);
+      rateLimiter.hit(`prepare:ip:${request.ip}`, PREPARE_RATE_LIMIT_PER_IP, 60 * 60 * 1000);
       return prepareDevice(
         opts.db,
         opts.runtime,
