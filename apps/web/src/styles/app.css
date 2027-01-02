@@ -1588,17 +1588,6 @@ textarea {
   flex: 1 1 auto;
 }
 
-.pay-sheet-recipient-name {
-  font:
-    700 15px/1.2 Figtree,
-    system-ui,
-    sans-serif;
-  color: var(--ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .pay-sheet-recipient-id {
   font:
     500 12px/1.2 Figtree,
@@ -1607,16 +1596,17 @@ textarea {
   color: var(--muted);
 }
 
-.pay-sheet-mode-tag {
-  flex: 0 0 auto;
-  padding: 3px 9px;
-  border-radius: 999px;
-  background: var(--surface-hover);
-  color: var(--muted);
+.pay-sheet .pay-sheet-heading {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
   font:
-    600 12px/1.2 Figtree,
+    600 15px/1.2 Figtree,
     system-ui,
     sans-serif;
+  text-wrap: nowrap;
 }
 
 .pay-sheet-amount-wrap {
@@ -1631,58 +1621,98 @@ textarea {
   align-items: baseline;
   justify-content: center;
   gap: 6px;
-  width: 100%;
-  max-width: 260px;
-  padding: 8px 16px;
-  border-radius: 16px;
-  border: 1px solid var(--card-border);
-  background: var(--panel);
-  transition: border-color var(--dur-fast) ease;
+  width: fit-content;
+  min-width: 112px;
+  max-width: 100%;
+  padding: 4px 8px 6px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
 }
 
 .pay-amount-field:focus-within {
-  border-color: var(--ink);
+  border-bottom-color: var(--ink);
+  box-shadow: 0 1px 0 0 var(--ink);
 }
 
-.pay-amount-field.is-invalid {
-  border-color: var(--err);
+.pay-amount-field.is-invalid,
+.pay-amount-field.is-invalid:focus-within {
+  border-bottom-color: var(--err);
+  box-shadow: 0 1px 0 0 var(--err);
 }
 
 .pay-amount-field.is-locked {
-  background: transparent;
-  border-color: transparent;
+  border-bottom-color: transparent;
 }
 
-.pay-sheet .pay-amount-input {
-  width: 100%;
+.pay-amount-sizer {
+  display: inline-grid;
+  grid-template-columns: minmax(0, 1fr);
+  flex: 0 1 auto;
   min-width: 0;
-  height: 52px;
+  max-width: 100%;
+  font:
+    800 52px/1.2 Gabarito,
+    Figtree,
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+.pay-amount-sizer::after {
+  content: attr(data-value);
+  grid-area: 1 / 1;
+  visibility: hidden;
+  white-space: pre;
+  pointer-events: none;
+  padding-inline-end: 2px;
+  user-select: none;
+}
+
+:root .pay-sheet .pay-amount-sizer input.pay-amount-input {
+  appearance: none;
+  grid-area: 1 / 1;
+  width: 0;
+  min-width: 100%;
+  max-width: 100%;
+  height: auto;
+  min-height: 0;
+  margin: 0;
   padding: 0;
   border: 0;
+  border-radius: 0;
   background: transparent;
+  box-shadow: none;
   color: var(--ink);
   text-align: center;
   font:
-    800 42px/1.05 Gabarito,
+    800 52px/1.2 Gabarito,
     Figtree,
     sans-serif;
   font-variant-numeric: tabular-nums;
   outline: none;
 }
 
-.pay-amount-input::placeholder {
-  color: var(--muted);
-  opacity: 0.45;
+@media (max-width: 767px) {
+  /* Larger than the 16px minimum that prevents iOS zoom on focus. */
+  :root .pay-sheet .pay-amount-sizer input.pay-amount-input {
+    font-size: 52px !important;
+  }
 }
 
-.pay-amount-input:focus-visible {
+.pay-amount-input::placeholder {
+  color: var(--muted);
+  opacity: 1;
+}
+
+:root .pay-sheet .pay-amount-sizer input.pay-amount-input:focus-visible {
   outline: none;
 }
 
 .pay-amount-unit {
   flex: 0 0 auto;
   font:
-    800 32px/1.1 Gabarito,
+    700 36px/1.2 Gabarito,
     Figtree,
     sans-serif;
   color: var(--muted);

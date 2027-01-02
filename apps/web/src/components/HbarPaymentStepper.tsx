@@ -123,16 +123,13 @@ export function HbarPaymentStepper({
             )}
           </div>
           <div className="pay-sheet-recipient-copy">
-            <span className="pay-sheet-recipient-name">
-              {recipientName ?? recipient.accountId}
-            </span>
+            <h2 className="pay-sheet-heading">
+              {isRequest ? "Request from" : "Send to"} {recipientName ?? recipient.accountId}
+            </h2>
             {recipientName ? (
               <span className="pay-sheet-recipient-id">{recipient.accountId}</span>
             ) : null}
           </div>
-          <span className="pay-sheet-mode-tag">
-            {lockedAmount ? "Pay request" : isRequest ? "Request" : "Send"}
-          </span>
         </div>
       ) : null}
 
@@ -141,33 +138,35 @@ export function HbarPaymentStepper({
           {isRequest ? "Request HBAR amount" : "HBAR amount"}
         </label>
         <div className={`pay-amount-field${showError ? " is-invalid" : ""}${lockedAmount ? " is-locked" : ""}`}>
-          <input
-            ref={inputRef}
-            id={inputId}
-            className="pay-amount-input"
-            type="text"
-            inputMode="decimal"
-            autoComplete="off"
-            autoFocus={!lockedAmount}
-            readOnly={lockedAmount}
-            placeholder="0"
-            value={raw}
-            aria-label={isRequest ? "Request HBAR amount" : "HBAR amount"}
-            aria-invalid={showError ? "true" : undefined}
-            aria-describedby={
-              [balanceTinybars !== null && !isRequest ? balanceId : "", showError ? hintId : ""]
-                .filter(Boolean)
-                .join(" ") || undefined
-            }
-            onChange={(event) => {
-              if (lockedAmount) return;
-              setRaw(event.target.value);
-              setInteracted(true);
-            }}
-            onBlur={() => {
-              if (raw.trim().length > 0) setInteracted(true);
-            }}
-          />
+          <span className="pay-amount-sizer" data-value={raw || "0"}>
+            <input
+              ref={inputRef}
+              id={inputId}
+              className="pay-amount-input"
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              autoFocus={!lockedAmount}
+              readOnly={lockedAmount}
+              placeholder="0"
+              value={raw}
+              aria-label={isRequest ? "Request HBAR amount" : "HBAR amount"}
+              aria-invalid={showError ? "true" : undefined}
+              aria-describedby={
+                [balanceTinybars !== null && !isRequest ? balanceId : "", showError ? hintId : ""]
+                  .filter(Boolean)
+                  .join(" ") || undefined
+              }
+              onChange={(event) => {
+                if (lockedAmount) return;
+                setRaw(event.target.value);
+                setInteracted(true);
+              }}
+              onBlur={() => {
+                if (raw.trim().length > 0) setInteracted(true);
+              }}
+            />
+          </span>
           <span className="pay-amount-unit" aria-hidden="true">
             ℏ
           </span>

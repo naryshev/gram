@@ -52,7 +52,7 @@ describe("iMessage-style HBAR payment amount sheet", () => {
     const input = within(dialog).getByLabelText("HBAR amount");
     expect(input).toHaveAttribute("inputmode", "decimal");
     expect(input).toHaveFocus();
-    expect(within(dialog).getByText("0.0.5678")).toBeInTheDocument();
+    expect(within(dialog).getByRole("heading", { name: "Send to 0.0.5678" })).toBeInTheDocument();
     expect(within(dialog).getByText("Available: 5 ℏ")).toBeInTheDocument();
     expect(within(dialog).getByRole("button", { name: "Send" })).toBeDisabled();
   });
