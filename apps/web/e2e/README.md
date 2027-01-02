@@ -1,6 +1,6 @@
 # Embed Chromium e2e
 
-`pnpm --filter @gram/web test:e2e` runs `e2e/embed-chromium.mjs` against `apps/web/dist` in headless Chromium, so CI does not need a display.
+`pnpm --filter @gram/web test:e2e` runs `e2e/embed-chromium.mjs` against `apps/web/dist` in headless Chromium, so CI does not need a display. The page viewport is 1280×900 so the framed embed is fully on screen.
 
 1. Install dependencies with `pnpm install`.
 2. Install the Playwright browser with `pnpm --filter @gram/web exec playwright install --with-deps chromium`.

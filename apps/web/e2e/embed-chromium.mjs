@@ -81,7 +81,9 @@ function parentHtml(mode) {
         }
         if (type === "hedera-iframe-connect" && event.data.pairingString) {
           window.__connects += 1;
-          window.__gramE2ePair(event.data.pairingString);
+          Promise.resolve(window.__gramE2ePair(event.data.pairingString)).catch((error) => {
+            window.__gramE2ePairError = String(error);
+          });
         }
       });
     </script>
@@ -152,7 +154,7 @@ async function waitEnabled(frame, name) {
 const browser = await chromium.launch({ headless: true });
 try {
   {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     await page.goto(`http://127.0.0.1:${parentPort}/?answers=once`, {
       waitUntil: "domcontentloaded",
     });
@@ -173,7 +175,7 @@ try {
   }
 
   {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     await page.goto(`http://127.0.0.1:${parentPort}/?answers=once&margin=8`, {
       waitUntil: "networkidle",
     });
@@ -184,7 +186,7 @@ try {
   }
 
   async function pair(answers) {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     page.on("pageerror", (error) => console.log("PAGEERROR", error.message));
     await page.goto(`http://127.0.0.1:${parentPort}/?answers=${answers}`, {
       waitUntil: "networkidle",
@@ -197,7 +199,19 @@ try {
     await frame.getByRole("button", { name: "Connect" }).click();
     await waitEnabled(frame, "Confirm pairing");
     await frame.getByRole("button", { name: "Confirm pairing" }).click();
-    await frame.getByText("0.0.1234").waitFor({ timeout: 20000 });
+    try {
+      await frame.getByText("0.0.1234").waitFor({ timeout: 20000 });
+    } catch (cause) {
+      const detail = await frame.evaluate(() => document.body.innerText);
+      const wallet = await page.evaluate(() => ({
+        ready: window.__gramE2eWalletReady === true,
+        walletError: window.__gramE2eWalletError ?? null,
+        pairError: window.__gramE2ePairError ?? null,
+        queries: window.__queries,
+        connects: window.__connects,
+      }));
+      throw new Error(`pairing did not finish: ${detail} ${JSON.stringify(wallet)}`, { cause });
+    }
     const queries = await page.evaluate(() => window.__queries);
     const connects = await page.evaluate(() => window.__connects);
     await page.close();
@@ -213,7 +227,7 @@ try {
     );
   }
   {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     // Chromium exposes ancestorOrigins as a non-configurable own property, so
     // this route simulates a browser that does not provide the list.
     await page.route("**/assets/embed-*.js", async (route) => {
@@ -259,7 +273,7 @@ try {
   }
 
   {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     await page.goto(`http://127.0.0.1:${parentPort}/?answers=once`, { waitUntil: "networkidle" });
     const frame = await embedFrame(page);
     await waitEnabled(frame, "Connect");
@@ -270,7 +284,7 @@ try {
   }
 
   {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     await page.setContent(`<!doctype html>
       <body style="margin:0">
         <iframe id="embed" src="http://127.0.0.1:${appPort}/embed" style="position:absolute;left:40px;top:40px;width:480px;height:720px;border:0"></iframe>
@@ -290,7 +304,7 @@ try {
   }
 
   {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     await page.setContent(`<!doctype html>
       <body style="margin:0">
         <iframe id="embed" src="http://127.0.0.1:${appPort}/embed" style="position:absolute;left:40px;top:40px;width:480px;height:720px;border:0"></iframe>
@@ -308,7 +322,7 @@ try {
   }
 
   {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     await page.goto(`http://127.0.0.1:${parentPort}/?answers=once`, { waitUntil: "networkidle" });
     const frame = await embedFrame(page);
     await waitEnabled(frame, "Connect");
@@ -327,7 +341,7 @@ try {
   }
 
   {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     await page.goto(`http://127.0.0.1:${parentPort}/?answers=once`, { waitUntil: "networkidle" });
     const frame = await embedFrame(page);
     await waitEnabled(frame, "Connect");
@@ -357,7 +371,7 @@ try {
   }
 
   {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
     await page.goto(`http://127.0.0.1:${parentPort}/wrapper`, { waitUntil: "networkidle" });
     await page.waitForTimeout(800);
     const frame = page.frames().find((item) => item.url().includes("/embed"));
