@@ -34,7 +34,7 @@ What launch does, from an empty data dir:
 
 1. `initdb` a private Postgres cluster (does not use the shared `5432`/`gram` database).
 2. Drop and recreate `gram_verify` so leftover devices from a previous run cannot fill the 5-device cap.
-3. `NODE_ENV=development DATABASE_URL=... pnpm --filter @gram/api migrate` (SQL files in `apps/api/migrations/`, latest `0022_invite_target_conversation.sql`). There is no separate seed SQL; session seed is `seed-session.sh`.
+3. `NODE_ENV=development DATABASE_URL=... pnpm --filter @gram/api migrate` (SQL files in `apps/api/migrations/`). There is no separate seed SQL; session seed is `seed-session.sh`.
 4. Start the API with `GRAM_VERIFY=1`. Development uses the in-memory fake HCS relay (`HCS_LIVE=0`). Verify mode stamps that relay with wall-clock consensus times so the web client can verify device bindings (`issued-at` must not be ahead of consensus). The fixture registers `/v1/verify/*` only when `NODE_ENV` is `development` or `test`. Production refuses `GRAM_VERIFY`.
 5. Start Vite with the verify runtime. Production builds ignore `VITE_GRAM_VERIFY`.
 6. Install `playwright-core` into `/tmp/gram-verify/playwright` if needed (drives system Chrome).
@@ -85,7 +85,9 @@ One read-only check:
 .cursor/skills/verify-gram/scripts/doctor.sh
 ```
 
-It confirms recorded API/web/Postgres PIDs are alive, `git rev-parse HEAD` matches the launch commit, the instance ports have owners, `/healthz` and `/v1/verify/status` succeed, the web document is Gram, `schema_migrations` includes `0022_invite_target_conversation.sql`, and (if seeded) Alice's verify account key is present. Non-zero exit means do not drive.
+It confirms recorded API/web/Postgres PIDs are alive, `git rev-parse HEAD` matches the launch commit, the instance ports have owners, `/healthz` and `/v1/verify/status` succeed, the web document is Gram, the latest `schema_migrations` entry matches the latest SQL file in `apps/api/migrations/`, and (if seeded) Alice's verify account key is present. Non-zero exit means do not drive.
+
+Run `node .cursor/skills/verify-gram/scripts/doctor.test.mjs` to self-check the migration comparison without starting a stack.
 
 ## Drive
 

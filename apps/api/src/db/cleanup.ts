@@ -7,6 +7,8 @@ import {
   idempotency,
   refreshTokens,
   walletSigninChallenges,
+  appChallenges,
+  appRateLimits,
   wsTickets,
 } from "./schema.js";
 
@@ -21,6 +23,8 @@ export interface CleanupCounts {
   refreshTokens: number;
   idempotency: number;
   pendingDms: number;
+  appChallenges: number;
+  appRateLimits: number;
 }
 
 export async function cleanupEphemeralTables(
@@ -58,6 +62,11 @@ export async function cleanupEphemeralTables(
       .returning({ id: walletSigninChallenges.nonce }),
   ]);
 
+  const [aChallenges, aRates] = await Promise.all([
+    db.delete(appChallenges).where(lte(appChallenges.expiresAt, now)).returning({ id: appChallenges.challengeId }),
+    db.delete(appRateLimits).where(lte(appRateLimits.expiresAt, now)).returning({ id: appRateLimits.bucketKey }),
+  ]);
+
   return {
     authChallenges: challenges.length,
     walletSigninChallenges: walletChallenges.length,
@@ -66,6 +75,8 @@ export async function cleanupEphemeralTables(
     refreshTokens: tokens.length,
     idempotency: idemp.length,
     pendingDms: sweptPendingDms,
+    appChallenges: aChallenges.length,
+    appRateLimits: aRates.length,
   };
 }
 
