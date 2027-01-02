@@ -1,3 +1,4 @@
+import "../styles/thread-polish.css";
 import { useEffect, useId, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useNavigate } from "react-router";
 import { COMMUNITY_DESCRIPTION_MAX, COMMUNITY_NAME_MAX } from "@gram/api-client";
