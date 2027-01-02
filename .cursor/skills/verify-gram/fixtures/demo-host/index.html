@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Verify listing · Gram demo host</title>
+    <link rel="stylesheet" href="/host.css" />
+  </head>
+  <body>
+    <header>
+      <p class="kicker">Gram verify fixture · third-party origin</p>
+      <h1>Oak desk lamp</h1>
+      <p class="meta">Listing <code>listing-verify-1</code> · host origin <code id="host-origin"></code></p>
+    </header>
+    <main>
+      <section class="listing" aria-label="Listing">
+        <p>Used oak desk lamp. Message the seller in Gram. This page must never see chat plaintext or wallet keys.</p>
+        <dl>
+          <div><dt>Seller</dt><dd><code>0.0.910002</code></dd></div>
+          <div><dt>App context</dt><dd>listing id + title, passed into the Gram embed</dd></div>
+        </dl>
+      </section>
+      <section class="chat" aria-label="Gram chat">
+        <h2>Chat with seller</h2>
+        <p id="embed-status" role="status">Loading Gram embed…</p>
+        <div id="gram-embed-root"></div>
+      </section>
+    </main>
+    <script>
+      window.__GRAM_VERIFY_HOST__ = {
+        gramOrigin: "__GRAM_ORIGIN__",
+        listingId: "listing-verify-1",
+        listingTitle: "Oak desk lamp",
+        peerAccount: "0.0.910002",
+        theme: "light",
+      };
+    </script>
+    <script src="/host.js"></script>
+  </body>
+</html>

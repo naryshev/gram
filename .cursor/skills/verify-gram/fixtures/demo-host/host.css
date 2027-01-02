@@ -1,0 +1,35 @@
+:root {
+  color: #1b1b1b;
+  background: #f4f1ea;
+  font: 16px/1.45 Georgia, serif;
+}
+body {
+  margin: 0;
+  padding: 24px;
+}
+header,
+main {
+  max-width: 960px;
+  margin: 0 auto;
+}
+.kicker {
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  font: 12px/1.2 system-ui, sans-serif;
+}
+.listing,
+.chat {
+  background: #fff;
+  border: 1px solid #d7d0c4;
+  padding: 16px;
+  margin: 16px 0;
+}
+iframe[data-gram-embed] {
+  width: 100%;
+  min-height: 480px;
+  border: 1px solid #bbb;
+  background: #fff;
+}
+code {
+  font-family: ui-monospace, monospace;
+}

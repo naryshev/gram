@@ -10,6 +10,8 @@ INSTANCE="${GRAM_VERIFY_INSTANCE:-a}"
 PGPORT="${GRAM_VERIFY_PGPORT:-55432}"
 API_PORT="${GRAM_VERIFY_API_PORT:-3010}"
 WEB_PORT="${GRAM_VERIFY_WEB_PORT:-5180}"
+HOST_PORT="${GRAM_VERIFY_HOST_PORT:-5190}"
+UNREG_PORT="${GRAM_VERIFY_UNREG_PORT:-5192}"
 DB_NAME="${GRAM_VERIFY_DB:-gram_verify}"
 PGUSER_NAME="${GRAM_VERIFY_PGUSER:-gram}"
 PGPASSWORD_VALUE="${GRAM_VERIFY_PGPASSWORD:-gram}"
@@ -18,6 +20,8 @@ if [[ "$INSTANCE" != "a" ]]; then
   PGPORT="${GRAM_VERIFY_PGPORT:-55433}"
   API_PORT="${GRAM_VERIFY_API_PORT:-3011}"
   WEB_PORT="${GRAM_VERIFY_WEB_PORT:-5181}"
+  HOST_PORT="${GRAM_VERIFY_HOST_PORT:-5191}"
+  UNREG_PORT="${GRAM_VERIFY_UNREG_PORT:-5193}"
   DB_NAME="${GRAM_VERIFY_DB:-gram_verify_b}"
   RUN_ROOT="${GRAM_VERIFY_ROOT:-/tmp/gram-verify-b}"
   STATE_FILE="$RUN_ROOT/state.env"
@@ -88,6 +92,7 @@ DATABASE_URL="postgres://${PGUSER_NAME}:${PGPASSWORD_VALUE}@127.0.0.1:${PGPORT}/
   BLOB_STORE=memory \
   EXPLORE_INDEXER_ENABLED=false \
   GRAM_VERIFY=1 \
+  NOTIFY_API_ENABLED="${NOTIFY_API_ENABLED:-1}" \
   LOG_LEVEL=info \
   pnpm --filter @gram/api exec tsx src/index.ts
 ) >"$RUN_ROOT/logs/api.log" 2>&1 &
@@ -126,6 +131,30 @@ for _ in $(seq 1 80); do
 done
 curl -fsS "http://127.0.0.1:${WEB_PORT}/" | grep -q "Gram"
 
+HOST_ROOT="$SKILL_DIR/fixtures/demo-host"
+WEB_ORIGIN="http://127.0.0.1:${WEB_PORT}"
+(
+  node "$SCRIPT_DIR/serve-host.mjs" "$HOST_ROOT" "$HOST_PORT" "$WEB_ORIGIN"
+) >"$RUN_ROOT/logs/demo-host.log" 2>&1 &
+HOST_PID=$!
+(
+  node "$SCRIPT_DIR/serve-host.mjs" "$HOST_ROOT" "$UNREG_PORT" "$WEB_ORIGIN"
+) >"$RUN_ROOT/logs/unreg-host.log" 2>&1 &
+UNREG_PID=$!
+
+for _ in $(seq 1 40); do
+  if curl -fsS "http://127.0.0.1:${HOST_PORT}/" | grep -q "Oak desk lamp"; then
+    break
+  fi
+  if ! pid_alive "$HOST_PID"; then
+    echo "Demo host exited during startup. See $RUN_ROOT/logs/demo-host.log" >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+curl -fsS "http://127.0.0.1:${HOST_PORT}/" | grep -q "Oak desk lamp"
+curl -fsS "http://127.0.0.1:${UNREG_PORT}/" | grep -q "Oak desk lamp"
+
 COMMIT="$(git -C "$REPO_ROOT" rev-parse HEAD)"
 PG_PID="$("$PG_BIN/pg_ctl" -D "$PGDATA" status | sed -n 's/.*PID: \([0-9][0-9]*\).*/\1/p' | head -n1)"
 PW_DIR="$RUN_ROOT/playwright"
@@ -143,10 +172,16 @@ API_PORT=$API_PORT
 WEB_PORT=$WEB_PORT
 API_PID=$API_PID
 WEB_PID=$WEB_PID
+HOST_PORT=$HOST_PORT
+UNREG_PORT=$UNREG_PORT
+HOST_PID=$HOST_PID
+UNREG_PID=$UNREG_PID
 DB_NAME=$DB_NAME
 DATABASE_URL=$DATABASE_URL
 API_URL=http://127.0.0.1:$API_PORT
 WEB_URL=http://127.0.0.1:$WEB_PORT
+HOST_URL=http://127.0.0.1:$HOST_PORT
+UNREG_URL=http://127.0.0.1:$UNREG_PORT
 COMMIT=$COMMIT
 EVIDENCE_ROOT=$EVIDENCE_ROOT
 PW_DIR=$PW_DIR
@@ -160,6 +195,8 @@ fi
 
 echo "Gram verify instance $INSTANCE is ready."
 echo "  web  http://127.0.0.1:$WEB_PORT"
+echo "  host http://127.0.0.1:$HOST_PORT"
+echo "  unreg http://127.0.0.1:$UNREG_PORT"
 echo "  api  http://127.0.0.1:$API_PORT"
 echo "  db   $DATABASE_URL"
 echo "  pids api=$API_PID web=$WEB_PID postgres=${PG_PID:-unknown}"

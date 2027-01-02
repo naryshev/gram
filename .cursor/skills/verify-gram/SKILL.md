@@ -21,9 +21,11 @@ Default isolated instance (`a`):
 | Postgres | `127.0.0.1:55432`, database `gram_verify`, role `gram`/`gram` |
 | API | `http://127.0.0.1:3010` with `NODE_ENV=development` and `GRAM_VERIFY=1` |
 | Web | `http://127.0.0.1:5180` with `VITE_GRAM_API_URL=http://127.0.0.1:3010` and `VITE_GRAM_VERIFY=1` |
+| Demo host | `http://127.0.0.1:5190` (verify-only listing page; different origin from web) |
+| Unregistered host | `http://127.0.0.1:5192` (same fixture, origin not on any app allow-list) |
 | Evidence | `.cursor/skills/verify-gram/evidence/<timestamp>/` |
 
-A second instance can run beside the first: `GRAM_VERIFY_INSTANCE=b` uses `/tmp/gram-verify-b`, Postgres `55433`, API `3011`, web `5181`, database `gram_verify_b`.
+A second instance can run beside the first: `GRAM_VERIFY_INSTANCE=b` uses `/tmp/gram-verify-b`, Postgres `55433`, API `3011`, web `5181`, demo host `5191`, unregistered host `5193`, database `gram_verify_b`.
 
 ```sh
 .cursor/skills/verify-gram/scripts/launch.sh
@@ -34,16 +36,18 @@ What launch does, from an empty data dir:
 
 1. `initdb` a private Postgres cluster (does not use the shared `5432`/`gram` database).
 2. Drop and recreate `gram_verify` so leftover devices from a previous run cannot fill the 5-device cap.
-3. `NODE_ENV=development DATABASE_URL=... pnpm --filter @gram/api migrate` (SQL files in `apps/api/migrations/`, latest `0022_invite_target_conversation.sql`). There is no separate seed SQL; session seed is `seed-session.sh`.
-4. Start the API with `GRAM_VERIFY=1`. Development uses the in-memory fake HCS relay (`HCS_LIVE=0`). Verify mode stamps that relay with wall-clock consensus times so the web client can verify device bindings (`issued-at` must not be ahead of consensus). The fixture registers `/v1/verify/*` only when `NODE_ENV` is `development` or `test`. Production refuses `GRAM_VERIFY`.
+3. `NODE_ENV=development DATABASE_URL=... pnpm --filter @gram/api migrate` (SQL files in `apps/api/migrations/`). There is no separate seed SQL; session seed is `seed-session.sh`.
+4. Start the API with `GRAM_VERIFY=1` and `NOTIFY_API_ENABLED=1` (no-op until that flag exists). Development uses the in-memory fake HCS relay (`HCS_LIVE=0`). Verify mode stamps that relay with wall-clock consensus times so the web client can verify device bindings (`issued-at` must not be ahead of consensus). The fixture registers `/v1/verify/*` only when `NODE_ENV` is `development` or `test`. Production refuses `GRAM_VERIFY`.
 5. Start Vite with the verify runtime. Production builds ignore `VITE_GRAM_VERIFY`.
-6. Install `playwright-core` into `/tmp/gram-verify/playwright` if needed (drives system Chrome).
+6. Start the demo host and unregistered host from `fixtures/demo-host/` on ports `5190` and `5192`. Both iframe Gram at `/embed` with listing context. Wallet keys are never written on those origins.
+7. Install `playwright-core` into `/tmp/gram-verify/playwright` if needed (drives system Chrome).
 
 Ready means usable, not merely a bound port:
 
 - Postgres: `pg_isready` on the instance port.
 - API: `GET /healthz` returns `{"ok":true}` **and** `GET /v1/verify/status` returns `{"ok":true,"fakeRelay":true}`. Startup logs are `/tmp/gram-verify/logs/api.log`.
 - Web: `GET /` returns the Gram document. Vite logs are `/tmp/gram-verify/logs/web.log`.
+- Demo host: `GET /` on `:5190` returns the listing page. Unregistered host on `:5192` does the same.
 - After seed: `GET /v1/verify/accounts/0.0.910001` returns the synthetic ED25519 key.
 
 Repo defaults (not used by this skill, listed so you do not collide with them):
@@ -85,7 +89,7 @@ One read-only check:
 .cursor/skills/verify-gram/scripts/doctor.sh
 ```
 
-It confirms recorded API/web/Postgres PIDs are alive, `git rev-parse HEAD` matches the launch commit, the instance ports have owners, `/healthz` and `/v1/verify/status` succeed, the web document is Gram, `schema_migrations` includes `0022_invite_target_conversation.sql`, and (if seeded) Alice's verify account key is present. Non-zero exit means do not drive.
+It confirms recorded API/web/Postgres/demo-host PIDs are alive, `git rev-parse HEAD` matches the launch commit, the instance ports have owners, `/healthz` and `/v1/verify/status` succeed, the web document is Gram, the demo host listing is served, `schema_migrations` latest id matches the newest file in `apps/api/migrations/`, and (if seeded) Alice's verify account key is present. Non-zero exit means do not drive.
 
 ## Drive
 
@@ -93,6 +97,7 @@ Prefer this repo's Vitest harnesses for component logic (`apps/web/test/composer
 
 ```sh
 .cursor/skills/verify-gram/scripts/drive-send-dm.mjs
+.cursor/skills/verify-gram/scripts/drive-embed-messaging.mjs
 ```
 
 Real selectors and routes:
@@ -104,6 +109,7 @@ Real selectors and routes:
 - Composer: textbox `Message` (exact; `Search messages` also matches a substring), button `Send message`, `Composer actions`, menuitem `Send payment`.
 - Settings: heading `Settings`, search `Search settings`, radiogroup `Theme`.
 - Communities: `/servers`, button path New chat → `New community`, dialogs `Create a new community` / `New community`.
+- Embed host: listing `Oak desk lamp`, iframe `iframe[data-gram-embed]`. Gram `/embed` is HashPack pairing until the item 2 widget lands. Inject `gram-verify-wallet` only on the Gram web origin.
 
 Feature recipes: [features/README.md](features/README.md).
 
@@ -119,6 +125,8 @@ Proof standards:
 - Mocks are allowed only at the production boundary that already isolates HashPack / mainnet: the verify wallet + `/v1/verify` account keys. Do not mock Gram's own chat UI or API.
 
 `drive-send-dm.mjs` writes `01`–`05` screenshots, `06-db.txt`, and `result.json`.
+
+`drive-embed-messaging.mjs` writes probe self-test artifacts, `prereqs.json`, journey screenshots, and `result.json`. Each embed journey is `PASS`, `BLOCKED` (missing plan piece named), or `FAIL`. BLOCKED is not a pass.
 
 ## Cleanup
 
@@ -143,7 +151,9 @@ All of these are executable:
 .cursor/skills/verify-gram/scripts/seed-session.sh
 .cursor/skills/verify-gram/scripts/doctor.sh
 .cursor/skills/verify-gram/scripts/drive-send-dm.mjs
+.cursor/skills/verify-gram/scripts/drive-embed-messaging.mjs
+.cursor/skills/verify-gram/scripts/probe-self-test.mjs
 .cursor/skills/verify-gram/scripts/cleanup.sh
 ```
 
-Optional env: `GRAM_VERIFY_INSTANCE=b`, `GRAM_VERIFY_ROOT`, `GRAM_VERIFY_PGPORT`, `GRAM_VERIFY_API_PORT`, `GRAM_VERIFY_WEB_PORT`, `GRAM_VERIFY_DB`, `GRAM_VERIFY_EVIDENCE`, `GRAM_VERIFY_CHROME`.
+Optional env: `GRAM_VERIFY_INSTANCE=b`, `GRAM_VERIFY_ROOT`, `GRAM_VERIFY_PGPORT`, `GRAM_VERIFY_API_PORT`, `GRAM_VERIFY_WEB_PORT`, `GRAM_VERIFY_HOST_PORT`, `GRAM_VERIFY_UNREG_PORT`, `GRAM_VERIFY_DB`, `GRAM_VERIFY_EVIDENCE`, `GRAM_VERIFY_CHROME`.
