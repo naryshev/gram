@@ -1,4 +1,5 @@
 import { parseAccountId } from "./account.js";
+import { sanitizeDisplayNameOrNull } from "./display-name.js";
 
 export const HASHPACK_PROFILE_URL = "https://api.hashpack.app/user-profile/get";
 export const IPFS_HTTPS_GATEWAY = "https://ipfs.io/ipfs/";
@@ -106,7 +107,7 @@ export function viewProfile(accountId: string, profile: WalletProfile | null): W
   if (profile && profile.accountId === id && (profile.displayName || profile.avatarUrl)) {
     return {
       accountId: id,
-      displayName: profile.displayName ?? id,
+      displayName: sanitizeDisplayNameOrNull(profile.displayName) ?? id,
       avatarUrl: profile.avatarUrl,
       bio: profile.bio,
       sourceWallet: profile.sourceWallet,

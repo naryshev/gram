@@ -35,6 +35,7 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
   const [imageFailed, setImageFailed] = useState(false);
   const [verified, setVerified] = useState(false);
   const [hbar, setHbar] = useState<string | null>(null);
+  const [balanceSettled, setBalanceSettled] = useState(false);
   const [copied, setCopied] = useState(false);
   const [inviteCopied, setInviteCopied] = useState(false);
   const [status, setStatus] = useState("");
@@ -116,6 +117,12 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
     let cancelled = false;
     setVerified(false);
     setHbar(null);
+    setBalanceSettled(false);
+    let pending = 2;
+    const settle = () => {
+      pending -= 1;
+      if (!cancelled && pending === 0) setBalanceSettled(true);
+    };
     void runtime.chat
       .lookupWallet(parsed.accountId)
       .then((lookup) => {
@@ -126,11 +133,15 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
       })
       .catch(() => {
         if (!cancelled) setVerified(own);
-      });
-    void runtime.mirror.getAccount(parsed.accountId).then((account) => {
-      if (cancelled || !account) return;
-      setHbar(formatTinybars(account.tinybars));
-    });
+      })
+      .finally(settle);
+    runtime.mirror.getAccount(parsed.accountId).then(
+      (account) => {
+        if (cancelled || !account) return;
+        setHbar(formatTinybars(account.tinybars));
+      },
+      () => undefined,
+    ).finally(settle);
     return () => {
       cancelled = true;
     };
@@ -345,7 +356,7 @@ function ProfileCard({ accountId, onClose }: { accountId: string; onClose: () =>
             </p>
           ) : null}
           <p className="profile-card-balance">
-            {hbar === null ? "Balance unavailable" : `${hbar} ℏ`}
+            {hbar === null ? (balanceSettled ? "Balance unavailable" : "Loading balance…") : `${hbar} ℏ`}
           </p>
           {view.bio ? <p className="profile-card-bio">{view.bio}</p> : null}
           {own ? (

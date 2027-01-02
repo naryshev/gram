@@ -208,6 +208,7 @@ export function ChatsPage() {
   const appendMessage = useSession((state) => state.appendMessage);
   const setThread = useSession((state) => state.setThread);
   const [balanceTinybars, setBalanceTinybars] = useState<bigint | null>(null);
+  const [balanceFailed, setBalanceFailed] = useState(false);
   const [resendPrompt, setResendPrompt] = useState<{ id: number; text: string } | null>(null);
   const [retryError, setRetryError] = useState("");
   const resendResolveRef = useRef<((confirmed: boolean) => void) | null>(null);
@@ -290,9 +291,17 @@ export function ChatsPage() {
   useEffect(() => {
     if (!session) return;
     let cancelled = false;
-    void runtime.mirror.getAccount(session.accountId).then((account) => {
-      if (!cancelled) setBalanceTinybars(account?.tinybars ?? 0n);
-    });
+    setBalanceFailed(false);
+    runtime.mirror.getAccount(session.accountId).then(
+      (account) => {
+        if (!cancelled) setBalanceTinybars(account?.tinybars ?? 0n);
+      },
+      () => {
+        // Keep balanceTinybars null so payment checks stay "unknown", but stop
+        // showing the loading placeholder forever.
+        if (!cancelled) setBalanceFailed(true);
+      },
+    );
     return () => {
       cancelled = true;
     };
@@ -582,9 +591,7 @@ export function ChatsPage() {
               selfChat ? (
                 <ThreadAvatar accountId={current.accountId} label="You" fallback="Y" />
               ) : (
-                <div className="avatar thread-avatar" aria-hidden="true">
-                  {peerHandle.slice(0, 1).toUpperCase()}
-                </div>
+                <ThreadAvatar accountId={peerId ?? undefined} label={peerHandle || peerId || ""} />
               )
             }
             title={
@@ -595,7 +602,7 @@ export function ChatsPage() {
             subtitle={
               selfChat
                 ? current.accountId
-                : `${peerView.accountId} · ${balanceTinybars === null ? "…" : `${formatTinybars(balanceTinybars)} ℏ`}`
+                : `${peerView.accountId} · ${balanceTinybars === null ? (balanceFailed ? "Balance unavailable" : "…") : `${formatTinybars(balanceTinybars)} ℏ`}`
             }
             verified={!selfChat && !peerNotOnGram}
             profileAccountId={selfChat ? undefined : peerId}

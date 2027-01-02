@@ -22,6 +22,7 @@ import { useShell } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { GroupInvitePanel } from "./GroupInvitePanel.js";
 import { VerifiedMark } from "./VerifiedMark.js";
+import { ThreadAvatar } from "./ConversationSidebar.js";
 import { confirmIfFramed, runAfterFramedConfirmation } from "./FramedConfirm.js";
 
 const URL_RE = /https?:\/\/[^\s]+/gi;
@@ -111,9 +112,7 @@ function MemberLine({
   const parsed = parseAccountId(accountId);
   const body = (
     <>
-      <div className="avatar thread-avatar" aria-hidden="true">
-        {handle.slice(0, 1).toUpperCase()}
-      </div>
+      <ThreadAvatar accountId={parsed.ok ? parsed.accountId : undefined} label={handle} />
       <div>
         <div className="profile-footer-handle">
           <b>{handle}</b>

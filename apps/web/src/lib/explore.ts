@@ -45,7 +45,8 @@ export type ExploreQueryParse =
 export type ExploreFetchResult<T> =
   { ok: true; data: T } | { ok: false; unavailable: true } | { ok: false; notFound: true };
 
-const HANDLE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?(?:\.hbar)?$/;
+// Accepts the ASCII ".hbar" suffix and the HashPack ".ℏ" (U+210F) / ".ħ" (U+0127) forms.
+const HANDLE = /^[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9])?(?:\.(?:hbar|\u210f|\u0127))?$/i;
 const TINYBAR_STRING = /^(0|[1-9][0-9]*)$/;
 
 export const HANDLE_SEARCH_NEEDS_API =

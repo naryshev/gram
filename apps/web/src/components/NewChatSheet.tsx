@@ -18,12 +18,18 @@ import {
 } from "../lib/contact-groups.js";
 import {
   fetchExploreWallet,
+  fetchExploreWallets,
   parseExploreQuery,
   walletViewFromLookup,
   type ExploreWalletView,
 } from "../lib/explore.js";
 import { bookmarkFriend, mergedFriendsList, relationshipForAccount } from "../lib/friends.js";
 import { formatHandle } from "../lib/handles.js";
+import { EVM_ACCOUNT_MESSAGE } from "../lib/account.js";
+import {
+  WALLET_SEARCH_UNAVAILABLE,
+  walletSearchErrorMessage,
+} from "../lib/wallet-search-errors.js";
 import { openOrStartDm } from "../lib/pending-dms-store.js";
 import { viewProfile } from "../lib/profile.js";
 import { SEARCH_DEBOUNCE_MS } from "../lib/sidebar-search.js";
@@ -257,6 +263,9 @@ export function NewChatSheet({
   const [inviteCopied, setInviteCopied] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
   const [resolved, setResolved] = useState<ExploreWalletView | null>(null);
+  const [directory, setDirectory] = useState<ExploreWalletView[]>([]);
+  const [lookupError, setLookupError] = useState("");
+  const [lookupRetry, setLookupRetry] = useState(0);
   const [resolving, setResolving] = useState(false);
   const [composing, setComposing] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -366,49 +375,86 @@ export function NewChatSheet({
   const filteredSections = groupContacts(filtered);
   const hasContactResults = filtered.length > 0 || selfMatches;
 
-  // Resolve an exact 0.0.x / name.hbar query through the existing wallet discovery.
+  // Resolve the query: exact 0.0.x / handle lookup plus the directory prefix
+  // list, the same sources the sidebar search uses.
   useEffect(() => {
     setResolved(null);
+    setDirectory([]);
+    setLookupError("");
     setComposing(null);
     if (!searching || !session) {
       setResolving(false);
       return;
     }
-    const parsed = parseExploreQuery(query);
-    if (!parsed.ok) {
+    if (/^0x/i.test(query.trim())) {
       setResolving(false);
       return;
     }
+    const parsed = parseExploreQuery(query);
     let cancelled = false;
     setResolving(true);
     const timer = window.setTimeout(() => {
       void (async () => {
-        try {
-          let view: ExploreWalletView | null = null;
-          if (runtime.apiUrl) {
-            const exact = await fetchExploreWallet({
-              apiUrl: runtime.apiUrl,
-              accountOrHandle: parsed.value,
-            });
-            if (exact.ok) view = exact.data;
+        let view: ExploreWalletView | null = null;
+        let failure: unknown = null;
+        let unavailable = false;
+        const listed: ExploreWalletView[] = [];
+        if (runtime.apiUrl) {
+          if (parsed.ok) {
+            try {
+              const exact = await fetchExploreWallet({
+                apiUrl: runtime.apiUrl,
+                accountOrHandle: parsed.value,
+              });
+              if (exact.ok) view = exact.data;
+              else if ("unavailable" in exact) unavailable = true;
+            } catch (cause) {
+              failure = cause;
+            }
           }
-          if (!view && parsed.kind === "account") {
+          try {
+            const list = await fetchExploreWallets({
+              apiUrl: runtime.apiUrl,
+              q: query.trim(),
+            });
+            if (list.ok) listed.push(...list.data.items);
+            else unavailable = true;
+          } catch (cause) {
+            failure = failure ?? cause;
+          }
+        }
+        // Mirror Node fallback for an exact native account when the API had no answer.
+        if (!view && parsed.ok && parsed.kind === "account") {
+          try {
             const lookup = await runtime.chat.lookupWallet(parsed.value);
             view = walletViewFromLookup(lookup);
+          } catch (cause) {
+            failure = failure ?? cause;
           }
-          if (!cancelled) setResolved(view && view.account !== session.accountId ? view : null);
-        } catch {
-          if (!cancelled) setResolved(null);
-        } finally {
-          if (!cancelled) setResolving(false);
         }
+        if (cancelled) return;
+        const exactView = view && view.account !== session.accountId ? view : null;
+        const rows = listed.filter(
+          (item, index) =>
+            item.account !== session.accountId &&
+            item.account !== exactView?.account &&
+            listed.findIndex((other) => other.account === item.account) === index,
+        );
+        setResolved(exactView);
+        setDirectory(rows);
+        if (!exactView && rows.length === 0 && (failure !== null || unavailable)) {
+          setLookupError(
+            failure !== null ? walletSearchErrorMessage(failure) : WALLET_SEARCH_UNAVAILABLE,
+          );
+        }
+        setResolving(false);
       })();
     }, SEARCH_DEBOUNCE_MS);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [query, searching, runtime.apiUrl, runtime.chat, session]);
+  }, [query, searching, runtime.apiUrl, runtime.chat, session, lookupRetry]);
 
   async function openDm(accountId: string) {
     if (!session) return;
@@ -527,6 +573,60 @@ export function NewChatSheet({
     : null;
   const resolvedLabel = resolved ? resolved.handle ? formatHandle(resolved.handle) : resolved.account : "";
   const resolvedListed = resolved ? filtered.some((c) => c.accountId === resolved.account) : false;
+
+  const evmQuery = searching && /^0x/i.test(query.trim());
+  const parsedQuery = searching ? parseExploreQuery(query) : null;
+  const directoryRows = directory.filter(
+    (item) => !filtered.some((contact) => contact.accountId === item.account),
+  );
+  const noWalletResults =
+    searching && !resolving && !resolved && directoryRows.length === 0 && !lookupError && !evmQuery;
+  const unknownAccount = noWalletResults && parsedQuery?.ok === true && parsedQuery.kind === "account";
+  const lookupStatus = (
+    <>
+      {searching && resolving ? (
+        <p className="hint new-chat-search-loading" role="status">
+          Searching…
+        </p>
+      ) : null}
+      {evmQuery ? (
+        <p className="hint err" role="alert">
+          {EVM_ACCOUNT_MESSAGE}
+        </p>
+      ) : null}
+      {searching && !resolving && lookupError ? (
+        <p className="hint err new-chat-search-error" role="alert">
+          {lookupError}{" "}
+          <button
+            type="button"
+            className="ghost compact new-chat-search-retry"
+            onClick={() => setLookupRetry((tick) => tick + 1)}
+          >
+            Retry
+          </button>
+        </p>
+      ) : null}
+      {noWalletResults && (view === "add-friend" || !hasContactResults) ? (
+        <p className="note new-chat-search-empty">
+          {unknownAccount
+            ? "No Hedera account " + query.trim() + " was found on mainnet."
+            : "No Gram wallet found for “" + query + "”."}
+        </p>
+      ) : null}
+    </>
+  );
+  const directoryList =
+    directoryRows.length > 0 ? (
+      <div className="new-chat-card new-chat-contacts new-chat-directory" role="group" aria-label="Wallets">
+        {directoryRows.map((item) => (
+          <ContactRow
+            key={item.account}
+            accountId={item.account}
+            onOpen={(id) => void openDm(id)}
+          />
+        ))}
+      </div>
+    ) : null;
 
   const optionsCard = (
     <div className="new-chat-card" role="group" aria-label="New chat options">
@@ -678,10 +778,8 @@ export function NewChatSheet({
                     placeholder="Name, 0.0.x, or name.hbar"
                   />
                 </div>
-                {searching && resolving ? <p className="hint">Searching…</p> : null}
-                {searching && !resolving && !resolved ? (
-                  <p className="note">No Gram wallet found for “{query}”.</p>
-                ) : null}
+                {lookupStatus}
+                {directoryList}
                 {resolved ? (
                   <div className="new-chat-card">
                     <div className="new-chat-contact is-static">
@@ -784,6 +882,14 @@ export function NewChatSheet({
                     ))}
                   </>
                 ) : null}
+
+                {directoryList ? (
+                  <>
+                    <h3 className="new-chat-section-label">Wallets</h3>
+                    {directoryList}
+                  </>
+                ) : null}
+                {lookupStatus}
 
                 <h3 className="new-chat-section-label">More</h3>
                 <div className="new-chat-card" role="group" aria-label="More options">
