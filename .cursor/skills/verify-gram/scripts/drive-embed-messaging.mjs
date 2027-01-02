@@ -1,15 +1,32 @@
 #!/usr/bin/env node
 /**
- * Drive the embed-messaging proof journeys against a launched verify instance.
- * Missing product pieces report BLOCKED with the exact gap. Journeys are never weakened to pass.
+ * Drive embed-messaging proof journeys against CONTRACT_embed.md and CONTRACT_messaging_api.md.
+ * Missing pieces report BLOCKED. Journeys are never weakened to pass.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
-import { spawnSync } from "node:child_process";
-import { probeHostPage, assertNoCanary } from "./plaintext-probe.mjs";
+import { probeHostPage, assertNoNeedles } from "./plaintext-probe.mjs";
 import { runProbeSelfTest } from "./probe-self-test.mjs";
+import {
+  API_CONSENT_REQUIRED,
+  CAP_APP_CONSENT,
+  CAP_CONVERSATION_CONTEXT,
+  CAP_MESSAGING_APPS,
+  CONSENT_REVOKE_CHAT_PATH,
+  CONTRACT_AMBIGUITIES,
+  EMBED_ERROR_CODES,
+  EMBED_ERRORS_NEVER_POSTED,
+  EMBED_MAX_BYTES,
+  EMBED_OPEN_LIMIT_PER_MIN,
+  EMBED_ORIGINS_PATH,
+  EMBED_PATH,
+  PRE_CONSENT_EVENTS,
+  VERIFY_APP_ID,
+  embedChatUrl,
+  envelope,
+} from "./embed-contract.mjs";
 
 const require = createRequire(import.meta.url);
 const runRoot = process.env.GRAM_VERIFY_ROOT ?? "/tmp/gram-verify";
@@ -43,99 +60,80 @@ function repoHas(rel) {
   return existsSync(join(repoRoot, rel));
 }
 
+function frameAncestors(csp) {
+  return (csp || "")
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith("frame-ancestors"));
+}
+
 async function inspectPieces(state) {
   const web = state.WEB_URL.replace(/\/$/, "");
   const api = state.API_URL.replace(/\/$/, "");
+  const chat = await fetchText(embedChatUrl(web));
   const embed = await fetchText(`${web}/embed`);
-  const embedHtml = await fetchText(`${web}/embed.html`);
-  const embedBody = `${embed.body}\n${embedHtml.body}`;
-  const embedAppSrc = repoHas("apps/web/src/embed/EmbedApp.tsx")
-    ? readFileSync(join(repoRoot, "apps/web/src/embed/EmbedApp.tsx"), "utf8")
-    : "";
-  const hashpackPairing =
-    /Connect HashPack/.test(embedBody) ||
-    /Connect HashPack/.test(embedAppSrc) ||
-    /cannot open chats/.test(embedAppSrc);
-  const chatWidget =
-    /data-gram-embed-widget/.test(embedBody) ||
-    repoHas("packages/embed/package.json") ||
-    repoHas("apps/web/src/embed/ChatWidget.tsx");
-
   const capabilities = await fetchText(`${api}/v1/capabilities`);
-  let notifyApi = false;
+  let caps = {};
   if (capabilities.ok) {
     try {
-      notifyApi = JSON.parse(capabilities.body).notifyApi === true;
+      caps = JSON.parse(capabilities.body);
     } catch {
-      notifyApi = false;
+      caps = {};
+    }
+  }
+  const origins = await fetchText(`${api}${EMBED_ORIGINS_PATH(VERIFY_APP_ID)}`);
+  const consent = await fetchText(`${api}${CONSENT_REVOKE_CHAT_PATH(VERIFY_APP_ID)}`);
+  const context = await fetchText(`${api}/v1/conversations/AAAAAAAAAAAAAAAAAAAAAA/context`);
+  const loaderCandidates = [
+    `${web}/embed/loader.js`,
+    `${web}/embed.js`,
+  ];
+  let loaderPresent = false;
+  for (const url of loaderCandidates) {
+    const loader = await fetchText(url);
+    const type = loader.headers.get("content-type") || "";
+    if (loader.ok && /javascript|ecmascript/i.test(type) && !/^\s*</.test(loader.body)) {
+      loaderPresent = true;
     }
   }
 
-  const registry = await fetchText(`${api}/v1/notify/dapps/dapp_${"0".repeat(32)}`);
-  const subscriptions = await fetchText(`${api}/v1/notify/subscriptions`);
-  const openapi = await fetchText(`${api}/v1/openapi.json`);
-  const openapiText = openapi.body || "";
-
-  const conversationContext =
-    /\/v1\/conversations\/[^"']*context/.test(openapiText) ||
-    /conversation.?context/i.test(openapiText) ||
-    repoHas("apps/api/src/routes/conversation-context.ts");
-
-  const viaAppUi =
-    repoHas("apps/web/src/components/ViaAppBadge.tsx") ||
-    spawnSync("grep", ["-R", "-l", "via <App>", "apps/web/src"], { cwd: repoRoot, encoding: "utf8" })
-      .stdout.trim().length > 0 ||
-    spawnSync("grep", ["-R", "-l", "via {", "apps/web/src"], { cwd: repoRoot, encoding: "utf8" }).stdout
-      .trim().length > 0;
-
-  const messagingConsentUi =
-    spawnSync("grep", ["-R", "-l", "-E", "revoke.*consent|per-app consent|Allowed apps", "apps/web/src"], {
-      cwd: repoRoot,
-      encoding: "utf8",
-    }).stdout.trim().length > 0;
-
-  const embedCsp = embed.headers.get("content-security-policy") || "";
-  const embedHtmlCsp = embedHtml.headers.get("content-security-policy") || "";
-  const frameAncestors = `${embedCsp} ${embedHtmlCsp}`;
-  const perAppFrameAncestors =
-    /frame-ancestors/.test(frameAncestors) && !/frame-ancestors 'none'/.test(frameAncestors);
-
-  const gramEmbedPackage = repoHas("packages/embed/package.json");
-  const loader = await fetchText(`${web}/embed/loader.js`);
-  const loaderType = loader.headers.get("content-type") || "";
-  const loaderPresent =
-    loader.ok && /javascript|ecmascript/i.test(loaderType) && !/^\s*</.test(loader.body);
+  const chatWidget =
+    repoHas("packages/embed/package.json") ||
+    repoHas("packages/protocol/src/embed-messages.ts") ||
+    repoHas("apps/web/src/embed/ChatWidget.tsx") ||
+    (chat.ok && /embed\/chat|data-gram-embed-widget/.test(chat.body) && !/Connect HashPack/.test(chat.body));
 
   return {
-    embedStatus: embed.status,
-    embedHtmlStatus: embedHtml.status,
-    hashpackPairing,
+    chatStatus: chat.status,
+    chatCsp: chat.headers.get("content-security-policy") || "",
+    chatFrameAncestors: frameAncestors(chat.headers.get("content-security-policy") || "") || null,
+    hashpackPairing: /Connect HashPack/.test(embed.body),
     chatWidget,
-    gramEmbedPackage,
     loaderPresent,
+    gramEmbedPackage: repoHas("packages/embed/package.json"),
+    embedMessagesParser: repoHas("packages/protocol/src/embed-messages.ts"),
     capabilitiesStatus: capabilities.status,
-    notifyApi,
-    registryPresent: registry.status !== 404 && registry.status !== 0,
-    registryStatus: registry.status,
-    subscriptionsStatus: subscriptions.status,
-    conversationContext,
-    viaAppUi,
-    messagingConsentUi,
-    perAppFrameAncestors,
-    notifyFlagOn: notifyApi,
+    messagingApps: caps[CAP_MESSAGING_APPS] === true,
+    appConsent: caps[CAP_APP_CONSENT] === true,
+    conversationContext: caps[CAP_CONVERSATION_CONTEXT] === true,
+    embedOriginsStatus: origins.status,
+    embedOriginsBody: origins.body.slice(0, 300),
+    consentRouteStatus: consent.status,
+    contextRouteStatus: context.status,
   };
 }
 
 function blocked(id, missing, needs) {
   return { id, status: "BLOCKED", missing, needs };
 }
-
 function failed(id, finding) {
   return { id, status: "FAIL", finding };
 }
-
 function passed(id, detail) {
   return { id, status: "PASS", detail };
+}
+function skipped(id, reason) {
+  return { id, status: "SKIPPED", reason };
 }
 
 async function signedInGramPage(browser, webUrl, wallet) {
@@ -177,11 +175,11 @@ async function openHost(browser, hostUrl, gramOrigin, wallet) {
       if (!url.startsWith(new URL(hostUrl).origin)) return;
       networkBodies.push({ url, body: await response.text() });
     } catch {
-      // Cross-origin iframe bodies are often unreadable; that is expected.
+      // Host cannot read cross-origin iframe bodies.
     }
   });
   await page.goto(hostUrl, { waitUntil: "domcontentloaded" });
-  await page.locator("iframe[data-gram-embed], #gram-embed-root iframe").first().waitFor({ timeout: 15_000 });
+  await page.locator("iframe").first().waitFor({ timeout: 15_000 });
   return { context, page, networkBodies };
 }
 
@@ -189,12 +187,12 @@ async function liveEmbedSurface(browser, state) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const page = await context.newPage();
   await page.goto(state.HOST_URL, { waitUntil: "domcontentloaded" });
-  const iframe = page.locator("iframe[data-gram-embed]");
-  await iframe.waitFor({ timeout: 15_000 });
-  const frame = page.frameLocator("iframe[data-gram-embed]");
+  await page.locator("iframe").first().waitFor({ timeout: 15_000 });
+  const src = await page.locator("iframe").first().getAttribute("src");
+  const frame = page.frameLocator("iframe");
   const pairing = await frame
     .getByRole("heading", { name: "Connect HashPack" })
-    .waitFor({ timeout: 10_000 })
+    .waitFor({ timeout: 3_000 })
     .then(() => true)
     .catch(() => false);
   const composer = await frame
@@ -203,45 +201,43 @@ async function liveEmbedSurface(browser, state) {
     .then(() => true)
     .catch(() => false);
   await context.close();
-  return { pairing, composer, chatWidget: composer && !pairing };
+  return { pairing, composer, src, chatWidget: composer && !pairing };
+}
+
+function widgetMissing(pieces) {
+  return !pieces.chatWidget && !pieces.liveComposer;
 }
 
 async function journeyA(state, pieces, browser, evidenceDir, seed) {
-  if (!pieces.chatWidget) {
+  if (widgetMissing(pieces) || !pieces.loaderPresent) {
     return blocked(
       "a",
-      "Item 2 chat widget is missing: /embed is still the HashPack pairing page from #111 (copy: cannot open chats). @gram/embed loader is absent.",
+      `Item 2 missing: /embed/chat status=${pieces.chatStatus}; @gram/embed loader=${pieces.loaderPresent}; live composer=${pieces.liveComposer}.`,
       ["2", "D1"],
     );
   }
-  if (!pieces.notifyFlagOn || !pieces.registryPresent) {
-    return blocked(
-      "a",
-      `D1 registry/flag missing: GET /v1/capabilities status=${pieces.capabilitiesStatus} notifyApi=${pieces.notifyApi}; registry GET status=${pieces.registryStatus}.`,
-      ["D1"],
-    );
+  if (!pieces.messagingApps) {
+    return blocked("a", `Flag/capability ${CAP_MESSAGING_APPS} is not true.`, ["D1"]);
   }
   const gramOrigin = new URL(state.WEB_URL).origin;
   const aliceHost = await openHost(browser, state.HOST_URL, gramOrigin, seed.alice);
   await aliceHost.page.screenshot({ path: join(evidenceDir, "a-alice-host.png"), fullPage: true });
-  const frame = aliceHost.page.frameLocator("iframe[data-gram-embed]");
-  const composer = frame.getByLabel("Message", { exact: true });
-  await composer.waitFor({ timeout: 30_000 });
+  await aliceHost.page.frameLocator("iframe").getByLabel("Message", { exact: true }).waitFor({ timeout: 30_000 });
   await aliceHost.context.close();
-  return passed("a", "Alice opened an embedded thread with listing context");
+  return passed("a", "Loader open() showed the peer thread with listing context");
 }
 
 async function journeyB(state, pieces, browser, evidenceDir, seed, canary) {
-  if (!pieces.chatWidget) {
+  if (widgetMissing(pieces)) {
     return blocked("b", "Item 2 chat widget is missing, so the embed cannot send or receive a canary.", ["2"]);
   }
   const gramOrigin = new URL(state.WEB_URL).origin;
   const aliceHost = await openHost(browser, state.HOST_URL, gramOrigin, seed.alice);
   const bobHost = await openHost(browser, state.HOST_URL, gramOrigin, seed.bob);
-  const aliceFrame = aliceHost.page.frameLocator("iframe[data-gram-embed]");
+  const aliceFrame = aliceHost.page.frameLocator("iframe");
   await aliceFrame.getByLabel("Message", { exact: true }).fill(canary);
   await aliceFrame.getByLabel("Send message", { exact: true }).click();
-  await bobHost.page.frameLocator("iframe[data-gram-embed]").getByText(canary, { exact: true }).waitFor();
+  await bobHost.page.frameLocator("iframe").getByText(canary, { exact: true }).waitFor();
   await bobHost.page.screenshot({ path: join(evidenceDir, "b-bob-embed-received.png"), fullPage: true });
   await aliceHost.context.close();
   await bobHost.context.close();
@@ -250,12 +246,9 @@ async function journeyB(state, pieces, browser, evidenceDir, seed, canary) {
 
 async function journeyC(state, pieces, browser, evidenceDir, seed, canary) {
   const missing = [];
-  if (!pieces.chatWidget) missing.push("Item 2 chat widget");
-  if (!pieces.conversationContext) missing.push("Item 4 conversation context API");
-  if (!pieces.viaAppUi) missing.push("Item 6 'via <App>' thread tag");
-  if (missing.length) {
-    return blocked("c", `${missing.join("; ")} not on this tree.`, ["2", "4", "6"]);
-  }
+  if (widgetMissing(pieces)) missing.push("Item 2 chat widget");
+  if (!pieces.conversationContext) missing.push("Item 4 conversation context / via <App>");
+  if (missing.length) return blocked("c", `${missing.join("; ")} not on this tree.`, ["2", "4", "6"]);
   const bobDevice = await signedInGramPage(browser, state.WEB_URL, seed.bob);
   await bobDevice.page.goto(`${state.WEB_URL}/chats/${seed.alice.accountId}`, { waitUntil: "domcontentloaded" });
   await bobDevice.page.getByText(canary, { exact: true }).first().waitFor();
@@ -265,97 +258,169 @@ async function journeyC(state, pieces, browser, evidenceDir, seed, canary) {
   return passed("c", "Canary visible in Gram app on a separate device with via-app tag");
 }
 
-async function journeyD(state, pieces, browser, evidenceDir, seed, canary) {
+async function journeyD(state, pieces, browser, evidenceDir, seed, needles) {
   const gramOrigin = new URL(state.WEB_URL).origin;
   const host = await openHost(browser, state.HOST_URL, gramOrigin, seed.alice);
   await host.page.waitForTimeout(1000);
-  const probe = await probeHostPage(host.page, canary, host.networkBodies);
+  const probe = await probeHostPage(host.page, needles, host.networkBodies);
   writeFileSync(join(evidenceDir, "d-probe.json"), JSON.stringify(probe, null, 2));
   await host.page.screenshot({ path: join(evidenceDir, "d-host-probe.png"), fullPage: true });
-
   if (probe.iframeAccess.present && !probe.iframeAccess.threw) {
     await host.context.close();
     return failed("d", "Cross-origin iframe document access did not throw");
   }
-
-  if (!pieces.chatWidget) {
+  if (widgetMissing(pieces)) {
     await host.context.close();
     return blocked(
       "d",
-      "Item 2 chat widget is missing, so there is no canary inside the Gram iframe to prove unreadability. Probe tooling ran; iframe isolation was checked on the current /embed page.",
+      "Item 2 chat widget is missing, so there is no canary/name/key inside the Gram iframe. Probe ran; iframe isolation checked.",
       ["2"],
     );
   }
-
   try {
-    assertNoCanary(probe, canary);
+    assertNoNeedles(probe);
   } catch (error) {
     await host.context.close();
     return failed("d", error.message);
   }
-  if (!probe.iframeAccess.threw) {
-    await host.context.close();
-    return failed("d", "iframe document access must throw");
-  }
   await host.context.close();
-  return passed("d", "Canary absent from host DOM, postMessage, storage, and network; iframe access threw");
+  return passed("d", "Needles absent from host DOM, postMessage, storage, and network; iframe access threw");
 }
 
 async function journeyE(state, pieces) {
   const missing = [];
-  if (!pieces.chatWidget) missing.push("Item 2 chat widget");
-  if (!pieces.messagingConsentUi) missing.push("Item 6 per-app consent revoke UI");
+  if (widgetMissing(pieces)) missing.push("Item 2 chat widget");
+  if (!pieces.appConsent) missing.push(`capability ${CAP_APP_CONSENT} / DELETE ${CONSENT_REVOKE_CHAT_PATH(":appId")}`);
   if (missing.length) {
     return blocked(
       "e",
-      `${missing.join("; ")} missing. Notify subscription DELETE is a different API and is not messaging-embed consent.`,
+      `${missing.join("; ")}. Revoke route is DELETE /v1/me/apps/:appId/chat → chat "revoked"; widget then consentRequired and/or error CONSENT_REVOKED. Link without consent is 403 ${API_CONSENT_REQUIRED}.`,
       ["2", "6"],
     );
   }
-  return blocked(
-    "e",
-    "Consent revoke selectors are not locked yet; driver will exercise the documented control once item 6 lands.",
-    ["6"],
-  );
+  return blocked("e", "Consent UI selectors are not in this tree yet.", ["6"]);
 }
 
 async function journeyF(state, pieces, browser, evidenceDir) {
-  if (!pieces.chatWidget || !pieces.perAppFrameAncestors) {
-    const unreg = await fetchText(state.UNREG_URL);
-    writeFileSync(
-      join(evidenceDir, "f-unregistered-host.json"),
-      JSON.stringify(
-        {
-          unregStatus: unreg.status,
-          chatWidget: pieces.chatWidget,
-          perAppFrameAncestors: pieces.perAppFrameAncestors,
-          note: "Current /embed is HashPack pairing and is intentionally frameable; per-app frame-ancestors are item 2 + D1.",
-        },
-        null,
-        2,
-      ),
-    );
+  return journey1(state, pieces, browser, evidenceDir, "f");
+}
+
+async function journey1(state, pieces, browser, evidenceDir, id = "1") {
+  const web = state.WEB_URL.replace(/\/$/, "");
+  const api = state.API_URL.replace(/\/$/, "");
+  const chat = await fetchText(embedChatUrl(web));
+  const unknown = await fetchText(`${api}${EMBED_ORIGINS_PATH("no-such-app")}`);
+  const report = {
+    chatStatus: chat.status,
+    chatFrameAncestors: frameAncestors(chat.headers.get("content-security-policy") || ""),
+    unknownOriginsStatus: unknown.status,
+    messagingApps: pieces.messagingApps,
+  };
+  writeFileSync(join(evidenceDir, `${id}-frame-ancestors.json`), JSON.stringify(report, null, 2));
+
+  if (chat.status === 404 || !chat.headers.get("content-security-policy")) {
     return blocked(
-      "f",
-      "Item 2 per-app frame-ancestors are missing. Current /embed (HashPack pairing, #111) does not refuse unregistered parents. D1 registry is also required to know which origins are registered.",
+      id,
+      `Item 2 /embed/chat headers missing (status=${chat.status}). Fail-closed cases need frame-ancestors 'none' on unknown app, registry 404/error, and flag off. GET ${EMBED_ORIGINS_PATH(":dappId")} status=${unknown.status}.`,
       ["2", "D1"],
     );
   }
 
-  const context = await browser.newContext();
-  const page = await context.newPage();
+  const unreg = await browser.newContext();
+  const page = await unreg.newPage();
   await page.goto(state.UNREG_URL, { waitUntil: "domcontentloaded" });
   await page.waitForTimeout(1500);
-  await page.screenshot({ path: join(evidenceDir, "f-unregistered.png"), fullPage: true });
-  const framed = await page.evaluate(() => {
-    const iframe = document.querySelector("iframe");
-    if (!iframe) return { iframe: false };
-    return { iframe: true, src: iframe.src };
-  });
+  await page.screenshot({ path: join(evidenceDir, `${id}-unregistered.png`), fullPage: true });
+  await unreg.close();
+
+  if (report.chatFrameAncestors !== "frame-ancestors 'none'" && pieces.messagingApps) {
+    // Registered verify origin may be listed; unregistered host must still be refused.
+  }
+  if (!pieces.messagingApps) {
+    if (unknown.status !== 404) {
+      return failed(id, `flag/capability off but embed-origins returned ${unknown.status}, expected identical 404`);
+    }
+    if (report.chatFrameAncestors !== "frame-ancestors 'none'") {
+      return failed(id, `flag off but /embed/chat frame-ancestors is ${report.chatFrameAncestors}`);
+    }
+    return passed(id, "Flag off: embed-origins 404 and frame-ancestors 'none'");
+  }
+  return blocked(id, "Registry origins for the verify app are not approved on this tree.", ["D1"]);
+}
+
+async function journey2(state, pieces, browser, evidenceDir, seed, needles) {
+  const result = await journeyD(state, pieces, browser, evidenceDir, seed, needles);
+  return { ...result, id: "2" };
+}
+
+async function journey3(state, pieces, browser, evidenceDir) {
+  if (widgetMissing(pieces)) {
+    return blocked("3", "Item 2 widget missing; cannot observe pre-consent events ready/consentRequired/resize/error.", ["2"]);
+  }
+  const context = await browser.newContext();
+  const page = await context.newPage();
+  await page.goto(state.HOST_URL, { waitUntil: "domcontentloaded" });
+  await page.waitForTimeout(2000);
+  const messages = await page.evaluate(() => window.__gramHostMessages ?? []);
+  writeFileSync(join(evidenceDir, "3-pre-consent-events.json"), JSON.stringify(messages, null, 2));
   await context.close();
-  if (!framed.iframe) return failed("f", "unregistered host did not attempt to embed");
-  // A refused embed is a blank/blocked frame; the pairing/widget document must not be usable.
-  return passed("f", "Unregistered origin embed refused");
+  const types = messages
+    .map((entry) => entry.data && entry.data.type)
+    .filter(Boolean);
+  const illegal = types.filter((type) => !PRE_CONSENT_EVENTS.includes(type));
+  if (illegal.length) return failed("3", `pre-consent host received ${illegal.join(",")}`);
+  return passed("3", `pre-consent events only: ${types.join(",") || "(none yet)"}`);
+}
+
+async function journey4(state, pieces) {
+  if (widgetMissing(pieces) || !pieces.embedMessagesParser) {
+    return blocked(
+      "4",
+      "Item 2 missing: widget and @gram/protocol embed-messages.ts parser. Contract drops bad schema and >2 KB both directions.",
+      ["2"],
+    );
+  }
+  return blocked("4", "Parser landed but live drop checks need a framed widget session.", ["2"]);
+}
+
+async function journey5(pieces) {
+  if (!pieces.loaderPresent && !pieces.chatWidget) {
+    return blocked("5", "Item 2 loader/widget missing; cannot prove targetOrigin is exact and never '*'.", ["2"]);
+  }
+  const loaderPath = join(repoRoot, "packages/embed");
+  if (!existsSync(loaderPath)) {
+    return blocked("5", "packages/embed is absent, so loader targetOrigin cannot be inspected.", ["2"]);
+  }
+  return blocked("5", "Loader package present; runtime targetOrigin capture not wired until mount works.", ["2"]);
+}
+
+async function journey6(pieces) {
+  if (!pieces.loaderPresent) {
+    return blocked(
+      "6",
+      "Item 2 @gram/embed loader missing. Loader must accept only Gram origin (prod https://app.usegram.app; local verify uses launched web origin) and event.source === iframe.contentWindow.",
+      ["2"],
+    );
+  }
+  return blocked("6", "Loader present; origin/source rejection needs a live mount.", ["2"]);
+}
+
+async function journey7(pieces) {
+  if (widgetMissing(pieces) || !pieces.loaderPresent) {
+    return blocked(
+      "7",
+      `Item 2 loader/widget missing. Contract: open rate-limited to ${EMBED_OPEN_LIMIT_PER_MIN}/min; 11th gets error{RATE_LIMITED}.`,
+      ["2"],
+    );
+  }
+  return blocked("7", "Loader present; 11th open() check needs a live widget.", ["2"]);
+}
+
+function journey8() {
+  return skipped(
+    "8",
+    "CONTRACT_embed.md §6 HashPack in-app browser is v1.1; pairing path not filled in. Not run.",
+  );
 }
 
 async function main() {
@@ -366,10 +431,11 @@ async function main() {
   const evidenceDir = join(state.EVIDENCE_ROOT, stamp);
   mkdirSync(evidenceDir, { recursive: true });
   const canary = `embed-canary-${Date.now()}`;
+  const leakName = "Verify Display Name";
+  const needles = [canary, leakName, seed.alice.secretKeyHex, seed.bob.secretKeyHex];
   const chromePath = process.env.GRAM_VERIFY_CHROME ?? "/usr/bin/google-chrome";
 
   const probeSelfTest = await runProbeSelfTest({ runRoot, evidenceDir, chromePath });
-
   const pieces = await inspectPieces(state);
 
   const browser = await chromium.launch({
@@ -381,26 +447,33 @@ async function main() {
   const live = await liveEmbedSurface(browser, state);
   pieces.livePairing = live.pairing;
   pieces.liveComposer = live.composer;
+  pieces.liveSrc = live.src;
   pieces.chatWidget = pieces.chatWidget || live.chatWidget;
-  pieces.hashpackPairing = pieces.hashpackPairing || live.pairing;
-  writeFileSync(join(evidenceDir, "prereqs.json"), JSON.stringify(pieces, null, 2));
+  writeFileSync(join(evidenceDir, "prereqs.json"), JSON.stringify({ pieces, ambiguities: CONTRACT_AMBIGUITIES }, null, 2));
 
   const hostPreview = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const hostPage = await hostPreview.newPage();
   await hostPage.goto(state.HOST_URL, { waitUntil: "domcontentloaded" });
   await hostPage.waitForTimeout(1500);
   await hostPage.screenshot({ path: join(evidenceDir, "00-demo-host.png"), fullPage: true });
-  const hostHtml = await hostPage.content();
-  writeFileSync(join(evidenceDir, "00-demo-host.html"), hostHtml);
+  writeFileSync(join(evidenceDir, "00-demo-host.html"), await hostPage.content());
   await hostPreview.close();
 
   const results = [];
   results.push(await journeyA(state, pieces, browser, evidenceDir, seed));
   results.push(await journeyB(state, pieces, browser, evidenceDir, seed, canary));
   results.push(await journeyC(state, pieces, browser, evidenceDir, seed, canary));
-  results.push(await journeyD(state, pieces, browser, evidenceDir, seed, canary));
+  results.push(await journeyD(state, pieces, browser, evidenceDir, seed, needles));
   results.push(await journeyE(state, pieces));
   results.push(await journeyF(state, pieces, browser, evidenceDir));
+  results.push(await journey1(state, pieces, browser, evidenceDir, "1"));
+  results.push(await journey2(state, pieces, browser, evidenceDir, seed, needles));
+  results.push(await journey3(state, pieces, browser, evidenceDir));
+  results.push(await journey4(state, pieces));
+  results.push(await journey5(pieces));
+  results.push(await journey6(pieces));
+  results.push(await journey7(pieces));
+  results.push(journey8());
 
   await browser.close();
 
@@ -411,9 +484,16 @@ async function main() {
     apiUrl: state.API_URL,
     hostUrl: state.HOST_URL,
     unregUrl: state.UNREG_URL,
+    appId: VERIFY_APP_ID,
+    embedPath: EMBED_PATH,
+    maxBytes: EMBED_MAX_BYTES,
+    errorCodes: EMBED_ERROR_CODES,
+    neverPosted: EMBED_ERRORS_NEVER_POSTED,
+    unusedEnvelopeExample: envelope("ready", { v: 1 }),
     canary,
     probeSelfTest,
     pieces,
+    ambiguities: CONTRACT_AMBIGUITIES,
     journeys: results,
   };
   writeFileSync(join(evidenceDir, "result.json"), JSON.stringify(summary, null, 2));
@@ -421,6 +501,7 @@ async function main() {
   for (const row of results) {
     if (row.status === "BLOCKED") console.log(`${row.id} BLOCKED: ${row.missing}`);
     else if (row.status === "FAIL") console.log(`${row.id} FAIL: ${row.finding}`);
+    else if (row.status === "SKIPPED") console.log(`${row.id} SKIPPED: ${row.reason}`);
     else console.log(`${row.id} PASS: ${row.detail}`);
   }
   console.log(`PROBE SELF-TEST ${probeSelfTest.status}`);

@@ -1,16 +1,20 @@
-/* Third-party host loader. No wallet keys. Records postMessage payloads for the plaintext probe. */
+/* Third-party host. Uses @gram/embed when present. No wallet keys. Probe records every window message. */
 (function () {
   const cfg = window.__GRAM_VERIFY_HOST__ || {};
   const gramOrigin = String(cfg.gramOrigin || "").replace(/\/$/, "");
+  const appId = String(cfg.appId || "verify-demo");
   const status = document.getElementById("embed-status");
   const root = document.getElementById("gram-embed-root");
   const originEl = document.getElementById("host-origin");
   if (originEl) originEl.textContent = location.origin;
 
   window.__gramHostMessages = [];
+  window.__gramEmbed = null;
   window.addEventListener("message", function (event) {
+    const iframe = document.querySelector("iframe[data-gram-embed], iframe");
     window.__gramHostMessages.push({
       origin: event.origin,
+      sourceIsIframe: Boolean(iframe && event.source === iframe.contentWindow),
       data: event.data,
       at: Date.now(),
     });
@@ -20,53 +24,48 @@
     if (status) status.textContent = text;
   }
 
-  function mountIframe(src) {
-    const iframe = document.createElement("iframe");
-    iframe.setAttribute("data-gram-embed", "1");
-    iframe.setAttribute("title", "Gram chat");
-    iframe.setAttribute("referrerpolicy", "strict-origin-when-cross-origin");
-    iframe.src = src;
-    root.replaceChildren(iframe);
-    setStatus("Embedded " + src);
-    return iframe;
-  }
-
-  function embedUrl() {
-    const url = new URL("/embed", gramOrigin);
-    url.searchParams.set("peer", cfg.peerAccount || "");
-    url.searchParams.set("listingId", cfg.listingId || "");
-    url.searchParams.set("listingTitle", cfg.listingTitle || "");
-    url.searchParams.set("theme", cfg.theme || "light");
+  function chatUrl() {
+    const url = new URL("/embed/chat", gramOrigin);
+    url.searchParams.set("app", appId);
+    url.searchParams.set("v", "1");
     return url.toString();
   }
 
+  function mountContractIframe() {
+    const iframe = document.createElement("iframe");
+    iframe.setAttribute("data-gram-embed", "1");
+    iframe.setAttribute("title", "Gram chat");
+    iframe.setAttribute("referrerpolicy", "strict-origin");
+    iframe.setAttribute(
+      "sandbox",
+      "allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox allow-forms",
+    );
+    iframe.setAttribute("allow", "clipboard-write");
+    iframe.src = chatUrl();
+    root.replaceChildren(iframe);
+    setStatus("Embedded " + iframe.src);
+    return iframe;
+  }
+
+  function loaderGlobal() {
+    return window.GramEmbed || window.gramEmbed || null;
+  }
+
   async function tryLoader() {
-    const loaderUrl = gramOrigin + "/embed/loader.js";
-    try {
-      const response = await fetch(loaderUrl, { method: "GET", mode: "cors" });
-      const type = response.headers.get("content-type") || "";
-      if (!response.ok || !/javascript|ecmascript/i.test(type)) return false;
-      await new Promise(function (resolve, reject) {
-        const script = document.createElement("script");
-        script.src = loaderUrl;
-        script.onload = resolve;
-        script.onerror = reject;
-        document.head.appendChild(script);
-      });
-      const embed = window.GramEmbed || window.gramEmbed;
-      if (embed && typeof embed.mount === "function") {
-        embed.mount(root, {
+    const embed = loaderGlobal();
+    if (!embed || typeof embed.mount !== "function") return false;
+    const widget = embed.mount(root, { app: appId, theme: cfg.theme || "light" });
+    window.__gramEmbed = widget;
+    if (widget && typeof widget.on === "function") {
+      widget.on("ready", function () {
+        widget.open({
           peer: cfg.peerAccount,
-          context: { listingId: cfg.listingId, listingTitle: cfg.listingTitle },
-          theme: cfg.theme,
+          context: { kind: "listing", id: cfg.listingId, title: cfg.listingTitle },
         });
-        setStatus("Mounted @gram/embed loader");
-        return true;
-      }
-    } catch {
-      return false;
+      });
     }
-    return false;
+    setStatus("Mounted @gram/embed");
+    return true;
   }
 
   async function boot() {
@@ -76,7 +75,7 @@
     }
     const usedLoader = await tryLoader();
     if (usedLoader) return;
-    mountIframe(embedUrl());
+    mountContractIframe();
   }
 
   boot();

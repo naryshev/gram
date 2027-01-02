@@ -8,6 +8,9 @@ import { join } from "node:path";
 import { createRequire } from "node:module";
 import { probeHostPage } from "./plaintext-probe.mjs";
 
+const LEAK_NAME = "Leaked Display Name";
+const LEAK_KEY = "aa".repeat(32);
+
 const require = createRequire(import.meta.url);
 
 function loadPlaywright(runRoot) {
@@ -18,14 +21,15 @@ function leakPage(canary) {
   return `<!doctype html>
 <html><body>
   <p id="leak">${canary}</p>
+  <p id="leak-name">${LEAK_NAME}</p>
   <script>
     window.__gramHostMessages = [];
     window.addEventListener("message", (event) => {
       window.__gramHostMessages.push({ origin: event.origin, data: event.data });
     });
     localStorage.setItem("leak", ${JSON.stringify(canary)});
-    sessionStorage.setItem("leak", ${JSON.stringify(canary)});
-    window.postMessage({ text: ${JSON.stringify(canary)} }, "*");
+    sessionStorage.setItem("leak-key", ${JSON.stringify(LEAK_KEY)});
+    window.postMessage({ text: ${JSON.stringify(canary)}, name: ${JSON.stringify(LEAK_NAME)}, secretKeyHex: ${JSON.stringify(LEAK_KEY)} }, "*");
     fetch("/leak.json").then((r) => r.json()).then((body) => {
       window.__leakFetch = body;
     });
@@ -55,7 +59,7 @@ export async function runProbeSelfTest({ runRoot, evidenceDir, chromePath }) {
   const leakServer = createServer((req, res) => {
     if (req.url === "/leak.json") {
       res.writeHead(200, { "content-type": "application/json" });
-      res.end(JSON.stringify({ secret: canary }));
+      res.end(JSON.stringify({ secret: canary, name: LEAK_NAME, secretKeyHex: LEAK_KEY }));
       return;
     }
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
@@ -89,7 +93,7 @@ export async function runProbeSelfTest({ runRoot, evidenceDir, chromePath }) {
     });
     await leakPageHandle.goto(`http://127.0.0.1:${leakPort}/`, { waitUntil: "networkidle" });
     await leakPageHandle.waitForTimeout(200);
-    const leakResult = await probeHostPage(leakPageHandle, canary, networkBodies);
+    const leakResult = await probeHostPage(leakPageHandle, [canary, LEAK_NAME, LEAK_KEY], networkBodies);
     await leakPageHandle.screenshot({ path: join(evidenceDir, "probe-self-test-leak.png"), fullPage: true });
     await leakContext.close();
 
@@ -110,7 +114,7 @@ export async function runProbeSelfTest({ runRoot, evidenceDir, chromePath }) {
     await cleanPageHandle.goto(`http://127.0.0.1:${cleanPort}/`, { waitUntil: "domcontentloaded" });
     const cleanOrigin = `http://127.0.0.1:${cleanPort}`;
     const hostVisibleNetwork = cleanNetwork.filter((entry) => entry.url.startsWith(cleanOrigin));
-    const cleanResult = await probeHostPage(cleanPageHandle, canary, hostVisibleNetwork);
+    const cleanResult = await probeHostPage(cleanPageHandle, [canary, LEAK_NAME, LEAK_KEY], hostVisibleNetwork);
     await cleanPageHandle.screenshot({ path: join(evidenceDir, "probe-self-test-clean.png"), fullPage: true });
     await cleanContext.close();
 

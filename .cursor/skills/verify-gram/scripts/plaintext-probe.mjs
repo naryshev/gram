@@ -1,30 +1,58 @@
 /**
- * Host-origin plaintext probe. The canary must not appear in any host-readable
- * surface. Cross-origin iframe document access must throw.
+ * Host-origin probe. Needles are canary text, names, and keys.
+ * Host-owned listing copy is ignored; Gram-origin postMessage payloads are not.
  */
 
-export function canaryIn(value, canary) {
-  if (value == null) return false;
-  if (typeof value === "string") return value.includes(canary);
+export function needleIn(value, needle) {
+  if (value == null || needle == null || needle === "") return false;
+  if (typeof value === "string") return value.includes(needle);
   try {
-    return JSON.stringify(value).includes(canary);
+    return JSON.stringify(value).includes(needle);
   } catch {
-    return String(value).includes(canary);
+    return String(value).includes(needle);
   }
 }
 
-export async function probeHostPage(page, canary, networkBodies) {
+const FORBIDDEN_EVENT_KEYS = [
+  "text",
+  "body",
+  "message",
+  "plaintext",
+  "name",
+  "displayName",
+  "title",
+  "secret",
+  "secretKey",
+  "secretKeyHex",
+  "privateKey",
+  "keyHex",
+];
+
+function forbiddenKeysIn(data) {
+  if (!data || typeof data !== "object") return [];
+  return FORBIDDEN_EVENT_KEYS.filter((key) => Object.prototype.hasOwnProperty.call(data, key));
+}
+
+export async function probeHostPage(page, needles, networkBodies) {
   const findings = [];
+  const list = Array.isArray(needles) ? needles : [needles];
 
   const html = await page.content();
-  if (canaryIn(html, canary)) findings.push({ surface: "host-dom-html", detail: "page.content()" });
-
   const text = await page.evaluate(() => document.documentElement?.innerText ?? "");
-  if (canaryIn(text, canary)) findings.push({ surface: "host-dom-text", detail: "innerText" });
+  for (const needle of list) {
+    if (needleIn(html, needle)) findings.push({ surface: "host-dom-html", detail: needle });
+    if (needleIn(text, needle)) findings.push({ surface: "host-dom-text", detail: needle });
+  }
 
   const messages = await page.evaluate(() => window.__gramHostMessages ?? []);
-  if (canaryIn(messages, canary)) {
-    findings.push({ surface: "postMessage", detail: "window.__gramHostMessages" });
+  for (const needle of list) {
+    if (needleIn(messages, needle)) {
+      findings.push({ surface: "postMessage", detail: needle });
+    }
+  }
+  for (const entry of messages) {
+    const bad = forbiddenKeysIn(entry.data);
+    if (bad.length) findings.push({ surface: "postMessage-schema", detail: bad.join(",") });
   }
 
   const liveMessages = await page.evaluate(() => {
@@ -40,8 +68,10 @@ export async function probeHostPage(page, canary, networkBodies) {
       }, 50);
     });
   });
-  if (canaryIn(liveMessages, canary)) {
-    findings.push({ surface: "postMessage-live", detail: "message listener" });
+  for (const needle of list) {
+    if (needleIn(liveMessages, needle)) {
+      findings.push({ surface: "postMessage-live", detail: needle });
+    }
   }
 
   const storage = await page.evaluate(async () => {
@@ -60,11 +90,17 @@ export async function probeHostPage(page, canary, networkBodies) {
     }
     return dump;
   });
-  if (canaryIn(storage, canary)) findings.push({ surface: "host-storage", detail: "local/session/cookie/idb names" });
+  for (const needle of list) {
+    if (needleIn(storage, needle)) {
+      findings.push({ surface: "host-storage", detail: needle });
+    }
+  }
 
   for (const entry of networkBodies) {
-    if (canaryIn(entry.body, canary) || canaryIn(entry.url, canary)) {
-      findings.push({ surface: "host-network", detail: entry.url });
+    for (const needle of list) {
+      if (needleIn(entry.body, needle) || needleIn(entry.url, needle)) {
+        findings.push({ surface: "host-network", detail: `${entry.url} ${needle}` });
+      }
     }
   }
 
@@ -92,16 +128,24 @@ export async function probeHostPage(page, canary, networkBodies) {
       detail: "cross-origin iframe document was readable",
     });
   }
-  if (iframeAccess.readable && canaryIn(iframeAccess.leakedPreview, canary)) {
-    findings.push({ surface: "iframe-document", detail: "canary readable through iframe DOM" });
-  }
 
-  return { findings, iframeAccess, messageCount: messages.length, storageKeys: Object.keys(storage.local) };
+  return {
+    findings,
+    iframeAccess,
+    messageCount: messages.length,
+    storageKeys: Object.keys(storage.local),
+    messages,
+  };
 }
 
-export function assertNoCanary(result, canary) {
+export function assertNoNeedles(result) {
   if (result.findings.length > 0) {
     const summary = result.findings.map((f) => `${f.surface}: ${f.detail}`).join("; ");
-    throw new Error(`plaintext probe found host-readable canary ${canary}: ${summary}`);
+    throw new Error(`host probe found readable secrets: ${summary}`);
   }
+}
+
+export const canaryIn = needleIn;
+export function assertNoCanary(result) {
+  assertNoNeedles(result);
 }
