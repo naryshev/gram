@@ -60,7 +60,6 @@ function manualChunks(id: string): string | undefined {
 }
 
 export default defineConfig({
-  plugins: [react()],
   resolve: {
     alias: {
       "@noble/curves/ed25519.js": join(nobleCurvesDir(), "ed25519.js"),
@@ -85,4 +84,24 @@ export default defineConfig({
   server: {
     port: 5173,
   },
+  plugins: [
+    react(),
+    {
+      name: "gram-dev-local-csp",
+      transformIndexHtml(html, ctx) {
+        // Production index.html CSP stays unchanged. Vite serve needs loopback
+        // API/WS so local verification can talk to apps/api without HashPack.
+        if (!ctx.server) return html;
+        return html
+          .replace(
+            "connect-src 'self'",
+            "connect-src 'self' http://127.0.0.1:* http://localhost:* ws://127.0.0.1:* ws://localhost:*",
+          )
+          .replace(
+            "style-src 'self' https://fonts.googleapis.com",
+            "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+          );
+      },
+    },
+  ],
 });

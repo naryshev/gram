@@ -27,6 +27,7 @@ import { chatStateRoutes } from "./routes/chat-state.js";
 import { inviteRoutes } from "./routes/invites.js";
 import { keyPackageRoutes } from "./routes/keypackages.js";
 import { topicRoutes } from "./routes/topics.js";
+import { verifyRoutes } from "./routes/verify.js";
 import { wsRoutes } from "./routes/ws.js";
 import { RelayTopicNotFoundError } from "./relay/postgres-relay.js";
 import { createRuntime, type ApiRuntime } from "./runtime.js";
@@ -336,6 +337,12 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   await app.register(readReceiptsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(typingIndicatorsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(chatStateRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
+  if (config.verifyEnabled) {
+    if (!resolved.fakeRelay) {
+      throw new Error("GRAM_VERIFY requires the development fake HCS relay");
+    }
+    await app.register(verifyRoutes, { runtime: resolved });
+  }
 
   const cleanupWorker = new EphemeralCleanupWorker(db, config.cleanupIntervalMs);
   cleanupWorker.start();
