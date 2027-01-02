@@ -4875,6 +4875,12 @@ export function createChatService(
     }
   }
 
+  function isTransientInboxError(cause: unknown): boolean {
+    if (isTransientNetworkError(cause)) return true;
+    if (cause instanceof ApiError && (cause.status === 429 || cause.status >= 500)) return true;
+    return cause instanceof Error && cause.message === CONNECTION_INTERRUPTED_MESSAGE;
+  }
+
   async function pollInboxInternal(interactive: boolean, options?: { skipPendingDms?: boolean }): Promise<AccountId[]> {
       const current = session;
       const mls = engine;
@@ -4889,14 +4895,16 @@ export function createChatService(
       if (!inbox || !apiSession) return [];
       const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, current.accountId, {});
       const after = cursors[inbox] ?? 0;
-      const messages = await readTopic(inbox, after, interactive);
+      const messages = await readTopicPaginated(inbox, after, interactive);
       if (stale()) return [];
       const opened: AccountId[] = [];
       let cursor = after;
       for (const message of messages) {
-        cursor = Math.max(cursor, message.lastSeq);
         const envelope = decodeEnvelope(message.payload);
-        if (!envelope || envelope.kind !== EnvelopeKind.MLS_WELCOME) continue;
+        if (!envelope || envelope.kind !== EnvelopeKind.MLS_WELCOME) {
+          cursor = Math.max(cursor, message.lastSeq);
+          continue;
+        }
         try {
           if (apiSession) {
             for (const account of accountsFromWelcomeBody(envelope.body)) {
@@ -4911,7 +4919,10 @@ export function createChatService(
           );
           if (stale()) return opened;
           const topicId = readWelcomeTopic(envelope.body);
-          if (!topicId) continue;
+          if (!topicId) {
+            cursor = Math.max(cursor, message.lastSeq);
+            continue;
+          }
           const members = accountsFromState(state);
           const others = members.filter((account) => account !== current.accountId);
           const findExisting = (records: GroupRecord[]) =>
@@ -4965,6 +4976,7 @@ export function createChatService(
             stored[peer] = topicId;
             writeAccountJson(THREAD_KEY, current.accountId, stored);
             opened.push(peer);
+            cursor = Math.max(cursor, message.lastSeq);
             continue;
           }
           const welcomeName = `Group with ${others.join(", ")}`;
@@ -5028,8 +5040,14 @@ export function createChatService(
           await persistThread(`group:${group.id}`, groupThread);
           if (stale()) return opened;
           opened.push(group.id);
-        } catch {
-          // Ignore Welcomes for another device or already-joined groups.
+          cursor = Math.max(cursor, message.lastSeq);
+        } catch (cause) {
+          if (isTransientInboxError(cause)) {
+            // Transient directory/network failure: hold inbox cursor so the next poll retries this Welcome.
+            break;
+          }
+          // Non-transient error (Welcome for another device or already-joined group): skip past it.
+          cursor = Math.max(cursor, message.lastSeq);
         }
       }
       if (stale()) return opened;
