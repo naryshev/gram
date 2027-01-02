@@ -28,6 +28,8 @@ export interface FakeLedgerOptions {
   maxChunks?: number;
   watch?: WatchOptions;
   now?: () => number;
+  /** Use wall-clock consensus timestamps so live clients can verify bindings. */
+  wallClock?: boolean;
 }
 
 interface TopicState {
@@ -66,6 +68,9 @@ export class FakeLedger implements MirrorReader, HederaSubmitter, ChunkReader {
     this.maxChunks = options.maxChunks ?? MAX_CHUNKS;
     this.watchOptions = options.watch ?? { pollIntervalMs: 5 };
     this.now = options.now ?? (() => Date.now());
+    if (options.wallClock) {
+      this.clockSeconds = Math.floor(this.now() / 1000);
+    }
   }
 
   setAccountKey(account: AccountId, key: AccountKey): void {

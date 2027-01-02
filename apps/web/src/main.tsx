@@ -22,5 +22,5 @@ if (isFramedWindow()) {
   );
 } else {
   const { bootSignedInApp } = await import("./boot-app.js");
-  bootSignedInApp(root);
+  await bootSignedInApp(root);
 }

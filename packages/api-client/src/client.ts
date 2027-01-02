@@ -19,6 +19,16 @@ import type {
   AuthTokenRequest,
   AuthTokenResponse,
 } from "./auth.js";
+import type {
+  WalletSigninChallengeRequest,
+  WalletSigninChallengeResponse,
+  WalletSigninVerifyRequest,
+  WalletSigninVerifyResponse,
+} from "./wallet-signin.js";
+import {
+  WalletSigninChallengeResponseSchema,
+  WalletSigninVerifyResponseSchema,
+} from "./wallet-signin.js";
 import {
   AuthChallengeResponseSchema,
   AuthLogoutResponseSchema,
@@ -213,6 +223,8 @@ export interface ApiClient {
   authToken(body: AuthTokenRequest): Promise<AuthTokenResponse>;
   authRefresh(): Promise<AuthRefreshResponse>;
   authLogout(): Promise<AuthLogoutResponse>;
+  walletSigninChallenge(body: WalletSigninChallengeRequest): Promise<WalletSigninChallengeResponse>;
+  walletSigninVerify(body: WalletSigninVerifyRequest): Promise<WalletSigninVerifyResponse>;
   devicesPrepare(body: DevicesPrepareRequest): Promise<DevicesPrepareResponse>;
   devicesRegister(body: DevicesRegisterRequest): Promise<DevicesRegisterResponse>;
   devicesRevoke(body: DevicesRevokeRequest): Promise<DevicesRevokeResponse>;
@@ -426,6 +438,18 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       }),
     authToken: (body) =>
       request("POST", "/v1/auth/token", { body, auth: "none", schema: AuthTokenResponseSchema }),
+    walletSigninChallenge: (body) =>
+      request("POST", "/v1/auth/wallet/challenge", {
+        body,
+        auth: "none",
+        schema: WalletSigninChallengeResponseSchema,
+      }),
+    walletSigninVerify: (body) =>
+      request("POST", "/v1/auth/wallet/verify", {
+        body,
+        auth: "none",
+        schema: WalletSigninVerifyResponseSchema,
+      }),
     authRefresh: () =>
       request("POST", "/v1/auth/refresh", { auth: "refresh", schema: AuthRefreshResponseSchema }),
     authLogout: () =>

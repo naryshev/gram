@@ -96,11 +96,18 @@ function previewFor(
   selfId: string,
   threads: Record<string, ChatBubble[]> = useSession.getState().threads,
   threadActivity: Record<string, ThreadActivity> = useSession.getState().threadActivity,
+  hasUndecryptable = false,
 ): { preview: string; stamp: string } {
   const messages = threads[threadId] ?? [];
   const last = messages[messages.length - 1];
   if (!last) {
     const activity = threadActivity[threadId];
+    if (hasUndecryptable) {
+      return {
+        preview: "Earlier messages can't be shown",
+        stamp: activity?.lastMessageAt ?? "",
+      };
+    }
     if (activity && activity.messageCount > 0) {
       return {
         preview:
@@ -441,9 +448,10 @@ function DmRow({
   const profile = useWalletProfile(accountId);
   const view = viewProfile(accountId, profile.data ?? null);
   const handle = formatHandle(view.displayName);
+  const runtime = useRuntime();
   const location = useLocation();
   const active = location.pathname === `/chats/${accountId}`;
-  const { preview, stamp } = previewFor(accountId, selfId, threads, threadActivity);
+  const { preview, stamp } = previewFor(accountId, selfId, threads, threadActivity, Boolean(runtime.chat.hasUndecryptableMessages?.(accountId)));
   const unread = unreadCount(accountId, selfId, active, threads, threadPrefs);
   const muted = isThreadMuted(selfId, accountId, threadPrefs);
   const friend = isFriendWithState(selfId, accountId, friendRequests);
@@ -567,7 +575,7 @@ export function ConversationSidebar() {
   }
 
   const savedActive = location.pathname === `/chats/${session.accountId}`;
-  const savedPreview = previewFor(session.accountId, session.accountId, threads, threadActivity);
+  const savedPreview = previewFor(session.accountId, session.accountId, threads, threadActivity, Boolean(runtime.chat.hasUndecryptableMessages?.(session.accountId)));
   const savedUnread = unreadCount(
     session.accountId,
     session.accountId,
@@ -585,7 +593,7 @@ export function ConversationSidebar() {
     const key = groupThreadKey(group.id);
     if (isThreadDeleted(session.accountId, key, threadPrefs)) return false;
     const display = resolveGroupDisplay(group, groupSettings[group.id]);
-    const { preview } = previewFor(key, session.accountId, threads, threadActivity);
+    const { preview } = previewFor(key, session.accountId, threads, threadActivity, Boolean(runtime.chat.hasUndecryptableMessages?.(key)));
     return (
       filterAllows(filter, "group", false) && matchesQuery(search, display.name, preview)
     );
@@ -593,7 +601,7 @@ export function ConversationSidebar() {
 
   const visibleDms = dmIds.filter((id) => {
     if (isThreadDeleted(session.accountId, id, threadPrefs)) return false;
-    const { preview } = previewFor(id, session.accountId, threads, threadActivity);
+    const { preview } = previewFor(id, session.accountId, threads, threadActivity, Boolean(runtime.chat.hasUndecryptableMessages?.(id)));
     const handle = formatHandle(viewProfile(id, profiles[id] ?? null).displayName);
     return (
       filterAllows(filter, "dm", isFriendWithState(session.accountId, id, friendRequests)) &&
@@ -792,7 +800,7 @@ export function ConversationSidebar() {
           const key = groupThreadKey(group.id);
           const groupActive = location.pathname === `/groups/${group.id}`;
           const display = resolveGroupDisplay(group, groupSettings[group.id]);
-          const { preview, stamp } = previewFor(key, session.accountId, threads, threadActivity);
+          const { preview, stamp } = previewFor(key, session.accountId, threads, threadActivity, Boolean(runtime.chat.hasUndecryptableMessages?.(key)));
           const unread = unreadCount(key, session.accountId, groupActive, threads, threadPrefs);
           const muted = isThreadMuted(session.accountId, key, threadPrefs);
           return (

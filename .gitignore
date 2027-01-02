@@ -9,3 +9,8 @@ coverage/
 !.env.example
 .DS_Store
 *.log
+.cursor/skills/verify-gram/node_modules/
+.cursor/skills/verify-gram/evidence/**
+!.cursor/skills/verify-gram/evidence/sample/
+!.cursor/skills/verify-gram/evidence/sample/**
+.gram-verify/

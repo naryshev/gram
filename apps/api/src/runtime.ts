@@ -31,7 +31,12 @@ export async function createRuntime(
     lookupAccountKey?: (account: string) => Promise<AccountKey>;
   },
 ): Promise<ApiRuntime> {
-  const fakeRelay = config.hcs.backend === "fake" ? new FakeHcsRelay() : null;
+  const fakeRelay =
+    config.hcs.backend === "fake"
+      ? config.verifyEnabled
+        ? FakeHcsRelay.withWallClock()
+        : new FakeHcsRelay()
+      : null;
   const postgresRelay =
     config.hcs.backend === "postgres"
       ? new PostgresMessageRelay(db, {
