@@ -10,6 +10,7 @@ import {
 } from "react";
 import { useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
+import { useGramDeviceActive } from "../hooks/useGramDeviceActive.js";
 import { APP_ORIGIN } from "../lib/config.js";
 import {
   contactMatches,
@@ -147,23 +148,7 @@ function MessageIcon() {
 
 /** Same onGram check logic as the sidebar rows: shown when the wallet has an active Gram device. */
 function GramCheck({ accountId }: { accountId: string }) {
-  const runtime = useRuntime();
-  const [verified, setVerified] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    setVerified(false);
-    void runtime.chat
-      .lookupWallet(accountId)
-      .then((lookup) => {
-        if (!cancelled) setVerified(Boolean(lookup.gramDeviceActive));
-      })
-      .catch(() => {
-        if (!cancelled) setVerified(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [accountId, runtime.chat]);
+  const verified = useGramDeviceActive(accountId);
   return verified ? <VerifiedMark tone="gold" /> : null;
 }
 

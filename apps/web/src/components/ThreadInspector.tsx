@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
+import { useGramDeviceActive } from "../hooks/useGramDeviceActive.js";
 import { parseAccountId } from "../lib/account.js";
 import type { AttachDesc } from "../lib/attachments.js";
 import type { ChatBubble } from "../lib/chat-service.js";
@@ -109,6 +110,7 @@ function MemberLine({
   const view = viewProfile(accountId, profile.data ?? null);
   const handle = formatHandle(view.displayName);
   const parsed = parseAccountId(accountId);
+  const gramDeviceActive = useGramDeviceActive(parsed.ok ? parsed.accountId : undefined);
   const body = (
     <>
       <div className="avatar thread-avatar" aria-hidden="true">
@@ -117,7 +119,7 @@ function MemberLine({
       <div>
         <div className="profile-footer-handle">
           <b>{handle}</b>
-          <VerifiedMark />
+          {gramDeviceActive ? <VerifiedMark tone="gold" /> : null}
           {isAdmin ? <span className="admin-pill">Admin</span> : null}
         </div>
         <small>{accountId}</small>
@@ -351,6 +353,10 @@ export function ThreadInspector() {
   );
   const links = useMemo(() => extractLinks(messages), [messages]);
 
+  const heroGramDeviceActive = useGramDeviceActive(
+    target && (target.kind === "dm" || target.kind === "self") ? target.accountId : undefined,
+  );
+
   if (!session || !target) return null;
 
   const view = target.accountId ? viewProfile(target.accountId, peerProfile.data ?? null) : null;
@@ -527,7 +533,7 @@ export function ThreadInspector() {
               {(target.kind === "dm" || target.kind === "self") &&
               target.accountId &&
               parseAccountId(target.accountId).ok ? (
-                <VerifiedMark />
+                heroGramDeviceActive ? <VerifiedMark tone="gold" /> : null
               ) : null}
             </div>
             {target.accountId ? <small>{target.accountId}</small> : null}
