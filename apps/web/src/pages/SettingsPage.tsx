@@ -5,6 +5,7 @@ import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { connectWallet } from "../adapters/chain-wallet.js";
 import { openHashPackForAdditionalPairing, prepareAdditionalWalletPairing } from "../adapters/wallet-connect.js";
 import { DevicesPanel } from "../components/DevicesPanel.js";
+import { DevicePushSettings } from "../components/DevicePushSettings.js";
 import { GramIcon, type GramIconName } from "../components/GramIcons.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useGramSettings } from "../hooks/useGramSettings.js";
@@ -641,6 +642,7 @@ function NotificationsPage() {
   const { settings, update } = useGramSettings(session?.accountId ?? null);
   return (
     <>
+      <DevicePushSettings />
       <Group title="Message notifications" footer="Controls unread badges for direct messages.">
         <ToggleRow
           icon="chats"
