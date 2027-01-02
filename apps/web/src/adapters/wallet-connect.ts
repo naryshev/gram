@@ -1853,6 +1853,10 @@ async function connectFresh(
   graceMs: number,
   options: { requiredAccount?: string; forcePair?: boolean } = {},
 ): Promise<HederaWalletSession> {
+  // The signed-in app never pairs inside a frame. HashPack uses /embed instead.
+  if (typeof window !== "undefined" && isFramedWindow(window)) {
+    throw new Error("Gram cannot connect a wallet while framed. Open Gram in a new tab or use /embed.");
+  }
   const connector = await loadConnector(projectId);
   const generation = connectGeneration;
 
@@ -1884,10 +1888,6 @@ async function connectFresh(
   }
   void nudgeRelayTransport(connector);
 
-  // The signed-in app never pairs inside a frame. HashPack uses /embed instead.
-  if (typeof window !== "undefined" && isFramedWindow(window)) {
-    throw new Error("Gram cannot connect a wallet while framed. Open Gram in a new tab or use /embed.");
-  }
   if (!preparedConnect) prepareConnectPairing();
   const approval = preparedConnect && isMobileBrowser()
     ? Promise.resolve().then(async () => {
