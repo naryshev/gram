@@ -178,6 +178,11 @@ export const historyBackupRoutes: FastifyPluginAsync<{
         request.device!.account,
         request.params.slot,
         request.body,
+        {
+          ifMatch: typeof request.headers["if-match"] === "string" ? request.headers["if-match"] : undefined,
+          ifNoneMatch:
+            typeof request.headers["if-none-match"] === "string" ? request.headers["if-none-match"] : undefined,
+        },
       );
     },
   );
@@ -210,7 +215,7 @@ export const historyBackupRoutes: FastifyPluginAsync<{
         request.device!.account,
         request.params.wrapperId,
       );
-      const etag = `"${wrapper.wrapperId}"`;
+      const etag = `"${wrapper.revision}"`;
       reply.header("ETag", etag);
       if (ifNoneMatchSatisfied(request.headers["if-none-match"], etag)) {
         reply.status(304);

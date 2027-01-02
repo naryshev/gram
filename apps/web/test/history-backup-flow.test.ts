@@ -71,6 +71,7 @@ function memoryApi(): ApiClient & {
   deviceId: string;
 } {
   const slots = new Map<string, Uint8Array>();
+  const revisions = new Map<string, number>();
   const wrappers: Uint8Array[] = [];
   const wrapKeys = new Map<string, { wrapPk: string; wrapSig: string; keyId: string }>();
   const chunks = new Map<string, { ciphertext: string; keyId: string }>();
@@ -94,6 +95,7 @@ function memoryApi(): ApiClient & {
     async historyBackupDelete() {
       chunks.clear();
       slots.clear();
+      revisions.clear();
       wrappers.length = 0;
       api.generation += 1;
     },
@@ -127,10 +129,24 @@ function memoryApi(): ApiClient & {
         ciphertext: found.ciphertext,
       };
     },
-    async historyBackupPutWrapper(slot: string, body: { ciphertext: string }) {
+    async historyBackupPutWrapper(
+      slot: string,
+      body: { ciphertext: string },
+      options?: { ifMatch?: string; ifNoneMatch?: string },
+    ) {
       const bytes = decodeBase64Url(body.ciphertext);
       if (!bytes) throw new Error("wrapper ciphertext did not decode");
       if (!slots.has(slot) && slots.size >= 32) throw new Error("413 quota");
+      if (slot.startsWith("manifest:")) {
+        const current = revisions.get(slot);
+        if (current === undefined && options?.ifNoneMatch !== "*") {
+          throw Object.assign(new Error("412 manifest revision does not match"), { status: 412 });
+        }
+        if (current !== undefined && options?.ifMatch !== `"${current}"`) {
+          throw Object.assign(new Error("412 manifest revision does not match"), { status: 412 });
+        }
+        revisions.set(slot, (current ?? 0) + 1);
+      }
       slots.set(slot, bytes);
       wrappers.splice(0, wrappers.length, ...slots.values());
       return {
@@ -138,6 +154,7 @@ function memoryApi(): ApiClient & {
         slot,
         seq: slots.size,
         size: bytes.byteLength,
+        revision: revisions.get(slot) ?? 1,
         createdAt: "2027-01-02T00:00:00.000Z",
       };
     },
@@ -153,6 +170,7 @@ function memoryApi(): ApiClient & {
           slot,
           seq: index + 1,
           size: bytes.byteLength,
+          revision: revisions.get(slot) ?? 1,
           createdAt: "2027-01-02T00:00:00.000Z",
         })),
       };
@@ -165,6 +183,7 @@ function memoryApi(): ApiClient & {
         slot: found[0],
         seq: 1,
         size: found[1].byteLength,
+        revision: revisions.get(found[0]) ?? 1,
         createdAt: "2027-01-02T00:00:00.000Z",
         ciphertext: encodeBase64Url(found[1]),
       };
@@ -512,8 +531,8 @@ describe("history backup flow guards", () => {
       accountId,
       device: deviceSigner(),
     });
-    localStorage.setItem("gram-history-backup-generation:" + accountId, "2");
     setHistoryBackupStoreNamespaceForTests("fresh-94");
+    localStorage.setItem("gram-history-backup-generation:" + accountId + ":fresh-94", "2");
     await expect(
       restoreHistoryBackupWithTap({
         api,
@@ -814,6 +833,107 @@ describe("history backup flow guards", () => {
         device,
       }),
     ).rejects.toThrow(/manifest rolled back/);
+  });
+
+  it("keeps restore working after another device re-enables from a stale manifest", async () => {
+    const api = memoryApi();
+    const accountId = "0.0.440";
+    const deviceA = deviceSigner();
+    const deviceB = deviceSigner();
+    api.deviceId = deviceA.deviceId;
+    setHistoryBackupStoreNamespaceForTests("device-a");
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({ "0.0.441": [{ from: "0.0.441", text: "one", id: "m1" }] }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceA,
+    });
+    await confirmHistoryBackupEnable({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+    });
+
+    api.deviceId = deviceB.deviceId;
+    setHistoryBackupStoreNamespaceForTests("device-b");
+    localStorage.removeItem("gram-bubbles:" + accountId);
+    const restoredB = await restoreHistoryBackupWithTap({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceB,
+    });
+    expect(restoredB["0.0.441"]?.[0]?.text).toBe("one");
+
+    api.deviceId = deviceA.deviceId;
+    setHistoryBackupStoreNamespaceForTests("device-a");
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.441": [{ from: "0.0.441", text: "one", id: "m1" }],
+        "0.0.442": [{ from: "0.0.442", text: "two", id: "m2" }],
+      }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceA,
+    });
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.441": [{ from: "0.0.441", text: "one", id: "m1" }],
+        "0.0.442": [{ from: "0.0.442", text: "two", id: "m2" }],
+        "0.0.443": [{ from: "0.0.443", text: "three", id: "m3" }],
+      }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceA,
+    });
+
+    api.deviceId = deviceB.deviceId;
+    setHistoryBackupStoreNamespaceForTests("device-b");
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceB,
+    });
+
+    setHistoryBackupStoreNamespaceForTests("fresh-440");
+    localStorage.removeItem("gram-bubbles:" + accountId);
+    const fresh = await restoreHistoryBackupWithTap({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceSigner(),
+    });
+    expect(fresh["0.0.443"]?.[0]?.text).toBe("three");
+
+    setHistoryBackupStoreNamespaceForTests("device-a");
+    const again = await restoreHistoryBackupWithTap({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceA,
+    });
+    expect(again["0.0.442"]?.[0]?.text).toBe("two");
   });
 
   it("does not store the wrap secret in localStorage", async () => {

@@ -49,11 +49,16 @@ describe("history backup API", () => {
     return "2:" + index.toString(16).padStart(16, "0");
   }
 
-  function putWrapper(access: string, bytes: Uint8Array, slot = "recovery") {
+  function putWrapper(
+    access: string,
+    bytes: Uint8Array,
+    slot = "recovery",
+    headers: Record<string, string> = {},
+  ) {
     return ctx.app.inject({
       method: "PUT",
       url: "/v1/me/history-backup/wrappers/" + encodeURIComponent(slot),
-      headers: { authorization: "Bearer " + access },
+      headers: { authorization: "Bearer " + access, ...headers },
       payload: { ciphertext: encodeBase64Url(bytes), sha256: digest(bytes) },
     });
   }
@@ -1026,5 +1031,131 @@ describe("history backup API", () => {
     expect([200, 409]).toContain(repaired.statusCode);
     await sweepHistoryBackupDeletes(ctx.db, ctx.runtime.blobs);
     expect(blobs().objects.has(key)).toBe(false);
+  });
+
+  it("rejects stale and future manifest slots and stale revisions", async () => {
+    const alice = await token("0.0.8260");
+    const bytes = new TextEncoder().encode("manifest-one");
+    const missing = await putWrapper(alice, bytes, "manifest:1");
+    expect(missing.statusCode).toBe(412);
+    const created = await putWrapper(alice, bytes, "manifest:1", { "if-none-match": "*" });
+    expect(created.statusCode).toBe(200);
+    expect(created.json().revision).toBe(1);
+    const stale = await putWrapper(alice, new TextEncoder().encode("manifest-two"), "manifest:1", {
+      "if-match": '"0"',
+    });
+    expect(stale.statusCode).toBe(412);
+    const future = await putWrapper(alice, bytes, "manifest:2", { "if-none-match": "*" });
+    expect(future.statusCode).toBe(409);
+    const huge = await putWrapper(alice, bytes, "manifest:1000000000", { "if-none-match": "*" });
+    expect(huge.statusCode).toBe(400);
+    const next = await putWrapper(alice, new TextEncoder().encode("manifest-two"), "manifest:1", {
+      "if-match": '"1"',
+    });
+    expect(next.statusCode).toBe(200);
+    expect(next.json().revision).toBe(2);
+  });
+
+  it("returns 412 to the loser of two manifest writes and accepts the merged retry", async () => {
+    const alice = await token("0.0.8261");
+    const first = await putWrapper(alice, new TextEncoder().encode("m1"), "manifest:1", {
+      "if-none-match": "*",
+    });
+    expect(first.statusCode).toBe(200);
+    const writes = await Promise.all([
+      putWrapper(alice, new TextEncoder().encode("m2"), "manifest:1", { "if-match": '"1"' }),
+      putWrapper(alice, new TextEncoder().encode("m3"), "manifest:1", { "if-match": '"1"' }),
+    ]);
+    expect(writes.filter((row) => row.statusCode === 200)).toHaveLength(1);
+    expect(writes.filter((row) => row.statusCode === 412)).toHaveLength(1);
+    const retry = await putWrapper(alice, new TextEncoder().encode("m4"), "manifest:1", { "if-match": '"2"' });
+    expect(retry.statusCode).toBe(200);
+  });
+
+  it("counts live wrapper slots after concurrent creates, identical writes, and replace-delete", async () => {
+    const alice = await token("0.0.8262");
+    let entered = 0;
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    setHistoryBackupTestHooks({
+      beforePutObject: async () => {
+        entered += 1;
+        if (entered < 3) await gate;
+        else release();
+      },
+    });
+    const created = await Promise.all([
+      putWrapper(alice, new TextEncoder().encode("same-slot-a"), wrapperSlot(1)),
+      putWrapper(alice, new TextEncoder().encode("same-slot-b"), wrapperSlot(1)),
+      putWrapper(alice, new TextEncoder().encode("same-slot-c"), wrapperSlot(1)),
+    ]);
+    expect(created.every((row) => row.statusCode === 200)).toBe(true);
+    const listed = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/history-backup/wrappers",
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(listed.json().wrappers).toHaveLength(1);
+    const counts = await ctx.sql<{ wrapper_count: number }[]>`
+      SELECT wrapper_count FROM history_backup_accounts WHERE account = '0.0.8262'
+    `;
+    expect(counts[0]?.wrapper_count).toBe(1);
+
+    setHistoryBackupTestHooks({});
+    const identical = new TextEncoder().encode("identical-bytes");
+    const same = await Promise.all([
+      putWrapper(alice, identical, wrapperSlot(2)),
+      putWrapper(alice, identical, wrapperSlot(2)),
+    ]);
+    expect(same.every((row) => row.statusCode === 200)).toBe(true);
+    const afterSame = await ctx.sql<{ wrapper_count: number }[]>`
+      SELECT wrapper_count FROM history_backup_accounts WHERE account = '0.0.8262'
+    `;
+    expect(afterSame[0]?.wrapper_count).toBe(2);
+
+    const kept = await putWrapper(alice, new TextEncoder().encode("kept-slot"), "recovery");
+    expect(kept.statusCode).toBe(200);
+    let releaseReplace: () => void = () => undefined;
+    const replaceGate = new Promise<void>((resolve) => {
+      releaseReplace = resolve;
+    });
+    let replaceStarted = false;
+    setHistoryBackupTestHooks({
+      beforePutObject: async () => {
+        replaceStarted = true;
+        await replaceGate;
+      },
+    });
+    const replacing = putWrapper(alice, new TextEncoder().encode("replacement"), "recovery");
+    await vi.waitFor(() => expect(replaceStarted).toBe(true));
+    const deleted = await ctx.app.inject({
+      method: "DELETE",
+      url: "/v1/me/history-backup/wrappers/recovery",
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(deleted.statusCode).toBe(204);
+    releaseReplace();
+    const replaced = await replacing;
+    expect(replaced.statusCode).toBe(200);
+    const live = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/history-backup/wrappers",
+      headers: { authorization: "Bearer " + alice },
+    });
+    const counted = await ctx.sql<{ wrapper_count: number }[]>`
+      SELECT wrapper_count FROM history_backup_accounts WHERE account = '0.0.8262'
+    `;
+    expect(counted[0]?.wrapper_count).toBe(live.json().wrappers.length);
+  });
+
+  it("allows the same wrapper bytes in two slots", async () => {
+    const alice = await token("0.0.8263");
+    const bytes = new TextEncoder().encode("shared-wrapper");
+    const first = await putWrapper(alice, bytes, "recovery");
+    const second = await putWrapper(alice, bytes, wrapperSlot(3));
+    expect(first.statusCode).toBe(200);
+    expect(second.statusCode).toBe(200);
   });
 });

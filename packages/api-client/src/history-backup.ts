@@ -77,7 +77,7 @@ export const HistoryBackupPutWrapperRequestSchema = z
 
 export const HistoryBackupWrapperSlotSchema = z
   .string()
-  .regex(/^(recovery|manifest:[1-9][0-9]*|[12]:[0-9a-f]{16})$/);
+  .regex(/^(recovery|manifest:[1-9][0-9]{0,8}|[12]:[0-9a-f]{16})$/);
 
 export const HistoryBackupWrapperRefSchema = z
   .object({
@@ -85,6 +85,7 @@ export const HistoryBackupWrapperRefSchema = z
     slot: HistoryBackupWrapperSlotSchema,
     seq: z.number().int().min(1),
     size: z.number().int().min(1),
+    revision: z.number().int().min(1),
     createdAt: z.string(),
   })
   .strict();

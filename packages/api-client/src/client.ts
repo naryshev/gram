@@ -298,11 +298,13 @@ export interface ApiClient {
   historyBackupPutWrapper(
     slot: string,
     body: { ciphertext: string; sha256: string },
+    options?: { ifMatch?: string; ifNoneMatch?: string },
   ): Promise<{
     wrapperId: string;
     slot: string;
     seq: number;
     size: number;
+    revision: number;
     createdAt: string;
   }>;
   historyBackupListWrappers(): Promise<HistoryBackupListWrappersResponse>;
@@ -592,10 +594,14 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       request("GET", `/v1/me/history-backup/chunks/${encodeURIComponent(chunkId)}`, {
         schema: HistoryBackupGetChunkResponseSchema,
       }),
-    historyBackupPutWrapper: (slot, body) =>
+    historyBackupPutWrapper: (slot, body, options) =>
       request("PUT", `/v1/me/history-backup/wrappers/${encodeURIComponent(slot)}`, {
         body,
         schema: HistoryBackupWrapperRefSchema,
+        headers: {
+          ...(options?.ifMatch ? { "if-match": options.ifMatch } : {}),
+          ...(options?.ifNoneMatch ? { "if-none-match": options.ifNoneMatch } : {}),
+        },
       }),
     historyBackupListWrappers: () =>
       request("GET", "/v1/me/history-backup/wrappers", {

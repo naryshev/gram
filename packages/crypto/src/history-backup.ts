@@ -285,6 +285,7 @@ export async function encryptHistoryBackupManifest(input: {
   manifestSeq: number;
   chunkCount: number;
   lastIndex: number;
+  nextIndex: number;
 }): Promise<Uint8Array> {
   const plain = textEncoder.encode(
     JSON.stringify({
@@ -292,6 +293,7 @@ export async function encryptHistoryBackupManifest(input: {
       manifestSeq: input.manifestSeq,
       chunkCount: input.chunkCount,
       lastIndex: input.lastIndex,
+      nextIndex: input.nextIndex,
     }),
   );
   return seal(
@@ -308,7 +310,7 @@ export async function decryptHistoryBackupManifest(input: {
   generation: number;
   manifestSeq: number;
   ciphertext: Uint8Array;
-}): Promise<{ manifestSeq: number; chunkCount: number; lastIndex: number }> {
+}): Promise<{ manifestSeq: number; chunkCount: number; lastIndex: number; nextIndex: number }> {
   const plain = await open(
     input.backupKey,
     input.ciphertext,
@@ -319,19 +321,28 @@ export async function decryptHistoryBackupManifest(input: {
     manifestSeq?: number;
     chunkCount?: number;
     lastIndex?: number;
+    nextIndex?: number;
   };
+  const nextIndex = parsed.nextIndex ?? (parsed.lastIndex ?? 0) + 1;
   if (
     parsed.v !== 1 ||
     !Number.isInteger(parsed.manifestSeq) ||
     !Number.isInteger(parsed.chunkCount) ||
-    !Number.isInteger(parsed.lastIndex)
+    !Number.isInteger(parsed.lastIndex) ||
+    !Number.isInteger(nextIndex) ||
+    nextIndex < (parsed.lastIndex ?? 0) + 1
   ) {
     throw new HistoryBackupError("malformed", "backup manifest is not valid");
   }
   if (parsed.manifestSeq !== input.manifestSeq) {
     throw new HistoryBackupError("malformed", "backup manifest sequence does not match");
   }
-  return { manifestSeq: parsed.manifestSeq!, chunkCount: parsed.chunkCount!, lastIndex: parsed.lastIndex! };
+  return {
+    manifestSeq: parsed.manifestSeq!,
+    chunkCount: parsed.chunkCount!,
+    lastIndex: parsed.lastIndex!,
+    nextIndex,
+  };
 }
 
 function chunkAad(account: string, chunkIndex: number, keyId = "", generation = 1): Uint8Array {

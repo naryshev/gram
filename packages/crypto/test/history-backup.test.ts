@@ -316,6 +316,7 @@ describe("merge and resumable restore", () => {
       manifestSeq: 1,
       chunkCount: 2,
       lastIndex: 2,
+      nextIndex: 3,
     });
     await expect(
       decryptHistoryBackupManifest({

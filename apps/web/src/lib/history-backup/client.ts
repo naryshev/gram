@@ -327,11 +327,20 @@ export function verifyWrapKeyBinding(input: {
   }
 }
 
-async function putWrapper(api: ApiClient, slot: string, bytes: Uint8Array): Promise<void> {
-  await api.historyBackupPutWrapper(slot, {
-    ciphertext: encodeBase64Url(bytes),
-    sha256: encodeBase64Url(sha256(bytes)),
-  });
+async function putWrapper(
+  api: ApiClient,
+  slot: string,
+  bytes: Uint8Array,
+  options?: { ifMatch?: string; ifNoneMatch?: string },
+): Promise<{ revision: number }> {
+  return api.historyBackupPutWrapper(
+    slot,
+    {
+      ciphertext: encodeBase64Url(bytes),
+      sha256: encodeBase64Url(sha256(bytes)),
+    },
+    options,
+  );
 }
 
 async function listWrapperBytes(api: ApiClient): Promise<Uint8Array[]> {
@@ -409,7 +418,7 @@ async function tryDeviceHandoff(
         if (floor !== null && opened.generation < floor) {
           throw new HistoryBackupClientError("wrong-key", "backup generation rolled back");
         }
-        localStorage.setItem(`${GENERATION_KEY}:${accountId}`, String(Math.max(floor ?? 0, opened.generation)));
+        localStorage.setItem(floorKey(GENERATION_KEY, accountId), String(Math.max(floor ?? 0, opened.generation)));
         return { key: opened.key, keyId: opened.keyId, generation: opened.generation };
       } catch {
         // Try the next wrapper.
@@ -421,8 +430,12 @@ async function tryDeviceHandoff(
   }
 }
 
+function floorKey(base: string, accountId: string): string {
+  return testStoreNamespace ? `${base}:${accountId}:${testStoreNamespace}` : `${base}:${accountId}`;
+}
+
 function lastSeenGeneration(accountId: string): number | null {
-  const raw = localStorage.getItem(`${GENERATION_KEY}:${accountId}`);
+  const raw = localStorage.getItem(floorKey(GENERATION_KEY, accountId));
   if (!raw) return null;
   const value = Number(raw);
   return Number.isInteger(value) && value >= 1 ? value : null;
@@ -433,13 +446,13 @@ function rememberGeneration(accountId: string, generation: number): void {
   if (last !== null && generation < last) {
     throw new HistoryBackupClientError("wrong-key", "backup generation rolled back");
   }
-  localStorage.setItem(`${GENERATION_KEY}:${accountId}`, String(Math.max(last ?? 0, generation)));
+  localStorage.setItem(floorKey(GENERATION_KEY, accountId), String(Math.max(last ?? 0, generation)));
 }
 
 type ManifestFloor = { generation: number; manifestSeq: number; lastIndex: number };
 
 function readManifestFloor(accountId: string): ManifestFloor | null {
-  const raw = localStorage.getItem(`${MANIFEST_FLOOR_KEY}:${accountId}`);
+  const raw = localStorage.getItem(floorKey(MANIFEST_FLOOR_KEY, accountId));
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as ManifestFloor;
@@ -466,13 +479,109 @@ function rememberManifestFloor(accountId: string, floor: ManifestFloor): void {
   ) {
     throw new HistoryBackupClientError("wrong-key", "backup manifest rolled back");
   }
-  localStorage.setItem(`${MANIFEST_FLOOR_KEY}:${accountId}`, JSON.stringify(floor));
+  localStorage.setItem(floorKey(MANIFEST_FLOOR_KEY, accountId), JSON.stringify(floor));
 }
 
-function nextManifestSeq(accountId: string, generation: number): number {
-  const last = readManifestFloor(accountId);
-  if (!last || last.generation !== generation) return 1;
-  return last.manifestSeq + 1;
+function isPreconditionFailed(cause: unknown): boolean {
+  return Boolean(cause && typeof cause === "object" && "status" in cause && (cause as { status: number }).status === 412);
+}
+
+async function sleep(ms: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+type RemoteManifest = {
+  revision: number | null;
+  manifestSeq: number;
+  lastIndex: number;
+  nextIndex: number;
+};
+
+async function readRemoteManifest(
+  api: ApiClient,
+  accountId: string,
+  key: Uint8Array,
+  generation: number,
+): Promise<RemoteManifest> {
+  const listed = await api.historyBackupListWrappers();
+  const slot = listed.wrappers.find((wrapper) => wrapper.slot === `manifest:${generation}`);
+  if (!slot) return { revision: null, manifestSeq: 0, lastIndex: 0, nextIndex: 1 };
+  const got = await api.historyBackupGetWrapper(slot.wrapperId);
+  const bytes = decodeBase64Url(got.ciphertext);
+  if (!bytes || bytes[0] !== 4 || bytes.byteLength < 21) {
+    throw new HistoryBackupClientError("wrong-key", "backup manifest is missing");
+  }
+  const manifestSeq = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(17);
+  const opened = await decryptHistoryBackupManifest({
+    backupKey: key,
+    account: accountId,
+    keyId: hexOf(bytes.subarray(1, 17)),
+    generation,
+    manifestSeq,
+    ciphertext: bytes.subarray(21),
+  });
+  const floor = readManifestFloor(accountId);
+  if (
+    floor &&
+    floor.generation === generation &&
+    (opened.manifestSeq < floor.manifestSeq || opened.lastIndex < floor.lastIndex)
+  ) {
+    throw new HistoryBackupClientError("wrong-key", "backup manifest rolled back");
+  }
+  rememberManifestFloor(accountId, {
+    generation,
+    manifestSeq: opened.manifestSeq,
+    lastIndex: opened.lastIndex,
+  });
+  return {
+    revision: slot.revision,
+    manifestSeq: opened.manifestSeq,
+    lastIndex: opened.lastIndex,
+    nextIndex: opened.nextIndex,
+  };
+}
+
+async function writeManifestCas(
+  api: ApiClient,
+  accountId: string,
+  key: Uint8Array,
+  keyId: string,
+  generation: number,
+  update: (remote: RemoteManifest) => { lastIndex: number; nextIndex: number },
+): Promise<RemoteManifest> {
+  for (let attempt = 0; attempt < 6; attempt++) {
+    const remote = await readRemoteManifest(api, accountId, key, generation);
+    const next = update(remote);
+    if (next.lastIndex < remote.lastIndex || next.nextIndex < remote.nextIndex) {
+      throw new HistoryBackupClientError("wrong-key", "backup manifest rolled back");
+    }
+    const floor = readManifestFloor(accountId);
+    const manifestSeq = Math.max(remote.manifestSeq, floor?.manifestSeq ?? 0) + 1;
+    const manifest = await encryptHistoryBackupManifest({
+      backupKey: key,
+      account: accountId,
+      keyId,
+      generation,
+      manifestSeq,
+      chunkCount: next.lastIndex,
+      lastIndex: next.lastIndex,
+      nextIndex: Math.max(next.nextIndex, next.lastIndex + 1),
+    });
+    try {
+      const stored = await putWrapper(
+        api,
+        `manifest:${generation}`,
+        encodeManifestWrapper(hexToBytes(keyId) ?? new Uint8Array(16), manifestSeq, manifest),
+        remote.revision === null ? { ifNoneMatch: "*" } : { ifMatch: `"${remote.revision}"` },
+      );
+      rememberManifestFloor(accountId, { generation, manifestSeq, lastIndex: next.lastIndex });
+      return { revision: stored.revision, manifestSeq, lastIndex: next.lastIndex, nextIndex: next.nextIndex };
+    } catch (cause) {
+      if (!isPreconditionFailed(cause) || attempt === 5) throw cause;
+      await sleep(40 * 2 ** attempt);
+    }
+  }
+  throw new HistoryBackupClientError("wrong-key", "backup manifest changed during upload");
 }
 
 function encodeManifestWrapper(keyId: Uint8Array, manifestSeq: number, body: Uint8Array): Uint8Array {
@@ -490,7 +599,7 @@ async function currentGeneration(api: ApiClient, accountId: string): Promise<num
   const last = lastSeenGeneration(accountId);
   if (last !== null && generation !== last) {
     localStorage.removeItem(`${UPLOADED_KEY}:${accountId}`);
-    localStorage.removeItem(`${MANIFEST_FLOOR_KEY}:${accountId}`);
+    localStorage.removeItem(floorKey(MANIFEST_FLOOR_KEY, accountId));
     await saveNextChunkIndex(accountId, 1);
   }
   rememberGeneration(accountId, generation);
@@ -930,11 +1039,16 @@ async function uploadLocalHistory(
 ): Promise<void> {
   const history = readLocalHistory(accountId);
   const uploaded = readJson<Record<string, string>>(`${UPLOADED_KEY}:${accountId}`, {});
-  let index = await loadNextChunkIndex(accountId);
   const keyId = hexOf((await loadKeyId(accountId)) ?? new Uint8Array(16));
+  await readRemoteManifest(api, accountId, key, generation);
   for (const [conversationId, bubbles] of Object.entries(history)) {
     const fingerprint = conversationFingerprint(conversationId, bubbles);
     if (uploaded[conversationId] === fingerprint) continue;
+    const reserved = await writeManifestCas(api, accountId, key, keyId, generation, (remote) => ({
+      lastIndex: remote.lastIndex,
+      nextIndex: remote.nextIndex + 1,
+    }));
+    const index = reserved.nextIndex - 1;
     const messages: HistoryBackupMessage[] = bubbles.map((bubble) => ({
       conversationId,
       id: bubble.id,
@@ -970,27 +1084,17 @@ async function uploadLocalHistory(
       });
     }
     uploaded[conversationId] = fingerprint;
-    index += 1;
+    await writeManifestCas(api, accountId, key, keyId, generation, (remote) => ({
+      lastIndex: Math.max(remote.lastIndex, index),
+      nextIndex: Math.max(remote.nextIndex, index + 1),
+    }));
   }
   localStorage.setItem(`${UPLOADED_KEY}:${accountId}`, JSON.stringify(uploaded));
-  await saveNextChunkIndex(accountId, index);
-  const lastIndex = Math.max(0, index - 1);
-  const manifestSeq = nextManifestSeq(accountId, generation);
-  const manifest = await encryptHistoryBackupManifest({
-    backupKey: key,
-    account: accountId,
-    keyId,
-    generation,
-    manifestSeq,
-    chunkCount: lastIndex,
-    lastIndex,
-  });
-  await putWrapper(
-    api,
-    `manifest:${generation}`,
-    encodeManifestWrapper(hexToBytes(keyId) ?? new Uint8Array(16), manifestSeq, manifest),
-  );
-  rememberManifestFloor(accountId, { generation, manifestSeq, lastIndex });
+  const remote = await readRemoteManifest(api, accountId, key, generation);
+  await saveNextChunkIndex(accountId, remote.nextIndex);
+  if (remote.revision === null) {
+    await writeManifestCas(api, accountId, key, keyId, generation, () => ({ lastIndex: 0, nextIndex: 1 }));
+  }
 }
 
 async function downloadHistory(
@@ -1062,7 +1166,7 @@ async function downloadHistory(
   if (indexes.some((value, offset) => value !== offset + 1)) {
     throw new HistoryBackupClientError("wrong-key", "backup restore found a gap in chunk indexes");
   }
-  let manifest: { manifestSeq: number; chunkCount: number; lastIndex: number } | null = null;
+  let manifest: { manifestSeq: number; chunkCount: number; lastIndex: number; nextIndex: number } | null = null;
   for (const blob of await listWrapperBytes(api)) {
     if (blob[0] !== 4 || blob.byteLength < 21) continue;
     const manifestSeq = new DataView(blob.buffer, blob.byteOffset, blob.byteLength).getUint32(17);

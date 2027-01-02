@@ -70,7 +70,7 @@ All routes use the access-token account. Account ids are `0.0.N`. No IP or user-
 | GET | `/v1/me/history-backup/chunks/:chunkId` | Get one chunk, ETag is the chunk id |
 | PUT | `/v1/me/history-backup/wrappers/:slot` | Upsert one wrapper slot |
 | GET | `/v1/me/history-backup/wrappers` | List current wrapper slots |
-| DELETE | `/v1/me/history-backup/wrappers/:slot` | Delete one slot. A missing slot returns 204 |
+| DELETE | `/v1/me/history-backup/wrappers/:slot` | Delete one slot. A missing slot returns 204, including a second delete |
 | GET | `/v1/me/history-backup/wrappers/:wrapperId` | Get one wrapper by content id |
 | PUT | `/v1/me/history-backup/wrap-key` | Publish this device's signed X25519 public key |
 | GET | `/v1/me/history-backup/wrap-keys` | List active devices' wrap public keys and signatures |
@@ -101,7 +101,15 @@ Reservations release quota only when their generation is still current. DELETE b
 
 Chunk AEAD binds a stable per-chunk index stored in the ciphertext header and AAD, plus `keyId` and `generation`. Restore reads that header index and does not use the server seq. Concurrent uploads and re-enable keep encrypt and decrypt in agreement because the index travels with the blob. A restored device reuses the existing `keyId` and `K`. The client rejects a server generation lower than the last generation it has seen.
 
-Each generation has one manifest slot, `manifest:<generation>`. The manifest binds `(account, keyId, generation, manifestSeq)` and records the chunk count and last index. `manifestSeq` increases within a generation. Restore requires indexes `1..N` in order, with no gaps or duplicates, and a manifest that matches. A device that has uploaded or restored keeps a floor of `(generation, manifestSeq, lastIndex)` and rejects a lower manifest. A missing manifest, omitted chunk, reorder, duplicate, or rolled-back manifest fails with a clear error. The restore UI shows the generation and last backup time.
+Each generation has one manifest slot, `manifest:<generation>`. The server accepts that slot only for the current generation, and the generation has at most 9 digits. The slot carries a revision. The first write sends `If-None-Match: *`. Later writes send `If-Match` with the current revision or ETag. A stale revision returns 412.
+
+The manifest binds `(account, keyId, generation, manifestSeq)` and records `lastIndex` and `nextIndex`. A device writes the manifest by compare-and-swap: read and verify the remote manifest, merge so `lastIndex` and `nextIndex` never move backward, set `manifestSeq` to one more than the greater of the remote sequence and the local floor, and retry on 412. Re-enable without restore syncs the remote manifest first.
+
+Chunk indices are allocated by that same compare-and-swap. A device reserves the next index by advancing `nextIndex` before it uploads the chunk, then advances `lastIndex` after the upload. Restore still requires contiguous indexes `1..lastIndex`. Namespacing indexes per device would break that single contiguous range, so allocation stays on the shared manifest.
+
+`manifestSeq` increases within a generation. Restore requires indexes `1..N` in order, with no gaps or duplicates, and a manifest that matches. A device that has uploaded or restored keeps a floor of `(generation, manifestSeq, lastIndex)` and rejects a lower manifest. A missing manifest, omitted chunk, reorder, duplicate, or rolled-back manifest fails with a clear error. The restore UI shows the generation and last backup time.
+
+Wrapper count and wrapper bytes are recomputed at commit from the live slot rows. Identical ciphertext may be stored in two slots.
 
 A fresh device that restores only from the server still trusts the first generation and the first manifest the server reports. Device handoff carries `(generation, keyId)` inside the AEAD wrap. That protects the payload from modification, and it does not stop the server from replaying an older authentic wrap to a fresh device. A device with a stored floor rejects a lower generation. The recommended follow-up is to anchor `(generation, keyId, manifestSeq)` in a signed record on the account HCS directory topic and verify it with the directory bindings.
 
