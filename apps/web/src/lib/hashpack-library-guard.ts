@@ -1,6 +1,7 @@
-import { HASHPACK_FRAME_ORIGINS, isHashPackFrame } from "./hashpack-frame.js";
+import { isFramedWindow } from "./framed-window.js";
 
-const ALLOWED_PARENT = HASHPACK_FRAME_ORIGINS[0];
+export { isFramedWindow };
+
 const IFRAME_OUTBOUND = new Set(["hedera-iframe-query", "hedera-iframe-connect"]);
 const IFRAME_INBOUND = "hedera-iframe-response";
 
@@ -12,26 +13,11 @@ function messageType(data: unknown): string | null {
   return typeof type === "string" ? type : null;
 }
 
-function framedByDisallowedParent(win: Window): boolean {
-  try {
-    if (win.top === win.self) return false;
-  } catch {
-    return !isHashPackFrame(win as Window & typeof globalThis);
-  }
-  return !isHashPackFrame(win as Window & typeof globalThis);
-}
-
 /**
- * The Hedera wallet library discovers iframe wallets and can auto-connect during
- * init without checking the parent origin, and it posts iframe messages with '*'.
- * Install this before the library module is evaluated.
- *
- * - Iframe discovery and connect posts are dropped unless the parent is exactly
- *   https://wallet.hashpack.app, and are then sent with that target origin.
- * - The library message listener only sees hedera-iframe-response when
- *   event.origin is that origin and event.source is window.parent.
- * - Automatic iframe connect during init is skipped when the parent is not allowed,
- *   by hiding iframe extensions from the connector until Gram asks explicitly.
+ * The signed-in Gram app never pairs through the HashPack iframe transport.
+ * Pairing lives on the dedicated /embed page. This guard still wraps the
+ * wallet library so a framed load cannot broadcast a pairing URI if headers
+ * are ever misconfigured and the interstitial is bypassed.
  */
 export function installHashPackLibraryGuard(win: Window & typeof globalThis = window): void {
   if (installed || typeof win === "undefined") return;
@@ -40,7 +26,6 @@ export function installHashPackLibraryGuard(win: Window & typeof globalThis = wi
   const originalAdd = win.addEventListener.bind(win);
   const originalRemove = win.removeEventListener.bind(win);
   type Listener = EventListenerOrEventListenerObject;
-  // A listener may be registered separately for capture and bubble phases.
   const messageListeners = new Map<Listener, Map<boolean, EventListener>>();
   const isCapture = (options?: boolean | EventListenerOptions) =>
     typeof options === "boolean" ? options : Boolean(options?.capture);
@@ -67,9 +52,7 @@ export function installHashPackLibraryGuard(win: Window & typeof globalThis = wi
     const wrapped: EventListener = (event) => {
       if (detail?.once) forget(listener, capture, wrapped);
       const message = event as MessageEvent;
-      if (messageType(message.data) === IFRAME_INBOUND) {
-        if (message.origin !== ALLOWED_PARENT || message.source !== win.parent) return;
-      }
+      if (messageType(message.data) === IFRAME_INBOUND) return;
       if (typeof listener === "function") listener.call(win, message);
       else listener.handleEvent(message);
     };
@@ -96,6 +79,11 @@ export function installHashPackLibraryGuard(win: Window & typeof globalThis = wi
   }) as typeof win.removeEventListener;
 
   const originalPost = win.postMessage.bind(win);
+  const post = originalPost as (
+    message: unknown,
+    targetOrigin: string,
+    transfer?: Transferable[],
+  ) => void;
   const guardedPost = function (
     this: Window,
     message: unknown,
@@ -104,13 +92,13 @@ export function installHashPackLibraryGuard(win: Window & typeof globalThis = wi
   ) {
     const type = messageType(message);
     if (type && IFRAME_OUTBOUND.has(type)) {
-      if (!isHashPackFrame(win)) return;
-      return (originalPost as (message: unknown, targetOrigin: string, transfer?: Transferable[]) => void)(message, ALLOWED_PARENT, transfer);
+      // The full app never speaks the iframe pairing protocol.
+      return;
     }
     if (typeof targetOriginOrOptions === "object") {
       return originalPost(message, targetOriginOrOptions);
     }
-    return (originalPost as (message: unknown, targetOrigin: string, transfer?: Transferable[]) => void)(message, targetOriginOrOptions ?? "*", transfer);
+    return post(message, targetOriginOrOptions ?? "*", transfer);
   } as typeof win.postMessage;
   win.postMessage = guardedPost;
   try {
@@ -118,28 +106,34 @@ export function installHashPackLibraryGuard(win: Window & typeof globalThis = wi
   } catch {
     // Some environments keep postMessage on the window instance only.
   }
-  try {
-    if (win.parent && win.parent !== win) win.parent.postMessage = guardedPost;
-  } catch {
-    // Cross-origin parents still use the prototype/window patch on this window.
-  }
 }
 
-/**
- * Prevent the library's init-time checkIframeConnect from pairing when the
- * parent is not the allowed HashPack origin. The method is private in the
- * typings but present on the instance at runtime.
- */
+/** Skip the library's init-time iframe auto-connect in the signed-in app. */
 export function guardConnectorIframeAutoConnect<T extends object>(
   connector: T,
-  win: Window & typeof globalThis = window,
+  _win: Window & typeof globalThis = window,
 ): T {
-  if (!framedByDisallowedParent(win)) return connector;
   const target = connector as T & { checkIframeConnect?: () => Promise<void> };
+  if (!target.checkIframeConnect) return connector;
   target.checkIframeConnect = async () => undefined;
   return connector;
 }
 
 export function resetHashPackLibraryGuardForTests(): void {
   installed = false;
+}
+
+export function iframeParentAnswered(_win: Window = window): boolean {
+  return false;
+}
+
+export function recordedIframeParentOrigin(): string | null {
+  return null;
+}
+
+export function waitForIframeParentAnswer(
+  _timeoutMs: number,
+  _win: Window & typeof globalThis = window,
+): Promise<boolean> {
+  return Promise.resolve(false);
 }

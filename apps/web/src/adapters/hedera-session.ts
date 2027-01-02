@@ -1,4 +1,4 @@
-import type { AccountId, Network } from "@gram/protocol";
+import type { AccountId, BindingInput, DeviceResetFields, Network, RevocationInput } from "@gram/protocol";
 import type { WalletSession } from "./interfaces.js";
 
 export interface HederaWalletSession extends WalletSession {
@@ -6,6 +6,52 @@ export interface HederaWalletSession extends WalletSession {
     transactionBytes: Uint8Array,
     options?: { beforeRequest?: () => void },
   ): Promise<{ transactionId: string }>;
+}
+
+/** Client-facing WalletConnect lifecycle. `restore` never prompts. */
+export interface WalletConnectLifecycle {
+  connect(): Promise<HederaWalletSession>;
+  restore(): Promise<HederaWalletSession | null>;
+  signLoginMessage(
+    accountId: string,
+    messageString: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  /**
+   * Sign caller-supplied history-backup unlock text and return the raw signer
+   * signature. The adapter does not build that text. Call only from a user
+   * gesture with a token from `createWalletGesture()`, never from background
+   * code. Login keeps using `signLoginMessage`.
+   */
+  signHistoryBackupMessage(
+    accountId: string,
+    gesture: { readonly createdAt: number },
+    text: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<Uint8Array>;
+  sessionState(accountId: string): "live" | "unknown" | "gone";
+  reconnect(accountId: string): Promise<HederaWalletSession>;
+  disconnect(accountId: string): Promise<void>;
+  signBinding(
+    accountId: string,
+    input: BindingInput,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string; text: string }>;
+  signRevocation(
+    accountId: string,
+    input: RevocationInput,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string; text: string }>;
+  signManageDevices(
+    accountId: string,
+    messageString: string,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  signDeviceReset(
+    accountId: string,
+    input: DeviceResetFields,
+    options?: { signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string; text: string }>;
 }
 
 export function isHederaWalletSession(session: WalletSession): session is HederaWalletSession {

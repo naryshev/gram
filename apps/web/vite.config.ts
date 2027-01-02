@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
@@ -76,6 +76,10 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: "hidden",
     rollupOptions: {
+      input: {
+        main: resolve(webRoot, "index.html"),
+        embed: resolve(webRoot, "embed.html"),
+      },
       output: {
         manualChunks,
       },
@@ -86,6 +90,16 @@ export default defineConfig({
   },
   plugins: [
     react(),
+    {
+      name: "embed-html-no-crossorigin",
+      transformIndexHtml(html, ctx) {
+        if (!ctx.filename.endsWith("embed.html")) return html;
+        // Module scripts are CORS requests. A sandboxed HashPack frame can give
+        // this document an opaque origin, and Vite's default crossorigin
+        // attribute would then require ACAO on every asset.
+        return html.replace(/\s+crossorigin(?:="[^"]*")?/g, "");
+      },
+    },
     {
       name: "gram-dev-local-csp",
       transformIndexHtml(html, ctx) {

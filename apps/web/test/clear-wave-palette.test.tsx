@@ -65,7 +65,11 @@ describe("Gram landing palette", () => {
     expect(contrast("#2b1238", "#ffd02e")).toBeGreaterThanOrEqual(4.5);
     expect(css).toMatch(/\.unread-badge \{[^}]*background:\s*var\(--cta\)/);
     expect(css).toMatch(/\.unread-badge \{[^}]*color:\s*var\(--btnt\)/);
-    expect(css).toMatch(/\.btn \{[^}]*background:\s*var\(--cta\)/);
+    expect(css).toMatch(/\.btn \{[^}]*background:\s*var\(--btn\)/);
+    expect(tokens).toMatch(/--cream-logo:\s*#fff1b0/i);
+    expect(tokens).toMatch(/--btn:\s*light-dark\(#2b1238,\s*var\(--cream-logo\)\)/i);
+    expect(contrast("#2b1238", "#fff1b0")).toBeGreaterThanOrEqual(4.5);
+    expect(contrast("#2b1238", "#f0e2a0")).toBeGreaterThanOrEqual(4.5);
     expect(css).toMatch(/\.bubble\.me \{[^}]*background:\s*var\(--cta\)/);
   });
 

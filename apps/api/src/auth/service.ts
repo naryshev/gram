@@ -1,5 +1,7 @@
 import { and, eq, gt, isNull, or } from "drizzle-orm";
 import { ErrorCode } from "@gram/api-client";
+import { decodeBase64Url } from "@gram/protocol";
+import { isUsableEd25519Key } from "../crypto/ed25519.js";
 import type { Database } from "../db/client.js";
 import { authChallenges, devices, refreshTokens } from "../db/schema.js";
 import { HttpError } from "../errors.js";
@@ -33,7 +35,8 @@ export async function findDevice(db: Database, account: string, devicePk: string
 
 export async function requireActiveDevice(db: Database, account: string, devicePk: string) {
   const device = await findDevice(db, account, devicePk);
-  if (!device || device.status !== "active") {
+  const pk = device ? decodeBase64Url(device.devicePk) : null;
+  if (!device || device.status !== "active" || !pk || !isUsableEd25519Key(pk)) {
     throw new HttpError(
       401,
       ErrorCode.DEVICE_NOT_ACTIVE,
