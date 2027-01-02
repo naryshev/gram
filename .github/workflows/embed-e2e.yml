@@ -20,7 +20,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @gram/web exec playwright install --with-deps chromium
-      - run: pnpm --filter @gram/web build
+      - run: pnpm turbo run build --filter=@gram/web
         env:
           VITE_REOWN_PROJECT_ID: ${{ secrets.VITE_REOWN_PROJECT_ID }}
       - run: pnpm --filter @gram/web test:e2e
