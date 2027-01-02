@@ -22,6 +22,9 @@ importers:
       '@eslint/js':
         specifier: 9.39.5
         version: 9.39.5
+      '@vercel/functions':
+        specifier: 3.13.0
+        version: 3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.2)
       eslint:
         specifier: 9.39.5
         version: 9.39.5
@@ -139,7 +142,7 @@ importers:
         version: link:../../packages/protocol
       '@hashgraph/hedera-wallet-connect':
         specifier: 2.1.3
-        version: 2.1.3(patch_hash=853bd3d9c661d326a235e4883f55277ced1d0684efb60b4332ae0c58793b62df)(@hiero-ledger/proto@2.32.1)(@hiero-ledger/sdk@2.91.0)(@reown/appkit-controllers@1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(zod@4.6.7))(@reown/appkit@1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7))(@reown/walletkit@1.7.0(typescript@5.9.3)(zod@4.6.7))(@walletconnect/modal@2.7.0(@types/react@19.3.4)(react@19.3.1))(ethers@6.13.5)
+        version: 2.1.3(patch_hash=853bd3d9c661d326a235e4883f55277ced1d0684efb60b4332ae0c58793b62df)(@hiero-ledger/proto@2.32.1)(@hiero-ledger/sdk@2.91.0)(@reown/appkit-controllers@1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(zod@4.6.7))(@reown/appkit@1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7))(@reown/walletkit@1.7.0(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7))(@walletconnect/modal@2.7.0(@types/react@19.3.4)(react@19.3.1))(ethers@6.13.5)
       '@hiero-ledger/sdk':
         specifier: 2.91.0
         version: 2.91.0
@@ -160,7 +163,7 @@ importers:
         version: 2.5.0
       '@reown/appkit':
         specifier: 1.8.24
-        version: 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7)
+        version: 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7)
       '@tanstack/react-query':
         specifier: 5.108.7
         version: 5.108.7(@types/react@19.3.4)(react@19.3.1)
@@ -2057,6 +2060,29 @@ packages:
     resolution: {integrity: sha512-uuz/zMKujKQzgU4k5ehS/H85l1tWgRq6W4Lk2YsQqPeNwM4YuiP1ri/jlhow3UZvGOdbVuphzKLojMml5YTEJQ==}
     engines: {node: ^18.18.0 || ^20.9.0 || >=21.1.0}
 
+  '@vercel/cli-config@0.5.0':
+    resolution: {integrity: sha512-ERn+yBAmw/SpMRZnA1CAIUxG2RfA+KbQqLtN41AltXxZSyTDVHfXoZprmXrCVIEQmYdWOQ7grmfyESTAS+K7yA==}
+
+  '@vercel/cli-exec@1.1.0':
+    resolution: {integrity: sha512-g7i9LUiBddzrXTi26DzMMbqcFGsKT++2f4ju+JjCVdpMFzVQz/K2eoossmvq0Ca7KryE4hpHcSAE2vY8fWct5Q==}
+    engines: {node: '>= 18'}
+
+  '@vercel/functions@3.13.0':
+    resolution: {integrity: sha512-Hp0vWFhFGyOPQxtbXFeFIaE1YfY3VBgUD8M5rANGlNF6+E1JuED3nzir56mSWccyTbI8xXOSkp78WTHd3Ds3gg==}
+    engines: {node: '>= 20'}
+    peerDependencies:
+      '@aws-sdk/credential-provider-web-identity': '*'
+      ws: '>=8'
+    peerDependenciesMeta:
+      '@aws-sdk/credential-provider-web-identity':
+        optional: true
+      ws:
+        optional: true
+
+  '@vercel/oidc@5.1.0':
+    resolution: {integrity: sha512-u7jSyOM33gBbBtkEqJ5zt3Nwgzb9g1tupcHiWCYO4D9UugJKS/H6y2xnZoeWJAS5kWMXy6cwOJlfi0bvTgwLtA==}
+    engines: {node: '>= 20'}
+
   '@vitejs/plugin-react@6.4.0':
     resolution: {integrity: sha512-U2On1kEbvl6L9okr8m5FMTwYmw/FWRStnoiDDJ0LrQFX7MlwliwaauD8xlBwCRGc+GcqqNdymcKd0fdDpAnbfw==}
     engines: {node: ^20.19.0 || >=22.12.0}
@@ -2776,6 +2802,10 @@ packages:
     resolution: {integrity: sha512-mQw+2fkQbALzQ7V0MY0IqdnXNOeTtP4r0lN9z7AAawCXgqea7bDii20AYrIBrFd/Hx0M2Ocz6S111CaFkUcb0Q==}
     engines: {node: '>=0.8.x'}
 
+  execa@5.1.1:
+    resolution: {integrity: sha512-8uSpZZocAZRBAPIEINJj3Lo9HyGitllczc27Eh5YYojjMFMn8yHMDMaUHE2Jqfq05D/wucwI4JGURyXt1vchyg==}
+    engines: {node: '>=10'}
+
   expect-type@1.4.0:
     resolution: {integrity: sha512-KfYbmpRm0VbLjEvVa9yGwCi9GI34xvi7A/HXYWQO65CSD2u3MczUJSuwXKFIxlGsgBQizV9q5J9NHj4VG0n+pA==}
     engines: {node: '>=12.0.0'}
@@ -2905,6 +2935,10 @@ packages:
     resolution: {integrity: sha512-sTSfBjoXBp89JvIKIefqw7U2CCebsc74kiY6awiGogKtoSGbgjYE/G/+l9sF3MWFPNc9IcoOC4ODfKHfxFmp0g==}
     engines: {node: '>= 0.4'}
 
+  get-stream@6.0.1:
+    resolution: {integrity: sha512-ts6Wi+2j3jQjqi70w5AlN8DFnkSwC+MqmxEzdEALB2qXZYV3X/b1CTfgPLGJNMeAWxdPfU8FO1ms3NUfaHCPYg==}
+    engines: {node: '>=10'}
+
   get-tsconfig@4.14.8:
     resolution: {integrity: sha512-aqQA2jGYL4N1yJe7hVWK/XqClvOfnRf5xfUU/cvML3TSVv57LBHrpJmFjnH/6WjNYY8K94nwD51VdtpSmIAfLg==}
 
@@ -2952,6 +2986,10 @@ packages:
   https-proxy-agent@5.0.1:
     resolution: {integrity: sha512-dFcAjpTQFgoLMzC2VwU+C/CbS7uRL0lWmxDITmqm7C+7F0Odmj6s9l6alZc6AELXhrnggM2CeWSXHGOdX2YtwA==}
     engines: {node: '>= 6'}
+
+  human-signals@2.1.0:
+    resolution: {integrity: sha512-B4FFZ6q/T2jhhksgkbEW3HBvWIfDW85snkQgawt07S7J5QXTk6BkNV+0yAeZrM5QpMAdYlocGoljn0sJ/WQkFw==}
+    engines: {node: '>=10.17.0'}
 
   idb-keyval@6.2.1:
     resolution: {integrity: sha512-8Sb3veuYCyrZL+VBt9LJfZjLUPWVvqn8tG28VqYNFCo43KHcKuq+b4EiXGeuaLAQWL2YmyDgMp2aSpH9JHsEQg==}
@@ -3022,6 +3060,10 @@ packages:
   is-retry-allowed@2.2.0:
     resolution: {integrity: sha512-XVm7LOeLpTW4jV19QSH38vkswxoLud8sQ57YwJVTPWdiaI9I8keEhGFpBlslyVsgdQy4Opg8QOLb8YRgsyZiQg==}
     engines: {node: '>=10'}
+
+  is-stream@2.0.1:
+    resolution: {integrity: sha512-hFoiJiTl63nn+kstHGBtewWSKnQLpyb155KHheA1l39uvtO9nWIop1p3udqPcUd/xbF1VLMO4n7OI6p7RbngDg==}
+    engines: {node: '>=8'}
 
   isexe@2.0.0:
     resolution: {integrity: sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw==}
@@ -3216,6 +3258,9 @@ packages:
   md5@2.3.0:
     resolution: {integrity: sha512-T1GITYmFaKuO91vxyoQMFETst+O71VUPEU3ze5GNzDm0OWdP8v1ziTaAEPUr/3kLsY3Sftgz242A1SetQiDL7g==}
 
+  merge-stream@2.0.0:
+    resolution: {integrity: sha512-abv/qOcuPfk3URPfDzmZU1LKmuw8kT+0nIHvKrKgFrwifol/doWcdA4ZqsWQ8ENrFKkd67Mfpo/LovbIUsbt3w==}
+
   mime-db@1.52.0:
     resolution: {integrity: sha512-sPU4uV7dYlvtWJxwwxHD0PuihVNiE7TyAbQ5SWxDCB9mUYvOgroQOwYQQOKPJ8CIbE+1ETVlOoK1UC2nU3gYvg==}
     engines: {node: '>= 0.6'}
@@ -3223,6 +3268,10 @@ packages:
   mime-types@2.1.35:
     resolution: {integrity: sha512-ZDY+bPm5zTTF+YpCrAU9nK0UgICYPT0QtT1NZWFv4s++TNkcgVaT0g6+4R2uI4MjQjzysHB1zxuWL50hzaeXiw==}
     engines: {node: '>= 0.6'}
+
+  mimic-fn@2.1.0:
+    resolution: {integrity: sha512-OqbOk5oEQeAZ8WXWydlu9HJjz9WVdEIvamMCcXmuqUYjTknH/sqsWvhQ3vgwKFRR1HpjvNBKQ37nbJgYzGqGcg==}
+    engines: {node: '>=6'}
 
   min-indent@1.0.1:
     resolution: {integrity: sha512-I9jwMn07Sy/IwOj3zVkVik2JTvgpaykDZEigL6Rx6N9LbMywwUSMtxET+7lVoDLLd3O3IXwJwvuuns8UB/HeAg==}
@@ -3287,6 +3336,10 @@ packages:
     resolution: {integrity: sha512-6eZs5Ls3WtCisHWp9S2GUy8dqkpGi4BVSz3GaqiE6ezub0512ESztXUwUB6C6IKbQkY2Pnb/mD4WYojCRwcwLA==}
     engines: {node: '>=0.10.0'}
 
+  npm-run-path@4.0.1:
+    resolution: {integrity: sha512-S48WzZW777zhNIrn7gxOlISNAqi9ZC/uQFnRdbeIHhZhCA6UqpkOT8T1G7BvfdgP4Er8gF4sUbaS0i7QvIfCWw==}
+    engines: {node: '>=8'}
+
   obug@3.0.0:
     resolution: {integrity: sha512-5vvB5+W7ePv+p3uqxi+RcW1XAzLW0/hxt3/4X4Lc4qHudzOhmBiBwOY6DRob4WnanAEGvNcLjF+KNOufrUoEQw==}
     engines: {node: '>=12.20.0'}
@@ -3301,12 +3354,20 @@ packages:
   once@1.4.0:
     resolution: {integrity: sha512-lNaJgI+2Q5URQBkccEKHTQOPaXdUxnZZElQTZY0MFUAuaEqe1E+Nyvgdz/aIyNi6Z9MzO5dv1H8n58/GELp3+w==}
 
+  onetime@5.1.2:
+    resolution: {integrity: sha512-kbpaSSGJTWdAY5KPVeMOKXSrPtr8C8C7wodJbcsd51jRnmD+GZu8Y0VoU6Dm5Z4vWr0Ig/1NKuWRKf7j5aaYSg==}
+    engines: {node: '>=6'}
+
   openapi-types@12.1.3:
     resolution: {integrity: sha512-N4YtSYJqghVu4iek2ZUvcN/0aqH1kRDuNqzcycDxhOUpg7GdvLa2F3DgS6yBNhInhv2r/6I0Flkn7CqL8+nIcw==}
 
   optionator@0.9.4:
     resolution: {integrity: sha512-6IpQ7mKUxRcZNLIObR0hz7lxsapSSIYNZJwXPGeF0mTVqGKFIXj1DQcMoT22S3ROcLyY/rz0PWaWZ9ayWmad9g==}
     engines: {node: '>= 0.8.0'}
+
+  os-paths@4.4.0:
+    resolution: {integrity: sha512-wrAwOeXp1RRMFfQY8Sy7VaGVmPocaLwSFOYCGKSyo8qmJ+/yaafCl5BCA1IQZWqFSRBrKDYFeR9d/VyQzfH/jg==}
+    engines: {node: '>= 6.0'}
 
   ox@0.16.9:
     resolution: {integrity: sha512-uJ2EawUnUfoa3D1asTyMX3Q2lxyY8yn43Vxq6Ch1c46OUrgpRdQt109so/uIDA6uXJbcUPnHjx2A7W22mMBT9g==}
@@ -3614,6 +3675,9 @@ packages:
     resolution: {integrity: sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A==}
     engines: {node: '>=8'}
 
+  signal-exit@3.0.7:
+    resolution: {integrity: sha512-wnD2ZE+l+SPC/uoS0vXeE9L1+0wuaMqKlfz9AMUo38JsyLSBWSFcHR1Rri62LZc12vLr1gb3jl7iwQhgwpAbGQ==}
+
   slow-redact@0.3.2:
     resolution: {integrity: sha512-MseHyi2+E/hBRqdOi5COy6wZ7j7DxXRz9NkseavNYSvvWC06D8a5cidVZX3tcG5eCW3NIyVU4zT63hw0Q486jw==}
 
@@ -3663,6 +3727,10 @@ packages:
   strip-ansi@7.2.0:
     resolution: {integrity: sha512-yDPMNjp4WyfYBkHnjIRLfca1i6KMyGCtsVgoKe/z1+6vukgaENdgGBZt+ZmKPc4gavvEZ5OgHfHdrazhgNyG7w==}
     engines: {node: '>=12'}
+
+  strip-final-newline@2.0.0:
+    resolution: {integrity: sha512-BrpvfNAE3dcvq7ll3xVumzjKjZQ5tI1sEUIKr3Uoks0XUl45St3FlatVqef9prk4jRDzhW6WZg+3bk93y6pLjA==}
+    engines: {node: '>=6'}
 
   strip-indent@3.0.0:
     resolution: {integrity: sha512-laJTa3Jb+VQpaC6DseHhF7dXVqHTfJPCRDaEbid/drOhgitgYku/letMUqOXFoWV0zIIUbjpdH2t+tYj4bQMRQ==}
@@ -4108,6 +4176,14 @@ packages:
         optional: true
       utf-8-validate:
         optional: true
+
+  xdg-app-paths@5.1.0:
+    resolution: {integrity: sha512-RAQ3WkPf4KTU1A8RtFx3gWywzVKe00tfOPFfl2NDGqbIFENQO4kqAJp7mhQjNj/33W5x5hiWWUdyfPq/5SU3QA==}
+    engines: {node: '>=6'}
+
+  xdg-portable@7.3.0:
+    resolution: {integrity: sha512-sqMMuL1rc0FmMBOzCpd0yuy9trqF2yTTVe+E9ogwCSWQCdDEtQUwrZPT6AxqtsFGRNxycgncbP/xmOOSPw5ZUw==}
+    engines: {node: '>= 6.0'}
 
   xml-name-validator@5.0.0:
     resolution: {integrity: sha512-EvGK8EJ3DhaHfbRlETOWAS5pO9MZITeauHKJyb8wyajUfQUenkIg2MvLDTZ4T/TgIcm3HU0TFBgWWboAZ30UHg==}
@@ -4826,13 +4902,13 @@ snapshots:
       protobufjs: 7.6.6
       yargs: 17.7.3
 
-  '@hashgraph/hedera-wallet-connect@2.1.3(patch_hash=853bd3d9c661d326a235e4883f55277ced1d0684efb60b4332ae0c58793b62df)(@hiero-ledger/proto@2.32.1)(@hiero-ledger/sdk@2.91.0)(@reown/appkit-controllers@1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(zod@4.6.7))(@reown/appkit@1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7))(@reown/walletkit@1.7.0(typescript@5.9.3)(zod@4.6.7))(@walletconnect/modal@2.7.0(@types/react@19.3.4)(react@19.3.1))(ethers@6.13.5)':
+  '@hashgraph/hedera-wallet-connect@2.1.3(patch_hash=853bd3d9c661d326a235e4883f55277ced1d0684efb60b4332ae0c58793b62df)(@hiero-ledger/proto@2.32.1)(@hiero-ledger/sdk@2.91.0)(@reown/appkit-controllers@1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(zod@4.6.7))(@reown/appkit@1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7))(@reown/walletkit@1.7.0(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7))(@walletconnect/modal@2.7.0(@types/react@19.3.4)(react@19.3.1))(ethers@6.13.5)':
     dependencies:
       '@hiero-ledger/proto': 2.32.1
       '@hiero-ledger/sdk': 2.91.0
-      '@reown/appkit': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7)
-      '@reown/appkit-controllers': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
-      '@reown/walletkit': 1.7.0(typescript@5.9.3)(zod@4.6.7)
+      '@reown/appkit': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7)
+      '@reown/appkit-controllers': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
+      '@reown/walletkit': 1.7.0(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
       '@walletconnect/modal': 2.7.0(@types/react@19.3.4)(react@19.3.1)
       ethers: 6.13.5
 
@@ -5087,11 +5163,11 @@ snapshots:
       - utf-8-validate
       - zod
 
-  '@reown/appkit-controllers@1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)':
+  '@reown/appkit-controllers@1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
       '@reown/appkit-common': 1.8.24(typescript@5.9.3)(zod@4.6.7)
       '@reown/appkit-wallet': 1.8.24(typescript@5.9.3)
-      '@walletconnect/universal-provider': 2.23.7(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/universal-provider': 2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
       valtio: 2.1.7(@types/react@19.3.4)(react@19.3.1)
       viem: 2.58.15(typescript@5.9.3)(zod@4.6.7)
     transitivePeerDependencies:
@@ -5124,12 +5200,12 @@ snapshots:
       - utf-8-validate
       - zod
 
-  '@reown/appkit-pay@1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7)':
+  '@reown/appkit-pay@1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7)':
     dependencies:
       '@reown/appkit-common': 1.8.24(typescript@5.9.3)(zod@4.6.7)
-      '@reown/appkit-controllers': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
-      '@reown/appkit-ui': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
-      '@reown/appkit-utils': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(valtio@2.1.7(@types/react@19.3.4)(react@19.3.1))(zod@4.6.7)
+      '@reown/appkit-controllers': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
+      '@reown/appkit-ui': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
+      '@reown/appkit-utils': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(valtio@2.1.7(@types/react@19.3.4)(react@19.3.1))(zod@4.6.7)
       lit: 3.3.0
       valtio: 2.1.7(@types/react@19.3.4)(react@19.3.1)
     transitivePeerDependencies:
@@ -5175,13 +5251,13 @@ snapshots:
     dependencies:
       buffer: 6.0.3
 
-  '@reown/appkit-scaffold-ui@1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(valtio@2.1.7(@types/react@19.3.4)(react@19.3.1))(zod@4.6.7)':
+  '@reown/appkit-scaffold-ui@1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(valtio@2.1.7(@types/react@19.3.4)(react@19.3.1))(zod@4.6.7)':
     dependencies:
       '@reown/appkit-common': 1.8.24(typescript@5.9.3)(zod@4.6.7)
-      '@reown/appkit-controllers': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
-      '@reown/appkit-pay': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7)
-      '@reown/appkit-ui': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
-      '@reown/appkit-utils': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(valtio@2.1.7(@types/react@19.3.4)(react@19.3.1))(zod@4.6.7)
+      '@reown/appkit-controllers': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
+      '@reown/appkit-pay': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7)
+      '@reown/appkit-ui': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
+      '@reown/appkit-utils': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(valtio@2.1.7(@types/react@19.3.4)(react@19.3.1))(zod@4.6.7)
       '@reown/appkit-wallet': 1.8.24(typescript@5.9.3)
       lit: 3.3.0
     transitivePeerDependencies:
@@ -5224,11 +5300,11 @@ snapshots:
       - valtio
       - zod
 
-  '@reown/appkit-ui@1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)':
+  '@reown/appkit-ui@1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
       '@phosphor-icons/webcomponents': 2.1.5
       '@reown/appkit-common': 1.8.24(typescript@5.9.3)(zod@4.6.7)
-      '@reown/appkit-controllers': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
+      '@reown/appkit-controllers': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
       '@reown/appkit-wallet': 1.8.24(typescript@5.9.3)
       lit: 3.3.0
       qrcode: 1.5.3
@@ -5262,15 +5338,15 @@ snapshots:
       - utf-8-validate
       - zod
 
-  '@reown/appkit-utils@1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(valtio@2.1.7(@types/react@19.3.4)(react@19.3.1))(zod@4.6.7)':
+  '@reown/appkit-utils@1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(valtio@2.1.7(@types/react@19.3.4)(react@19.3.1))(zod@4.6.7)':
     dependencies:
       '@reown/appkit-common': 1.8.24(typescript@5.9.3)(zod@4.6.7)
-      '@reown/appkit-controllers': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
+      '@reown/appkit-controllers': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
       '@reown/appkit-polyfills': 1.8.24
       '@reown/appkit-wallet': 1.8.24(typescript@5.9.3)
       '@wallet-standard/wallet': 1.1.0
       '@walletconnect/logger': 3.0.2
-      '@walletconnect/universal-provider': 2.23.7(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/universal-provider': 2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
       valtio: 2.1.7(@types/react@19.3.4)(react@19.3.1)
       viem: 2.58.15(typescript@5.9.3)(zod@4.6.7)
     optionalDependencies:
@@ -5330,17 +5406,17 @@ snapshots:
       - typescript
       - utf-8-validate
 
-  '@reown/appkit@1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7)':
+  '@reown/appkit@1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7)':
     dependencies:
       '@reown/appkit-common': 1.8.24(typescript@5.9.3)(zod@4.6.7)
-      '@reown/appkit-controllers': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
-      '@reown/appkit-pay': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7)
+      '@reown/appkit-controllers': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
+      '@reown/appkit-pay': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(zod@4.6.7)
       '@reown/appkit-polyfills': 1.8.24
-      '@reown/appkit-scaffold-ui': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(valtio@2.1.7(@types/react@19.3.4)(react@19.3.1))(zod@4.6.7)
-      '@reown/appkit-ui': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
-      '@reown/appkit-utils': 1.8.24(@types/react@19.3.4)(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(valtio@2.1.7(@types/react@19.3.4)(react@19.3.1))(zod@4.6.7)
+      '@reown/appkit-scaffold-ui': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(valtio@2.1.7(@types/react@19.3.4)(react@19.3.1))(zod@4.6.7)
+      '@reown/appkit-ui': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(zod@4.6.7)
+      '@reown/appkit-utils': 1.8.24(@types/react@19.3.4)(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(react@19.3.1)(typescript@5.9.3)(use-sync-external-store@1.2.0(react@19.3.1))(valtio@2.1.7(@types/react@19.3.4)(react@19.3.1))(zod@4.6.7)
       '@reown/appkit-wallet': 1.8.24(typescript@5.9.3)
-      '@walletconnect/universal-provider': 2.23.7(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/universal-provider': 2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
       bs58: 6.0.0
       semver: 7.7.2
       valtio: 2.1.7(@types/react@19.3.4)(react@19.3.1)
@@ -5386,16 +5462,16 @@ snapshots:
       - utf-8-validate
       - zod
 
-  '@reown/walletkit@1.7.0(typescript@5.9.3)(zod@4.6.7)':
+  '@reown/walletkit@1.7.0(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
-      '@walletconnect/core': 2.26.1(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/core': 2.26.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
       '@walletconnect/jsonrpc-provider': 1.0.14
       '@walletconnect/jsonrpc-utils': 1.0.8
       '@walletconnect/logger': 3.0.2
-      '@walletconnect/pay': 1.1.2(typescript@5.9.3)(zod@4.6.7)
-      '@walletconnect/sign-client': 2.26.1(typescript@5.9.3)(zod@4.6.7)
-      '@walletconnect/types': 2.26.1
-      '@walletconnect/utils': 2.26.1(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/pay': 1.1.2(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/sign-client': 2.26.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/types': 2.26.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))
+      '@walletconnect/utils': 2.26.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
     transitivePeerDependencies:
       - '@azure/app-configuration'
       - '@azure/cosmos'
@@ -6303,6 +6379,35 @@ snapshots:
       '@typescript-eslint/types': 8.75.0
       eslint-visitor-keys: 5.0.1
 
+  '@vercel/cli-config@0.5.0':
+    dependencies:
+      xdg-app-paths: 5.1.0
+      zod: 4.6.7
+
+  '@vercel/cli-exec@1.1.0':
+    dependencies:
+      execa: 5.1.1
+
+  '@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1)':
+    dependencies:
+      '@vercel/oidc': 5.1.0
+    optionalDependencies:
+      '@aws-sdk/credential-provider-web-identity': 3.973.2
+      ws: 8.23.1
+    optional: true
+
+  '@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.2)':
+    dependencies:
+      '@vercel/oidc': 5.1.0
+    optionalDependencies:
+      '@aws-sdk/credential-provider-web-identity': 3.973.2
+      ws: 8.23.2
+
+  '@vercel/oidc@5.1.0':
+    dependencies:
+      '@vercel/cli-config': 0.5.0
+      '@vercel/cli-exec': 1.1.0
+
   '@vitejs/plugin-react@6.4.0(vite@8.4.2(@types/node@22.19.7)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))':
     dependencies:
       '@rolldown/pluginutils': 1.1.2
@@ -6334,21 +6439,21 @@ snapshots:
     dependencies:
       '@wallet-standard/base': 1.1.1
 
-  '@walletconnect/core@2.23.7(typescript@5.9.3)(zod@4.6.7)':
+  '@walletconnect/core@2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
       '@walletconnect/heartbeat': 1.2.2
       '@walletconnect/jsonrpc-provider': 1.0.14
       '@walletconnect/jsonrpc-types': 1.0.4
       '@walletconnect/jsonrpc-utils': 1.0.8
       '@walletconnect/jsonrpc-ws-connection': 1.0.16
-      '@walletconnect/keyvaluestorage': 1.1.1
+      '@walletconnect/keyvaluestorage': 1.1.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))
       '@walletconnect/logger': 3.0.2
       '@walletconnect/relay-api': 1.0.11
       '@walletconnect/relay-auth': 1.1.0
       '@walletconnect/safe-json': 1.0.2
       '@walletconnect/time': 1.0.2
-      '@walletconnect/types': 2.23.7
-      '@walletconnect/utils': 2.23.7(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/types': 2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))
+      '@walletconnect/utils': 2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
       '@walletconnect/window-getters': 1.0.1
       es-toolkit: 1.44.0
       events: 3.3.0
@@ -6378,21 +6483,21 @@ snapshots:
       - utf-8-validate
       - zod
 
-  '@walletconnect/core@2.26.1(typescript@5.9.3)(zod@4.6.7)':
+  '@walletconnect/core@2.26.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
       '@walletconnect/heartbeat': 1.2.2
       '@walletconnect/jsonrpc-provider': 1.0.14
       '@walletconnect/jsonrpc-types': 1.0.4
       '@walletconnect/jsonrpc-utils': 1.0.8
       '@walletconnect/jsonrpc-ws-connection': 1.0.16
-      '@walletconnect/keyvaluestorage': 1.1.1
+      '@walletconnect/keyvaluestorage': 1.1.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))
       '@walletconnect/logger': 3.0.2
       '@walletconnect/relay-api': 1.0.11
       '@walletconnect/relay-auth': 1.1.0
       '@walletconnect/safe-json': 1.0.2
       '@walletconnect/time': 1.0.2
-      '@walletconnect/types': 2.26.1
-      '@walletconnect/utils': 2.26.1(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/types': 2.26.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))
+      '@walletconnect/utils': 2.26.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
       '@walletconnect/window-getters': 1.0.1
       es-toolkit: 1.45.1
       events: 3.3.0
@@ -6473,11 +6578,11 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@walletconnect/keyvaluestorage@1.1.1':
+  '@walletconnect/keyvaluestorage@1.1.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))':
     dependencies:
       '@walletconnect/safe-json': 1.0.2
       idb-keyval: 6.3.0
-      unstorage: 1.17.6(idb-keyval@6.3.0)
+      unstorage: 1.17.6(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(idb-keyval@6.3.0)
     transitivePeerDependencies:
       - '@azure/app-configuration'
       - '@azure/cosmos'
@@ -6528,10 +6633,10 @@ snapshots:
       - '@types/react'
       - react
 
-  '@walletconnect/pay@1.1.2(typescript@5.9.3)(zod@4.6.7)':
+  '@walletconnect/pay@1.1.2(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
       '@walletconnect/logger': 3.0.2
-      '@walletconnect/utils': 2.26.1(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/utils': 2.26.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
       brotli: 1.3.3
     transitivePeerDependencies:
       - '@azure/app-configuration'
@@ -6572,16 +6677,16 @@ snapshots:
     dependencies:
       tslib: 1.14.1
 
-  '@walletconnect/sign-client@2.23.7(typescript@5.9.3)(zod@4.6.7)':
+  '@walletconnect/sign-client@2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
-      '@walletconnect/core': 2.23.7(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/core': 2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
       '@walletconnect/events': 1.0.1
       '@walletconnect/heartbeat': 1.2.2
       '@walletconnect/jsonrpc-utils': 1.0.8
       '@walletconnect/logger': 3.0.2
       '@walletconnect/time': 1.0.2
-      '@walletconnect/types': 2.23.7
-      '@walletconnect/utils': 2.23.7(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/types': 2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))
+      '@walletconnect/utils': 2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
       events: 3.3.0
     transitivePeerDependencies:
       - '@azure/app-configuration'
@@ -6608,14 +6713,14 @@ snapshots:
       - utf-8-validate
       - zod
 
-  '@walletconnect/sign-client@2.26.1(typescript@5.9.3)(zod@4.6.7)':
+  '@walletconnect/sign-client@2.26.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
-      '@walletconnect/core': 2.26.1(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/core': 2.26.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
       '@walletconnect/jsonrpc-utils': 1.0.8
       '@walletconnect/logger': 3.0.2
       '@walletconnect/time': 1.0.2
-      '@walletconnect/types': 2.26.1
-      '@walletconnect/utils': 2.26.1(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/types': 2.26.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))
+      '@walletconnect/utils': 2.26.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
       events: 3.3.0
     transitivePeerDependencies:
       - '@azure/app-configuration'
@@ -6646,12 +6751,12 @@ snapshots:
     dependencies:
       tslib: 1.14.1
 
-  '@walletconnect/types@2.23.7':
+  '@walletconnect/types@2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))':
     dependencies:
       '@walletconnect/events': 1.0.1
       '@walletconnect/heartbeat': 1.2.2
       '@walletconnect/jsonrpc-types': 1.0.4
-      '@walletconnect/keyvaluestorage': 1.1.1
+      '@walletconnect/keyvaluestorage': 1.1.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))
       '@walletconnect/logger': 3.0.2
       events: 3.3.0
     transitivePeerDependencies:
@@ -6675,12 +6780,12 @@ snapshots:
       - ioredis
       - uploadthing
 
-  '@walletconnect/types@2.26.1':
+  '@walletconnect/types@2.26.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))':
     dependencies:
       '@walletconnect/events': 1.0.1
       '@walletconnect/heartbeat': 1.2.2
       '@walletconnect/jsonrpc-types': 1.0.4
-      '@walletconnect/keyvaluestorage': 1.1.1
+      '@walletconnect/keyvaluestorage': 1.1.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))
       '@walletconnect/logger': 3.0.2
       events: 3.3.0
     transitivePeerDependencies:
@@ -6704,18 +6809,18 @@ snapshots:
       - ioredis
       - uploadthing
 
-  '@walletconnect/universal-provider@2.23.7(typescript@5.9.3)(zod@4.6.7)':
+  '@walletconnect/universal-provider@2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
       '@walletconnect/events': 1.0.1
       '@walletconnect/jsonrpc-http-connection': 1.0.8
       '@walletconnect/jsonrpc-provider': 1.0.14
       '@walletconnect/jsonrpc-types': 1.0.4
       '@walletconnect/jsonrpc-utils': 1.0.8
-      '@walletconnect/keyvaluestorage': 1.1.1
+      '@walletconnect/keyvaluestorage': 1.1.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))
       '@walletconnect/logger': 3.0.2
-      '@walletconnect/sign-client': 2.23.7(typescript@5.9.3)(zod@4.6.7)
-      '@walletconnect/types': 2.23.7
-      '@walletconnect/utils': 2.23.7(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/sign-client': 2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
+      '@walletconnect/types': 2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))
+      '@walletconnect/utils': 2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)
       es-toolkit: 1.44.0
       events: 3.3.0
     transitivePeerDependencies:
@@ -6744,7 +6849,7 @@ snapshots:
       - utf-8-validate
       - zod
 
-  '@walletconnect/utils@2.23.7(typescript@5.9.3)(zod@4.6.7)':
+  '@walletconnect/utils@2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
       '@msgpack/msgpack': 3.1.3
       '@noble/ciphers': 1.3.0
@@ -6752,13 +6857,13 @@ snapshots:
       '@noble/hashes': 1.8.0
       '@scure/base': 1.2.6
       '@walletconnect/jsonrpc-utils': 1.0.8
-      '@walletconnect/keyvaluestorage': 1.1.1
+      '@walletconnect/keyvaluestorage': 1.1.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))
       '@walletconnect/logger': 3.0.2
       '@walletconnect/relay-api': 1.0.11
       '@walletconnect/relay-auth': 1.1.0
       '@walletconnect/safe-json': 1.0.2
       '@walletconnect/time': 1.0.2
-      '@walletconnect/types': 2.23.7
+      '@walletconnect/types': 2.23.7(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))
       '@walletconnect/window-getters': 1.0.1
       '@walletconnect/window-metadata': 1.0.1
       blakejs: 1.2.1
@@ -6788,7 +6893,7 @@ snapshots:
       - uploadthing
       - zod
 
-  '@walletconnect/utils@2.26.1(typescript@5.9.3)(zod@4.6.7)':
+  '@walletconnect/utils@2.26.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
       '@msgpack/msgpack': 3.1.3
       '@noble/ciphers': 1.3.0
@@ -6796,12 +6901,12 @@ snapshots:
       '@noble/hashes': 1.8.0
       '@scure/base': 1.2.6
       '@walletconnect/jsonrpc-utils': 1.0.8
-      '@walletconnect/keyvaluestorage': 1.1.1
+      '@walletconnect/keyvaluestorage': 1.1.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))
       '@walletconnect/logger': 3.0.2
       '@walletconnect/relay-api': 1.0.11
       '@walletconnect/relay-auth': 1.1.0
       '@walletconnect/time': 1.0.2
-      '@walletconnect/types': 2.26.1
+      '@walletconnect/types': 2.26.1(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))
       '@walletconnect/window-getters': 1.0.1
       '@walletconnect/window-metadata': 1.0.1
       blakejs: 1.2.1
@@ -7405,6 +7510,18 @@ snapshots:
 
   events@3.3.0: {}
 
+  execa@5.1.1:
+    dependencies:
+      cross-spawn: 7.1.2
+      get-stream: 6.0.1
+      human-signals: 2.1.0
+      is-stream: 2.0.1
+      merge-stream: 2.0.0
+      npm-run-path: 4.0.1
+      onetime: 5.1.2
+      signal-exit: 3.0.7
+      strip-final-newline: 2.0.0
+
   expect-type@1.4.0: {}
 
   fast-check@4.11.0:
@@ -7548,6 +7665,8 @@ snapshots:
       es-object-atoms: 1.1.2
     optional: true
 
+  get-stream@6.0.1: {}
+
   get-tsconfig@4.14.8:
     dependencies:
       resolve-pkg-maps: 1.0.0
@@ -7606,6 +7725,8 @@ snapshots:
       - supports-color
     optional: true
 
+  human-signals@2.1.0: {}
+
   idb-keyval@6.2.1:
     optional: true
 
@@ -7656,6 +7777,8 @@ snapshots:
 
   is-retry-allowed@2.2.0:
     optional: true
+
+  is-stream@2.0.1: {}
 
   isexe@2.0.0: {}
 
@@ -7850,6 +7973,8 @@ snapshots:
       is-buffer: 1.1.6
     optional: true
 
+  merge-stream@2.0.0: {}
+
   mime-db@1.52.0:
     optional: true
 
@@ -7857,6 +7982,8 @@ snapshots:
     dependencies:
       mime-db: 1.52.0
     optional: true
+
+  mimic-fn@2.1.0: {}
 
   min-indent@1.0.1: {}
 
@@ -7905,6 +8032,10 @@ snapshots:
 
   normalize-path@3.0.0: {}
 
+  npm-run-path@4.0.1:
+    dependencies:
+      path-key: 3.1.1
+
   obug@3.0.0: {}
 
   ofetch@1.5.1:
@@ -7919,6 +8050,10 @@ snapshots:
     dependencies:
       wrappy: 1.0.2
 
+  onetime@5.1.2:
+    dependencies:
+      mimic-fn: 2.1.0
+
   openapi-types@12.1.3: {}
 
   optionator@0.9.4:
@@ -7929,6 +8064,8 @@ snapshots:
       prelude-ls: 1.2.1
       type-check: 0.4.0
       word-wrap: 1.2.5
+
+  os-paths@4.4.0: {}
 
   ox@0.16.9(typescript@5.9.3)(zod@3.22.4):
     dependencies:
@@ -8292,6 +8429,8 @@ snapshots:
 
   shebang-regex@3.0.0: {}
 
+  signal-exit@3.0.7: {}
+
   slow-redact@0.3.2: {}
 
   sonic-boom@4.2.1:
@@ -8341,6 +8480,8 @@ snapshots:
   strip-ansi@7.2.0:
     dependencies:
       ansi-regex: 6.6.0
+
+  strip-final-newline@2.0.0: {}
 
   strip-indent@3.0.0:
     dependencies:
@@ -8457,7 +8598,7 @@ snapshots:
 
   undici@8.14.1: {}
 
-  unstorage@1.17.6(idb-keyval@6.3.0):
+  unstorage@1.17.6(@vercel/functions@3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1))(idb-keyval@6.3.0):
     dependencies:
       anymatch: 3.1.3
       chokidar: 5.0.0
@@ -8468,6 +8609,7 @@ snapshots:
       ofetch: 1.5.1
       ufo: 1.6.4
     optionalDependencies:
+      '@vercel/functions': 3.13.0(@aws-sdk/credential-provider-web-identity@3.973.2)(ws@8.23.1)
       idb-keyval: 6.3.0
 
   uri-js@4.4.1:
@@ -8669,6 +8811,14 @@ snapshots:
   ws@8.23.1: {}
 
   ws@8.23.2: {}
+
+  xdg-app-paths@5.1.0:
+    dependencies:
+      xdg-portable: 7.3.0
+
+  xdg-portable@7.3.0:
+    dependencies:
+      os-paths: 4.4.0
 
   xml-name-validator@5.0.0: {}
 
