@@ -30,6 +30,9 @@ export const ErrorCode = {
   PAYLOAD_TOO_LARGE: "PAYLOAD_TOO_LARGE",
   INVITE_EXPIRED: "INVITE_EXPIRED",
   INVITE_REVOKED: "INVITE_REVOKED",
+  UNAVAILABLE: "UNAVAILABLE",
+  APP_UNAUTHORIZED: "APP_UNAUTHORIZED",
+  APP_KEY_CAP: "APP_KEY_CAP",
 } as const;
 
 export type ErrorCode = (typeof ErrorCode)[keyof typeof ErrorCode];

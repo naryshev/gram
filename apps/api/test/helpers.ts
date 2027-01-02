@@ -69,7 +69,12 @@ export async function issueAccess(
   return token.json() as { access: string; refresh: string };
 }
 
-export async function setupApi(options?: { mirror?: MirrorFetcher }) {
+export async function setupApi(options?: {
+  mirror?: MirrorFetcher;
+  messagingAppsEnabled?: boolean;
+  messagingAdminAccounts?: string[];
+  domainProofFetch?: typeof fetch;
+}) {
   process.env.NODE_ENV = "test";
   process.env.DATABASE_URL = TEST_DATABASE_URL;
   process.env.JWT_SECRET = process.env.JWT_SECRET ?? "test-jwt-secret-value-32bytes-min";
@@ -78,9 +83,18 @@ export async function setupApi(options?: { mirror?: MirrorFetcher }) {
   await migrate(TEST_DATABASE_URL);
   rateLimiter.reset();
   resetChunkIndex();
-  const config = loadConfig();
+  const baseConfig = loadConfig();
+  const config = {
+    ...baseConfig,
+    messagingAppsEnabled: options?.messagingAppsEnabled ?? baseConfig.messagingAppsEnabled,
+    messagingAdminAccounts: options?.messagingAdminAccounts ?? baseConfig.messagingAdminAccounts,
+  };
   const { db, sql } = createDb(TEST_DATABASE_URL);
-  await sql`
+  await sql.begin(async (tx) => {
+    await tx.unsafe(
+      "ALTER TABLE app_audit DISABLE TRIGGER app_audit_no_truncate; ALTER TABLE app_admin_audit DISABLE TRIGGER app_admin_audit_no_truncate",
+    );
+    await tx`
     TRUNCATE TABLE
       friend_requests,
       invite_redemptions,
@@ -101,6 +115,13 @@ export async function setupApi(options?: { mirror?: MirrorFetcher }) {
       idempotency,
       auth_challenges,
       wallet_signin_challenges,
+      app_rate_limits,
+      app_reverify_state,
+      app_audit,
+      app_admin_audit,
+      app_api_keys,
+      app_challenges,
+      apps,
       refresh_tokens,
       push_subs,
       relay_state,
@@ -108,10 +129,16 @@ export async function setupApi(options?: { mirror?: MirrorFetcher }) {
       ws_tickets,
       wallet_directory
     RESTART IDENTITY CASCADE
-  `;
+    `;
+    await tx.unsafe(
+      "ALTER TABLE app_audit ENABLE TRIGGER app_audit_no_truncate; ALTER TABLE app_admin_audit ENABLE TRIGGER app_admin_audit_no_truncate",
+    );
+  });
   const mirror = options?.mirror ?? new MemoryMirrorFetcher();
   const runtime = await createRuntime(config, db, { mirror });
-  const app = await buildServer(config, db, runtime);
+  const app = await buildServer(config, db, runtime, {
+    domainProofFetch: options?.domainProofFetch,
+  });
   const guards = createAuthGuards(db, config.jwtSecret);
   app.get(
     "/__test/session",

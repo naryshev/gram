@@ -798,4 +798,35 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     await bob1.pollInbox();
     expect((await bob1.loadThread(ALICE)).some((m) => m.text === "hello remaining devices")).toBe(true);
   });
+
+  it("propagates a non-binding KeyPackage import error instead of skipping the device", async () => {
+    const { BOB, v1, mirror, aliceWallet, bobWallet } = await makeHarness();
+    const poisonFetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      if (req.method === "POST" && url.pathname === "/v1/keypackages/claim") {
+        const body = (await req.clone().json().catch(() => ({}))) as { account?: string; deviceId?: string };
+        if (body.account === BOB) {
+          return new Response(
+            JSON.stringify({
+              account: BOB,
+              deviceId: body.deviceId ?? "0000000000000000",
+              keyPackage: encodeBase64Url(new Uint8Array([1, 2, 3, 4])),
+              lastResort: true,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+      }
+      return v1.fetch(req);
+    };
+    const aliceChat = createChatService(mirror, "0.0.77", storeFactory(), undefined, {
+      ...apiChatOptions(v1),
+      fetch: poisonFetch,
+    });
+    const bobChat = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    await aliceChat.ensureReady(aliceWallet, { explicitDeviceLink: true });
+    await bobChat.ensureReady(bobWallet, { explicitDeviceLink: true });
+    await expect(aliceChat.openPeer(BOB)).rejects.toThrow(/KeyPackage did not decode/);
+  });
 });
