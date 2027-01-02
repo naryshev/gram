@@ -485,6 +485,13 @@ export async function checkPrePinBuffer(browser, state) {
     if (window.__gramEmbed && typeof window.__gramEmbed.destroy === "function") {
       window.__gramEmbed.destroy();
     }
+    const cfg = window.__GRAM_VERIFY_HOST__;
+    const iframe = document.createElement("iframe");
+    iframe.src = `${cfg.gramOrigin}/embed/chat?app=${cfg.appId}&v=1`;
+    document.getElementById("gram-embed-root").replaceChildren(iframe);
+  });
+  await page.waitForTimeout(600);
+  await page.evaluate(() => {
     const iframe = document.querySelector("iframe");
     const gramOrigin = window.__GRAM_VERIFY_HOST__.gramOrigin;
     for (let i = 1; i <= 9; i++) {
