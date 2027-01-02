@@ -1,3 +1,4 @@
+import { blockedAccountsFor, useBlocks } from "../lib/blocks-store.js";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createPortal } from "react-dom";
 import { useNavigate } from "react-router";
@@ -23,6 +24,7 @@ function useNotificationItems(): { accountId: string | null; items: Notification
   const threads = useSession((state) => state.threads);
   const profiles = useSession((state) => state.profiles);
   const accountId = session?.accountId ?? null;
+  const blocks = useBlocks();
   const readsVersion = useSyncExternalStore(
     subscribeNotificationReads,
     () => (accountId ? JSON.stringify([...readNotificationReads(accountId)]) : ""),
@@ -30,20 +32,33 @@ function useNotificationItems(): { accountId: string | null; items: Notification
   );
   const items = useMemo(() => {
     if (!accountId) return [];
+    const blocked = blockedAccountsFor(accountId);
+    const visibleRequests =
+      blocked.size === 0
+        ? friendRequests
+        : { ...friendRequests, incoming: friendRequests.incoming.filter((req) => !blocked.has(req.fromAccount)) };
+    const visibleThreads =
+      blocked.size === 0
+        ? threads
+        : Object.fromEntries(
+            Object.entries(threads)
+              .filter(([key]) => key.startsWith("group:") || !blocked.has(key))
+              .map(([key, rows]) => [key, key.startsWith("group:") ? rows.filter((row) => !blocked.has(row.from)) : rows]),
+          );
     return buildNotifications(
       {
         selfId: accountId,
-        friendRequests,
+        friendRequests: visibleRequests,
         communities,
         groups,
-        threads,
+        threads: visibleThreads,
         profiles,
         readIds: readNotificationReads(accountId),
       },
       formatHandle,
     );
     // readsVersion re-reads localStorage after mark-read.
-  }, [accountId, friendRequests, communities, groups, threads, profiles, readsVersion]);
+  }, [accountId, blocks, friendRequests, communities, groups, threads, profiles, readsVersion]);
   return { accountId, items };
 }
 

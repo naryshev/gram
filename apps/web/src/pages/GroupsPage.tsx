@@ -1,3 +1,4 @@
+import { BlockAwareGroupMessages } from "../components/Blocks.js";
 import { MAX_GROUP_ACCOUNTS } from "@gram/protocol";
 import { useThreadScroll } from "../hooks/useThreadScroll.js";
 import { ThreadLog } from "../components/ThreadLog.js";
@@ -179,7 +180,9 @@ export function GroupsPage() {
             {!communityGroup && group.members.length <= 1 && group.owner === current.accountId ? (
               <GroupInvitePanel group={group} accountId={current.accountId} />
             ) : null}
-            {visibleBubbles.map((bubble, index) => (
+            <BlockAwareGroupMessages
+              messages={visibleBubbles}
+              renderMessage={(bubble, index) => (
               <Fragment key={bubble.id ?? `${bubble.from}-${index}`}>
                 <MessageTimeSeparator messages={visibleBubbles} index={index} />
                 <MessageRow
@@ -200,7 +203,8 @@ export function GroupsPage() {
                 )}
               </MessageRow>
               </Fragment>
-            ))}
+              )}
+            />
           </ThreadLog>
           {msgActions.editingMessage ? (
             <MessageEditBar

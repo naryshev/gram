@@ -1,3 +1,4 @@
+import { useBlocks } from "../lib/blocks-store.js";
 import { useEffect, useRef, useState } from "react";
 import { NavLink, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
@@ -149,6 +150,7 @@ export function SidebarSearchResults({ query }: { query: string }) {
   const threads = useSession((state) => state.threads);
   const threadActivity = useSession((state) => state.threadActivity);
   const profiles = useSession((state) => state.profiles);
+  const blocks = useBlocks();
   const [wallets, setWallets] = useState<ExploreWalletView[]>([]);
   const [walletError, setWalletError] = useState("");
   const [walletLoading, setWalletLoading] = useState(false);
@@ -233,8 +235,27 @@ export function SidebarSearchResults({ query }: { query: string }) {
     (id) => !id.startsWith("group:") && id !== session.accountId,
   );
   const channels = searchChannels(query, groups, servers);
-  const chats = searchChats(query, session.accountId, dmIds, profiles, threads, threadActivity);
-  const messages = searchMessages(query, session.accountId, threads, groups, profiles);
+  const blocked = blocks.enabled ? blocks.blocked : new Set<string>();
+  const chats = searchChats(
+    query,
+    session.accountId,
+    dmIds.filter((id) => !blocked.has(id)),
+    profiles,
+    threads,
+    threadActivity,
+  );
+  const searchThreads =
+    blocked.size === 0
+      ? threads
+      : Object.fromEntries(
+          Object.entries(threads)
+            .filter(([key]) => key.startsWith("group:") || !blocked.has(key))
+            .map(([key, rows]) => [
+              key,
+              key.startsWith("group:") ? rows.filter((row) => row.from === session.accountId || !blocked.has(row.from)) : rows,
+            ]),
+        );
+  const messages = searchMessages(query, session.accountId, searchThreads, groups, profiles);
   const empty =
     !walletLoading &&
     !walletError &&

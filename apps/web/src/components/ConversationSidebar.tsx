@@ -1,3 +1,4 @@
+import { blockedAccountsFor, useBlocks } from "../lib/blocks-store.js";
 import { deletedPlaceholderCopy } from "../lib/message-ux.js";
 import { NavLink, useLocation, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
@@ -98,7 +99,11 @@ function previewFor(
   threadActivity: Record<string, ThreadActivity> = useSession.getState().threadActivity,
   hasUndecryptable = false,
 ): { preview: string; stamp: string } {
-  const messages = threads[threadId] ?? [];
+  const blocked = blockedAccountsFor(selfId);
+  const messages =
+    threadId.startsWith("group:") && blocked.size > 0
+      ? (threads[threadId] ?? []).filter((message) => message.from === selfId || !blocked.has(message.from))
+      : (threads[threadId] ?? []);
   const last = messages[messages.length - 1];
   if (!last) {
     const activity = threadActivity[threadId];
@@ -158,12 +163,16 @@ export function unreadCount(
 ): number {
   const pref = prefs[threadId];
   if (pref?.deleted) return 0;
-  const natural = (threads[threadId] ?? []).filter(
-    (message) => message.from !== selfId && !message.systemEvent,
-  ).length;
+  const blocked = blockedAccountsFor(selfId);
+  if (!threadId.startsWith("group:") && blocked.has(threadId)) return 0;
+  const visible =
+    threadId.startsWith("group:") && blocked.size > 0
+      ? (threads[threadId] ?? []).filter((message) => !blocked.has(message.from))
+      : (threads[threadId] ?? []);
+  const natural = visible.filter((message) => message.from !== selfId && !message.systemEvent).length;
   if (pref?.markedUnread) return Math.max(1, natural);
   if (active) return 0;
-  return unreadMessages(threads[threadId] ?? [], selfId, pref);
+  return unreadMessages(visible, selfId, pref);
 }
 
 export function formatThreadStamp(stamp: string): string {
@@ -499,6 +508,7 @@ function DmRow({
 
 export function ConversationSidebar() {
   const runtime = useRuntime();
+  const blocks = useBlocks();
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
   // Re-render unread badges when the per-account notification settings change.
@@ -559,6 +569,7 @@ export function ConversationSidebar() {
   }
   const dmIds = [...dmIdSet];
   const waitingIncoming = pendingDms.incoming.filter((item) => {
+    if (blocks.enabled && blocks.blocked.has(item.sender)) return false;
     const existing = threads[item.sender] ?? [];
     return existing.filter((m) => !m.pending).length === 0;
   });
@@ -600,6 +611,7 @@ export function ConversationSidebar() {
   });
 
   const visibleDms = dmIds.filter((id) => {
+    if (blocks.enabled && blocks.blocked.has(id)) return false;
     if (isThreadDeleted(session.accountId, id, threadPrefs)) return false;
     const { preview } = previewFor(id, session.accountId, threads, threadActivity, Boolean(runtime.chat.hasUndecryptableMessages?.(id)));
     const handle = formatHandle(viewProfile(id, profiles[id] ?? null).displayName);
@@ -609,7 +621,9 @@ export function ConversationSidebar() {
     );
   });
 
-  const incomingRequests = friendRequests.incoming.filter((req) => req.status === "pending");
+  const incomingRequests = friendRequests.incoming.filter(
+    (req) => req.status === "pending" && !(blocks.enabled && blocks.blocked.has(req.fromAccount)),
+  );
 
   if (filter === "requests") {
     return (

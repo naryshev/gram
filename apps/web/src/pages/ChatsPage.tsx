@@ -16,6 +16,7 @@ import { useMessageActions } from "../hooks/useMessageActions.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { useSplashRelease } from "../state/splash-release.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
+import { BlockButton, BlockedDmNotice, useIsBlocked } from "../components/Blocks.js";
 import { useMobileThreadBack } from "../components/MobileThreadContext.js";
 import { PaymentBubble } from "../components/PaymentBubble.js";
 import { PaymentResendDialog } from "../components/PaymentResendDialog.js";
@@ -253,6 +254,7 @@ export function ChatsPage() {
     };
   }, [runtime.chat, session, setThread]);
 
+  const peerBlocked = useIsBlocked(peerId && session && peerId !== session.accountId ? peerId : null);
   const visibleMessages = useMemo(() => {
     const needle = threadQuery.trim().toLowerCase();
     const extra =
@@ -260,13 +262,14 @@ export function ChatsPage() {
         ? (outboxSnap.items[peerId] ?? []).map((item) => outboxBubble(session.accountId, item))
         : [];
     const all = extra.length > 0 ? [...messages.filter((m) => !extra.some((e) => e.id === m.id)), ...extra] : messages;
+    if (peerBlocked) return [];
     if (!needle) return all;
     return all.filter((message) =>
       `${message.text ?? ""} ${message.amount ?? ""} ${message.attachment?.name ?? ""}`
         .toLowerCase()
         .includes(needle),
     );
-  }, [messages, threadQuery, outboxSnap, peerId, session]);
+  }, [messages, threadQuery, outboxSnap, peerId, session, peerBlocked]);
   const selfChat = Boolean(session && peerId === session.accountId);
   const msgActions = useMessageActions(peerId || null, visibleMessages);
   const pendingDms = usePendingDms(session?.accountId);
@@ -602,7 +605,9 @@ export function ChatsPage() {
             profileLabel={selfChat ? undefined : peerHandle}
             selectionMode={msgActions.selectionMode}
             onExitSelection={msgActions.exitSelection}
+            actions={peerId && !selfChat ? <BlockButton accountId={peerId} className="ghost compact thread-block-btn" /> : undefined}
           />
+          {peerId && !selfChat ? <BlockedDmNotice accountId={peerId} /> : null}
           {retryError ? (
             <p className="hint err" role="alert" data-testid="payment-retry-error">
               {retryError}
@@ -616,7 +621,7 @@ export function ChatsPage() {
               </span>
             </div>
           ) : null}
-          {incomingPending && visibleMessages.length === 0 ? (
+          {incomingPending && !peerBlocked && visibleMessages.length === 0 ? (
             <div className="pending-dm-banner" role="status" data-testid="incoming-pending-banner">
               <span className="pending-dm-banner-icon" aria-hidden="true">
                 <svg viewBox="0 0 16 16" width="15" height="15" focusable="false">
@@ -806,7 +811,7 @@ export function ChatsPage() {
               count={msgActions.selectedMessages.length}
               onDelete={msgActions.openDeleteSelected}
             />
-          ) : (
+          ) : peerBlocked ? null : (
             <MessageComposer
               key={peerId}
               conversationId={peerId}
