@@ -4358,10 +4358,19 @@ export function createChatService(
     challenge: WalletSigninChallengeResponse;
     signature: string;
     signatureType?: "ed25519" | "ecdsa_secp256k1";
+    /** Monotonic id of the sign attempt that produced this signature (N2). */
+    attemptId: number;
   }
   let pendingV2Signin: PendingV2Signin | null = null;
+  /**
+   * Id of the newest v2 sign attempt. A late or slow signature from an older attempt
+   * (for example one abandoned by Reconnect, with a different replace choice) must
+   * never overwrite or be submitted in place of the newest attempt's signature.
+   */
+  let latestV2AttemptId = 0;
   let inFlightV2Sign: {
     key: string;
+    attemptId: number;
     accountId: string;
     deviceId: string;
     revokeDeviceId: string | null;
@@ -4517,6 +4526,7 @@ export function createChatService(
     let challenge: WalletSigninChallengeResponse;
     let signPromise: Promise<{ signatureMapB64url: string }>;
     let signatureType: "ed25519" | "ecdsa_secp256k1" | undefined;
+    let attemptId: number;
 
     const existingSign = inFlightV2Sign;
     if (
@@ -4527,7 +4537,9 @@ export function createChatService(
     ) {
       challenge = existingSign.challenge;
       signPromise = existingSign.promise;
+      attemptId = existingSign.attemptId;
     } else {
+      attemptId = ++latestV2AttemptId;
       bindOpts?.onPhase?.("challenge");
       try {
         challenge = await api.client.walletSigninChallenge({
@@ -4581,6 +4593,7 @@ export function createChatService(
       rawPromise.then(
         (lateSigned) => {
           if (
+            attemptId === latestV2AttemptId &&
             !isStale(epoch, next.accountId) &&
             Date.parse(activeChallenge.expiresAt) > Date.now()
           ) {
@@ -4591,6 +4604,7 @@ export function createChatService(
               challenge: activeChallenge,
               signature: lateSigned.signatureMapB64url,
               ...(activeSigType ? { signatureType: activeSigType } : {}),
+              attemptId,
             };
           }
         },
@@ -4601,6 +4615,7 @@ export function createChatService(
       });
       inFlightV2Sign = {
         key: inflightKey,
+        attemptId,
         accountId: next.accountId,
         deviceId: device.material.deviceId,
         revokeDeviceId,
@@ -4623,6 +4638,8 @@ export function createChatService(
       throw classifyWalletSignError(cause);
     }
     if (isStale(epoch, next.accountId) || apiSession !== api) return;
+    // A newer attempt started while this one waited: never submit the older choice.
+    if (attemptId !== latestV2AttemptId) throw new WalletLoginNoResponseError(WALLET_SIGN_TIMEOUT_MESSAGE);
 
     if (!signatureType) {
       const account = await mirror.getAccount(next.accountId).catch(() => null);
@@ -4637,6 +4654,7 @@ export function createChatService(
       challenge,
       signature: signed.signatureMapB64url,
       ...(signatureType ? { signatureType } : {}),
+      attemptId,
     };
     pendingV2Signin = approved;
     bindOpts?.onPhase?.("verifying");

@@ -909,3 +909,614 @@ describe("wallet sign-in v2 client flow", () => {
     ).toThrow(WalletSigninMismatchError);
   });
 });
+
+// ---------------------------------------------------------------------------
+// Security review nits (REVIEW_PR129 N1/N2): tests that pin each surviving guard.
+// ---------------------------------------------------------------------------
+
+import { cleanup, waitFor } from "@testing-library/react";
+import {
+  clearLiveWalletSessionsForTests,
+  registerLiveWalletSession,
+} from "../src/lib/multi-account.js";
+import { renderApp } from "./render-app.js";
+import { composerRuntime } from "./composer-runtime.js";
+import { useSession } from "../src/state/session.js";
+
+type VerifyHook = (
+  body: Record<string, unknown>,
+  fallback: () => Promise<Response>,
+) => Promise<Response>;
+
+/** Wraps the relay fetch so a test can fail or alter /verify responses and record them. */
+function withVerifyHook(base: typeof fetch, hook: VerifyHook) {
+  const verifyBodies: Record<string, unknown>[] = [];
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    const req = new Request(url, { ...init, method });
+    if (new URL(url).pathname === "/v1/auth/wallet/verify" && method === "POST") {
+      const body = (await req.clone().json()) as Record<string, unknown>;
+      verifyBodies.push(body);
+      return hook(body, async () => base(req));
+    }
+    return base(req);
+  };
+  return { fetchImpl, verifyBodies };
+}
+
+function oldDeviceRow(account: string, wallet: ReturnType<typeof makeWallet>) {
+  const text = buildBindingText({
+    network: "mainnet",
+    account,
+    deviceId: DEV_CC,
+    deviceSigningKeyHex: KEY_CC,
+    inboxTopic: "0.0.7001",
+    dirTopic: "0.0.8888",
+    issuedAt: "2026-12-01T00:00:00Z",
+    expiresAt: isoSeconds(new Date(Date.parse("2026-12-01T00:00:00Z") + WALLET_SIGNIN_BINDING_LIFETIME_MS)),
+    nonce: "99".repeat(16),
+  });
+  return {
+    deviceId: DEV_CC,
+    deviceSigningKeyHex: KEY_CC,
+    inboxTopic: "0.0.7001",
+    bindingText: text,
+    bindingSig: wallet.signBytes(text),
+  };
+}
+
+function sharedKeyStores() {
+  const stores = new Map<string, ReturnType<typeof createMemoryKeyStore>>();
+  return (name: string) => {
+    let s = stores.get(name);
+    if (!s) {
+      s = createMemoryKeyStore();
+      stores.set(name, s);
+    }
+    return s;
+  };
+}
+
+describe("wallet sign-in v2 security nits", () => {
+  it("M14: a stored replace signature is never reused for a retry with a different replace choice", async () => {
+    const wallet = makeWallet("0.0.9690555");
+    const relay = createV2Relay({
+      account: wallet.accountId,
+      existingDevices: [oldDeviceRow(wallet.accountId, wallet)],
+    });
+    let failVerify = true;
+    const hooked = withVerifyHook(relay.fetchImpl, async (_body, fallback) => {
+      if (failVerify) {
+        throw new TypeError("Failed to fetch");
+      }
+      return fallback();
+    });
+    const signedMessages: string[] = [];
+    const session = makeTestSession({
+      accountId: wallet.accountId,
+      signLogin: async (msg: string) => {
+        signedMessages.push(msg);
+        return { signatureMapB64url: wallet.signBytes(msg) };
+      },
+    });
+    const chat = createChatService(
+      makeMirror({ [wallet.accountId]: { pubHex: wallet.pubHex } }),
+      "0.0.8888",
+      sharedKeyStores(),
+      undefined,
+      { apiUrl: "https://relay.test", fetch: hooked.fetchImpl, walletSigninV2Enabled: true },
+    );
+
+    // Replace DEV_CC: signed, but /verify fails on the network. The signature is kept.
+    await expect(
+      chat.ensureReady(session, { explicitDeviceLink: true, revokeDeviceId: DEV_CC }),
+    ).rejects.toThrow();
+    expect(signedMessages).toHaveLength(1);
+    expect(hooked.verifyBodies.length).toBeGreaterThanOrEqual(1);
+
+    failVerify = false;
+    // Retry WITHOUT a replacement: must not submit the stored "replace DEV_CC" signature.
+    await chat.ensureReady(session, { explicitDeviceLink: true });
+    expect(signedMessages).toHaveLength(2);
+    expect(relay.counts.v2Challenge).toBe(2);
+    expect(hooked.verifyBodies.length).toBeGreaterThanOrEqual(2);
+    expect(hooked.verifyBodies.at(-1)!.signature).not.toBe(hooked.verifyBodies[0]!.signature);
+    expect(hooked.verifyBodies.at(-1)!.signature).toBe(wallet.signBytes(signedMessages[1]!));
+  });
+
+  it("M14b: a stored plain signature is never reused for a retry that replaces a device", async () => {
+    const wallet = makeWallet("0.0.9690555");
+    const relay = createV2Relay({
+      account: wallet.accountId,
+      existingDevices: [oldDeviceRow(wallet.accountId, wallet)],
+    });
+    let failVerify = true;
+    const hooked = withVerifyHook(relay.fetchImpl, async (_body, fallback) => {
+      if (failVerify) {
+        throw new TypeError("Failed to fetch");
+      }
+      return fallback();
+    });
+    let signCalls = 0;
+    const session = makeTestSession({
+      accountId: wallet.accountId,
+      signLogin: async (msg: string) => {
+        signCalls += 1;
+        return { signatureMapB64url: wallet.signBytes(msg) };
+      },
+    });
+    const chat = createChatService(
+      makeMirror({ [wallet.accountId]: { pubHex: wallet.pubHex } }),
+      "0.0.8888",
+      sharedKeyStores(),
+      undefined,
+      { apiUrl: "https://relay.test", fetch: hooked.fetchImpl, walletSigninV2Enabled: true },
+    );
+    await expect(chat.ensureReady(session, { explicitDeviceLink: true })).rejects.toThrow();
+    expect(signCalls).toBe(1);
+    failVerify = false;
+    await chat.ensureReady(session, { explicitDeviceLink: true, revokeDeviceId: DEV_CC });
+    expect(signCalls).toBe(2);
+    expect(hooked.verifyBodies.at(-1)!.signature).not.toBe(hooked.verifyBodies[0]!.signature);
+  });
+
+  it("M14c: a matching stored signature IS reused on retry (no second prompt)", async () => {
+    const wallet = makeWallet("0.0.9690555");
+    const relay = createV2Relay({ account: wallet.accountId });
+    let failVerify = true;
+    const hooked = withVerifyHook(relay.fetchImpl, async (_body, fallback) => {
+      if (failVerify) {
+        throw new TypeError("Failed to fetch");
+      }
+      return fallback();
+    });
+    let signCalls = 0;
+    const session = makeTestSession({
+      accountId: wallet.accountId,
+      signLogin: async (msg: string) => {
+        signCalls += 1;
+        return { signatureMapB64url: wallet.signBytes(msg) };
+      },
+    });
+    const chat = createChatService(
+      makeMirror({ [wallet.accountId]: { pubHex: wallet.pubHex } }),
+      "0.0.8888",
+      sharedKeyStores(),
+      undefined,
+      { apiUrl: "https://relay.test", fetch: hooked.fetchImpl, walletSigninV2Enabled: true },
+    );
+    await expect(chat.ensureReady(session, { explicitDeviceLink: true })).rejects.toThrow();
+    failVerify = false;
+    await chat.ensureReady(session, { explicitDeviceLink: true });
+    expect(signCalls).toBe(1);
+    expect(hooked.verifyBodies.length).toBeGreaterThanOrEqual(2);
+    expect(hooked.verifyBodies.at(-1)!.signature).toBe(hooked.verifyBodies[0]!.signature);
+  });
+
+  it("M15: a /verify response naming another device is rejected on the fresh and the stored-signature path", async () => {
+    const wallet = makeWallet("0.0.9690555");
+    const relay = createV2Relay({ account: wallet.accountId });
+    const hooked = withVerifyHook(relay.fetchImpl, async () =>
+      new Response(
+        JSON.stringify({ access: fakeJwt(), refresh: fakeJwt(3600), deviceId: DEV_FF, replaced: false }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    let signCalls = 0;
+    const session = makeTestSession({
+      accountId: wallet.accountId,
+      signLogin: async (msg: string) => {
+        signCalls += 1;
+        return { signatureMapB64url: wallet.signBytes(msg) };
+      },
+    });
+    const chat = createChatService(
+      makeMirror({ [wallet.accountId]: { pubHex: wallet.pubHex } }),
+      "0.0.8888",
+      sharedKeyStores(),
+      undefined,
+      { apiUrl: "https://relay.test", fetch: hooked.fetchImpl, walletSigninV2Enabled: true },
+    );
+    // Fresh signature path.
+    await expect(chat.ensureReady(session, { explicitDeviceLink: true })).rejects.toBeInstanceOf(
+      WalletSigninMismatchError,
+    );
+    expect(signCalls).toBe(1);
+    // Stored signature path (mismatch keeps the pending signature for retry).
+    await expect(chat.ensureReady(session, { explicitDeviceLink: true })).rejects.toBeInstanceOf(
+      WalletSigninMismatchError,
+    );
+    expect(hooked.verifyBodies.length).toBeGreaterThanOrEqual(2);
+    expect(signCalls).toBe(1);
+    expect(chat.deviceLinkPending?.()).toBe(true);
+  });
+
+  it("N2: a late signature from an older attempt never overwrites the newest attempt's pending signature", async () => {
+    const wallet = makeWallet("0.0.9690555");
+    const relay = createV2Relay({
+      account: wallet.accountId,
+      existingDevices: [oldDeviceRow(wallet.accountId, wallet)],
+    });
+    let failVerify = true;
+    const hooked = withVerifyHook(relay.fetchImpl, async (_body, fallback) => {
+      if (failVerify) throw new TypeError("Failed to fetch");
+      return fallback();
+    });
+    const pendingSigns: Array<{ msg: string; resolve: () => void; reject: (e: Error) => void }> = [];
+    const session = makeTestSession({
+      accountId: wallet.accountId,
+      signLogin: (msg: string) =>
+        new Promise<{ signatureMapB64url: string }>((resolve, reject) => {
+          pendingSigns.push({
+            msg,
+            resolve: () => resolve({ signatureMapB64url: wallet.signBytes(msg) }),
+            reject,
+          });
+        }),
+    });
+    const chat = createChatService(
+      makeMirror({ [wallet.accountId]: { pubHex: wallet.pubHex } }),
+      "0.0.8888",
+      sharedKeyStores(),
+      undefined,
+      { apiUrl: "https://relay.test", fetch: hooked.fetchImpl, walletSigninV2Enabled: true },
+    );
+
+    // Attempt A: replace DEV_CC. The user taps Reconnect, which aborts the wait,
+    // but HashPack may still deliver A's approval later.
+    const abortA = new AbortController();
+    const attemptA = chat
+      .ensureReady(session, { explicitDeviceLink: true, revokeDeviceId: DEV_CC, signal: abortA.signal })
+      .catch((cause: unknown) => cause);
+    await vi.waitFor(() => expect(pendingSigns).toHaveLength(1));
+    abortA.abort();
+    await Promise.race([attemptA, new Promise((r) => setTimeout(r, 50))]);
+
+    // Attempt B: plain sign-in (different replace choice). Signed; /verify fails on the network.
+    const attemptB = chat.ensureReady(session, { explicitDeviceLink: true }).catch((cause: unknown) => cause);
+    await vi.waitFor(() => expect(pendingSigns).toHaveLength(2));
+    pendingSigns[1]!.resolve();
+    await attemptB;
+    expect(hooked.verifyBodies.length).toBeGreaterThanOrEqual(1);
+    failVerify = false;
+    const signatureB = wallet.signBytes(pendingSigns[1]!.msg);
+
+    // A is approved late. It must not replace B's pending signature.
+    pendingSigns[0]!.resolve();
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Retry B's choice: submits B's signature with no new prompt.
+    await chat.ensureReady(session, { explicitDeviceLink: true });
+    expect(pendingSigns).toHaveLength(2);
+    expect(hooked.verifyBodies.length).toBeGreaterThanOrEqual(2);
+    expect(hooked.verifyBodies.at(-1)!.signature).toBe(signatureB);
+  });
+
+  it("N2b: an older attempt that completes after a newer one started is not submitted", async () => {
+    const wallet = makeWallet("0.0.9690555");
+    const relay = createV2Relay({
+      account: wallet.accountId,
+      existingDevices: [oldDeviceRow(wallet.accountId, wallet)],
+    });
+    const hooked = withVerifyHook(relay.fetchImpl, async (_body, fallback) => fallback());
+    const pendingSigns: Array<{ msg: string; resolve: () => void }> = [];
+    const session = makeTestSession({
+      accountId: wallet.accountId,
+      signLogin: (msg: string) =>
+        new Promise<{ signatureMapB64url: string }>((resolve) => {
+          pendingSigns.push({ msg, resolve: () => resolve({ signatureMapB64url: wallet.signBytes(msg) }) });
+        }),
+    });
+    const chat = createChatService(
+      makeMirror({ [wallet.accountId]: { pubHex: wallet.pubHex } }),
+      "0.0.8888",
+      sharedKeyStores(),
+      undefined,
+      { apiUrl: "https://relay.test", fetch: hooked.fetchImpl, walletSigninV2Enabled: true },
+    );
+    const attemptA = chat
+      .ensureReady(session, { explicitDeviceLink: true, revokeDeviceId: DEV_CC })
+      .then(() => "ok", (cause: unknown) => cause);
+    await vi.waitFor(() => expect(pendingSigns).toHaveLength(1));
+    const attemptB = chat.ensureReady(session, { explicitDeviceLink: true }).catch((cause: unknown) => cause);
+    await vi.waitFor(() => expect(pendingSigns).toHaveLength(2));
+    // Older A is approved while newer B is still waiting: A must not be verified.
+    pendingSigns[0]!.resolve();
+    const resultA = await attemptA;
+    expect(resultA).toBeInstanceOf(WalletLoginNoResponseError);
+    expect(hooked.verifyBodies).toHaveLength(0);
+    pendingSigns[1]!.resolve();
+    await attemptB;
+    expect(hooked.verifyBodies.length).toBeGreaterThanOrEqual(1);
+    expect(hooked.verifyBodies[0]!.signature).toBe(wallet.signBytes(pendingSigns[1]!.msg));
+  });
+});
+
+function v2Fields(wallet: { accountId: string }, over: Partial<WalletSigninMessageFields> & {
+  deviceId: string;
+  deviceSigningKeyHex: string;
+}): WalletSigninMessageFields {
+  const issuedMs = over.issuedAt ? Date.parse(over.issuedAt) : Date.now() - 60_000;
+  return {
+    account: wallet.accountId,
+    inboxTopic: "0.0.9999",
+    dirTopic: "0.0.8888",
+    domain: "app.usegram.app",
+    network: "mainnet",
+    issuedAt: isoSeconds(new Date(issuedMs)),
+    authExpiresAt: isoSeconds(new Date(issuedMs + 5 * 60 * 1000)),
+    expiresAt: isoSeconds(new Date(issuedMs + WALLET_SIGNIN_BINDING_LIFETIME_MS)),
+    nonce: "44".repeat(16),
+    revokeDeviceId: null,
+    revokeDeviceSigningKeyHex: null,
+    ...over,
+  };
+}
+
+function consensusFor(issuedAt: string): string {
+  return `${Math.floor(Date.parse(issuedAt) / 1000)}.000000001`;
+}
+
+function bindingEnvelope(text: string, sig: string): Uint8Array {
+  return encodeEnvelope({
+    ver: 1,
+    kind: EnvelopeKind.KEY_BINDING,
+    offchain: false,
+    body: new Uint8Array(encodeKeyBindingBody({ v: 1, kt: "ed25519", text, sig })),
+  });
+}
+
+function revokeEnvelope(text: string, sig: string): string {
+  return encodeBase64Url(
+    encodeEnvelope({
+      ver: 1,
+      kind: EnvelopeKind.KEY_REVOKE,
+      offchain: false,
+      body: new Uint8Array(encodeKeyRevokeBody({ v: 1, by: "wallet", kt: "ed25519", text, sig })),
+    }),
+  );
+}
+
+async function applyLive(
+  mirror: MirrorClient,
+  directory: LiveDirectory,
+  payload: Uint8Array,
+  seq: number,
+  consensusTimestamp: string,
+  revoked: Set<string>,
+  activeDevices: Map<string, Set<string>>,
+) {
+  return applyDirectoryMessage({
+    mirror,
+    directory,
+    directoryTopic: "0.0.8888",
+    message: { topicId: "0.0.8888", firstSeq: seq, lastSeq: seq, consensusTimestamp, payload },
+    revoked,
+    activeDevices,
+  });
+}
+
+describe("wallet sign-in v2 peer verification nits", () => {
+  it("M17: applyDirectoryMessage rejects a v2 binding whose binding expires-at has passed", async () => {
+    const wallet = makeWallet("0.0.9690555");
+    const mirror = makeMirror({ [wallet.accountId]: { pubHex: wallet.pubHex } });
+    const issuedAt = isoSeconds(new Date(Date.now() - 200 * 24 * 60 * 60 * 1000));
+    const expiredText = buildWalletSigninMessage(
+      v2Fields(wallet, {
+        deviceId: DEV_AA,
+        deviceSigningKeyHex: KEY_AA,
+        issuedAt,
+        expiresAt: isoSeconds(new Date(Date.parse(issuedAt) + WALLET_SIGNIN_BINDING_LIFETIME_MS)),
+      }),
+    );
+    const dir = new LiveDirectory();
+    const revoked = new Set<string>();
+    const active = new Map<string, Set<string>>();
+    const result = await applyLive(
+      mirror,
+      dir,
+      bindingEnvelope(expiredText, wallet.signBytes(expiredText)),
+      1,
+      consensusFor(issuedAt),
+      revoked,
+      active,
+    );
+    expect(result).toBeNull();
+    expect(active.get(wallet.accountId)?.has(DEV_AA) ?? false).toBe(false);
+
+    // Control: the same binding while unexpired is accepted on the live path.
+    const freshIssued = isoSeconds(new Date(Date.now() - 60_000));
+    const freshText = buildWalletSigninMessage(
+      v2Fields(wallet, { deviceId: DEV_BB, deviceSigningKeyHex: KEY_BB, issuedAt: freshIssued }),
+    );
+    const ok = await applyLive(
+      mirror,
+      dir,
+      bindingEnvelope(freshText, wallet.signBytes(freshText)),
+      2,
+      consensusFor(freshIssued),
+      revoked,
+      active,
+    );
+    expect(ok?.deviceId).toBe(DEV_BB);
+  });
+
+  it("M16: a v2 KEY_REVOKE from a disallowed domain revokes nothing (live message and snapshot paths)", async () => {
+    const wallet = makeWallet("0.0.9690555");
+    const mirror = makeMirror({ [wallet.accountId]: { pubHex: wallet.pubHex } });
+    const issuedAt = isoSeconds(new Date(Date.now() - 60_000));
+    const ts = consensusFor(issuedAt);
+    const bindText = buildWalletSigninMessage(
+      v2Fields(wallet, { deviceId: DEV_AA, deviceSigningKeyHex: KEY_AA, issuedAt }),
+    );
+    const bindSig = wallet.signBytes(bindText);
+    const revokeFor = (domain: string, nonce: string) =>
+      buildWalletSigninMessage(
+        v2Fields(wallet, {
+          deviceId: DEV_CC,
+          deviceSigningKeyHex: KEY_CC,
+          issuedAt,
+          domain,
+          nonce,
+          revokeDeviceId: DEV_AA,
+          revokeDeviceSigningKeyHex: KEY_AA,
+        }),
+      );
+    const evilRev = revokeFor("evil.example.com", "55".repeat(16));
+    const goodRev = revokeFor("app.usegram.app", "66".repeat(16));
+
+    // Live message path.
+    const dir = new LiveDirectory();
+    const revoked = new Set<string>();
+    const active = new Map<string, Set<string>>();
+    expect(
+      (await applyLive(mirror, dir, bindingEnvelope(bindText, bindSig), 1, ts, revoked, active))?.deviceId,
+    ).toBe(DEV_AA);
+    const evilBytes = Uint8Array.from(
+      atob(revokeEnvelope(evilRev, wallet.signBytes(evilRev)).replace(/-/g, "+").replace(/_/g, "/")),
+      (c) => c.charCodeAt(0),
+    );
+    await applyLive(mirror, dir, evilBytes, 2, ts, revoked, active);
+    expect(revoked.has(`${wallet.accountId}/${DEV_AA}`)).toBe(false);
+    expect(active.get(wallet.accountId)?.has(DEV_AA)).toBe(true);
+
+    // Snapshot path (verifyDeviceRevocation replays applyDirectorySnapshot).
+    const snapshotRow = (revText: string) => ({
+      deviceId: DEV_AA,
+      status: "revoked" as const,
+      binding: { text: bindText, sig: bindSig, keyType: "ed25519" as const },
+      hcs: { topicId: "0.0.8888", sequence: 1, consensusTimestamp: ts },
+      revocation: {
+        envelope: revokeEnvelope(revText, wallet.signBytes(revText)),
+        hcs: { topicId: "0.0.8888", sequence: 2, consensusTimestamp: ts },
+      },
+    });
+    const check = (revText: string) =>
+      verifyDeviceRevocation({
+        mirror,
+        directoryTopic: "0.0.8888",
+        account: wallet.accountId,
+        deviceId: DEV_AA,
+        signingPublicKey: KEY_AA_BYTES,
+        devices: [snapshotRow(revText)],
+      });
+    expect(await check(evilRev)).toBe(false);
+    // Control: the allowed-domain v2 revocation is honored on the snapshot path.
+    expect(await check(goodRev)).toBe(true);
+
+    // Control: the allowed-domain v2 revocation is honored on the live path.
+    const goodBytes = Uint8Array.from(
+      atob(revokeEnvelope(goodRev, wallet.signBytes(goodRev)).replace(/-/g, "+").replace(/_/g, "/")),
+      (c) => c.charCodeAt(0),
+    );
+    await applyLive(mirror, dir, goodBytes, 3, ts, revoked, active);
+    expect(revoked.has(`${wallet.accountId}/${DEV_AA}`)).toBe(true);
+  });
+});
+
+describe("wallet sign-in v2 multi-account and restore nits", () => {
+  const entry = {
+    accountId: "0.0.9690555",
+    network: "mainnet" as const,
+    addedAt: "2027-01-01T00:00:00Z",
+    lastActiveAt: "2027-01-01T00:00:00Z",
+  };
+
+  function liveSession(accountId: string, network: "mainnet" | "testnet") {
+    let signed = 0;
+    const session = Object.assign(
+      createMemorySession({
+        accountId,
+        signMessage: async () => {
+          signed += 1;
+          return { signatureMapB64url: "live" };
+        },
+      }),
+      { network },
+    );
+    return { session, signed: () => signed };
+  }
+
+  beforeEach(() => {
+    clearLiveWalletSessionsForTests();
+  });
+
+  it("M19: a live session whose WalletConnect pairing is gone is not reused", async () => {
+    const live = liveSession(entry.accountId, "mainnet");
+    registerLiveWalletSession(live.session);
+    let connectCalls = 0;
+    const goneConnector = {
+      sessionState: () => "gone",
+      connect: async () => {
+        connectCalls += 1;
+        throw new Error("Reconnect required");
+      },
+    } as unknown as WalletConnector;
+    const wrapped = sessionForStoredAccount(entry, goneConnector);
+    expect(wrapped).not.toBe(live.session);
+    await expect(wrapped.signMessage("hello")).rejects.toThrow(/Reconnect required/);
+    expect(connectCalls).toBe(1);
+    expect(live.signed()).toBe(0);
+  });
+
+  it("M20: a live session on a non-mainnet network is not reused", async () => {
+    const live = liveSession(entry.accountId, "testnet");
+    registerLiveWalletSession(live.session as never);
+    let connectCalls = 0;
+    const connector = {
+      sessionState: () => "live",
+      connect: async () => {
+        connectCalls += 1;
+        throw new Error("Reconnect required");
+      },
+    } as unknown as WalletConnector;
+    const wrapped = sessionForStoredAccount(entry, connector);
+    expect(wrapped).not.toBe(live.session);
+    await expect(wrapped.signMessage("hello")).rejects.toThrow(/Reconnect required/);
+    expect(connectCalls).toBe(1);
+    expect(live.signed()).toBe(0);
+  });
+
+  it("control: a live mainnet session that is not gone IS reused", async () => {
+    const live = liveSession(entry.accountId, "mainnet");
+    registerLiveWalletSession(live.session);
+    const connector = {
+      sessionState: () => "live",
+      connect: async () => {
+        throw new Error("Reconnect required");
+      },
+    } as unknown as WalletConnector;
+    const wrapped = sessionForStoredAccount(entry, connector);
+    expect(wrapped).toBe(live.session);
+    await wrapped.signMessage("hello");
+    expect(live.signed()).toBe(1);
+  });
+
+  it("M13: App startup restore calls ensureReady passively (interactiveDeviceLink: false)", async () => {
+    const restored = createMemorySession({ accountId: "0.0.9690555" });
+    const calls: unknown[] = [];
+    const base = composerRuntime();
+    const runtime = {
+      ...base,
+      connector: { ...base.connector, restore: async () => restored },
+      chat: {
+        ...base.chat,
+        ensureReady: async (_s: unknown, options?: unknown) => {
+          calls.push(options);
+        },
+        openSelf: async () => ({ topicId: null, status: "" }),
+      },
+    };
+    try {
+      renderApp("/", runtime as never);
+      await waitFor(() => expect(calls.length).toBeGreaterThan(0));
+      for (const options of calls) {
+        expect(options).toEqual({ interactiveDeviceLink: false });
+      }
+    } finally {
+      cleanup();
+      useSession.getState().setSession(null);
+    }
+  });
+});
