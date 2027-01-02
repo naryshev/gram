@@ -9,8 +9,6 @@ import {
   encodeEnvelope,
   encodeKeyBindingBody,
   encodeKeyRevokeBody,
-  buildBindingText,
-  buildRevocationText,
   parseBindingText,
   parseRevocationText,
   deviceRevokeSigningBytes,
@@ -21,6 +19,7 @@ import {
 import type { HederaWalletSession } from "../adapters/hedera-session.js";
 import { LiveDirectory } from "./live-directory.js";
 import type { MirrorClient } from "./mirror.js";
+import { signWalletBinding, signWalletRevocation } from "./wallet-sign.js";
 import { verifyWalletSignature } from "./wallet-verify.js";
 import { isSmallOrderEd25519Key } from "./curve-fallback.js";
 
@@ -242,7 +241,7 @@ export async function publishKeyBinding(input: {
   }
   const issued = new Date();
   const expires = new Date(issued.getTime() + 179 * 24 * 60 * 60 * 1000);
-  const text = buildBindingText({
+  const signed = await signWalletBinding(input.session, {
     network: "mainnet",
     account: input.session.accountId,
     deviceId: input.deviceId,
@@ -253,7 +252,7 @@ export async function publishKeyBinding(input: {
     expiresAt: utcStamp(expires),
     nonce: nonceHex(),
   });
-  const signed = await input.session.signMessage(text);
+  const text = signed.text;
   const body = new Uint8Array(
     encodeKeyBindingBody({
       v: 1,
@@ -280,7 +279,7 @@ export async function publishKeyRevoke(input: {
   if (!account || (account.keyType !== "ED25519" && account.keyType !== "ECDSA_SECP256K1")) {
     throw new Error("This account key type cannot sign a Gram device revocation.");
   }
-  const text = buildRevocationText({
+  const signed = await signWalletRevocation(input.session, {
     network: "mainnet",
     account: input.session.accountId,
     deviceId: input.deviceId,
@@ -289,7 +288,7 @@ export async function publishKeyRevoke(input: {
     issuedAt: utcStamp(new Date()),
     nonce: nonceHex(),
   });
-  const signed = await input.session.signMessage(text);
+  const text = signed.text;
   const body = new Uint8Array(
     encodeKeyRevokeBody({
       v: 1,

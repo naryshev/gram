@@ -6,22 +6,87 @@
  * Profile customizations sit beside `WalletSession` rather than on it, so the
  * frozen connect/sign/disconnect surface stays unchanged.
  */
-import type { AccountId, Bytes, LedgerMessage, Network, TopicId } from "@gram/protocol";
+import type {
+  AccountId,
+  BindingInput,
+  Bytes,
+  DeviceResetFields,
+  LedgerMessage,
+  Network,
+  RevocationInput,
+  TopicId,
+} from "@gram/protocol";
 import type { WalletProfile } from "../lib/profile.js";
+
+export interface WalletSignOptions {
+  signal?: AbortSignal;
+}
+
+/** Single-use token created synchronously inside a tap handler. */
+export interface WalletGesture {
+  readonly createdAt: number;
+}
 
 export interface WalletSession {
   accountId: AccountId;
   network: Network;
   walletName?: string;
   signMessage(ascii: string): Promise<{ signatureMapB64url: string }>;
+  signBinding?(
+    input: BindingInput,
+    options?: WalletSignOptions,
+  ): Promise<{ signatureMapB64url: string; text: string }>;
+  signRevocation?(
+    input: RevocationInput,
+    options?: WalletSignOptions,
+  ): Promise<{ signatureMapB64url: string; text: string }>;
+  signLogin?(
+    messageString: string,
+    options?: WalletSignOptions,
+  ): Promise<{ signatureMapB64url: string }>;
+  signManageDevices?(
+    messageString: string,
+    options?: WalletSignOptions,
+  ): Promise<{ signatureMapB64url: string }>;
+  signDeviceReset?(
+    input: DeviceResetFields,
+    options?: WalletSignOptions,
+  ): Promise<{ signatureMapB64url: string; text: string }>;
+  signHistoryBackup?(
+    gesture: WalletGesture,
+    text: string,
+    options?: WalletSignOptions,
+  ): Promise<Uint8Array>;
   disconnect(): Promise<void>;
 }
 
+export type WalletSessionState = "live" | "unknown" | "gone";
+
 export interface WalletConnector {
   connect(): Promise<WalletSession>;
-  /** Drop the current WalletConnect session and start a fresh pairing. */
-  reconnect?(): Promise<WalletSession>;
+  /**
+   * Explicit reconnect for one account. Reuses a live session when it still
+   * exists. Existing callers may omit `accountId`; the active account is used.
+   */
+  reconnect?(accountId?: string): Promise<WalletSession>;
   restore(): Promise<WalletSession | null>;
+  sessionState?(accountId: string): WalletSessionState;
+  disconnect?(accountId: string): Promise<void>;
+  signLoginMessage?(
+    accountId: string,
+    messageString: string,
+    options?: WalletSignOptions,
+  ): Promise<{ signatureMapB64url: string }>;
+  /**
+   * History-backup signature. `text` must be the crypto-owned unlock text.
+   * `gesture` must be created synchronously in the tap handler and is single-use.
+   */
+  signHistoryBackupMessage?(
+    accountId: string,
+    gesture: WalletGesture,
+    text: string,
+    options?: WalletSignOptions,
+  ): Promise<Uint8Array>;
 }
 
 /**

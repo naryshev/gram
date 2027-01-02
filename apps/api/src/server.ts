@@ -295,7 +295,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
     if (error instanceof DeviceCapError) {
       return reply.status(409).send({
         error: { code: error.code, message: error.message },
-        devices: error.devices,
+        ...(error.devices ? { devices: error.devices } : {}),
       });
     }
     if (error instanceof HttpError) {

@@ -45,6 +45,36 @@ export function gateSessionUntilSplashRelease(session: WalletSession): WalletSes
       await waitForSplashRelease();
       return session.signMessage(ascii);
     },
+    async signBinding(input, options) {
+      await waitForSplashRelease();
+      if (!session.signBinding) throw new Error("WalletConnect signs only through typed domain methods.");
+      return session.signBinding(input, options);
+    },
+    async signRevocation(input, options) {
+      await waitForSplashRelease();
+      if (!session.signRevocation) throw new Error("WalletConnect signs only through typed domain methods.");
+      return session.signRevocation(input, options);
+    },
+    async signLogin(messageString, options) {
+      await waitForSplashRelease();
+      if (!session.signLogin) throw new Error("WalletConnect signs only through typed domain methods.");
+      return session.signLogin(messageString, options);
+    },
+    async signManageDevices(messageString, options) {
+      await waitForSplashRelease();
+      if (!session.signManageDevices) throw new Error("WalletConnect signs only through typed domain methods.");
+      return session.signManageDevices(messageString, options);
+    },
+    async signDeviceReset(input, options) {
+      await waitForSplashRelease();
+      if (!session.signDeviceReset) throw new Error("WalletConnect signs only through typed domain methods.");
+      return session.signDeviceReset(input, options);
+    },
+    async signHistoryBackup(gesture, text, options) {
+      await waitForSplashRelease();
+      if (!session.signHistoryBackup) throw new Error("WalletConnect signs only through typed domain methods.");
+      return session.signHistoryBackup(gesture, text, options);
+    },
   };
   if (isHederaWalletSession(session)) {
     const hedera: HederaWalletSession = {

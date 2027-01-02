@@ -17,7 +17,7 @@ import {
   parseBindingText,
   parseRevocationText,
 } from "@gram/protocol";
-import { ed25519 } from "@noble/curves/ed25519.js";
+import { isUsableEd25519Key, verifyStrictEd25519 } from "../crypto/ed25519.js";
 import type { Database } from "../db/client.js";
 import { accounts, devicePrepares, devices, keyPackages } from "../db/schema.js";
 import { HttpError } from "../errors.js";
@@ -25,7 +25,7 @@ import { deviceIdFromPk } from "../auth/crypto.js";
 import { revokeDeviceTokens } from "../auth/service.js";
 import { persistSubmit } from "../relay/cache.js";
 import type { ApiRuntime } from "../runtime.js";
-import { keyTypeFromMirror, verifyWalletSignature } from "../crypto/wallet.js";
+import { isUsableWalletEd25519Key, keyTypeFromMirror, verifyWalletSignature } from "../crypto/wallet.js";
 import type { WsHub } from "../ws/hub.js";
 import {
   resolveDeviceLabel,
@@ -67,6 +67,9 @@ function hexFromPk(devicePk: string): string {
   if (!raw || raw.length !== 32) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "devicePk must decode to 32 bytes");
   }
+  if (!isUsableEd25519Key(raw)) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "devicePk is not a valid Ed25519 signing key");
+  }
   return Buffer.from(raw).toString("hex");
 }
 
@@ -98,8 +101,13 @@ export async function prepareDevice(
   installationId: string | null = null,
   declareReplace = false,
 ) {
+  // Reject unusable device keys before any relay lookup or topic creation.
+  hexFromPk(devicePk);
   const key = await runtime.relay.getAccountKey(account);
-  if (key.type === "UNSUPPORTED") {
+  if (
+    key.type === "UNSUPPORTED" ||
+    (key.type === "ED25519" && !isUsableWalletEd25519Key(key.keyHex))
+  ) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "account key is missing or unsupported");
   }
   const existingPk = await db.select().from(devices).where(eq(devices.devicePk, devicePk)).limit(1);
@@ -207,6 +215,9 @@ async function assertBindingPolicy(
     }
   }
   const raw = Buffer.from(parsed.deviceSigningKeyHex, "hex");
+  if (!isUsableEd25519Key(raw)) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "device signing key is not a valid Ed25519 key");
+  }
   if (deriveDeviceId(raw) !== parsed.deviceId) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "device-id does not match signing key");
   }
@@ -277,7 +288,7 @@ async function verifyReplacementRevoke(
       .limit(1);
     const pk = signer[0]?.status === "active" ? decodeBase64Url(signer[0].devicePk) : null;
     const sig = decodeBase64Url(revBody.sig);
-    if (!pk || !sig || sig.length !== 64 || !ed25519.verify(sig, deviceRevokeSigningBytes(revBody.text), pk)) {
+    if (!pk || !sig || sig.length !== 64 || !verifyStrictEd25519(pk, deviceRevokeSigningBytes(revBody.text), sig)) {
       throw new HttpError(401, ErrorCode.UNAUTHORIZED, "device revoke signature verification failed");
     }
   }
@@ -564,7 +575,7 @@ export async function revokeDevice(
       if (!pk || !sig || sig.length !== 64) {
         throw new HttpError(401, ErrorCode.UNAUTHORIZED, "device revoke signature is invalid");
       }
-      const ok = ed25519.verify(sig, deviceRevokeSigningBytes(body.text), pk);
+      const ok = verifyStrictEd25519(pk, deviceRevokeSigningBytes(body.text), sig);
       if (!ok) throw new HttpError(401, ErrorCode.UNAUTHORIZED, "device revoke signature is invalid");
     }
     const submitted = await runtime.relay.submit(runtime.directoryTopic, bytes, { maxChunks: 6 });

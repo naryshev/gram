@@ -378,6 +378,36 @@ export function sessionForStoredAccount(
     async signMessage(ascii: string) {
       return (await requireLive()).signMessage(ascii);
     },
+    async signBinding(input, options) {
+      const live = await requireLive();
+      if (!live.signBinding) throw new Error("WalletConnect signs only through typed domain methods.");
+      return live.signBinding(input, options);
+    },
+    async signRevocation(input, options) {
+      const live = await requireLive();
+      if (!live.signRevocation) throw new Error("WalletConnect signs only through typed domain methods.");
+      return live.signRevocation(input, options);
+    },
+    async signLogin(messageString, options) {
+      const live = await requireLive();
+      if (!live.signLogin) throw new Error("WalletConnect signs only through typed domain methods.");
+      return live.signLogin(messageString, options);
+    },
+    async signManageDevices(messageString, options) {
+      const live = await requireLive();
+      if (!live.signManageDevices) throw new Error("WalletConnect signs only through typed domain methods.");
+      return live.signManageDevices(messageString, options);
+    },
+    async signDeviceReset(input, options) {
+      const live = await requireLive();
+      if (!live.signDeviceReset) throw new Error("WalletConnect signs only through typed domain methods.");
+      return live.signDeviceReset(input, options);
+    },
+    async signHistoryBackup(gesture, text, options) {
+      const live = await requireLive();
+      if (!live.signHistoryBackup) throw new Error("WalletConnect signs only through typed domain methods.");
+      return live.signHistoryBackup(gesture, text, options);
+    },
     async executeTransaction(transactionBytes: Uint8Array, options?: { beforeRequest?: () => void }) {
       return (await requireLive()).executeTransaction(transactionBytes, options);
     },
