@@ -137,20 +137,29 @@ function validateGrantSequence(grants: readonly AppSessionLeafGrant[]): string |
   const first = grants[0];
   if (!first) return "leaf extension must carry 1 to 4 grants";
   if (first.grant.purpose !== "new") return "first leaf grant must have purpose new";
+  const seenNonces = new Set<string>([first.grant.nonce]);
   let previousIssued = parseTimestampMs(first.grant.issuedAt);
-  if (previousIssued === null) return "leaf grant issued-at is invalid";
+  let previousExpires = parseTimestampMs(first.grant.expiresAt);
+  if (previousIssued === null || previousExpires === null) return "leaf grant time is invalid";
   for (let i = 1; i < grants.length; i++) {
+    const previous = grants[i - 1];
     const current = grants[i];
-    if (!current) return "leaf grant sequence is incomplete";
+    if (!previous || !current) return "leaf grant sequence is incomplete";
     if (current.grant.purpose !== "renew") return "later leaf grants must have purpose renew";
     if (!appSessionRenewalPreservesGrant(first.grant, current.grant)) {
       return "renewal grant does not preserve first-issued-at, account, app, origin, session key, session-id, and network";
     }
     const issued = parseTimestampMs(current.grant.issuedAt);
-    if (issued === null || issued <= previousIssued) {
-      return "leaf grants must be in ascending issued-at order";
+    const expires = parseTimestampMs(current.grant.expiresAt);
+    if (issued === null || expires === null) return "leaf grant time is invalid";
+    if (issued < previousIssued) return "leaf grant issued-at must not decrease";
+    if (expires <= previousExpires) {
+      return "leaf grant expires-at must be after the preceding grant";
     }
+    if (seenNonces.has(current.grant.nonce)) return "leaf grant nonce was already used";
+    seenNonces.add(current.grant.nonce);
     previousIssued = issued;
+    previousExpires = expires;
   }
   return null;
 }
@@ -158,7 +167,7 @@ function validateGrantSequence(grants: readonly AppSessionLeafGrant[]): string |
 /**
  * Deterministic encoding:
  * `u8 v=1 || u8 count || count × (u16be len || grantText || u8 grantorKind || u16be sigLen || grantSig || sessionPop[64])`.
- * `count` is 1 to 4, grants are in ascending `issued-at` order, and the extension is at most 16 KiB.
+ * `count` is 1 to 4, `issued-at` is non-decreasing, `expires-at` strictly increases, nonces are unique, and the extension is at most 16 KiB.
  */
 export function encodeAppSessionLeafExtension(input: {
   grants: ReadonlyArray<{ grantText: string; signature: Bytes; pop: Bytes }>;

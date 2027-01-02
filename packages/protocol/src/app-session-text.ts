@@ -588,8 +588,9 @@ export function appSessionRenewalPreservesGrant(
   ) {
     return false;
   }
-  if (renewalIssued <= originalIssued) return false;
+  if (renewalIssued < originalIssued) return false;
   if (renewalExpires <= originalExpires) return false;
+  if (renewal.nonce === original.nonce) return false;
   return grantError(original) === null && grantError(renewal) === null;
 }
 

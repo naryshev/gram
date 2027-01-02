@@ -1,3 +1,4 @@
+import { sha256 } from "@noble/hashes/sha2.js";
 import { describe, expect, it } from "vitest";
 import bindings from "../vectors/bindings.json" with { type: "json" };
 import {
@@ -166,6 +167,50 @@ function dummySig(length = APP_SESSION_DEVICE_SIGNATURE_BYTES): Uint8Array {
 
 function dummyPop(): Uint8Array {
   return new Uint8Array(APP_SESSION_POP_BYTES).fill(9);
+}
+
+function writeU16be(bytes: Uint8Array, offset: number, value: number): void {
+  bytes[offset] = (value >>> 8) & 0xff;
+  bytes[offset + 1] = value & 0xff;
+}
+
+/** Encode `0xff02` bytes without sequence checks so the decoder can reject them. */
+function handBuiltLeaf(
+  entries: ReadonlyArray<{
+    grantText: string;
+    signature: Uint8Array;
+    pop: Uint8Array;
+    grantorKind?: number;
+  }>,
+): Uint8Array {
+  const parts: Uint8Array[] = [];
+  let total = 2;
+  for (const entry of entries) {
+    const text = new TextEncoder().encode(entry.grantText);
+    const part = new Uint8Array(2 + text.length + 1 + 2 + entry.signature.length + entry.pop.length);
+    writeU16be(part, 0, text.length);
+    part.set(text, 2);
+    const kindOffset = 2 + text.length;
+    const parsed = parseAppSessionGrantText(entry.grantText);
+    part[kindOffset] =
+      entry.grantorKind ??
+      (parsed?.grantor === "wallet" ? APP_SESSION_GRANTOR_WALLET : APP_SESSION_GRANTOR_DEVICE);
+    const sigLenOffset = kindOffset + 1;
+    writeU16be(part, sigLenOffset, entry.signature.length);
+    part.set(entry.signature, sigLenOffset + 2);
+    part.set(entry.pop, sigLenOffset + 2 + entry.signature.length);
+    parts.push(part);
+    total += part.length;
+  }
+  const out = new Uint8Array(total);
+  out[0] = 1;
+  out[1] = entries.length;
+  let offset = 2;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
 }
 
 function parsersReject(text: string): void {
@@ -380,6 +425,9 @@ describe("signing domains and session context key", () => {
       APP_SESSION_POP_DOMAIN,
     );
     expect(pop.length).toBe(APP_SESSION_POP_DOMAIN.length + 32);
+    const digest = pop.subarray(APP_SESSION_POP_DOMAIN.length);
+    expect(digest).toEqual(sha256(new TextEncoder().encode(grant)));
+    expect(digest).not.toEqual(new Uint8Array(32));
     const revoke = buildAppSessionRevokeText(revokeInput());
     expect(new TextDecoder().decode(appSessionRevokeDeviceSigningBytes(revoke)).startsWith(APP_SESSION_REVOKE_DOMAIN)).toBe(
       true,
@@ -471,6 +519,27 @@ describe("renewal preservation and star revocation bound", () => {
     };
     expect(renewal.issuedAt > star.issuedAt).toBe(true);
     expect(appSessionStarRevocationCovers(renewal, star)).toBe(true);
+  });
+
+  it("covers a star revocation at the first-issued-at boundary and not one second later", () => {
+    const onBoundary = grantInput({
+      firstIssuedAt: "2027-01-10T00:00:00Z",
+      issuedAt: "2027-01-10T00:00:00Z",
+      expiresAt: "2027-01-17T00:00:00Z",
+    });
+    const afterBoundary = grantInput({
+      firstIssuedAt: "2027-01-10T00:00:01Z",
+      issuedAt: "2027-01-10T00:00:01Z",
+      expiresAt: "2027-01-17T00:00:01Z",
+    });
+    const star = {
+      account: ACCOUNT,
+      appId: APP_ID,
+      sessionId: "*" as const,
+      issuedAt: "2027-01-10T00:00:00Z",
+    };
+    expect(appSessionStarRevocationCovers(onBoundary, star)).toBe(true);
+    expect(appSessionStarRevocationCovers(afterBoundary, star)).toBe(false);
   });
 
   it("does not apply a star revocation to a session first issued after it", () => {
@@ -667,6 +736,151 @@ describe("leaf grant extension codec", () => {
       ],
     });
     expect(appSessionLeafRenewalAppends(first, replaced)).toBe(false);
+  });
+
+  it("rejects a renewal update that changes earlier grant text, signature, or PoP", () => {
+    const original = {
+      grantText: buildAppSessionGrantText(grantInput()),
+      signature: dummySig(80),
+      pop: dummyPop(),
+    };
+    const renewal = {
+      grantText: buildAppSessionGrantText(renewalInput()),
+      signature: dummySig(80),
+      pop: dummyPop(),
+    };
+    const first = encodeAppSessionLeafExtension({ grants: [original] });
+    const changedText = handBuiltLeaf([
+      {
+        grantText: buildAppSessionGrantText(grantInput({ nonce: "99".repeat(16) })),
+        signature: original.signature,
+        pop: original.pop,
+      },
+      renewal,
+    ]);
+    const changedSig = handBuiltLeaf([
+      { ...original, signature: new Uint8Array(80).fill(1) },
+      renewal,
+    ]);
+    const changedPop = handBuiltLeaf([
+      { ...original, pop: new Uint8Array(APP_SESSION_POP_BYTES).fill(3) },
+      renewal,
+    ]);
+    expect(decodeAppSessionLeafExtension(changedText)?.grants).toHaveLength(2);
+    expect(appSessionLeafRenewalAppends(first, changedText)).toBe(false);
+    expect(appSessionLeafRenewalAppends(first, changedSig)).toBe(false);
+    expect(appSessionLeafRenewalAppends(first, changedPop)).toBe(false);
+  });
+
+  it("rejects hand-built leaves whose later grant shortens expiry, rewinds issued-at, or reuses a nonce", () => {
+    const original = {
+      grantText: buildAppSessionGrantText(
+        grantInput({
+          firstIssuedAt: "2027-01-01T00:00:00Z",
+          issuedAt: "2027-01-01T00:00:00Z",
+          expiresAt: "2027-01-08T00:00:00Z",
+          nonce: "aa".repeat(16),
+        }),
+      ),
+      signature: dummySig(80),
+      pop: dummyPop(),
+    };
+    const renewal1 = {
+      grantText: buildAppSessionGrantText(
+        renewalInput({
+          firstIssuedAt: "2027-01-01T00:00:00Z",
+          issuedAt: "2027-01-08T00:00:00Z",
+          expiresAt: "2027-01-21T00:00:00Z",
+          nonce: "bb".repeat(16),
+        }),
+      ),
+      signature: dummySig(80),
+      pop: dummyPop(),
+    };
+    const shortened = {
+      grantText: buildAppSessionGrantText(
+        renewalInput({
+          firstIssuedAt: "2027-01-01T00:00:00Z",
+          issuedAt: "2027-01-10T00:00:00Z",
+          expiresAt: "2027-01-11T00:00:00Z",
+          nonce: "cc".repeat(16),
+        }),
+      ),
+      signature: dummySig(80),
+      pop: dummyPop(),
+    };
+    const reusedNonce = {
+      grantText: buildAppSessionGrantText(
+        renewalInput({
+          firstIssuedAt: "2027-01-01T00:00:00Z",
+          issuedAt: "2027-01-10T00:00:00Z",
+          expiresAt: "2027-01-22T00:00:00Z",
+          nonce: "aa".repeat(16),
+        }),
+      ),
+      signature: dummySig(80),
+      pop: dummyPop(),
+    };
+    const renewal2 = {
+      grantText: buildAppSessionGrantText(
+        renewalInput({
+          firstIssuedAt: "2027-01-01T00:00:00Z",
+          issuedAt: "2027-01-12T00:00:00Z",
+          expiresAt: "2027-01-22T00:00:00Z",
+          nonce: "dd".repeat(16),
+        }),
+      ),
+      signature: dummySig(80),
+      pop: dummyPop(),
+    };
+    const rewoundThird = {
+      grantText: buildAppSessionGrantText(
+        renewalInput({
+          firstIssuedAt: "2027-01-01T00:00:00Z",
+          issuedAt: "2027-01-09T00:00:00Z",
+          expiresAt: "2027-01-23T00:00:00Z",
+          nonce: "ee".repeat(16),
+        }),
+      ),
+      signature: dummySig(80),
+      pop: dummyPop(),
+    };
+    expect(decodeAppSessionLeafExtension(handBuiltLeaf([original, renewal1, shortened]))).toBeNull();
+    expect(decodeAppSessionLeafExtension(handBuiltLeaf([original, renewal1, reusedNonce]))).toBeNull();
+    expect(decodeAppSessionLeafExtension(handBuiltLeaf([original, renewal1, renewal2]))?.grants).toHaveLength(
+      3,
+    );
+    expect(
+      decodeAppSessionLeafExtension(handBuiltLeaf([original, renewal1, renewal2, rewoundThird])),
+    ).toBeNull();
+  });
+
+  it("rejects a /ses: leaf whose grant account or session id does not match the credential", () => {
+    const grantText = buildAppSessionGrantText(grantInput());
+    const data = handBuiltLeaf([{ grantText, signature: dummySig(80), pop: dummyPop() }]);
+    const matching = encodeAppSessionIdentity({
+      network: "mainnet",
+      account: ACCOUNT,
+      dappId: APP_ID,
+      sessionId: SESSION_ID,
+    });
+    const wrongAccount = encodeAppSessionIdentity({
+      network: "mainnet",
+      account: "0.0.1",
+      dappId: APP_ID,
+      sessionId: SESSION_ID,
+    });
+    const otherKey = "1111111111111111111111111111111111111111111111111111111111111111";
+    const wrongSession = encodeAppSessionIdentity({
+      network: "mainnet",
+      account: ACCOUNT,
+      dappId: APP_ID,
+      sessionId: deriveDeviceId(hexToBytes(otherKey)),
+    });
+    const grantExt = { extensionType: APP_SESSION_GRANT_EXTENSION_TYPE, extensionData: data };
+    expect(validateAppSessionLeafExtensions(matching, [grantExt])?.kind).toBe("session");
+    expect(validateAppSessionLeafExtensions(wrongAccount, [grantExt])).toBeNull();
+    expect(validateAppSessionLeafExtensions(wrongSession, [grantExt])).toBeNull();
   });
 
   it("rejects trailing bytes, truncated input, and a bad version", () => {
