@@ -14,14 +14,16 @@ import {
   encodeBase64Url,
   encodeEnvelope,
   encodeKeyBindingBody,
+  parseBindingAny,
   parseBindingText,
-  parseRevocationText,
+  parseRevocationAny,
 } from "@gram/protocol";
 import { isUsableEd25519Key, verifyStrictEd25519 } from "../crypto/ed25519.js";
 import type { Database } from "../db/client.js";
 import { accounts, devicePrepares, devices, keyPackages } from "../db/schema.js";
 import { HttpError } from "../errors.js";
 import { deviceIdFromPk } from "../auth/crypto.js";
+import { assertRevocationPolicy } from "./revocation-policy.js";
 import { revokeDeviceTokens } from "../auth/service.js";
 import { persistSubmit } from "../relay/cache.js";
 import type { ApiRuntime } from "../runtime.js";
@@ -264,7 +266,7 @@ async function verifyReplacementRevoke(
     revEnv && !revEnv.offchain && revEnv.kind === EnvelopeKind.KEY_REVOKE
       ? decodeKeyRevokeBody(revEnv.body)
       : null;
-  const revParsed = revBody ? parseRevocationText(revBody.text) : null;
+  const revParsed = revBody ? parseRevocationAny(revBody.text) : null;
   if (
     !revBytes ||
     !revBody ||
@@ -276,6 +278,7 @@ async function verifyReplacementRevoke(
   ) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "replaceRevokeEnvelope does not match replaced device");
   }
+  assertRevocationPolicy(runtime, revBody.by, revParsed);
   if (revBody.by === "wallet") {
     if (!verifyWalletSignature({ text: revBody.text, signatureMapB64url: revBody.sig, key: accountKey })) {
       throw new HttpError(401, ErrorCode.UNAUTHORIZED, "wallet signature verification failed");
@@ -365,7 +368,7 @@ export async function registerDevice(
         };
       }
       const existingIssued = existing[0].bindingText
-        ? Date.parse(parseBindingText(existing[0].bindingText)?.issuedAt ?? "")
+        ? Date.parse(parseBindingAny(existing[0].bindingText)?.issuedAt ?? "")
         : Number.NaN;
       const incomingIssued = Date.parse(parsed.issuedAt);
       if (
@@ -537,8 +540,9 @@ export async function revokeDevice(
   }
   const body = decodeKeyRevokeBody(envelope.body);
   if (!body) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "KEY_REVOKE body is invalid");
-  const parsed = parseRevocationText(body.text);
+  const parsed = parseRevocationAny(body.text);
   if (!parsed) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "revocation text is invalid");
+  assertRevocationPolicy(runtime, body.by, parsed);
   if (parsed.network !== "mainnet" || parsed.dirTopic !== runtime.directoryTopic) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "revocation network or dir-topic is invalid");
   }

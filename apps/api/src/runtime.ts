@@ -18,6 +18,7 @@ export interface ApiRuntime {
   blobs: BlobStore;
   hub: WsHub;
   directoryTopic: string;
+  walletSigninDomain?: string;
   fakeRelay: FakeHcsRelay | null;
   mirror: MirrorFetcher;
   indexer: ExploreIndexer;
@@ -61,7 +62,7 @@ export async function createRuntime(
     mirror,
     intervalMs: config.exploreIndexerIntervalMs,
   });
-  return { relay, blobs, hub: new WsHub(), directoryTopic, fakeRelay, mirror, indexer };
+  return { relay, blobs, hub: new WsHub(), directoryTopic, walletSigninDomain: config.walletSigninDomain, fakeRelay, mirror, indexer };
 }
 
 async function resolveDirectoryTopic(
