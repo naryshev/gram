@@ -7,10 +7,11 @@ import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { memoryKeyStore, type KeyStore } from "@gram/crypto";
-import { createChatService, type ChatService } from "../src/lib/chat-service.js";
+import { createChatService, UNVERIFIED_REVOCATION_MESSAGE, type ChatService } from "../src/lib/chat-service.js";
 import { DeviceLoadError } from "../src/lib/device-keys.js";
 import { setDeviceLoadFailed, setUnverifiedDeviceRevocation } from "../src/lib/device-load-status.js";
 import type { MirrorClient } from "../src/lib/mirror.js";
+import type { DirectorySnapshotDevice } from "../src/lib/directory.js";
 import { createFakeV1 } from "./fake-v1.js";
 import { useSession } from "../src/state/session.js";
 import { composerRuntime } from "./composer-runtime.js";
@@ -19,6 +20,7 @@ import {
   disablePush,
   enablePushFromTap,
   forgetAccountPush,
+  isEmbedPath,
   PUSH_ENABLED_KEY,
   PUSH_STATE_KEY,
   pushEnvironment,
@@ -101,6 +103,7 @@ async function fixture() {
   const key = PrivateKey.generateED25519();
   const fake = createFakeV1();
   const stores = new Map<string, KeyStore>();
+  const control = { override: null as null | ((rows: DirectorySnapshotDevice[]) => DirectorySnapshotDevice[]) };
   const store = (name: string) => {
     let value = stores.get(name);
     if (!value) {
@@ -149,6 +152,15 @@ async function fixture() {
             { status: 200 },
           );
         }
+        if (control.override && url.pathname === "/v1/directory/" + A) {
+          const response = await fake.fetch(request);
+          const body = (await response.json()) as { devices: DirectorySnapshotDevice[] };
+          body.devices = control.override(body.devices);
+          return new Response(JSON.stringify(body), {
+            status: response.status,
+            headers: { "content-type": "application/json" },
+          });
+        }
         return fake.fetch(request);
       }) as typeof fetch,
     });
@@ -156,7 +168,11 @@ async function fixture() {
     return chat;
   };
   const deviceStore = () => store(A + ":device");
-  return { service, wallet, deviceStore };
+  const sign = (text: string, wrong = false) => {
+    const prefix = new TextEncoder().encode("\x19Hedera Signed Message:\n" + text.length + text);
+    return (wrong ? PrivateKey.generateED25519() : key).sign(prefix);
+  };
+  return { service, wallet, deviceStore, fake, control, sign };
 }
 
 async function corruptStart(f: Awaited<ReturnType<typeof fixture>>) {
@@ -268,6 +284,28 @@ describe("push service worker", () => {
     expect(sw.opened).toEqual(["https://app.usegram.app/"]);
   });
 
+  it.each(["/embed-chat.html", "/embed-chat.html/"])("never messages or focuses the chat embed at %s", async (path) => {
+    const embed: FakeClient = { url: "https://app.usegram.app" + path + "?app=x#chat", focused: true, visibilityState: "visible" };
+    const alone = loadServiceWorker([embed]);
+    await alone.dispatch("push", pushEvent('{"v":1,"type":"wake"}'));
+    await alone.dispatch("notificationclick", { notification: { close: vi.fn(), data: { url: "https://app.usegram.app" + path } } });
+    expect(alone.posted).toEqual([]);
+    expect(embed.focus).not.toHaveBeenCalled();
+    expect(alone.opened).toEqual(["https://app.usegram.app/"]);
+
+    const app: FakeClient = { url: "https://app.usegram.app/chats", focused: false, visibilityState: "hidden" };
+    const both = loadServiceWorker([embed, app]);
+    await both.dispatch("push", pushEvent('{"v":1,"type":"wake"}'));
+    await both.dispatch("notificationclick", { notification: { close: vi.fn() } });
+    expect(both.posted).toEqual([
+      { url: app.url, data: { type: "gram-push-wake" } },
+      { url: app.url, data: { type: "gram-push-wake" } },
+    ]);
+    expect(app.focus).toHaveBeenCalledTimes(1);
+    expect(embed.focus).not.toHaveBeenCalled();
+    expect(both.opened).toEqual([]);
+  });
+
   it("focuses an existing app window on click", async () => {
     const embed: FakeClient = { url: "https://app.usegram.app/embed/chat", focused: false };
     const app: FakeClient = { url: "https://app.usegram.app/settings", focused: false, visibilityState: "visible" };
@@ -304,6 +342,40 @@ describe("push service worker", () => {
       const re = new RegExp("^(" + match![1] + ")$");
       expect(re.test("sw.js")).toBe(true);
       expect(re.test("embed")).toBe(false);
+    }
+  });
+
+  it("requires revalidation of /sw.js without removing its security headers", () => {
+    const config = JSON.parse(readFileSync(join(rootDir, "../vercel.json"), "utf8")) as {
+      headers: Array<{
+        source: string;
+        has?: Array<{ type: string; value: string }>;
+        missing?: Array<{ type: string; value: string }>;
+        headers: Array<{ key: string; value: string }>;
+      }>;
+    };
+    const cacheRules = config.headers.filter((rule) => rule.source === "/sw.js");
+    expect(cacheRules.map((rule) => rule.has?.[0]?.value).sort()).toEqual(["app.usegram.app", "www.app.usegram.app"]);
+    for (const rule of cacheRules) {
+      expect(rule.headers).toEqual([{ key: "Cache-Control", value: "max-age=0, must-revalidate" }]);
+    }
+    for (const host of ["app.usegram.app", "www.app.usegram.app"]) {
+      const headers = new Map<string, string>();
+      for (const rule of config.headers) {
+        if (rule.has && !rule.has.every((h) => h.type === "host" && h.value === host)) continue;
+        if (rule.missing?.some((h) => h.type === "host" && h.value === host)) continue;
+        const source = rule.source;
+        let matches = source === "/sw.js";
+        if (!matches && source.startsWith("/(") && source.endsWith(")")) {
+          matches = new RegExp("^" + source + "$").test("/sw.js");
+        }
+        if (matches) for (const h of rule.headers) headers.set(h.key, h.value);
+      }
+      expect(headers.get("Cache-Control")).toBe("max-age=0, must-revalidate");
+      expect(headers.get("Strict-Transport-Security")).toContain("max-age=");
+      expect(headers.get("X-Content-Type-Options")).toBe("nosniff");
+      expect(headers.get("X-Frame-Options")).toBe("DENY");
+      expect(headers.get("Content-Security-Policy")).toContain("frame-ancestors 'none'");
     }
   });
 });
@@ -515,6 +587,82 @@ describe("push client", () => {
     expect(env.calls.filter((call) => call.method === "PUT")).toHaveLength(2);
   });
 
+  it.each([204, 401, 403, 404, 500, "network", "refresh throws"] as const)(
+    "unsubscribes the browser when forgetting the last account and DELETE returns %s",
+    async (outcome) => {
+      const env = stubPushEnvironment({ permission: "granted" });
+      storeAccounts("0.0.100", "0.0.200");
+      storeTokens("0.0.100");
+      // 0.0.200 is remembered but signed out.
+      await enablePushFromTap();
+      const inner = globalThis.fetch;
+      let deletes = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+          if (init?.method === "DELETE") {
+            deletes++;
+            if (outcome === "network") throw new Error("offline");
+            if (outcome === "refresh throws") return new Response("{}", { status: 401 });
+            return new Response(outcome === 204 ? null : "{}", { status: outcome });
+          }
+          return inner(input, init);
+        }),
+      );
+      if (outcome === "refresh throws") {
+        setPushBridge({
+          activeAccount: () => "0.0.100",
+          accessToken: () => "tok-0.0.100",
+          refresh: async () => { throw new Error("revoked"); },
+        });
+      }
+      await forgetAccountPush("0.0.100");
+      expect(deletes).toBe(1);
+      expect(env.subscription.unsubscribe).toHaveBeenCalledTimes(1);
+      const reg = await navigator.serviceWorker.getRegistration("/");
+      expect(await reg!.pushManager.getSubscription()).toBeNull();
+      expect(registeredPushAccounts()).toEqual({});
+    },
+  );
+
+  it("keeps the shared browser subscription when forgetting an account and another account remains signed in", async () => {
+    const env = stubPushEnvironment({ permission: "granted" });
+    storeAccounts("0.0.100", "0.0.200");
+    storeTokens("0.0.100");
+    storeTokens("0.0.200");
+    await enablePushFromTap();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 401 })));
+    await forgetAccountPush("0.0.100");
+    expect(env.subscription.unsubscribe).not.toHaveBeenCalled();
+    expect(Object.keys(registeredPushAccounts())).toEqual(["0.0.200"]);
+    expect(localStorage.getItem(PUSH_ENABLED_KEY)).toBe("1");
+  });
+
+  it.each(["/embed-chat.html", "/embed-chat.html/"])("refuses push registration and permission prompts on %s", async (path) => {
+    const env = stubPushEnvironment({ permission: "default" });
+    storeAccounts("0.0.100");
+    storeTokens("0.0.100");
+    const previous = window.location.pathname + window.location.search + window.location.hash;
+    try {
+      window.history.replaceState(null, "", path + "?app=x");
+      expect(isEmbedPath()).toBe(true);
+      expect(pushEnvironment()).toBe("framed");
+      expect(await enablePushFromTap()).toBe("unavailable");
+      localStorage.setItem(PUSH_ENABLED_KEY, "1");
+      env.setPermission("granted");
+      await syncPushRegistrations();
+      expect(env.requestPermission).not.toHaveBeenCalled();
+      expect(env.register).not.toHaveBeenCalled();
+      expect(env.subscribe).not.toHaveBeenCalled();
+      expect(env.calls).toEqual([]);
+    } finally {
+      window.history.replaceState(null, "", previous);
+    }
+    expect(isEmbedPath("/embed-chat.html.example")).toBe(false);
+    expect(isEmbedPath("/chats/embed-chat.html")).toBe(false);
+    expect(pushEnvironment()).toBe("ok");
+  });
+
   it("background sync never asks for permission", async () => {
     const env = stubPushEnvironment({ permission: "default" });
     storeAccounts("0.0.100");
@@ -686,6 +834,132 @@ describe("push cleanup on chat-service lifecycle", () => {
     await chat.revokeDevice(current!).catch(() => undefined);
     expect(env.calls.filter((call) => call.method === "DELETE" && call.path === "/v1/push/subscriptions/current")).toHaveLength(1);
     expect(registeredPushAccounts()).toEqual({});
+  });
+
+  async function remoteRevocation(mode: "wallet" | "device" | "missing" | "forged") {
+    const protocol = await import("@gram/protocol");
+    const { loadDevice } = await import("../src/lib/device-keys.js");
+    const f = await fixture();
+    const first = f.service();
+    await first.ensureReady(f.wallet());
+    const original = (await loadDevice(f.deviceStore(), A))!;
+    first.disconnect();
+    await settlePushQueue();
+
+    const rows = ((await (await f.fake.fetch("https://gram.test/v1/directory/" + A)).json()) as {
+      devices: DirectorySnapshotDevice[];
+    }).devices;
+    const row = rows.find((item) => item.deviceId === original.material.deviceId)!;
+    const text = protocol.buildRevocationText({
+      network: "mainnet",
+      account: A,
+      deviceId: row.deviceId,
+      deviceSigningKeyHex: protocol.parseBindingText(row.binding.text)!.deviceSigningKeyHex,
+      dirTopic: "0.0.77",
+      issuedAt: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+      nonce: "33".repeat(16),
+    });
+    const body =
+      mode === "device"
+        ? {
+            v: 1 as const,
+            by: "device" as const,
+            signerDeviceId: row.deviceId,
+            text,
+            sig: protocol.encodeBase64Url(
+              await original.suite.signature.sign(original.privatePackage.signaturePrivateKey, protocol.deviceRevokeSigningBytes(text)),
+            ),
+          }
+        : {
+            v: 1 as const,
+            by: "wallet" as const,
+            kt: "ed25519" as const,
+            text,
+            sig: protocol.encodeBase64Url(f.sign(text, mode === "forged")),
+          };
+    const envelope = protocol.encodeBase64Url(
+      protocol.encodeEnvelope({
+        ver: 1,
+        kind: protocol.EnvelopeKind.KEY_REVOKE,
+        offchain: false,
+        body: new Uint8Array(protocol.encodeKeyRevokeBody(body)),
+      }),
+    );
+    if (mode === "wallet" || mode === "device") {
+      const response = await f.fake.fetch("https://gram.test/v1/devices/revoke", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ envelope }),
+      });
+      expect(response.ok).toBe(true);
+    } else {
+      f.control.override = (current) =>
+        current.map((item) => {
+          if (item.deviceId !== row.deviceId) return item;
+          if (mode === "missing") return { ...item, status: "revoked" as const };
+          return {
+            ...item,
+            status: "revoked" as const,
+            revocation: {
+              envelope,
+              hcs: {
+                topicId: "0.0.77",
+                sequence: row.hcs.sequence + 100,
+                consensusTimestamp: Math.floor(Date.now() / 1000) + ".000000000",
+              },
+            },
+          };
+        });
+    }
+
+    const calls: Call[] = [];
+    const env = stubPushGlobals(calls);
+    storeAccounts(A);
+    storeTokens(A);
+    await enablePushFromTap();
+    expect(registeredPushAccounts()[A]).toBeTruthy();
+    env.calls.length = 0;
+    const inner = globalThis.fetch;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await inner(input, init);
+        if (init?.method === "DELETE") return new Response("{}", { status: 401 });
+        return response;
+      }),
+    );
+    const chat = f.service();
+    return { f, original, env, chat };
+  }
+
+  it.each(["wallet", "device"] as const)("deletes push registration and unsubscribes after a verified remote %s revocation", async (mode) => {
+    const { f, original, env, chat } = await remoteRevocation(mode);
+    const { loadDevice } = await import("../src/lib/device-keys.js");
+    await chat.ensureReady(f.wallet(), { interactiveDeviceLink: false }).catch(() => undefined);
+    await vi.waitFor(() => {
+      expect(env.subscription.unsubscribe).toHaveBeenCalledTimes(1);
+      expect(registeredPushAccounts()).toEqual({});
+    });
+    const deletes = env.calls.filter((call) => call.method === "DELETE" && call.path === "/v1/push/subscriptions/current");
+    expect(deletes).toHaveLength(1);
+    expect(env.subscription.unsubscribe).toHaveBeenCalledTimes(1);
+    expect(registeredPushAccounts()).toEqual({});
+    const fresh = await loadDevice(f.deviceStore(), A);
+    expect(fresh!.material.deviceId).not.toBe(original.material.deviceId);
+  });
+
+  it.each(["missing", "forged"] as const)("keeps push registration when the remote revocation is %s", async (mode) => {
+    const { f, original, env, chat } = await remoteRevocation(mode);
+    const { loadDevice } = await import("../src/lib/device-keys.js");
+    await expect(chat.ensureReady(f.wallet(), { interactiveDeviceLink: false })).rejects.toThrow(UNVERIFIED_REVOCATION_MESSAGE);
+    // Drain the serial queue without changing any registration.
+    env.setPermission("denied");
+    await syncPushRegistrations();
+    env.setPermission("granted");
+    expect(env.calls.filter((call) => call.method === "DELETE" && call.path === "/v1/push/subscriptions/current")).toHaveLength(0);
+    expect(env.subscription.unsubscribe).not.toHaveBeenCalled();
+    expect(registeredPushAccounts()[A]).toBeTruthy();
+    expect((await loadDevice(f.deviceStore(), A))!.material.deviceId).toBe(original.material.deviceId);
   });
 
   it("drops the old registration on device reset", async () => {

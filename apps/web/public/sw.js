@@ -20,7 +20,7 @@ function isWakePayload(text) {
 function isEmbedUrl(url) {
   try {
     const path = new URL(url).pathname;
-    return path === "/embed" || path.startsWith("/embed/") || path === "/embed.html" || path.startsWith("/embed.html/");
+    return path === "/embed" || path.startsWith("/embed/") || path === "/embed.html" || path.startsWith("/embed.html/") || path === "/embed-chat.html" || path === "/embed-chat.html/";
   } catch {
     return true;
   }

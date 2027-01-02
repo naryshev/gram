@@ -122,7 +122,9 @@ export function isEmbedPath(pathname: string = location.pathname): boolean {
     pathname === "/embed" ||
     pathname.startsWith("/embed/") ||
     pathname === "/embed.html" ||
-    pathname.startsWith("/embed.html/")
+    pathname.startsWith("/embed.html/") ||
+    pathname === "/embed-chat.html" ||
+    pathname === "/embed-chat.html/"
   );
 }
 
@@ -470,10 +472,20 @@ export function forgetAccountPush(accountId: string): Promise<void> {
   return serial(async () => {
     const state = readState();
     if (!(accountId in state.accounts) && !pushPreferenceOn()) return;
-    await deleteServerSubscription(accountId);
-    delete state.accounts[accountId];
-    writeState(state);
-    emitChange();
+    try {
+      await deleteServerSubscription(accountId);
+    } finally {
+      // A revoked device's DELETE is usually rejected, so invalidate the browser
+      // endpoint locally. Keep the opt-in preference: the next sync after the
+      // device is reset or linked again creates a new subscription.
+      const others = readStoredAccounts().some(
+        (entry) => entry.accountId !== accountId && readStoredTokens(entry.accountId) !== null,
+      );
+      if (!others) await dropBrowserSubscription();
+      delete state.accounts[accountId];
+      writeState(state);
+      emitChange();
+    }
   });
 }
 
