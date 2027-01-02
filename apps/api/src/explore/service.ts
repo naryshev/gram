@@ -378,6 +378,9 @@ async function refreshFromMirror(
 ): Promise<WalletDirectoryRow> {
   // Overlap account and NFT fetches to cut cold profile lookup from 2 sequential RTTs to 1.
   const accountPromise = mirror.getAccount(account);
+  const profilePromise = mirror.getProfile
+    ? mirror.getProfile(account).catch(() => null)
+    : Promise.resolve(null);
   const nftsPromise = mirror.getAccountNfts(account, NFT_LOOKUP_LIMIT).then(
     (nfts) => ({ ok: true as const, nfts }),
     (error: unknown) => ({ ok: false as const, error }),
@@ -415,8 +418,10 @@ async function refreshFromMirror(
     }
     throw nftsResult.error;
   }
+  const profile = await profilePromise;
   return upsertWalletDirectory(db, {
     account: live.account,
+    ...(profile ? { handle: profile.handle || null, avatarUrl: profile.avatarUrl || null } : {}),
     hbarBalanceTinybar: live.balanceTinybar,
     nftTokenIds: nftsResult.nfts.map((nft) => nft.tokenId),
     isContract: live.isContract,
