@@ -298,6 +298,7 @@ import {
 import { createTopicSync, type TopicSync } from "./ws-sync.js";
 import { TYPING_SETTINGS_EVENT, TypingIndicators } from "./typing.js";
 import { markStartupEnd, markStartupStart } from "./startup-timing.js";
+import { sameBubbleBySequence, sortChatBubbles } from "./bubbles.js";
 import { installationId, INSTALLATION_HEADER } from "./installation.js";
 import { enqueuePendingRevoke, pendingRevokesFor, removePendingRevoke } from "./pending-revokes.js";
 import { readStoredTokens } from "./api-session.js";
@@ -1696,9 +1697,12 @@ export function createChatService(
       const idx = list.findIndex(
         (existing) =>
           (bubble.id && existing.id && existing.id === bubble.id) ||
+          sameBubbleBySequence(existing, bubble) ||
           (bubble.consensusTimestamp &&
             existing.consensusTimestamp &&
-            existing.consensusTimestamp === bubble.consensusTimestamp) ||
+            existing.consensusTimestamp === bubble.consensusTimestamp &&
+            (!bubble.id || !existing.id || existing.id === bubble.id) &&
+            existing.from === bubble.from) ||
           bubbleIdentity(existing) === bubbleIdentity(bubble),
       );
       if (idx >= 0) {
@@ -1712,6 +1716,26 @@ export function createChatService(
         if ((bubble.editRev ?? 0) > (existing.editRev ?? 0)) {
           list[idx] = bubble;
           changed = true;
+          continue;
+        }
+        const needsMeta =
+          (existing.sequence === undefined && bubble.sequence !== undefined) ||
+          (!existing.consensusTimestamp && Boolean(bubble.consensusTimestamp)) ||
+          (!existing.topicId && Boolean(bubble.topicId)) ||
+          (!existing.delivered && Boolean(bubble.delivered));
+        if (needsMeta) {
+          list[idx] = {
+            ...existing,
+            ...(existing.sequence === undefined && bubble.sequence !== undefined
+              ? { sequence: bubble.sequence }
+              : {}),
+            ...(!existing.consensusTimestamp && bubble.consensusTimestamp
+              ? { consensusTimestamp: bubble.consensusTimestamp }
+              : {}),
+            ...(!existing.topicId && bubble.topicId ? { topicId: bubble.topicId } : {}),
+            ...(!existing.delivered && bubble.delivered ? { delivered: true } : {}),
+          };
+          changed = true;
         }
         continue;
       }
@@ -1719,7 +1743,7 @@ export function createChatService(
       changed = true;
     }
     if (!changed) return;
-    stored[key] = list.slice(-MAX_CACHED_BUBBLES);
+    stored[key] = sortChatBubbles(list).slice(-MAX_CACHED_BUBBLES);
     writeAccountJson(BUBBLE_KEY, accountId, stored);
   }
 
@@ -8852,6 +8876,7 @@ export function createChatService(
               consensusTimestamp: posted.consensusTimestamp,
               sequence: posted.lastSeq,
               topicId: thread.topicId,
+              delivered: posted.delivered ?? true,
             }
           : undefined;
         if (session && sentBubble) {
