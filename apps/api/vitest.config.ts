@@ -5,6 +5,7 @@ export default defineConfig({
     environment: "node",
     include: ["test/**/*.test.ts"],
     fileParallelism: false,
+    execArgv: ["--import", "./test/log-capture-preload.mjs"],
     testTimeout: 30_000,
   },
 });
