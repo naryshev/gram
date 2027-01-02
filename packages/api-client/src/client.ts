@@ -295,15 +295,19 @@ export interface ApiClient {
   historyBackupPutChunk(body: HistoryBackupPutChunkRequest): Promise<HistoryBackupChunkRef>;
   historyBackupListChunks(): Promise<HistoryBackupListChunksResponse>;
   historyBackupGetChunk(chunkId: string): Promise<HistoryBackupGetChunkResponse>;
-  historyBackupPutWrapper(body: { ciphertext: string; sha256: string }): Promise<{
+  historyBackupPutWrapper(
+    slot: string,
+    body: { ciphertext: string; sha256: string },
+  ): Promise<{
     wrapperId: string;
+    slot: string;
     seq: number;
     size: number;
     createdAt: string;
   }>;
   historyBackupListWrappers(): Promise<HistoryBackupListWrappersResponse>;
   historyBackupGetWrapper(wrapperId: string): Promise<HistoryBackupGetWrapperResponse>;
-  historyBackupDeleteWrapper(wrapperId: string): Promise<void>;
+  historyBackupDeleteWrapper(slot: string): Promise<void>;
   historyBackupPutWrapKey(body: { wrapPk: string; wrapSig: string; keyId: string }): Promise<void>;
   historyBackupListWrapKeys(): Promise<HistoryBackupDeviceWrapKeysResponse>;
   conversationsReceiptsAck(
@@ -588,8 +592,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       request("GET", `/v1/me/history-backup/chunks/${encodeURIComponent(chunkId)}`, {
         schema: HistoryBackupGetChunkResponseSchema,
       }),
-    historyBackupPutWrapper: (body) =>
-      request("PUT", "/v1/me/history-backup/wrappers", {
+    historyBackupPutWrapper: (slot, body) =>
+      request("PUT", `/v1/me/history-backup/wrappers/${encodeURIComponent(slot)}`, {
         body,
         schema: HistoryBackupWrapperRefSchema,
       }),
@@ -601,8 +605,8 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       request("GET", `/v1/me/history-backup/wrappers/${encodeURIComponent(wrapperId)}`, {
         schema: HistoryBackupGetWrapperResponseSchema,
       }),
-    historyBackupDeleteWrapper: (wrapperId) =>
-      request("DELETE", `/v1/me/history-backup/wrappers/${encodeURIComponent(wrapperId)}`, {
+    historyBackupDeleteWrapper: (slot) =>
+      request("DELETE", `/v1/me/history-backup/wrappers/${encodeURIComponent(slot)}`, {
         expectEmpty: true,
       }),
     historyBackupPutWrapKey: (body) =>

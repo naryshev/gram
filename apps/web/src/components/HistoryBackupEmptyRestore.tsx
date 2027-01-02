@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { openHashPackApp } from "../adapters/wallet-connect.js";
 import { createWalletGesture } from "../lib/history-backup/signer.js";
 import { useRuntime } from "./RuntimeProvider.js";
@@ -12,11 +12,23 @@ export function HistoryBackupEmptyRestore({ threadKey }: { threadKey: string }) 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [needsWalletRestore, setNeedsWalletRestore] = useState(false);
+  const [generation, setGeneration] = useState(1);
+  const [lastBackupAt, setLastBackupAt] = useState<string | null>(null);
+
+  useEffect(() => {
+    void runtime.chat.historyBackupStatus?.().then((status) => {
+      setGeneration(status.generation ?? 1);
+      setLastBackupAt(status.lastBackupAt);
+    });
+  }, [runtime.chat]);
 
   if (!session || !runtime.chat.restoreHistoryBackup) return null;
 
   return (
     <div className="history-backup-empty" data-testid="restore-from-backup">
+      <p className="hint">
+        Generation {generation}. Last backup {lastBackupAt ? new Date(lastBackupAt).toLocaleString() : "none"}.
+      </p>
       <button
         type="button"
         className="btn"

@@ -4,6 +4,7 @@ import {
   ErrorBodySchema,
   HistoryBackupChunkParamsSchema,
   HistoryBackupWrapperParamsSchema,
+  HistoryBackupWrapperSlotParamsSchema,
   HistoryBackupDeviceWrapKeysResponseSchema,
   HistoryBackupGetChunkResponseSchema,
   HistoryBackupGetWrapperResponseSchema,
@@ -160,14 +161,24 @@ export const historyBackupRoutes: FastifyPluginAsync<{
   );
 
   typed.put(
-    "/v1/me/history-backup/wrappers",
+    "/v1/me/history-backup/wrappers/:slot",
     {
       preValidation: accessThenLimit(guards, "write"),
       bodyLimit: BODY_LIMIT,
-      schema: { body: HistoryBackupPutWrapperRequestSchema, response: { 200: HistoryBackupWrapperRefSchema } },
+      schema: {
+        params: HistoryBackupWrapperSlotParamsSchema,
+        body: HistoryBackupPutWrapperRequestSchema,
+        response: { 200: HistoryBackupWrapperRefSchema },
+      },
     },
     async (request) => {
-      return putHistoryBackupWrapper(opts.db, opts.runtime.blobs, request.device!.account, request.body);
+      return putHistoryBackupWrapper(
+        opts.db,
+        opts.runtime.blobs,
+        request.device!.account,
+        request.params.slot,
+        request.body,
+      );
     },
   );
 
@@ -210,13 +221,13 @@ export const historyBackupRoutes: FastifyPluginAsync<{
   );
 
   typed.delete(
-    "/v1/me/history-backup/wrappers/:wrapperId",
+    "/v1/me/history-backup/wrappers/:slot",
     {
       preValidation: accessThenLimit(guards, "write"),
-      schema: { params: HistoryBackupWrapperParamsSchema },
+      schema: { params: HistoryBackupWrapperSlotParamsSchema },
     },
     async (request, reply) => {
-      await deleteHistoryBackupWrapper(opts.db, opts.runtime.blobs, request.device!.account, request.params.wrapperId);
+      await deleteHistoryBackupWrapper(opts.db, opts.runtime.blobs, request.device!.account, request.params.slot);
       return reply.status(204).send();
     },
   );

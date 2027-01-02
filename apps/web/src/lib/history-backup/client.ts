@@ -48,6 +48,7 @@ const LEGACY_WRAP_SECRET_KEY = "gram-history-backup-wrap-secret";
 const WRAP_VERSION = 1;
 const UPLOADED_KEY = "gram-history-backup-uploaded";
 const GENERATION_KEY = "gram-history-backup-generation";
+const MANIFEST_FLOOR_KEY = "gram-history-backup-manifest-floor";
 
 export class HistoryBackupClientError extends Error {
   readonly code: "needs-tap" | "needs-confirm" | "needs-recovery" | "needs-device" | "wrong-key" | "backup-exists";
@@ -70,6 +71,7 @@ type PendingConfirm = {
   key: Uint8Array;
   keyId: Uint8Array;
   generation: number;
+  deviceId: string;
 };
 
 let pendingConfirm: PendingConfirm | null = null;
@@ -325,17 +327,11 @@ export function verifyWrapKeyBinding(input: {
   }
 }
 
-async function putWrapper(api: ApiClient, bytes: Uint8Array, accountId?: string, slotSuffix = ""): Promise<void> {
-  const slot = accountId ? `gram-history-backup-wrapper:${accountId}:${bytes[0] ?? 0}:${slotSuffix}` : null;
-  const previous = slot ? localStorage.getItem(slot) : null;
-  const stored = await api.historyBackupPutWrapper({
+async function putWrapper(api: ApiClient, slot: string, bytes: Uint8Array): Promise<void> {
+  await api.historyBackupPutWrapper(slot, {
     ciphertext: encodeBase64Url(bytes),
     sha256: encodeBase64Url(sha256(bytes)),
   });
-  if (slot) localStorage.setItem(slot, stored.wrapperId);
-  if (previous && previous !== stored.wrapperId && api.historyBackupDeleteWrapper) {
-    await api.historyBackupDeleteWrapper(previous);
-  }
 }
 
 async function listWrapperBytes(api: ApiClient): Promise<Uint8Array[]> {
@@ -440,12 +436,61 @@ function rememberGeneration(accountId: string, generation: number): void {
   localStorage.setItem(`${GENERATION_KEY}:${accountId}`, String(Math.max(last ?? 0, generation)));
 }
 
+type ManifestFloor = { generation: number; manifestSeq: number; lastIndex: number };
+
+function readManifestFloor(accountId: string): ManifestFloor | null {
+  const raw = localStorage.getItem(`${MANIFEST_FLOOR_KEY}:${accountId}`);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as ManifestFloor;
+    if (
+      Number.isInteger(parsed.generation) &&
+      Number.isInteger(parsed.manifestSeq) &&
+      Number.isInteger(parsed.lastIndex)
+    ) {
+      return parsed;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function rememberManifestFloor(accountId: string, floor: ManifestFloor): void {
+  const last = readManifestFloor(accountId);
+  if (
+    last &&
+    (floor.generation < last.generation ||
+      (floor.generation === last.generation &&
+        (floor.manifestSeq < last.manifestSeq || floor.lastIndex < last.lastIndex)))
+  ) {
+    throw new HistoryBackupClientError("wrong-key", "backup manifest rolled back");
+  }
+  localStorage.setItem(`${MANIFEST_FLOOR_KEY}:${accountId}`, JSON.stringify(floor));
+}
+
+function nextManifestSeq(accountId: string, generation: number): number {
+  const last = readManifestFloor(accountId);
+  if (!last || last.generation !== generation) return 1;
+  return last.manifestSeq + 1;
+}
+
+function encodeManifestWrapper(keyId: Uint8Array, manifestSeq: number, body: Uint8Array): Uint8Array {
+  const out = new Uint8Array(1 + 16 + 4 + body.byteLength);
+  out[0] = 4;
+  out.set(keyId, 1);
+  new DataView(out.buffer).setUint32(17, manifestSeq);
+  out.set(body, 21);
+  return out;
+}
+
 async function currentGeneration(api: ApiClient, accountId: string): Promise<number> {
   const meta = await api.historyBackupGet();
   const generation = meta.generation ?? 1;
   const last = lastSeenGeneration(accountId);
   if (last !== null && generation !== last) {
     localStorage.removeItem(`${UPLOADED_KEY}:${accountId}`);
+    localStorage.removeItem(`${MANIFEST_FLOOR_KEY}:${accountId}`);
     await saveNextChunkIndex(accountId, 1);
   }
   rememberGeneration(accountId, generation);
@@ -540,6 +585,7 @@ async function writeRecoveryWrapper(
   keyId: Uint8Array,
   generation: number,
 ): Promise<string> {
+
   const code = generateHistoryBackupRecoveryCode();
   const salt = generateHistoryBackupRecoveryCode();
   const kek = deriveHistoryBackupRecoveryKek({ code, salt, account: accountId });
@@ -547,7 +593,7 @@ async function writeRecoveryWrapper(
   const body = new Uint8Array(salt.byteLength + wrapped.byteLength);
   body.set(salt, 0);
   body.set(wrapped, salt.byteLength);
-  await putWrapper(api, encodeWrapper(3, keyId, body), accountId);
+  await putWrapper(api, "recovery", encodeWrapper(3, keyId, body));
   return encodeBase64Url(code);
 }
 
@@ -558,6 +604,7 @@ async function writeSignatureWrapper(
   keyId: Uint8Array,
   signature: Uint8Array,
   generation: number,
+  deviceId: string,
 ): Promise<void> {
   const kek = kekFromSignature(signature, accountId, generation, hexOf(keyId));
   const wrapped = await wrapHistoryBackupDek(kek, key, accountId, "signature", generation, hexOf(keyId));
@@ -567,7 +614,7 @@ async function writeSignatureWrapper(
   body[1] = wrapped.byteLength & 0xff;
   body.set(wrapped, 2);
   body.set(check, 2 + wrapped.byteLength);
-  await putWrapper(api, encodeWrapper(1, keyId, body), accountId);
+  await putWrapper(api, `1:${deviceId}`, encodeWrapper(1, keyId, body));
 }
 
 export async function enableHistoryBackup(input: {
@@ -624,7 +671,7 @@ export async function enableHistoryBackup(input: {
     generation,
   });
     secret.fill(0);
-    await putWrapper(input.api, encodeWrapper(2, keyId, selfWrap), input.accountId, input.device.deviceId);
+    await putWrapper(input.api, `2:${input.device.deviceId}`, encodeWrapper(2, keyId, selfWrap));
     await uploadLocalHistory(input.api, input.accountId, key, generation);
     if (!firstEnable || !firstSignature) {
       key.fill(0);
@@ -636,6 +683,7 @@ export async function enableHistoryBackup(input: {
       key: new Uint8Array(key),
       keyId: new Uint8Array(keyId),
       generation,
+      deviceId: input.device.deviceId,
     };
     key.fill(0);
     return { recoveryCode: null, needsConfirm: true, deterministic: false };
@@ -675,6 +723,7 @@ export async function confirmHistoryBackupEnable(input: {
         pending.keyId,
         pending.firstSignature,
         pending.generation,
+        pending.deviceId,
       );
     } else {
       recoveryCode = await writeRecoveryWrapper(
@@ -762,7 +811,7 @@ export async function handoffHistoryBackupKey(input: {
       keyId,
       generation: lastSeenGeneration(input.accountId) ?? 1,
     });
-    await putWrapper(input.api, encodeWrapper(2, keyId, sealed), input.accountId, input.recipientDeviceId);
+    await putWrapper(input.api, `2:${input.recipientDeviceId}`, encodeWrapper(2, keyId, sealed));
   } finally {
     key.fill(0);
   }
@@ -926,15 +975,22 @@ async function uploadLocalHistory(
   localStorage.setItem(`${UPLOADED_KEY}:${accountId}`, JSON.stringify(uploaded));
   await saveNextChunkIndex(accountId, index);
   const lastIndex = Math.max(0, index - 1);
+  const manifestSeq = nextManifestSeq(accountId, generation);
   const manifest = await encryptHistoryBackupManifest({
     backupKey: key,
     account: accountId,
     keyId,
     generation,
+    manifestSeq,
     chunkCount: lastIndex,
     lastIndex,
   });
-  await putWrapper(api, encodeWrapper(4, hexToBytes(keyId) ?? new Uint8Array(16), manifest), accountId);
+  await putWrapper(
+    api,
+    `manifest:${generation}`,
+    encodeManifestWrapper(hexToBytes(keyId) ?? new Uint8Array(16), manifestSeq, manifest),
+  );
+  rememberManifestFloor(accountId, { generation, manifestSeq, lastIndex });
 }
 
 async function downloadHistory(
@@ -1006,18 +1062,20 @@ async function downloadHistory(
   if (indexes.some((value, offset) => value !== offset + 1)) {
     throw new HistoryBackupClientError("wrong-key", "backup restore found a gap in chunk indexes");
   }
-  let manifest: { chunkCount: number; lastIndex: number } | null = null;
+  let manifest: { manifestSeq: number; chunkCount: number; lastIndex: number } | null = null;
   for (const blob of await listWrapperBytes(api)) {
-    if (blob[0] !== 4) continue;
+    if (blob[0] !== 4 || blob.byteLength < 21) continue;
+    const manifestSeq = new DataView(blob.buffer, blob.byteOffset, blob.byteLength).getUint32(17);
     try {
       const opened = await decryptHistoryBackupManifest({
         backupKey: key,
         account: accountId,
         keyId: hexOf(blob.subarray(1, 17)),
         generation,
-        ciphertext: blob.subarray(17),
+        manifestSeq,
+        ciphertext: blob.subarray(21),
       });
-      if (!manifest || opened.lastIndex > manifest.lastIndex) manifest = opened;
+      if (!manifest || opened.manifestSeq > manifest.manifestSeq) manifest = opened;
     } catch {
       continue;
     }
@@ -1025,9 +1083,22 @@ async function downloadHistory(
   if (!manifest) {
     throw new HistoryBackupClientError("wrong-key", "backup manifest is missing");
   }
+  const floor = readManifestFloor(accountId);
+  if (
+    floor &&
+    floor.generation === generation &&
+    (manifest.manifestSeq < floor.manifestSeq || manifest.lastIndex < floor.lastIndex)
+  ) {
+    throw new HistoryBackupClientError("wrong-key", "backup manifest rolled back");
+  }
   if (manifest.chunkCount !== indexes.length || manifest.lastIndex !== (indexes.at(-1) ?? 0)) {
     throw new HistoryBackupClientError("wrong-key", "backup manifest does not match the restored chunks");
   }
+  rememberManifestFloor(accountId, {
+    generation,
+    manifestSeq: manifest.manifestSeq,
+    lastIndex: manifest.lastIndex,
+  });
   if (keyId && manifest.chunkCount < 0) {
     throw new HistoryBackupClientError("wrong-key", "backup manifest is not valid");
   }

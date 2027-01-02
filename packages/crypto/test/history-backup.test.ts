@@ -8,9 +8,11 @@ import {
   buildHistoryBackupUnlockText,
   createHistoryBackupKeyCheck,
   decryptHistoryBackupChunk,
+  decryptHistoryBackupManifest,
   deriveHistoryBackupKek,
   deriveHistoryBackupRecoveryKek,
   encryptHistoryBackupChunk,
+  encryptHistoryBackupManifest,
   generateHistoryBackupDek,
   generateHistoryBackupRecoveryCode,
   isHistoryBackupUnlockText,
@@ -302,6 +304,58 @@ describe("merge and resumable restore", () => {
     expect(merged).toHaveLength(2);
     expect(merged[0]?.text).toBe("live");
     expect(merged[1]?.id).toBe("old");
+  });
+
+  it("rejects a manifest bound to another account, key id, or generation", async () => {
+    const key = generateHistoryBackupDek();
+    const manifest = await encryptHistoryBackupManifest({
+      backupKey: key,
+      account: "0.0.1",
+      keyId: KEY_ID,
+      generation: 1,
+      manifestSeq: 1,
+      chunkCount: 2,
+      lastIndex: 2,
+    });
+    await expect(
+      decryptHistoryBackupManifest({
+        backupKey: key,
+        account: "0.0.2",
+        keyId: KEY_ID,
+        generation: 1,
+        manifestSeq: 1,
+        ciphertext: manifest,
+      }),
+    ).rejects.toBeTruthy();
+    await expect(
+      decryptHistoryBackupManifest({
+        backupKey: key,
+        account: "0.0.1",
+        keyId: "22".repeat(16),
+        generation: 1,
+        manifestSeq: 1,
+        ciphertext: manifest,
+      }),
+    ).rejects.toBeTruthy();
+    await expect(
+      decryptHistoryBackupManifest({
+        backupKey: key,
+        account: "0.0.1",
+        keyId: KEY_ID,
+        generation: 2,
+        manifestSeq: 1,
+        ciphertext: manifest,
+      }),
+    ).rejects.toBeTruthy();
+    const opened = await decryptHistoryBackupManifest({
+      backupKey: key,
+      account: "0.0.1",
+      keyId: KEY_ID,
+      generation: 1,
+      manifestSeq: 1,
+      ciphertext: manifest,
+    });
+    expect(opened.lastIndex).toBe(2);
   });
 
   it("is idempotent and skips chunks already covered by the cursor", () => {

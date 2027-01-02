@@ -532,13 +532,15 @@ export const historyBackupWrappers = pgTable(
       .notNull()
       .references(() => accounts.account),
     wrapperId: text("wrapper_id").notNull(),
+    slot: text("slot").notNull(),
     seq: integer("seq").notNull(),
     size: integer("size").notNull(),
     objectKey: text("object_key").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    primaryKey({ columns: [table.account, table.wrapperId] }),
+    primaryKey({ columns: [table.account, table.slot] }),
+    uniqueIndex("history_backup_wrappers_id_uidx").on(table.account, table.wrapperId),
     index("history_backup_wrappers_object_key_idx").on(table.objectKey),
   ],
 );

@@ -65,15 +65,18 @@ function fakeSigner(signature = new Uint8Array(64).fill(7)): BackupSigner & { ca
 
 function memoryApi(): ApiClient & {
   wrappers: Uint8Array[];
+  slots: Map<string, Uint8Array>;
   wrapKeys: Map<string, { wrapPk: string; wrapSig: string; keyId: string }>;
   chunks: Map<string, { ciphertext: string; keyId: string }>;
   deviceId: string;
 } {
+  const slots = new Map<string, Uint8Array>();
   const wrappers: Uint8Array[] = [];
   const wrapKeys = new Map<string, { wrapPk: string; wrapSig: string; keyId: string }>();
   const chunks = new Map<string, { ciphertext: string; keyId: string }>();
   const api = {
     wrappers,
+    slots,
     wrapKeys,
     chunks,
     deviceId: "local",
@@ -90,6 +93,7 @@ function memoryApi(): ApiClient & {
     },
     async historyBackupDelete() {
       chunks.clear();
+      slots.clear();
       wrappers.length = 0;
       api.generation += 1;
     },
@@ -123,21 +127,30 @@ function memoryApi(): ApiClient & {
         ciphertext: found.ciphertext,
       };
     },
-    async historyBackupPutWrapper(body: { ciphertext: string }) {
+    async historyBackupPutWrapper(slot: string, body: { ciphertext: string }) {
       const bytes = decodeBase64Url(body.ciphertext);
       if (!bytes) throw new Error("wrapper ciphertext did not decode");
-      if (wrappers.length >= 32) throw new Error("413 quota");
-      wrappers.push(bytes);
-      return { wrapperId: encodeBase64Url(sha256(bytes)), seq: wrappers.length, size: bytes.byteLength, createdAt: "2027-01-02T00:00:00.000Z" };
+      if (!slots.has(slot) && slots.size >= 32) throw new Error("413 quota");
+      slots.set(slot, bytes);
+      wrappers.splice(0, wrappers.length, ...slots.values());
+      return {
+        wrapperId: encodeBase64Url(sha256(bytes)),
+        slot,
+        seq: slots.size,
+        size: bytes.byteLength,
+        createdAt: "2027-01-02T00:00:00.000Z",
+      };
     },
-    async historyBackupDeleteWrapper(wrapperId: string) {
-      const index = wrappers.findIndex((bytes) => encodeBase64Url(sha256(bytes)) === wrapperId);
-      if (index >= 0) wrappers.splice(index, 1);
+    async historyBackupDeleteWrapper(slot: string) {
+      if (!slots.has(slot)) throw new Error("404 backup object not found");
+      slots.delete(slot);
+      wrappers.splice(0, wrappers.length, ...slots.values());
     },
     async historyBackupListWrappers() {
       return {
-        wrappers: wrappers.map((bytes, index) => ({
+        wrappers: [...slots.entries()].map(([slot, bytes], index) => ({
           wrapperId: encodeBase64Url(sha256(bytes)),
+          slot,
           seq: index + 1,
           size: bytes.byteLength,
           createdAt: "2027-01-02T00:00:00.000Z",
@@ -145,14 +158,15 @@ function memoryApi(): ApiClient & {
       };
     },
     async historyBackupGetWrapper(wrapperId: string) {
-      const found = wrappers.find((bytes) => encodeBase64Url(sha256(bytes)) === wrapperId);
-      if (!found) throw new Error("missing wrapper");
+      const found = [...slots.entries()].find(([, bytes]) => encodeBase64Url(sha256(bytes)) === wrapperId);
+      if (!found) throw new Error("404 backup object not found");
       return {
         wrapperId,
+        slot: found[0],
         seq: 1,
-        size: found.byteLength,
+        size: found[1].byteLength,
         createdAt: "2027-01-02T00:00:00.000Z",
-        ciphertext: encodeBase64Url(found),
+        ciphertext: encodeBase64Url(found[1]),
       };
     },
     async historyBackupPutWrapKey(body: { wrapPk: string; wrapSig: string; keyId: string }) {
@@ -471,7 +485,11 @@ describe("history backup flow guards", () => {
       gesture: createWalletGesture(accountId),
       accountId,
     });
-    api.wrappers.unshift(new Uint8Array(40).fill(1));
+    const existing = [...api.slots.entries()];
+    api.slots.clear();
+    api.slots.set("2:ffffffffffffffff", new Uint8Array(40).fill(1));
+    for (const [slot, bytes] of existing) api.slots.set(slot, bytes);
+    api.wrappers.splice(0, api.wrappers.length, ...api.slots.values());
     setHistoryBackupStoreNamespaceForTests("fresh-92");
     localStorage.removeItem("gram-bubbles:" + accountId);
     const restored = await restoreHistoryBackupWithTap({
@@ -608,8 +626,10 @@ describe("history backup flow guards", () => {
     ).rejects.toThrow(/duplicate/);
 
     const missing = await seedThreeChunks("0.0.304");
-    const kept = missing.wrappers.filter((wrapper) => wrapper[0] !== 4);
-    missing.wrappers.splice(0, missing.wrappers.length, ...kept);
+    for (const [slot, bytes] of [...missing.slots.entries()]) {
+      if (bytes[0] === 4) missing.slots.delete(slot);
+    }
+    missing.wrappers.splice(0, missing.wrappers.length, ...missing.slots.values());
     await expect(
       restoreHistoryBackupWithTap({
         api: missing,
@@ -637,6 +657,163 @@ describe("history backup flow guards", () => {
       if (enabled.needsConfirm) await cancelHistoryBackupConfirm({ api, accountId });
     }
     expect(api.wrappers.length).toBeLessThanOrEqual(32);
+  });
+
+  it("re-enables after a full delete and restores on a fresh device", async () => {
+    const api = memoryApi();
+    const accountId = "0.0.420";
+    const first = deviceSigner();
+    api.deviceId = first.deviceId;
+    setHistoryBackupStoreNamespaceForTests(first.deviceId);
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({ "0.0.421": [{ from: "0.0.421", text: "kept", id: "m1" }] }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: first,
+    });
+    await confirmHistoryBackupEnable({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+    });
+    await api.historyBackupDelete();
+    const reenabled = await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: first,
+    });
+    expect(reenabled.needsConfirm).toBe(true);
+    await confirmHistoryBackupEnable({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+    });
+    expect(api.chunks.size).toBeGreaterThan(0);
+    expect([...api.slots.values()].some((wrapper) => wrapper[0] === 1)).toBe(true);
+
+    const fresh = deviceSigner();
+    api.deviceId = fresh.deviceId;
+    setHistoryBackupStoreNamespaceForTests(fresh.deviceId);
+    localStorage.removeItem("gram-bubbles:" + accountId);
+    const restored = await restoreHistoryBackupWithTap({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: fresh,
+    });
+    expect(restored["0.0.421"]?.[0]?.text).toBe("kept");
+
+    const recoveryApi = memoryApi();
+    const recoveryAccount = "0.0.422";
+    const recoveryDevice = deviceSigner();
+    recoveryApi.deviceId = recoveryDevice.deviceId;
+    setHistoryBackupStoreNamespaceForTests(recoveryDevice.deviceId);
+    localStorage.setItem(
+      "gram-bubbles:" + recoveryAccount,
+      JSON.stringify({ "0.0.423": [{ from: "0.0.423", text: "code", id: "m2" }] }),
+    );
+    await enableHistoryBackup({
+      api: recoveryApi,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(recoveryAccount),
+      accountId: recoveryAccount,
+      device: recoveryDevice,
+    });
+    const cancelled = await cancelHistoryBackupConfirm({ api: recoveryApi, accountId: recoveryAccount });
+    await recoveryApi.historyBackupDelete();
+    const again = await enableHistoryBackup({
+      api: recoveryApi,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(recoveryAccount),
+      accountId: recoveryAccount,
+      device: recoveryDevice,
+    });
+    expect(again.needsConfirm).toBe(true);
+    const recovered = await cancelHistoryBackupConfirm({ api: recoveryApi, accountId: recoveryAccount });
+    expect(recoveryApi.chunks.size).toBeGreaterThan(0);
+    const recoveryFresh = deviceSigner();
+    recoveryApi.deviceId = recoveryFresh.deviceId;
+    setHistoryBackupStoreNamespaceForTests(recoveryFresh.deviceId);
+    localStorage.removeItem("gram-bubbles:" + recoveryAccount);
+    const fromCode = await restoreHistoryBackupWithTap({
+      api: recoveryApi,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(recoveryAccount),
+      accountId: recoveryAccount,
+      device: recoveryFresh,
+      recoveryCode: recovered.recoveryCode,
+    });
+    expect(fromCode["0.0.423"]?.[0]?.text).toBe("code");
+    expect(cancelled.recoveryCode.length).toBeGreaterThan(10);
+  });
+
+  it("rejects an older same-generation manifest served with a chunk prefix", async () => {
+    const api = memoryApi();
+    const accountId = "0.0.430";
+    const device = deviceSigner();
+    api.deviceId = device.deviceId;
+    setHistoryBackupStoreNamespaceForTests(device.deviceId);
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.431": [{ from: "0.0.431", text: "one", id: "m1" }],
+        "0.0.432": [{ from: "0.0.432", text: "two", id: "m2" }],
+      }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device,
+    });
+    await confirmHistoryBackupEnable({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+    });
+    const olderManifest = api.slots.get("manifest:1");
+    const olderChunks = new Map(api.chunks);
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.431": [{ from: "0.0.431", text: "one", id: "m1" }],
+        "0.0.432": [{ from: "0.0.432", text: "two", id: "m2" }],
+        "0.0.433": [{ from: "0.0.433", text: "three", id: "m3" }],
+      }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device,
+    });
+    expect(olderManifest).toBeTruthy();
+    api.chunks.clear();
+    for (const [id, row] of olderChunks) api.chunks.set(id, row);
+    if (olderManifest) api.slots.set("manifest:1", olderManifest);
+    localStorage.removeItem("gram-bubbles:" + accountId);
+    await expect(
+      restoreHistoryBackupWithTap({
+        api,
+        signer: fakeSigner(),
+        gesture: createWalletGesture(accountId),
+        accountId,
+        device,
+      }),
+    ).rejects.toThrow(/manifest rolled back/);
   });
 
   it("does not store the wrap secret in localStorage", async () => {

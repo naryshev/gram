@@ -68,16 +68,18 @@ All routes use the access-token account. Account ids are `0.0.N`. No IP or user-
 | PUT | `/v1/me/history-backup/chunks` | Idempotent content-addressed put `{ ciphertext, sha256, keyId }` |
 | GET | `/v1/me/history-backup/chunks` | List `chunkId`, `keyId`, `seq`, `size`, `createdAt` |
 | GET | `/v1/me/history-backup/chunks/:chunkId` | Get one chunk, ETag is the chunk id |
-| PUT/GET | `/v1/me/history-backup/wrappers` | Opaque wrapped-key blobs |
-| DELETE | `/v1/me/history-backup/wrappers/:wrapperId` | Delete one wrapper owned by the caller |
-| GET | `/v1/me/history-backup/wrappers/:wrapperId` | Get one wrapper |
+| PUT | `/v1/me/history-backup/wrappers/:slot` | Upsert one wrapper slot |
+| GET | `/v1/me/history-backup/wrappers` | List current wrapper slots |
+| DELETE | `/v1/me/history-backup/wrappers/:slot` | Delete one slot. A missing slot returns 204 |
+| GET | `/v1/me/history-backup/wrappers/:wrapperId` | Get one wrapper by content id |
 | PUT | `/v1/me/history-backup/wrap-key` | Publish this device's signed X25519 public key |
 | GET | `/v1/me/history-backup/wrap-keys` | List active devices' wrap public keys and signatures |
 
 Chunks are at most 1 MiB. Quota is 256 MiB and 2,000 chunks, and wrapper bytes count toward the byte quota. Over quota returns 413.
 
 Stored fields beyond size, created_at, and seq:
-- `chunkId` / `wrapperId`: content hash, required for idempotent PUT and GET.
+- `chunkId` / `wrapperId`: content hash, required for idempotent GET.
+- `slot`: `1:<deviceId>` or `2:<deviceId>` for signature and device wrappers, `recovery` for the recovery wrapper, and `manifest:<generation>` for the manifest.
 - `keyId` on chunks: epoch so a new backup key can restart seq without colliding.
 - `enabled`: the Settings toggle.
 - `generation`: included in the S3 key so a delete cannot sweep a later re-upload.
@@ -85,6 +87,8 @@ Stored fields beyond size, created_at, and seq:
 - wrap-key `deviceId`, `wrapPk`, `wrapSig`, `keyId`: the signed handoff record. The server stores the signature opaquely and does not verify it. The sender verifies it against the directory binding.
 
 List ETags are a hash of the listed ids. PUT, DELETE, wrap-key publish, and sweep take a per-account advisory lock. Quota is reserved before the S3 put. Each upload attempt writes its own S3 key, `history-backup/<account>/<kind>/<sha>/g<generation>/<attemptId>`. The object row records that exact key and attempt id. A PUT that finds the same content still `deleting` returns 409 so the client can retry after the sweep. The sweep deletes only the key it marked and finalizes only that attempt. The client clears its uploaded-conversation set when the server generation changes, so re-enable after DELETE uploads history again.
+
+A wrapper PUT upserts one slot under the account lock. The server swaps the live object, marks the previous object `deleting`, and moves quota from the old object to the new one in that same transaction. Replacing a slot does not consume another place in the 32-slot cap. Wrappers are opaque, so the server cannot tell a signature wrapper, recovery wrapper, or manifest from any other slot. The server refuses to delete the last remaining wrapper slot with 409, unless the whole backup is being deleted. Wrappers are opaque, so that check cannot tell a signature wrapper from a manifest. An authenticated client can still delete other slots. Losing the last usable wrapper or the current manifest is a denial of service only. It does not reveal `K` or chat history.
 
 | State | Meaning | Next |
 | --- | --- | --- |
@@ -97,9 +101,9 @@ Reservations release quota only when their generation is still current. DELETE b
 
 Chunk AEAD binds a stable per-chunk index stored in the ciphertext header and AAD, plus `keyId` and `generation`. Restore reads that header index and does not use the server seq. Concurrent uploads and re-enable keep encrypt and decrypt in agreement because the index travels with the blob. A restored device reuses the existing `keyId` and `K`. The client rejects a server generation lower than the last generation it has seen.
 
-Each upload also writes an encrypted manifest bound to `(account, keyId, generation)` with the chunk count and last index. Restore requires indexes `1..N` in order, with no gaps or duplicates, and a manifest that matches. A missing manifest, omitted chunk, reorder, or duplicate fails with a clear error. The restore UI shows the generation and last backup time.
+Each generation has one manifest slot, `manifest:<generation>`. The manifest binds `(account, keyId, generation, manifestSeq)` and records the chunk count and last index. `manifestSeq` increases within a generation. Restore requires indexes `1..N` in order, with no gaps or duplicates, and a manifest that matches. A device that has uploaded or restored keeps a floor of `(generation, manifestSeq, lastIndex)` and rejects a lower manifest. A missing manifest, omitted chunk, reorder, duplicate, or rolled-back manifest fails with a clear error. The restore UI shows the generation and last backup time.
 
-A fresh device that restores only from the server still trusts the first generation the server reports. Device handoff now carries `(generation, keyId)` inside the verified wrap, so a handed-off device takes its generation floor from the other device. The recommended follow-up is to anchor `(generation, keyId)` in a signed record on the account HCS directory topic and verify it with the directory bindings.
+A fresh device that restores only from the server still trusts the first generation and the first manifest the server reports. Device handoff carries `(generation, keyId)` inside the AEAD wrap. That protects the payload from modification, and it does not stop the server from replaying an older authentic wrap to a fresh device. A device with a stored floor rejects a lower generation. The recommended follow-up is to anchor `(generation, keyId, manifestSeq)` in a signed record on the account HCS directory topic and verify it with the directory bindings.
 
 ## Login hook
 

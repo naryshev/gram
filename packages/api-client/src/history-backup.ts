@@ -75,9 +75,14 @@ export const HistoryBackupPutWrapperRequestSchema = z
   })
   .strict();
 
+export const HistoryBackupWrapperSlotSchema = z
+  .string()
+  .regex(/^(recovery|manifest:[1-9][0-9]*|[12]:[0-9a-f]{16})$/);
+
 export const HistoryBackupWrapperRefSchema = z
   .object({
     wrapperId: HistoryBackupChunkIdSchema,
+    slot: HistoryBackupWrapperSlotSchema,
     seq: z.number().int().min(1),
     size: z.number().int().min(1),
     createdAt: z.string(),
@@ -114,6 +119,12 @@ export const HistoryBackupDeviceWrapKeySchema = z
 export const HistoryBackupWrapperParamsSchema = z
   .object({
     wrapperId: HistoryBackupChunkIdSchema,
+  })
+  .strict();
+
+export const HistoryBackupWrapperSlotParamsSchema = z
+  .object({
+    slot: HistoryBackupWrapperSlotSchema,
   })
   .strict();
 
