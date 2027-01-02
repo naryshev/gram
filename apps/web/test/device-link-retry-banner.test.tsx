@@ -71,7 +71,7 @@ afterEach(() => {
 describe("DeviceLinkRetryBanner", () => {
   it("opens HashPack synchronously on Try again, before the sign request, exactly once per tap", async () => {
     render(<DeviceLinkRetryBanner />);
-    const button = await screen.findByRole("button", { name: "Try again" });
+    const button = await screen.findByRole("button", { name: "Link this device" });
     fireEvent.click(button);
     fireEvent.click(button);
     // Deep link happened synchronously inside the click, before any await.
@@ -90,7 +90,7 @@ describe("DeviceLinkRetryBanner", () => {
 
   it("Open HashPack re-fires the deep link without sending another request", async () => {
     render(<DeviceLinkRetryBanner />);
-    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Link this device" }));
     await act(async () => {
       await Promise.resolve();
     });
@@ -106,7 +106,7 @@ describe("DeviceLinkRetryBanner", () => {
   it("offers Reconnect wallet when the WalletConnect session is stale, without sending a request", async () => {
     wc.live = false;
     render(<DeviceLinkRetryBanner />);
-    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Link this device" }));
     expect(await screen.findByRole("button", { name: "Reconnect wallet" })).toBeTruthy();
     expect(ensureReady).not.toHaveBeenCalled();
     expect(calls).not.toContain("deeplink");
@@ -115,7 +115,7 @@ describe("DeviceLinkRetryBanner", () => {
   it("does not preempt an in-flight login signature with the reconnect banner", async () => {
     vi.useFakeTimers();
     render(<DeviceLinkRetryBanner />);
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    fireEvent.click(screen.getByRole("button", { name: "Link this device" }));
     expect(screen.queryByRole("button", { name: "Reconnect wallet" })).toBeNull();
     act(() => {
       vi.advanceTimersByTime(25_000);
@@ -127,7 +127,7 @@ describe("DeviceLinkRetryBanner", () => {
   it("starts one fresh pairing when Reconnect wallet is tapped", async () => {
     wc.live = false;
     render(<DeviceLinkRetryBanner />);
-    fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Link this device" }));
     const reconnect = await screen.findByRole("button", { name: "Reconnect wallet" });
     fireEvent.click(reconnect);
     fireEvent.click(reconnect);
@@ -154,13 +154,13 @@ describe("DeviceLinkRetryBanner", () => {
     ensureReady.mockRejectedValueOnce(new Error(capMessage));
     try {
       render(<DeviceLinkRetryBanner />);
-      fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+      fireEvent.click(await screen.findByRole("button", { name: "Link this device" }));
       const sheet = await screen.findByTestId("device-cap-sheet");
       const panel = screen.getByRole("region", { name: "Manage linked devices" });
       expect(sheet.contains(panel)).toBe(true);
       expect(screen.queryByTestId("device-link-retry")).toBeNull();
       expect(screen.queryByText(capMessage)).toBeNull();
-      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "Link this device" })).toBeNull();
       expect(screen.getAllByText("Device limit reached (5 of 5)")).toHaveLength(1);
       expect(
         screen.getByText(

@@ -186,7 +186,7 @@ export function App({ runtime }: { runtime: AppRuntime }) {
           await waitForSplashRelease();
           if (cancelled || useSession.getState().session !== session) return;
         }
-        await runtime.chat.ensureReady(session);
+        await runtime.chat.ensureReady(session, { interactiveDeviceLink: false });
         await runtime.chat.openSelf();
       } catch (cause) {
         // Keep device recovery visible in the app shell, including after restoring a session.

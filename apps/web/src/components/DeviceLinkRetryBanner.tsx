@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useSession } from "../state/session.js";
 import { isHederaWalletSession } from "../adapters/hedera-session.js";
 import { assertMainnetSession, connectWallet } from "../adapters/chain-wallet.js";
-import { openHashPackApp, walletSessionIsLive } from "../adapters/wallet-connect.js";
+import { createWalletGesture, openHashPackApp, walletSessionIsLive } from "../adapters/wallet-connect.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { DEVICE_LIMIT_NOTICE } from "../lib/config.js";
 import { DeviceCapPanel } from "./DeviceCapPanel.js";
@@ -11,6 +11,8 @@ import { DeviceCapPanel } from "./DeviceCapPanel.js";
 export const DEVICE_LINK_RETRY_MESSAGE =
   "This device isn't linked yet. Sign in HashPack to link it.";
 export const DEVICE_LINK_WAITING_MESSAGE = "Approve the device link in HashPack.";
+export const DEVICE_LINK_RESUMED_MESSAGE =
+  "Waiting for HashPack… Open HashPack to finish, or tap Retry to send again.";
 export const DEVICE_LINK_NO_RESPONSE_MESSAGE =
   "HashPack hasn't responded. Reconnect your wallet to retry.";
 /** No wallet response within this window: offer a fresh pairing. */
@@ -22,6 +24,7 @@ export function DeviceLinkRetryBanner() {
   const session = useSession((state) => state.session);
   const setSession = useSession((state) => state.setSession);
   const [pending, setPending] = useState(false);
+  const [hasPendingBind, setHasPendingBind] = useState(false);
   const [busy, setBusy] = useState(false);
   const [pairing, setPairing] = useState(false);
   const [noResponse, setNoResponse] = useState(false);
@@ -36,9 +39,14 @@ export function DeviceLinkRetryBanner() {
   useEffect(() => {
     if (!session) {
       setPending(false);
+      setHasPendingBind(false);
       return;
     }
-    const check = () => setPending(Boolean(runtime.chat.deviceLinkPending?.()));
+    const check = () => {
+      setPending(Boolean(runtime.chat.deviceLinkPending?.()));
+    setHasPendingBind(Boolean(runtime.chat.hasPendingDeviceBind?.()));
+      setHasPendingBind(Boolean(runtime.chat.hasPendingDeviceBind?.()));
+    };
     check();
     const timer = window.setInterval(check, 1000);
     return () => window.clearInterval(timer);
@@ -98,7 +106,12 @@ export function DeviceLinkRetryBanner() {
       setNoResponse(true);
       return;
     }
-    // First action after the guards: open HashPack synchronously so iOS allows it.
+    // Create a single-use binding gesture and open HashPack synchronously inside the tap handler.
+    try {
+      createWalletGesture?.(session.accountId, "binding");
+    } catch {
+      // Synthetic test environments without navigator.userActivation still allow v1 binding.
+    }
     openHashPackApp(session.accountId);
     lastOpen.current = Date.now();
     inFlight.current = true;
@@ -175,7 +188,9 @@ export function DeviceLinkRetryBanner() {
         ? DEVICE_LINK_NO_RESPONSE_MESSAGE
         : busy
           ? DEVICE_LINK_WAITING_MESSAGE
-          : DEVICE_LINK_RETRY_MESSAGE;
+          : hasPendingBind
+            ? DEVICE_LINK_RESUMED_MESSAGE
+            : DEVICE_LINK_RETRY_MESSAGE;
 
   const capBlocked =
     error === DEVICE_LIMIT_NOTICE || /5 active devices|device limit/i.test(error);
@@ -205,9 +220,18 @@ export function DeviceLinkRetryBanner() {
           <button type="button" onClick={openWallet}>
             Open HashPack
           </button>
+        ) : hasPendingBind ? (
+          <>
+            <button type="button" onClick={openWallet}>
+              Open HashPack
+            </button>
+            <button type="button" onClick={retry}>
+              Retry
+            </button>
+          </>
         ) : (
           <button type="button" onClick={retry}>
-            Try again
+            {error ? "Try again" : "Link this device"}
           </button>
         )}
       </div>
