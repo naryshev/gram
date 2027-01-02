@@ -204,7 +204,6 @@ export function ChatsPage() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
-  const threadActivity = useSession((state) => state.threadActivity);
   const friendRequests = useSession((state) => state.friendRequests);
   const openThread = useSession((state) => state.openThread);
   const appendMessage = useSession((state) => state.appendMessage);
@@ -690,9 +689,7 @@ export function ChatsPage() {
             }}
           >
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>
-            {peerId &&
-            (runtime.chat.hasUndecryptableMessages?.(peerId) ||
-              (visibleMessages.length === 0 && (threadActivity[peerId]?.messageCount ?? 0) > 0)) ? (
+            {peerId && runtime.chat.hasUndecryptableMessages?.(peerId) ? (
               <p className="encrypt-pill undecryptable-notice" role="status">
                 Messages from before this device was linked can&apos;t be shown
               </p>

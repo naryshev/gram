@@ -1,3 +1,4 @@
+import { PREPARE_RATE_LIMIT_PER_IP } from "../src/routes/devices.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { and, eq } from "drizzle-orm";
 import type { WebSocket } from "ws";
@@ -137,13 +138,15 @@ describe("security hardening regressions (PR 1)", () => {
     const wallet = generateAccountKey();
     api().fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
 
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < PREPARE_RATE_LIMIT_PER_IP; i++) {
+      const acc = nextAccount();
+      api().fakeRelay.setAccountKey(acc, { type: "ED25519", keyHex: wallet.keyHex });
       const dev = generateDevice();
       const res = await api().app.inject({
         method: "POST",
         url: "/v1/devices/prepare",
         headers: { "x-forwarded-for": "203.0.113.10" },
-        payload: { account, devicePk: dev.devicePk },
+        payload: { account: acc, devicePk: dev.devicePk },
       });
       expect(res.statusCode).toBe(200);
     }
@@ -180,13 +183,15 @@ describe("security hardening regressions (PR 1)", () => {
     const wallet = generateAccountKey();
     api().fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: wallet.keyHex });
 
-    const spoofed = ["1.2.3.4", "5.6.7.8", "9.9.9.9", "8.8.8.8", "4.4.4.4"];
-    for (const left of spoofed) {
+    for (let i = 0; i < PREPARE_RATE_LIMIT_PER_IP; i++) {
+      const left = `1.2.3.${(i % 200) + 1}`;
+      const acc = nextAccount();
+      api().fakeRelay.setAccountKey(acc, { type: "ED25519", keyHex: wallet.keyHex });
       const res = await api().app.inject({
         method: "POST",
         url: "/v1/devices/prepare",
         headers: { "x-forwarded-for": `${left}, 198.51.100.10` },
-        payload: { account, devicePk: generateDevice().devicePk },
+        payload: { account: acc, devicePk: generateDevice().devicePk },
       });
       expect(res.statusCode).toBe(200);
     }
