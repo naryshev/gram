@@ -6,7 +6,7 @@ import {
   decodeEnvelope,
   decodeKeyRevokeBody,
   EnvelopeKind,
-  parseRevocationText,
+  parseRevocationAny,
 } from "@gram/protocol";
 import type { Database } from "../db/client.js";
 import { deviceManageChallenges, devices } from "../db/schema.js";
@@ -198,7 +198,7 @@ export async function revokeDeviceWithWalletChallenge(
     env && !env.offchain && env.kind === EnvelopeKind.KEY_REVOKE
       ? decodeKeyRevokeBody(env.body)
       : null;
-  const parsed = body ? parseRevocationText(body.text) : null;
+  const parsed = body ? parseRevocationAny(body.text) : null;
   if (!body || !parsed || body.by !== "wallet") {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "wallet-signed KEY_REVOKE envelope is invalid");
   }

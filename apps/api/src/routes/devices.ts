@@ -42,7 +42,7 @@ import {
   replaceCandidateForInstallation,
   revokeDeviceWithWalletChallenge,
 } from "../directory/manage.js";
-import { decodeBase64Url, decodeEnvelope, decodeKeyRevokeBody, EnvelopeKind, parseRevocationText } from "@gram/protocol";
+import { decodeBase64Url, decodeEnvelope, decodeKeyRevokeBody, EnvelopeKind, parseRevocationAny } from "@gram/protocol";
 
 const DirectorySubmitRequestSchema = z
   .object({
@@ -227,7 +227,7 @@ export const deviceRoutes: FastifyPluginAsync<{
       const bytes = decodeBase64Url(body.envelope);
       const envelope = bytes ? decodeEnvelope(bytes) : null;
       const revokeBody = envelope && envelope.kind === EnvelopeKind.KEY_REVOKE ? decodeKeyRevokeBody(envelope.body) : null;
-      const parsed = revokeBody ? parseRevocationText(revokeBody.text) : null;
+      const parsed = revokeBody ? parseRevocationAny(revokeBody.text) : null;
       if (!parsed || parsed.account !== request.device!.account || parsed.deviceId !== request.device!.deviceId) {
         throw new HttpError(403, ErrorCode.FORBIDDEN, "revoke-self can only revoke this device");
       }
