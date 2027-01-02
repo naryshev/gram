@@ -671,6 +671,8 @@ export interface ChatService {
    * account, so messages from before a reload can be shown again.
    */
   cachedThreadBubbles(): Record<string, ChatBubble[]>;
+  /** True when a future-epoch gap or undecryptable envelope is stalling the thread. */
+  isThreadOutOfSync?(threadKey: string): boolean;
   refreshAll(): Promise<void>;
   watchedTopics(): string[];
 }
@@ -1421,6 +1423,13 @@ export function createChatService(
     return Boolean(blocked && blocked.includes(item.invitedAt));
   }
 
+  let canonicalSelfTopic: string | null = null;
+  const outOfSyncThreads = new Set<string>();
+  const selfStallMisses = new Map<string, number>();
+  const parkedSelfEnvelopes = new Map<string, Map<number, LedgerMessage>>();
+  const MAX_SELF_STALL_RETRIES = 3;
+  const MAX_PARKED_SELF_ENVELOPES = 64;
+
   function clearGroupSyncMemory(): void {
     pendingDetached.clear();
     detachRevision += 1;
@@ -1431,6 +1440,10 @@ export function createChatService(
     avatarCache.clear();
     communityAvatarCache.clear();
     avatarRevisionByGroup.clear();
+    canonicalSelfTopic = null;
+    outOfSyncThreads.clear();
+    selfStallMisses.clear();
+    parkedSelfEnvelopes.clear();
   }
   /** Reassembly buffers for group photo parts received from other members. */
   const photoParts = new Map<string, Map<number, GroupPhotoPart>>();
@@ -1687,8 +1700,30 @@ export function createChatService(
     return idx >= 0 ? list[idx]! : bubble;
   }
 
+  function isDuplicateSelfNote(storedNotes: ChatBubble[], bubble: ChatBubble): boolean {
+    return storedNotes.some((item) => {
+      if (bubble.id && item.id) return item.id === bubble.id;
+      const sameTopic = Boolean(item.topicId && bubble.topicId && item.topicId === bubble.topicId);
+      const sameSeq = typeof item.sequence === "number" && item.sequence === bubble.sequence;
+      const sameTs = Boolean(bubble.consensusTimestamp && item.consensusTimestamp === bubble.consensusTimestamp);
+      return sameTopic && sameSeq && sameTs;
+    });
+  }
+
   function rememberBubbles(accountId: string, key: string, bubbles: ChatBubble[]): void {
-    if (bubbles.length === 0 || key === accountId) return;
+    if (bubbles.length === 0) return;
+    if (key === accountId) {
+      let storedNotes = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, accountId, []);
+      let changed = false;
+      for (const bubble of bubbles) {
+        if (!isDuplicateSelfNote(storedNotes, bubble)) {
+          storedNotes = [...storedNotes, bubble].slice(-MAX_CACHED_BUBBLES);
+          changed = true;
+        }
+      }
+      if (changed) writeAccountJson(SELF_BUBBLE_KEY, accountId, storedNotes);
+      return;
+    }
     const stored = readCachedBubbles(accountId);
     const list = [...(stored[key] ?? [])];
     let changed = false;
@@ -1965,6 +2000,7 @@ export function createChatService(
       const isSelfDm = conv.members.length === 1 && conv.members[0] === accountId;
       if (isSelfDm) {
         if (!serverSelfDmTopic) serverSelfDmTopic = conv.topicId;
+        canonicalSelfTopic = serverSelfDmTopic;
         if (conv.messageCount !== undefined || conv.lastMessageAt !== undefined) {
           nextActivity.set(accountId, {
             messageCount: conv.messageCount ?? 0,
@@ -2014,6 +2050,7 @@ export function createChatService(
       targetSelfTopic = await createSelfConversationTopic(accountId, false);
       if (isStale(epoch, accountId) || apiSession !== api) return false;
     }
+    if (targetSelfTopic) canonicalSelfTopic = targetSelfTopic;
 
     if (targetSelfTopic && storedDmThreads[accountId] !== targetSelfTopic) {
       storedDmThreads[accountId] = targetSelfTopic;
@@ -4920,6 +4957,23 @@ export function createChatService(
     }
   }
 
+  function activeDeviceLeafCount(state: ClientState): number {
+    return state.ratchetTree.filter((node, index) => index % 2 === 0 && node !== undefined).length;
+  }
+
+  function compareBytes(a: Uint8Array, b: Uint8Array): number {
+    const len = Math.min(a.length, b.length);
+    for (let i = 0; i < len; i += 1) {
+      if (a[i]! !== b[i]!) return a[i]! - b[i]!;
+    }
+    return a.length - b.length;
+  }
+
+  function isAllOwnDevices(state: ClientState, accountId: string): boolean {
+    const accounts = accountsFromState(state);
+    return accounts.length === 1 && accounts[0] === accountId;
+  }
+
   async function pollInboxInternal(interactive: boolean, options?: { skipPendingDms?: boolean }): Promise<AccountId[]> {
       const current = session;
       const mls = engine;
@@ -4939,6 +4993,7 @@ export function createChatService(
       const opened: AccountId[] = [];
       let cursor = after;
       for (const message of messages) {
+        const prevCursor = cursor;
         cursor = Math.max(cursor, message.lastSeq);
         const envelope = decodeEnvelope(message.payload);
         if (!envelope || envelope.kind !== EnvelopeKind.MLS_WELCOME) continue;
@@ -4972,24 +5027,67 @@ export function createChatService(
                 : (others[0] ?? peerAccountFromState(state, current.accountId));
             if (!peer) continue;
             const prev = threads.get(peer);
-            // Never allow a Welcome to hijack an existing DM to a different topic.
+            // Never allow a Welcome to hijack an existing DM or Saved Notes thread to a different topic.
             if (prev && isRemoteTopicId(prev.topicId) && prev.topicId !== topicId) {
               continue;
             }
+            if (peer === current.accountId) {
+              const expectedSelfTopic =
+                canonicalSelfTopic ?? (prev && isRemoteTopicId(prev.topicId) ? prev.topicId : null);
+              if (expectedSelfTopic) {
+                if (topicId !== expectedSelfTopic) continue;
+              } else if (prev?.mls) {
+                // Canonical self topic is unknown (conversations list not loaded yet and stub is local):
+                // do not upgrade in this pass; hold inbox cursor before this Welcome so the next poll retries.
+                cursor = prevCursor;
+                break;
+              } else {
+                const usedByOtherThread = [...threads.entries()].some(
+                  ([k, t]) => k !== current.accountId && t.topicId === topicId,
+                );
+                if (usedByOtherThread) continue;
+              }
+            }
+            const isSoloSelfUpgrade =
+              peer === current.accountId &&
+              Boolean(prev?.mls) &&
+              isAllOwnDevices(prev!.mls!, current.accountId) &&
+              activeDeviceLeafCount(prev!.mls!) <= 1 &&
+              activeDeviceLeafCount(state) > 1;
+            const isSelfSplitTieBreak =
+              peer === current.accountId &&
+              Boolean(prev?.mls) &&
+              isAllOwnDevices(prev!.mls!, current.accountId) &&
+              activeDeviceLeafCount(prev!.mls!) > 1 &&
+              activeDeviceLeafCount(state) > 1 &&
+              compareBytes(state.groupContext.groupId, prev!.mls!.groupContext.groupId) < 0;
             if (prev?.mls) {
               if (sameGroupId(prev.mls, state)) {
                 if (prev.mls.groupContext.epoch >= state.groupContext.epoch) continue;
+              } else if (isSoloSelfUpgrade || isSelfSplitTieBreak) {
+                // Allow a verified multi-device self-chat Welcome on the canonical self topic
+                // to replace a solo 1-leaf stub or deterministically break a multi-device split.
               } else if (peer === current.accountId || hasActivePeerLeaf(prev.mls, peer)) {
                 // Never replace a working DM group while the peer still has an active leaf in it.
                 continue;
               }
             }
+            const sameGroup = Boolean(prev?.mls && sameGroupId(prev.mls, state));
             const thread = {
               topicId,
               mls: state,
-              cursor: prev?.mls ? prev.cursor : 0,
+              cursor: prev?.mls && prev.topicId === topicId && sameGroup ? prev.cursor : 0,
               startedAt: prev?.startedAt ?? message.consensusTimestamp,
             };
+            if (peer === current.accountId) {
+              const prefix = `${current.accountId}:${topicId}:`;
+              for (const k of selfStallMisses.keys()) {
+                if (k.startsWith(prefix)) selfStallMisses.delete(k);
+              }
+              if (!sameGroup) {
+                parkedSelfEnvelopes.delete(`${current.accountId}:${topicId}`);
+              }
+            }
             const starts = readAccountJson<Record<string, string>>(
               THREAD_START_KEY,
               current.accountId,
@@ -5096,7 +5194,11 @@ export function createChatService(
       if (openingSelf) return openingSelf;
       openingSelf = (async () => {
         const current = requireSession();
-        const existing = threads.get(current.accountId);
+        let existing = threads.get(current.accountId);
+        if (!existing?.mls && apiSession) {
+          await pollInboxInternal(explicit, { skipPendingDms: true }).catch(() => []);
+          existing = threads.get(current.accountId);
+        }
         if (existing?.mls) {
           const ready = await upgradeSelfTopic(current.accountId, existing, explicit);
           return { topicId: ready.topicId, status: "Saved Notes ready." };
@@ -7318,7 +7420,167 @@ export function createChatService(
       if (!current) throw new Error("Connect a wallet first.");
       if (peer === current.accountId) {
         markStartupStart("history-fetch");
-        const notes = dropClearedBubbles(current.accountId, current.accountId, readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []));
+        let storedNotes = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
+        if (thread.mls && isRemoteTopicId(thread.topicId)) {
+          await syncDirectory();
+          const remoteMessages = await readTopicPaginated(thread.topicId, thread.cursor, interactive);
+          const policy = commitPolicyFor(peer);
+          const selfTopicId = thread.topicId;
+          const parkKey = `${current.accountId}:${selfTopicId}`;
+          const parked = parkedSelfEnvelopes.get(parkKey);
+          let mutated = false;
+          let notesChanged = false;
+          let cursorBlocked = false;
+          let hadStall = false;
+
+          const hasDuplicateSelfNote = (bubble: ChatBubble): boolean =>
+            isDuplicateSelfNote(storedNotes, bubble);
+
+          const selfNoteAlreadyStored = (topicId: string, seq: number): boolean =>
+            storedNotes.some((item) => item.topicId === topicId && item.sequence === seq);
+
+          const parkSelfEnvelope = (message: LedgerMessage): void => {
+            let bucket = parkedSelfEnvelopes.get(parkKey);
+            if (!bucket) {
+              bucket = new Map<number, LedgerMessage>();
+              parkedSelfEnvelopes.set(parkKey, bucket);
+            }
+            if (!bucket.has(message.lastSeq) && bucket.size >= MAX_PARKED_SELF_ENVELOPES) {
+              const oldest = bucket.keys().next().value;
+              if (typeof oldest === "number") bucket.delete(oldest);
+            }
+            bucket.set(message.lastSeq, message);
+          };
+
+          const recordDecodedSelfNote = (
+            decoded: { plaintext: Uint8Array | null; sender: AccountId | null },
+            message: LedgerMessage,
+          ): void => {
+            if (!decoded.plaintext || !decoded.sender) return;
+            const app = decodeAppMessage(decoded.plaintext);
+            if (!app || !("body" in app) || isGroupPhotoBody(app.body)) return;
+            const bubble: ChatBubble = {
+              ...("id" in app && app.id ? { id: app.id } : {}),
+              from: decoded.sender,
+              text: app.body,
+              consensusTimestamp: message.consensusTimestamp,
+              sequence: message.lastSeq,
+              topicId: selfTopicId,
+            };
+            if (!hasDuplicateSelfNote(bubble)) {
+              storedNotes = [...storedNotes, bubble].slice(-MAX_CACHED_BUBBLES);
+              notesChanged = true;
+            }
+          };
+
+          if (parked && parked.size > 0) {
+            const remoteSeqs = new Set(remoteMessages.map((m) => m.lastSeq));
+            for (const [seq, message] of [...parked.entries()].sort((a, b) => a[0] - b[0])) {
+              if (remoteSeqs.has(seq)) continue;
+              if (selfNoteAlreadyStored(thread.topicId, seq)) {
+                parked.delete(seq);
+                selfStallMisses.delete(`${parkKey}:${seq}`);
+                continue;
+              }
+              if (!thread.mls) break;
+              try {
+                const decoded = await mls.decryptApp(thread.mls, thread.topicId, message, policy);
+                thread.mls = decoded.state;
+                mutated = true;
+                parked.delete(seq);
+                selfStallMisses.delete(`${parkKey}:${seq}`);
+                recordDecodedSelfNote(decoded, message);
+              } catch {
+                // Keep parked for future retries until decrypted or evicted.
+              }
+            }
+            if (parked.size === 0) parkedSelfEnvelopes.delete(parkKey);
+          }
+
+          for (const message of remoteMessages) {
+            if (!thread.mls) break;
+            try {
+              const decoded = await mls.decryptApp(thread.mls, thread.topicId, message, policy);
+              thread.mls = decoded.state;
+              if (!cursorBlocked) {
+                thread.cursor = Math.max(thread.cursor, message.lastSeq);
+              }
+              mutated = true;
+              parkedSelfEnvelopes.get(parkKey)?.delete(message.lastSeq);
+              selfStallMisses.delete(`${parkKey}:${message.lastSeq}`);
+              recordDecodedSelfNote(decoded, message);
+            } catch (cause) {
+              if (cause instanceof MlsPolicyError) {
+                if (!cursorBlocked) {
+                  thread.cursor = Math.max(thread.cursor, message.lastSeq);
+                  mutated = true;
+                }
+                continue;
+              }
+              const env = decodeEnvelope(message.payload);
+              const peek =
+                thread.mls &&
+                (env?.kind === EnvelopeKind.MLS_COMMIT || env?.kind === EnvelopeKind.MLS_APP)
+                  ? peekPrivateMessageEpoch(message.payload)
+                  : null;
+              if (
+                peek &&
+                thread.mls &&
+                sameGroupIdBytes(peek.groupId, thread.mls.groupContext.groupId)
+              ) {
+                if (peek.epoch > thread.mls.groupContext.epoch) {
+                  hadStall = true;
+                  outOfSyncThreads.add(`${current.accountId}:${peer}`);
+                  markThreadUndecryptable(current.accountId, peer);
+                  break;
+                }
+                if (peek.epoch < thread.mls.groupContext.epoch) {
+                  parkedSelfEnvelopes.get(parkKey)?.delete(message.lastSeq);
+                  selfStallMisses.delete(`${parkKey}:${message.lastSeq}`);
+                  if (!selfNoteAlreadyStored(thread.topicId, message.lastSeq)) {
+                    markThreadUndecryptable(current.accountId, peer);
+                  }
+                  if (!cursorBlocked) {
+                    thread.cursor = Math.max(thread.cursor, message.lastSeq);
+                    mutated = true;
+                  }
+                  continue;
+                }
+              }
+              if (selfNoteAlreadyStored(thread.topicId, message.lastSeq)) {
+                if (!cursorBlocked) {
+                  thread.cursor = Math.max(thread.cursor, message.lastSeq);
+                  mutated = true;
+                }
+                continue;
+              }
+              parkSelfEnvelope(message);
+              hadStall = true;
+              outOfSyncThreads.add(`${current.accountId}:${peer}`);
+              markThreadUndecryptable(current.accountId, peer);
+              const missKey = `${parkKey}:${message.lastSeq}`;
+              const misses = (selfStallMisses.get(missKey) ?? 0) + 1;
+              selfStallMisses.set(missKey, misses);
+              if (misses < MAX_SELF_STALL_RETRIES) {
+                cursorBlocked = true;
+              } else if (!cursorBlocked) {
+                thread.cursor = Math.max(thread.cursor, message.lastSeq);
+                mutated = true;
+              }
+            }
+          }
+          const remainingParked = parkedSelfEnvelopes.get(parkKey);
+          if (remainingParked && remainingParked.size === 0) {
+            parkedSelfEnvelopes.delete(parkKey);
+          }
+          if (!hadStall && (!remainingParked || remainingParked.size === 0)) {
+            outOfSyncThreads.delete(`${current.accountId}:${peer}`);
+            clearThreadUndecryptable(current.accountId, peer);
+          }
+          if (notesChanged) writeAccountJson(SELF_BUBBLE_KEY, current.accountId, storedNotes);
+          if (mutated) await persistThread(current.accountId, thread);
+        }
+        const notes = dropClearedBubbles(current.accountId, current.accountId, storedNotes);
         if (notes.length === 0 && (threadActivity.get(peer)?.messageCount ?? 0) > 0) {
           markThreadUndecryptable(current.accountId, peer);
         }
@@ -7862,6 +8124,11 @@ export function createChatService(
         thread = threads.get(peer);
       }
       if (!thread?.mls) throw new Error("Open the thread after both wallets are ready.");
+      if (peer === current.accountId && activeDeviceLeafCount(thread.mls) <= 1 && apiSession) {
+        await pollInboxInternal(true, { skipPendingDms: true }).catch(() => []);
+        thread = threads.get(peer);
+        if (!thread?.mls) throw new Error("Open the thread after both wallets are ready.");
+      }
       await syncDirectory();
       assertLocalDeviceActive();
       await syncThreadDevices(peer, true);
@@ -7887,7 +8154,19 @@ export function createChatService(
           writeAccountJson(SELF_BUBBLE_KEY, current.accountId, bubbles);
           if (apiSession && isRemoteTopicId(thread.topicId)) {
             try {
-              await submitEnvelope(thread.topicId, encrypted.envelope, true);
+              const posted = await submitEnvelope(thread.topicId, encrypted.envelope, true);
+              thread.cursor = Math.max(thread.cursor, posted.lastSeq);
+              const updatedNotes = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
+              const idx = updatedNotes.findIndex((b) => b.id === msgId);
+              if (idx >= 0) {
+                updatedNotes[idx] = {
+                  ...updatedNotes[idx]!,
+                  consensusTimestamp: posted.consensusTimestamp,
+                  sequence: posted.lastSeq,
+                  topicId: thread.topicId,
+                };
+                writeAccountJson(SELF_BUBBLE_KEY, current.accountId, updatedNotes);
+              }
             } catch (cause) {
               const status = cause instanceof ApiError ? cause.status : 0;
               if (status === 404 || status === 403) {
@@ -9935,6 +10214,12 @@ export function createChatService(
           }
         }
       }
+    },
+
+    isThreadOutOfSync(threadKey: string) {
+      const current = session;
+      if (!current) return false;
+      return outOfSyncThreads.has(`${current.accountId}:${threadKey}`);
     },
 
     watchedTopics,
