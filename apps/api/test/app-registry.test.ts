@@ -1,6 +1,4 @@
 import { readFileSync } from "node:fs";
-import { ed25519 } from "@noble/curves/ed25519.js";
-import { encodeBase64Url } from "@gram/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildAppAdminText,
@@ -10,7 +8,7 @@ import {
   requestHash,
 } from "../src/apps/crypto.js";
 import { reverifyApprovedApps } from "../src/apps/registry-service.js";
-import { generateDevice, issueAccess, setupApi } from "./helpers.js";
+import { type ProofEntry, ADMIN_ACCOUNT, APP_ACCOUNT, OTHER_ACCOUNT, DOMAIN, PROOF_URL, NOT_FOUND, signWallet, makeWallet, proofFetch, setup, cleanups, registerPending, adminAct, ownerLogin } from "./app-test-helpers.js";
 
 const vectors = JSON.parse(
   readFileSync(new URL("./fixtures/app-signed-texts.json", import.meta.url), "utf8"),
@@ -50,125 +48,6 @@ describe("A3 app signed text golden vectors", () => {
     expect(buildAppRevokeAllText({ domain: vectors.domain, ...vectors.revokeAll.input })).toBe(vectors.revokeAll.text);
   });
 });
-
-const ADMIN_ACCOUNT = "0.0.9690555";
-const APP_ACCOUNT = "0.0.5001";
-const OTHER_ACCOUNT = "0.0.5002";
-const DOMAIN = "app.saucerswap.finance";
-const PROOF_URL = `https://${DOMAIN}/.well-known/gram-app.json`;
-const NOT_FOUND = JSON.stringify({ error: { code: "NOT_FOUND", message: "not found" } });
-
-type Ctx = Awaited<ReturnType<typeof setupApi>>;
-type ProofEntry = { status: number; body?: unknown; location?: string };
-
-function hederaPrefixed(text: string): Uint8Array {
-  const body = new TextEncoder().encode(text);
-  const header = new TextEncoder().encode(`\x19Hedera Signed Message:\n${body.byteLength}`);
-  const out = new Uint8Array(header.byteLength + body.byteLength);
-  out.set(header, 0);
-  out.set(body, header.byteLength);
-  return out;
-}
-
-function encodeSigMap(pubKey: Uint8Array, sig: Uint8Array): string {
-  const prefix = pubKey.subarray(0, 6);
-  const pairLen = 2 + prefix.length + 2 + sig.length;
-  const out = new Uint8Array(2 + pairLen);
-  let pos = 0;
-  out[pos++] = 0x0a;
-  out[pos++] = pairLen;
-  out[pos++] = 0x0a;
-  out[pos++] = prefix.length;
-  out.set(prefix, pos);
-  pos += prefix.length;
-  out[pos++] = 0x1a;
-  out[pos++] = sig.length;
-  out.set(sig, pos);
-  return encodeBase64Url(out);
-}
-
-function signWallet(priv: Uint8Array, text: string): string {
-  return encodeSigMap(ed25519.getPublicKey(priv), ed25519.sign(hederaPrefixed(text), priv));
-}
-
-function makeWallet(ctx: Ctx, account: string) {
-  const { secretKey, publicKey } = ed25519.keygen();
-  ctx.fakeRelay.setAccountKey(account, { type: "ED25519", keyHex: Buffer.from(publicKey).toString("hex") });
-  return { priv: secretKey, pub: publicKey };
-}
-
-function proofFetch(map: Map<string, ProofEntry>): typeof fetch {
-  return (async (input: string | URL | Request) => {
-    const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-    const entry = map.get(url);
-    if (!entry) return new Response("not found", { status: 404 });
-    if (entry.status >= 300 && entry.status < 400) {
-      return new Response(null, { status: entry.status, headers: entry.location ? { location: entry.location } : {} });
-    }
-    return new Response(JSON.stringify(entry.body ?? {}), { status: entry.status, headers: { "content-type": "application/json" } });
-  }) as typeof fetch;
-}
-
-async function setup(proofs: Map<string, ProofEntry>, enabled = true) {
-  const ctx = await setupApi({
-    messagingAppsEnabled: enabled,
-    messagingAdminAccounts: [ADMIN_ACCOUNT],
-    domainProofFetch: proofFetch(proofs),
-  });
-  cleanups.push(async () => {
-    await ctx.app.close();
-    await ctx.sql.end();
-  });
-  return ctx;
-}
-
-const cleanups: Array<() => Promise<void>> = [];
-
-async function registerPending(ctx: Ctx, account: string, wallet: { priv: Uint8Array }, name: string, domain = DOMAIN) {
-  const chRes = await ctx.app.inject({
-    method: "POST",
-    url: "/v1/apps/registry/challenge",
-    payload: { account, name, domains: [domain] },
-  });
-  const ch = chRes.json() as { challengeId: string; appId: string; text: string; expiresAt: string };
-  if (chRes.statusCode !== 200) return { ch, status: chRes.statusCode, reg: chRes };
-  const reg = await ctx.app.inject({
-    method: "POST",
-    url: "/v1/apps",
-    payload: { challengeId: ch.challengeId, walletSignature: signWallet(wallet.priv, ch.text) },
-  });
-  return { ch, status: reg.statusCode, reg };
-}
-
-async function adminAct(
-  ctx: Ctx,
-  adminAccess: string,
-  adminWallet: { priv: Uint8Array },
-  action: "approve" | "reject" | "suspend",
-  appId: string,
-  revision: number,
-  extra: Record<string, unknown> = {},
-) {
-  const chRes = await ctx.app.inject({
-    method: "POST",
-    url: "/v1/admin/apps/challenge",
-    headers: { authorization: `Bearer ${adminAccess}` },
-    payload: { action, appId, revision },
-  });
-  const ch = chRes.json() as { challengeId: string; text: string };
-  if (chRes.statusCode !== 200) return { status: chRes.statusCode, res: chRes, ch };
-  const res = await ctx.app.inject({
-    method: "POST",
-    url: `/v1/admin/apps/${appId}/${action}`,
-    headers: { authorization: `Bearer ${adminAccess}` },
-    payload: { revision, challengeId: ch.challengeId, walletSignature: signWallet(adminWallet.priv, ch.text), ...extra },
-  });
-  return { status: res.statusCode, res, ch };
-}
-
-async function ownerLogin(ctx: Ctx, account: string) {
-  return issueAccess(ctx, account, generateDevice());
-}
 
 describe("Messaging PR1: app registry, admin, audit, keys", () => {
   afterEach(async () => {
@@ -289,7 +168,7 @@ describe("Messaging PR1: app registry, admin, audit, keys", () => {
       method: "POST",
       url: `/v1/admin/apps/${pending.ch.appId}/approve`,
       headers: { authorization: `Bearer ${admin.access}` },
-      payload: { revision: 1 },
+      payload: { capabilities: ["context"],  revision: 1 },
     });
     expect(jwtOnly.statusCode).toBe(400);
 
@@ -297,7 +176,7 @@ describe("Messaging PR1: app registry, admin, audit, keys", () => {
       method: "POST",
       url: "/v1/admin/apps/challenge",
       headers: { authorization: `Bearer ${admin.access}` },
-      payload: { action: "approve", appId: pending.ch.appId, revision: 7 },
+      payload: { capabilities: ["context"],  action: "approve", appId: pending.ch.appId, revision: 7 },
     });
     expect(stale.statusCode).toBe(409);
 
@@ -312,7 +191,7 @@ describe("Messaging PR1: app registry, admin, audit, keys", () => {
       method: "POST",
       url: `/v1/admin/apps/${pending.ch.appId}/approve`,
       headers: { authorization: `Bearer ${admin.access}` },
-      payload: { revision: 1, challengeId: rc.challengeId, walletSignature: signWallet(adminWallet.priv, rc.text) },
+      payload: { capabilities: ["context"],  revision: 1, challengeId: rc.challengeId, walletSignature: signWallet(adminWallet.priv, rc.text) },
     });
     expect(wrongAction.statusCode).toBe(401);
 
@@ -320,14 +199,14 @@ describe("Messaging PR1: app registry, admin, audit, keys", () => {
       method: "POST",
       url: "/v1/admin/apps/challenge",
       headers: { authorization: `Bearer ${admin.access}` },
-      payload: { action: "approve", appId: pending.ch.appId, revision: 1 },
+      payload: { capabilities: ["context"],  action: "approve", appId: pending.ch.appId, revision: 1 },
     });
     const ch = chRes.json() as { challengeId: string; text: string };
     const wrongWallet = await ctx.app.inject({
       method: "POST",
       url: `/v1/admin/apps/${pending.ch.appId}/approve`,
       headers: { authorization: `Bearer ${admin.access}` },
-      payload: { revision: 1, challengeId: ch.challengeId, walletSignature: signWallet(wallet.priv, ch.text) },
+      payload: { capabilities: ["context"],  revision: 1, challengeId: ch.challengeId, walletSignature: signWallet(wallet.priv, ch.text) },
     });
     expect(wrongWallet.statusCode).toBe(401);
 
@@ -335,14 +214,14 @@ describe("Messaging PR1: app registry, admin, audit, keys", () => {
       method: "POST",
       url: `/v1/admin/apps/${pending.ch.appId}/approve`,
       headers: { authorization: `Bearer ${admin.access}` },
-      payload: { revision: 1, challengeId: ch.challengeId, walletSignature: signWallet(adminWallet.priv, ch.text) },
+      payload: { capabilities: ["context"],  revision: 1, challengeId: ch.challengeId, walletSignature: signWallet(adminWallet.priv, ch.text) },
     });
     expect(ok.statusCode).toBe(200);
     const replay = await ctx.app.inject({
       method: "POST",
       url: `/v1/admin/apps/${pending.ch.appId}/approve`,
       headers: { authorization: `Bearer ${admin.access}` },
-      payload: { revision: 1, challengeId: ch.challengeId, walletSignature: signWallet(adminWallet.priv, ch.text) },
+      payload: { capabilities: ["context"],  revision: 1, challengeId: ch.challengeId, walletSignature: signWallet(adminWallet.priv, ch.text) },
     });
     expect(replay.statusCode).toBe(401);
   });

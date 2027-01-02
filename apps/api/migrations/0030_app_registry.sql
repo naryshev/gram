@@ -15,6 +15,7 @@ CREATE TABLE IF NOT EXISTS apps (
   wallet_public_key_hex TEXT NOT NULL,
   revision INTEGER NOT NULL DEFAULT 1,
   approved_at TIMESTAMPTZ,
+  domain_check_failures INTEGER NOT NULL DEFAULT 0,
   last_verified_at TIMESTAMPTZ,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
@@ -99,10 +100,81 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
-CREATE TRIGGER app_admin_audit_append_only
+DROP TRIGGER IF EXISTS app_admin_audit_append_only ON app_admin_audit;
+CREATE OR REPLACE TRIGGER app_admin_audit_append_only
   BEFORE UPDATE OR DELETE ON app_admin_audit
   FOR EACH ROW EXECUTE FUNCTION app_audit_append_only();
 
-CREATE TRIGGER app_audit_append_only
+DROP TRIGGER IF EXISTS app_audit_append_only ON app_audit;
+CREATE OR REPLACE TRIGGER app_audit_append_only
   BEFORE UPDATE OR DELETE ON app_audit
   FOR EACH ROW EXECUTE FUNCTION app_audit_append_only();
+
+DROP TRIGGER IF EXISTS app_admin_audit_no_truncate ON app_admin_audit;
+CREATE OR REPLACE TRIGGER app_admin_audit_no_truncate
+  BEFORE TRUNCATE ON app_admin_audit
+  FOR EACH STATEMENT EXECUTE FUNCTION app_audit_append_only();
+
+DROP TRIGGER IF EXISTS app_audit_no_truncate ON app_audit;
+CREATE OR REPLACE TRIGGER app_audit_no_truncate
+  BEFORE TRUNCATE ON app_audit
+  FOR EACH STATEMENT EXECUTE FUNCTION app_audit_append_only();
+
+CREATE TABLE IF NOT EXISTS app_reverify_state (
+  name TEXT PRIMARY KEY,
+  last_run_at TIMESTAMPTZ,
+  lease_until TIMESTAMPTZ
+);
+
+CREATE TABLE IF NOT EXISTS app_approved_domains (
+  app_id TEXT NOT NULL REFERENCES apps(app_id) ON DELETE CASCADE,
+  domain TEXT NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT true,
+  PRIMARY KEY (app_id, domain)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS app_approved_domains_active_uidx
+  ON app_approved_domains (domain)
+  WHERE active;
+
+CREATE TABLE IF NOT EXISTS app_approved_embed_origins (
+  app_id TEXT NOT NULL REFERENCES apps(app_id) ON DELETE CASCADE,
+  origin TEXT NOT NULL,
+  active BOOLEAN NOT NULL DEFAULT true,
+  PRIMARY KEY (app_id, origin)
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS app_approved_embed_origins_active_uidx
+  ON app_approved_embed_origins (origin)
+  WHERE active;
+
+CREATE OR REPLACE FUNCTION sync_app_approved_claims() RETURNS trigger AS $$
+BEGIN
+  DELETE FROM app_approved_domains WHERE app_id = NEW.app_id;
+  DELETE FROM app_approved_embed_origins WHERE app_id = NEW.app_id;
+  IF NEW.status = 'approved' THEN
+    INSERT INTO app_approved_domains (app_id, domain, active)
+      SELECT NEW.app_id, value, true FROM jsonb_array_elements_text(NEW.domains);
+    INSERT INTO app_approved_embed_origins (app_id, origin, active)
+      SELECT NEW.app_id, value, true FROM jsonb_array_elements_text(NEW.embed_origins);
+  END IF;
+  RETURN NULL;
+END;
+$$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS apps_sync_approved_claims ON apps;
+CREATE OR REPLACE TRIGGER apps_sync_approved_claims
+  AFTER INSERT OR UPDATE OF status, domains, embed_origins ON apps
+  FOR EACH ROW EXECUTE FUNCTION sync_app_approved_claims();
+
+INSERT INTO app_approved_domains (app_id, domain, active)
+  SELECT a.app_id, d.value, true
+  FROM apps a CROSS JOIN LATERAL jsonb_array_elements_text(a.domains) d
+  WHERE a.status = 'approved'
+  ON CONFLICT DO NOTHING;
+
+INSERT INTO app_approved_embed_origins (app_id, origin, active)
+  SELECT a.app_id, o.value, true
+  FROM apps a CROSS JOIN LATERAL jsonb_array_elements_text(a.embed_origins) o
+  WHERE a.status = 'approved'
+  ON CONFLICT DO NOTHING;

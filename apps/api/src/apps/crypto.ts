@@ -1,3 +1,11 @@
+import { isValidAppDomain } from "@gram/api-client";
+import {
+  DOMAIN_PROOF_TIMEOUT_MS,
+  DomainProofError,
+  readBoundedBody,
+  secureDomainProofFetch,
+  withAbort,
+} from "./domain-fetch.js";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { encodeBase64Url } from "@gram/protocol";
 
@@ -248,23 +256,30 @@ export async function verifyDomainWellKnownProof(
   domain: string,
   expectedAppId: string,
   expectedAccount: string,
-  fetchImpl: DomainProofFetch = fetch,
+  fetchImpl: DomainProofFetch = secureDomainProofFetch,
 ): Promise<DomainProofResult> {
+  if (!isValidAppDomain(domain)) return { domain, ok: false, reason: "address_rejected" };
   let currentUrl = new URL(`https://${domain}/.well-known/gram-app.json`);
   const expectedHost = domain.toLowerCase();
+  const signal = AbortSignal.timeout(DOMAIN_PROOF_TIMEOUT_MS);
 
   for (let hop = 0; hop <= MAX_SAME_HOST_REDIRECTS; hop++) {
     let res: Response;
     try {
-      res = await fetchImpl(currentUrl.toString(), {
-        method: "GET",
-        redirect: "manual",
-        headers: { accept: "application/json" },
-        signal: AbortSignal.timeout(5_000),
-      });
-    } catch {
-      return { domain, ok: false, reason: "fetch_failed" };
+      res = await withAbort(
+        fetchImpl(currentUrl.toString(), {
+          method: "GET",
+          redirect: "manual",
+          headers: { accept: "application/json" },
+          signal,
+        }),
+        signal,
+      );
+    } catch (err) {
+      return { domain, ok: false, reason: err instanceof DomainProofError ? err.reason : "fetch_failed" };
     }
+
+    if (res.status !== 200) void res.body?.cancel().catch(() => undefined);
 
     if (res.status >= 300 && res.status < 400) {
       const location = res.headers.get("location");
@@ -277,7 +292,13 @@ export async function verifyDomainWellKnownProof(
       } catch {
         return { domain, ok: false, reason: "redirect_invalid" };
       }
-      if (nextUrl.protocol !== "https:" || nextUrl.hostname.toLowerCase() !== expectedHost || nextUrl.port !== "") {
+      if (
+        nextUrl.protocol !== "https:" ||
+        nextUrl.hostname.toLowerCase() !== expectedHost ||
+        nextUrl.port !== "" ||
+        nextUrl.username !== "" ||
+        nextUrl.password !== ""
+      ) {
         return { domain, ok: false, reason: "off_host_redirect" };
       }
       currentUrl = nextUrl;
@@ -286,9 +307,15 @@ export async function verifyDomainWellKnownProof(
 
     if (res.status !== 200) return { domain, ok: false, reason: `http_${res.status}` };
 
+    let text: string;
+    try {
+      text = await readBoundedBody(res, signal);
+    } catch (err) {
+      return { domain, ok: false, reason: err instanceof DomainProofError ? err.reason : "fetch_failed" };
+    }
     let body: unknown;
     try {
-      body = await res.json();
+      body = JSON.parse(text);
     } catch {
       return { domain, ok: false, reason: "invalid_json" };
     }
@@ -302,4 +329,8 @@ export async function verifyDomainWellKnownProof(
     return { domain, ok: true };
   }
   return { domain, ok: false, reason: "redirect_limit" };
+}
+
+export function isDefiniteDomainProofFailure(proof: DomainProofResult): boolean {
+  return !proof.ok && ["proof_mismatch", "invalid_json", "invalid_body", "http_404", "http_410"].includes(proof.reason ?? "");
 }

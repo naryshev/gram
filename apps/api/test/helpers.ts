@@ -90,7 +90,11 @@ export async function setupApi(options?: {
     messagingAdminAccounts: options?.messagingAdminAccounts ?? baseConfig.messagingAdminAccounts,
   };
   const { db, sql } = createDb(TEST_DATABASE_URL);
-  await sql`
+  await sql.begin(async (tx) => {
+    await tx.unsafe(
+      "ALTER TABLE app_audit DISABLE TRIGGER app_audit_no_truncate; ALTER TABLE app_admin_audit DISABLE TRIGGER app_admin_audit_no_truncate",
+    );
+    await tx`
     TRUNCATE TABLE
       friend_requests,
       invite_redemptions,
@@ -112,6 +116,7 @@ export async function setupApi(options?: {
       auth_challenges,
       wallet_signin_challenges,
       app_rate_limits,
+      app_reverify_state,
       app_audit,
       app_admin_audit,
       app_api_keys,
@@ -124,7 +129,11 @@ export async function setupApi(options?: {
       ws_tickets,
       wallet_directory
     RESTART IDENTITY CASCADE
-  `;
+    `;
+    await tx.unsafe(
+      "ALTER TABLE app_audit ENABLE TRIGGER app_audit_no_truncate; ALTER TABLE app_admin_audit ENABLE TRIGGER app_admin_audit_no_truncate",
+    );
+  });
   const mirror = options?.mirror ?? new MemoryMirrorFetcher();
   const runtime = await createRuntime(config, db, { mirror });
   const app = await buildServer(config, db, runtime, {

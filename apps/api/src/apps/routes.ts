@@ -2,6 +2,7 @@ import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
 import type { ZodTypeProvider } from "@fastify/type-provider-zod";
 import {
   AdminAppActionRequestSchema,
+  AdminAppApproveRequestSchema,
   AdminAppChallengeRequestSchema,
   AdminAppAuditListResponseSchema,
   AdminAppsListQuerySchema,
@@ -29,6 +30,7 @@ import { createAuthGuards } from "../auth/middleware.js";
 import type { Database } from "../db/client.js";
 import type { ApiRuntime } from "../runtime.js";
 import { hashClientIp, type DomainProofFetch } from "./crypto.js";
+import { secureDomainProofFetch } from "./domain-fetch.js";
 import { hitAppQuota } from "./quotas.js";
 import {
   approveApp,
@@ -72,7 +74,7 @@ export interface AppRoutesOptions {
 export const appRegistryRoutes: FastifyPluginAsync<AppRoutesOptions> = async (app, opts) => {
   const typed = app.withTypeProvider<ZodTypeProvider>();
   const guards = createAuthGuards(opts.db, opts.jwtSecret);
-  const fetchImpl = opts.domainProofFetch ?? fetch;
+  const fetchImpl = opts.domainProofFetch ?? secureDomainProofFetch;
   const ipSecret = opts.config.rateLimitIpSecret;
 
   const ipBucket = (route: string, request: FastifyRequest) => `msg:${route}:${hashClientIp(ipSecret, request.ip)}`;
@@ -240,7 +242,17 @@ export const appRegistryRoutes: FastifyPluginAsync<AppRoutesOptions> = async (ap
     },
   );
 
-  for (const action of ["approve", "reject", "suspend"] as const) {
+  typed.post(
+    "/v1/admin/apps/:appId/approve",
+    { preHandler: requireAdmin, schema: { params: AppIdParamsSchema, body: AdminAppApproveRequestSchema, response: { 200: AppSchema } } },
+    async (request) => {
+      const actor = { account: request.device!.account, deviceId: request.device!.deviceId };
+      await hitAppQuota(opts.db, `msg:admin-write:${actor.account}`, 60, MIN_MS);
+      return approveApp(opts.db, opts.runtime, opts.config, actor, request.params.appId, request.body, fetchImpl);
+    },
+  );
+
+  for (const action of ["reject", "suspend"] as const) {
     typed.post(
       `/v1/admin/apps/:appId/${action}`,
       { preHandler: requireAdmin, schema: { params: AppIdParamsSchema, body: AdminAppActionRequestSchema, response: { 200: AppSchema } } },
@@ -248,9 +260,6 @@ export const appRegistryRoutes: FastifyPluginAsync<AppRoutesOptions> = async (ap
         const actor = { account: request.device!.account, deviceId: request.device!.deviceId };
         await hitAppQuota(opts.db, `msg:admin-write:${actor.account}`, 60, MIN_MS);
         const { appId } = request.params;
-        if (action === "approve") {
-          return approveApp(opts.db, opts.runtime, opts.config, actor, appId, request.body, fetchImpl);
-        }
         if (action === "reject") return rejectApp(opts.db, opts.runtime, opts.config, actor, appId, request.body);
         return suspendApp(opts.db, opts.runtime, opts.config, actor, appId, request.body);
       },

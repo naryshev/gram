@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
 import {
   ErrorCode,
   type App,
@@ -6,10 +6,11 @@ import {
   type AppStatus,
 } from "@gram/api-client";
 import { decodeBase64Url, encodeBase64Url } from "@gram/protocol";
+import { secureDomainProofFetch } from "./domain-fetch.js";
 import type { ApiConfig } from "../config.js";
 import { verifyWalletSigninSignature } from "../crypto/wallet-signin.js";
 import type { Database } from "../db/client.js";
-import { appAdminAudit, appApiKeys, appAudit, appChallenges, apps } from "../db/schema.js";
+import { appAdminAudit, appApiKeys, appAudit, appChallenges, appReverifyState, apps } from "../db/schema.js";
 import { HttpError } from "../errors.js";
 import type { ApiRuntime } from "../runtime.js";
 import {
@@ -22,6 +23,7 @@ import {
   generateAppId,
   generateChallengeId,
   generateNonceHex,
+  isDefiniteDomainProofFailure,
   isReservedOrConfusable,
   verifyDomainWellKnownProof,
   type AdminAction,
@@ -285,7 +287,7 @@ export async function createAdminChallenge(
   db: Database,
   config: ApiConfig,
   adminAccount: string,
-  input: { action: AdminAction; appId: string; revision: number },
+  input: { action: AdminAction; appId: string; revision: number; capabilities?: string[] },
   now = new Date(),
 ) {
   const target = await db.select().from(apps).where(eq(apps.appId, input.appId)).limit(1);
@@ -296,7 +298,10 @@ export async function createAdminChallenge(
   const nonce = generateNonceHex();
   const expiresAtDate = new Date(now.getTime() + APP_CHALLENGE_TTL_MS);
   const expiresAt = formatUtcMillis(expiresAtDate);
-  const capabilities = input.action === "approve" ? [...target[0].capabilities].sort() : [];
+  const capabilities = input.action === "approve" ? [...(input.capabilities ?? [])].sort() : [];
+  if (input.action === "approve" && capabilities.length === 0) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "approve requires at least one capability");
+  }
   const text = buildAppAdminText({
     domain: config.walletSigninDomain,
     action: input.action,
@@ -396,6 +401,20 @@ export async function revokeAppKeys(db: Database, appId: string, now: Date): Pro
 
 type Actor = { account: string; deviceId: string };
 type AdminWrite = { revision: number; challengeId: string; walletSignature: string; auditNote?: string };
+type AdminApproveWrite = AdminWrite & { capabilities: string[] };
+
+export function appClaimConflict(err: unknown): HttpError | null {
+  const e = err as { code?: string; constraint_name?: string; cause?: { code?: string; constraint_name?: string } };
+  const info = e?.code ? e : e?.cause;
+  if (
+    info?.code === "23505" &&
+    (info.constraint_name === "app_approved_domains_active_uidx" ||
+      info.constraint_name === "app_approved_embed_origins_active_uidx")
+  ) {
+    return new HttpError(409, ErrorCode.CONFLICT, "domain or embed origin is already claimed by another approved app");
+  }
+  return null;
+}
 
 export async function checkDomainProofs(
   app: AppRow,
@@ -428,10 +447,14 @@ export async function approveApp(
   config: ApiConfig,
   actor: Actor,
   appId: string,
-  input: AdminWrite,
-  fetchImpl: DomainProofFetch = fetch,
+  input: AdminApproveWrite,
+  fetchImpl: DomainProofFetch = secureDomainProofFetch,
   now = new Date(),
 ): Promise<App> {
+  if (!input.capabilities || input.capabilities.length === 0) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "approve requires at least one capability");
+  }
+  const approvedCapabilities = [...input.capabilities].sort();
   await rejectConsumedAdminChallenge(db, input.challengeId);
   const existing = (await db.select().from(apps).where(eq(apps.appId, appId)).limit(1))[0];
   if (!existing) throw notFoundError();
@@ -459,7 +482,8 @@ export async function approveApp(
   }
   const auditAction = existing.status === "suspended" ? "reapprove" : "approve";
 
-  return db.transaction(async (tx) => {
+  try {
+  return await db.transaction(async (tx) => {
     const txDb = tx as unknown as Database;
     const signed = await consumeAdminChallenge(
       txDb,
@@ -468,12 +492,20 @@ export async function approveApp(
       { adminAccount: actor.account, action: "approve", appId, revision: input.revision, challengeId: input.challengeId, walletSignature: input.walletSignature },
       now,
     );
-    if (signed.capabilities.join(",") !== [...existing.capabilities].sort().join(",")) {
-      throw new HttpError(409, ErrorCode.CONFLICT, "revision conflict");
+    if (signed.capabilities.join(",") !== approvedCapabilities.join(",")) {
+      throw unauthorized("admin wallet signature failed");
     }
     const updated = await txDb
       .update(apps)
-      .set({ status: "approved", revision: existing.revision + 1, approvedAt: now, lastVerifiedAt: now, updatedAt: now })
+      .set({
+        status: "approved",
+        capabilities: approvedCapabilities,
+        revision: existing.revision + 1,
+        approvedAt: now,
+        lastVerifiedAt: now,
+        domainCheckFailures: 0,
+        updatedAt: now,
+      })
       .where(and(eq(apps.appId, appId), eq(apps.revision, input.revision), inArray(apps.status, ["pending", "suspended"])))
       .returning();
     if (!updated[0]) throw new HttpError(409, ErrorCode.CONFLICT, "revision conflict");
@@ -484,7 +516,7 @@ export async function approveApp(
       appId,
       revision: updated[0].revision,
       proofResult: { domains: proofs },
-      capabilities: [...existing.capabilities].sort(),
+      capabilities: approvedCapabilities,
       approvalText: signed.text,
       approvalSignature: input.walletSignature,
       note: input.auditNote ?? null,
@@ -492,6 +524,9 @@ export async function approveApp(
     });
     return rowToApp(updated[0]);
   });
+  } catch (err) {
+    throw appClaimConflict(err) ?? err;
+  }
 }
 
 async function adminTransition(
@@ -586,7 +621,7 @@ export async function listAdminAudit(db: Database, query: { cursor?: string; lim
 export async function reverifyApprovedApps(
   db: Database,
   runtime: ApiRuntime,
-  fetchImpl: DomainProofFetch = fetch,
+  fetchImpl: DomainProofFetch = secureDomainProofFetch,
   now = new Date(),
 ): Promise<{ checked: number; suspended: string[] }> {
   const approved = await db.select().from(apps).where(eq(apps.status, "approved"));
@@ -606,9 +641,16 @@ export async function reverifyApprovedApps(
       continue;
     }
     const proofs = await checkDomainProofs(app, fetchImpl);
+    const sameVersion = and(eq(apps.appId, app.appId), eq(apps.status, "approved"), eq(apps.revision, app.revision));
     const domainFailed = proofs.some((p) => !p.ok);
     if (!keyMismatch && !domainFailed) {
-      await db.update(apps).set({ lastVerifiedAt: now }).where(and(eq(apps.appId, app.appId), eq(apps.status, "approved")));
+      await db.update(apps).set({ lastVerifiedAt: now, domainCheckFailures: 0 }).where(sameVersion);
+      continue;
+    }
+    const definite = keyMismatch || proofs.some(isDefiniteDomainProofFailure);
+    const failures = domainFailed ? app.domainCheckFailures + 1 : 0;
+    if (!definite && failures < 3) {
+      await db.update(apps).set({ domainCheckFailures: sql`${apps.domainCheckFailures} + 1` }).where(sameVersion);
       continue;
     }
     const reason = keyMismatch ? "wallet_key_changed" : "domain_proof_failed";
@@ -616,8 +658,8 @@ export async function reverifyApprovedApps(
       const txDb = tx as unknown as Database;
       const updated = await txDb
         .update(apps)
-        .set({ status: "suspended", revision: app.revision + 1, updatedAt: now })
-        .where(and(eq(apps.appId, app.appId), eq(apps.status, "approved"), eq(apps.revision, app.revision)))
+        .set({ status: "suspended", revision: app.revision + 1, domainCheckFailures: failures, updatedAt: now })
+        .where(sameVersion)
         .returning({ revision: apps.revision });
       if (!updated[0]) return;
       await revokeAppKeys(txDb, app.appId, now);
@@ -637,30 +679,80 @@ export async function reverifyApprovedApps(
   return { checked: approved.length, suspended };
 }
 
+const REVERIFY_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const REVERIFY_LEASE_MS = 60 * 60 * 1000;
+
 export class AppReverifyWorker {
   private timer: ReturnType<typeof setInterval> | null = null;
-  private running = false;
+  private pending: Promise<void> | null = null;
   constructor(
     private readonly db: Database,
     private readonly runtime: ApiRuntime,
-    private readonly fetchImpl: DomainProofFetch = fetch,
-    private readonly intervalMs = 24 * 60 * 60 * 1000,
+    private readonly fetchImpl: DomainProofFetch = secureDomainProofFetch,
+    private readonly intervalMs = 15 * 60 * 1000,
   ) {}
+
+  async runIfStale(now = new Date()): Promise<boolean> {
+    const staleBefore = new Date(now.getTime() - REVERIFY_INTERVAL_MS);
+    const leaseUntil = new Date(now.getTime() + REVERIFY_LEASE_MS);
+    const claimed = await this.db
+      .insert(appReverifyState)
+      .values({ name: "daily", lastRunAt: null, leaseUntil })
+      .onConflictDoUpdate({
+        target: appReverifyState.name,
+        set: { leaseUntil },
+        setWhere: and(
+          or(isNull(appReverifyState.lastRunAt), lt(appReverifyState.lastRunAt, staleBefore)),
+          or(isNull(appReverifyState.leaseUntil), lt(appReverifyState.leaseUntil, now)),
+        ),
+      })
+      .returning({ name: appReverifyState.name });
+    if (claimed.length === 0) return false;
+    try {
+      await reverifyApprovedApps(this.db, this.runtime, this.fetchImpl, now);
+      await this.db
+        .update(appReverifyState)
+        .set({ lastRunAt: now, leaseUntil: null })
+        .where(eq(appReverifyState.name, "daily"));
+    } catch (err) {
+      await this.db
+        .update(appReverifyState)
+        .set({ leaseUntil: null })
+        .where(eq(appReverifyState.name, "daily"))
+        .catch(() => undefined);
+      throw err;
+    }
+    return true;
+  }
+
+  private tick(): void {
+    if (this.pending) return;
+    this.pending = this.runIfStale()
+      .then(() => undefined)
+      .catch(() => undefined)
+      .finally(() => {
+        this.pending = null;
+      });
+  }
+
   start(): void {
     if (this.timer) return;
-    this.timer = setInterval(() => {
-      if (this.running) return;
-      this.running = true;
-      void reverifyApprovedApps(this.db, this.runtime, this.fetchImpl)
-        .catch(() => undefined)
-        .finally(() => {
-          this.running = false;
-        });
-    }, this.intervalMs);
+    this.timer = setInterval(() => this.tick(), this.intervalMs);
     this.timer.unref();
+    this.tick();
   }
+
+  async idle(): Promise<void> {
+    await this.pending;
+  }
+
   stop(): void {
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
+  }
+
+  async close(): Promise<void> {
+    this.stop();
+    await this.idle();
   }
 }

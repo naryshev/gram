@@ -409,6 +409,7 @@ export type {
 export {
   AdminAppActionRequestSchema,
   AdminAppActionSchema,
+  AdminAppApproveRequestSchema,
   AdminAppAuditEntrySchema,
   AdminAppAuditListResponseSchema,
   AdminAppChallengeRequestSchema,

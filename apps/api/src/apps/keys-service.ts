@@ -20,7 +20,7 @@ import {
   requestHash,
   verifyAppApiKeyHash,
 } from "./crypto.js";
-import { fetchAccountKeyOrUnavailable, notFoundError, revokeAppKeys, rowToApp } from "./registry-service.js";
+import { appClaimConflict, fetchAccountKeyOrUnavailable, notFoundError, revokeAppKeys, rowToApp } from "./registry-service.js";
 import { hitAppDailyQuota } from "./quotas.js";
 
 type Actor = { account: string; deviceId: string };
@@ -230,17 +230,24 @@ export async function patchApp(
       set.embedOrigins = values;
     } else {
       const added = values.some((c) => !app.capabilities.includes(c));
+      if (app.status === "approved" && values.length === 0) {
+        throw new HttpError(400, ErrorCode.INVALID_REQUEST, "approved app requires at least one capability");
+      }
       set.capabilities = values;
       if (added) set.status = "pending";
     }
     const returnsToPending = set.status === "pending" && app.status !== "pending";
-    const updated = (
-      await txDb
+    let updatedRows: (typeof apps.$inferSelect)[];
+    try {
+      updatedRows = await txDb
         .update(apps)
         .set(set)
         .where(and(eq(apps.appId, appId), eq(apps.revision, input.revision)))
-        .returning()
-    )[0];
+        .returning();
+    } catch (err) {
+      throw appClaimConflict(err) ?? err;
+    }
+    const updated = updatedRows[0];
     if (!updated) throw new HttpError(409, ErrorCode.CONFLICT, "revision conflict");
     if (returnsToPending || (set.status === "pending" && app.status === "approved")) {
       await revokeAppKeys(txDb, appId, now);

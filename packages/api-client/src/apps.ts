@@ -23,6 +23,11 @@ export function isValidAppDomain(host: string): boolean {
   const labels = host.split(".");
   if (labels.length < 2) return false;
   if (labels.every((label) => /^\d+$/.test(label))) return false;
+  const tld = labels[labels.length - 1]!;
+  if (/^\d+$/.test(tld) || /^0x[0-9a-f]*$/.test(tld)) return false;
+  if (labels.some((label) => label.startsWith("localhost"))) return false;
+  if (["internal", "local", "localhost", "localdomain"].includes(tld)) return false;
+  if (host === "home.arpa" || host.endsWith(".home.arpa")) return false;
   return labels.every((label) => DOMAIN_LABEL.test(label));
 }
 
@@ -145,12 +150,31 @@ export const AdminAppsListResponseSchema = z
 export const OwnerAppsResponseSchema = z.object({ apps: z.array(AppSchema) }).strict();
 
 export const AdminAppActionSchema = z.enum(["approve", "reject", "suspend"]);
+export const AppApprovalCapabilitiesSchema = AppCapabilitiesSchema.refine((arr) => arr.length > 0, {
+  message: "at least one capability is required",
+});
 export const AdminAppChallengeRequestSchema = z
-  .object({ action: AdminAppActionSchema, appId: AppIdSchema, revision })
-  .strict();
+  .object({
+    action: AdminAppActionSchema,
+    appId: AppIdSchema,
+    revision,
+    capabilities: AppApprovalCapabilitiesSchema.optional(),
+  })
+  .strict()
+  .superRefine((v, ctx) => {
+    if (v.action === "approve" && (!v.capabilities || v.capabilities.length === 0)) {
+      ctx.addIssue({ code: "custom", message: "approve requires at least one capability", path: ["capabilities"] });
+    }
+    if (v.action !== "approve" && v.capabilities !== undefined) {
+      ctx.addIssue({ code: "custom", message: "reject and suspend do not take capabilities", path: ["capabilities"] });
+    }
+  });
 export const AdminAppActionRequestSchema = z
   .object({ revision, challengeId: AppChallengeIdSchema, walletSignature: WalletSignatureSchema, auditNote })
   .strict();
+export const AdminAppApproveRequestSchema = AdminAppActionRequestSchema.extend({
+  capabilities: AppApprovalCapabilitiesSchema,
+}).strict();
 
 export const AdminAppAuditEntrySchema = z
   .object({

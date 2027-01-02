@@ -509,6 +509,7 @@ export const apps = pgTable("apps", {
   walletPublicKeyHex: text("wallet_public_key_hex").notNull(),
   revision: integer("revision").notNull().default(1),
   approvedAt: timestamp("approved_at", { withTimezone: true }),
+  domainCheckFailures: integer("domain_check_failures").notNull().default(0),
   lastVerifiedAt: timestamp("last_verified_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -573,3 +574,9 @@ export const appRateLimits = pgTable(
   },
   (t) => [primaryKey({ columns: [t.bucketKey, t.windowStart] })],
 );
+
+export const appReverifyState = pgTable("app_reverify_state", {
+  name: text("name").primaryKey(),
+  lastRunAt: timestamp("last_run_at", { withTimezone: true }),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }),
+});

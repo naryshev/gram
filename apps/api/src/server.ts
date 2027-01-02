@@ -1,6 +1,7 @@
 import { appRegistryRoutes } from "./apps/routes.js";
 import { AppReverifyWorker } from "./apps/registry-service.js";
 import type { DomainProofFetch } from "./apps/crypto.js";
+import { secureDomainProofFetch } from "./apps/domain-fetch.js";
 import Fastify, { type FastifyServerOptions } from "fastify";
 import cors, { type FastifyCorsOptions } from "@fastify/cors";
 import swagger from "@fastify/swagger";
@@ -406,7 +407,7 @@ export async function buildServer(
       config,
       domainProofFetch: options?.domainProofFetch,
     });
-    reverifyWorker = new AppReverifyWorker(db, resolved, options?.domainProofFetch ?? fetch);
+    reverifyWorker = new AppReverifyWorker(db, resolved, options?.domainProofFetch ?? secureDomainProofFetch);
     reverifyWorker.start();
   }
 
@@ -419,7 +420,7 @@ export async function buildServer(
 
   app.addHook("onClose", async () => {
     cleanupWorker.stop();
-    reverifyWorker?.stop();
+    await reverifyWorker?.close();
     await resolved.indexer.stop();
     await resolved.relay.close();
   });

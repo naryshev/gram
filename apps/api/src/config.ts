@@ -155,6 +155,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     }
   }
 
+  if (!allowDevFallbacks) {
+    const ipSecret = env.RATE_LIMIT_IP_SECRET?.trim();
+    if (!ipSecret && parseBooleanFlag(env.MESSAGING_APPS_ENABLED) === true) {
+      throw new Error("RATE_LIMIT_IP_SECRET is required in production");
+    }
+    if (ipSecret === jwtSecret || ipSecret === jwtSecret.trim()) {
+      throw new Error("RATE_LIMIT_IP_SECRET must differ from JWT_SECRET");
+    }
+  }
+
   const operatorId = env.HEDERA_OPERATOR_ID?.trim() || null;
   const operatorKey = env.HEDERA_OPERATOR_KEY?.trim() || null;
   const hcsLiveRequested = parseHcsLiveFlag(env.HCS_LIVE);
