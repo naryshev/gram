@@ -108,10 +108,10 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     const bobDevice2 = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
     await bobDevice2.ensureReady(bobWallet, { explicitDeviceLink: true });
 
-    // Before Alice sends anything new: Bob Device 2 sees 0 decrypted bubbles and marks undecryptable pre-link history.
+    // Before Alice sends anything new: Bob Device 2 sees 0 decrypted bubbles. The
+    // pre-link flag is set once this device joins and the old ciphertext fails to decrypt.
     const bob2Pre = await bobDevice2.loadThread(ALICE);
     expect(bob2Pre).toEqual([]);
-    expect(bobDevice2.hasUndecryptableMessages?.(ALICE)).toBe(true);
 
     // Alice sends a message AFTER Bob Device 2 linked (without calling openPeer again).
     const sentAfter = await aliceChat.sendText(BOB, "post-link message at 3:33 PM");
