@@ -2867,11 +2867,7 @@ export function createChatService(
   }
 
   function cachedPlaintextCovers(accountId: string, threadKey: string, message: LedgerMessage): boolean {
-    return cachedBubblesFor(accountId, threadKey).some(
-      (bubble) =>
-        bubble.sequence === message.lastSeq ||
-        (Boolean(bubble.consensusTimestamp) && bubble.consensusTimestamp === message.consensusTimestamp),
-    );
+    return cachedBubblesFor(accountId, threadKey).some((bubble) => bubble.sequence === message.lastSeq);
   }
 
   function markUndecryptableApp(accountId: string, threadKey: string, message: LedgerMessage): void {
@@ -3339,6 +3335,21 @@ export function createChatService(
 
   function isRemoteTopicId(topicId: string | null | undefined): topicId is string {
     return Boolean(topicId && parseAccountId(topicId).ok);
+  }
+
+  async function firstCommitOnTopic(
+    topicId: string,
+    interactive: boolean,
+  ): Promise<{ lastSeq: number; groupId: Uint8Array } | null> {
+    const messages = await readTopic(topicId, 0, interactive);
+    for (const message of messages) {
+      const env = decodeEnvelope(message.payload);
+      if (env?.kind !== EnvelopeKind.MLS_COMMIT) continue;
+      const peek = peekPrivateMessageEpoch(message.payload);
+      if (!peek) continue;
+      return { lastSeq: message.lastSeq, groupId: peek.groupId };
+    }
+    return null;
   }
 
   async function submitEnvelope(topicId: string, payload: Uint8Array, explicit = false): Promise<LedgerMessage & { delivered?: boolean }> {
@@ -5472,11 +5483,34 @@ export function createChatService(
         }
       }
       const dm = await (explicit ? explicitApiClient(apiSession) : apiSession.client).dmsCreate({ peer: parsed.accountId });
+      // The peer may already have started this DM. Join that Welcome instead of
+      // creating a second MLS group on the same topic.
+      await pollInboxInternal(explicit, { skipPendingDms: true }).catch(() => []);
+      existing = threads.get(parsed.accountId);
+      if (existing?.mls && existing.topicId === dm.topicId) {
+        return { topicId: existing.topicId, status: "Thread ready." };
+      }
+      const prior = await readTopic(dm.topicId, 0, explicit);
+      if (prior.length > 0) {
+        await pollInboxInternal(explicit, { skipPendingDms: true }).catch(() => []);
+        existing = threads.get(parsed.accountId);
+        if (existing?.mls && existing.topicId === dm.topicId) {
+          return { topicId: existing.topicId, status: "Thread ready." };
+        }
+      }
       const opened =
         peerDevices.length === 1
           ? await mls.openDirect(peerDevices[0]!)
           : await mls.createGroup(peerDevices);
-      await submitEnvelope(dm.topicId, opened.commitEnvelope, explicit);
+      const posted = await submitEnvelope(dm.topicId, opened.commitEnvelope, explicit);
+      const winner = await firstCommitOnTopic(dm.topicId, explicit);
+      if (winner && winner.lastSeq < posted.lastSeq) {
+        await pollInboxInternal(explicit, { skipPendingDms: true }).catch(() => []);
+        existing = threads.get(parsed.accountId);
+        if (existing?.mls && existing.topicId === dm.topicId) {
+          return { topicId: existing.topicId, status: "Thread ready." };
+        }
+      }
       const welcome = frameWelcomeForTopic(dm.topicId, opened.welcomeBytes, opened.tree);
       for (const inbox of new Set(inboxes)) {
         await submitEnvelope(inbox, welcome, explicit);
@@ -7332,6 +7366,7 @@ export function createChatService(
       await syncDirectory();
       markStartupStart("history-fetch");
       const messages: LedgerMessage[] = [];
+      let historyReadComplete = true;
       try {
         let pageCursor = thread.cursor;
         for (let page = 0; page < 10; page += 1) {
@@ -7345,6 +7380,7 @@ export function createChatService(
           }
           if (batch.length < 100 || maxSeq <= pageCursor) break;
           pageCursor = maxSeq;
+          if (page === 9) historyReadComplete = false;
         }
       } finally {
         markStartupEnd("history-fetch", peer);
@@ -7379,11 +7415,8 @@ export function createChatService(
       let sawUndecryptableApp = false;
       for (const message of messages) {
         if (!thread.mls) {
-          const env = decodeEnvelope(message.payload);
-          if (env?.kind === EnvelopeKind.MLS_APP) {
-            markThreadUndecryptable(current.accountId, peer);
-          }
-          // Leave the cursor so the same envelopes can decrypt after the Welcome is applied.
+          // Handshake is still in flight. Do not flag or advance past messages that
+          // will decrypt once the Welcome is applied.
           continue;
         }
         try {
@@ -7602,7 +7635,18 @@ export function createChatService(
               // Future-epoch commit: stop before advancing cursor so missing earlier commit can apply first.
               break;
             }
+            if (peek && !sameGroupIdBytes(peek.groupId, thread.mls.groupContext.groupId)) {
+              // Losing concurrent-open commit: skip it without treating later apps as pre-link.
+              thread.cursor = Math.max(thread.cursor, message.lastSeq);
+              continue;
+            }
           } else if (env?.kind === EnvelopeKind.MLS_APP) {
+            const peek = peekPrivateMessageEpoch(message.payload);
+            if (peek && thread.mls && !sameGroupIdBytes(peek.groupId, thread.mls.groupContext.groupId)) {
+              // Message belongs to the other concurrent-open group. Keep the cursor so a
+              // Welcome for the winning group can still decrypt it.
+              break;
+            }
             // Record undecryptable application messages (e.g. from before this device was linked)
             // so the UI shows a clear placeholder instead of a blank thread.
             if (!cachedPlaintextCovers(current.accountId, peer, message)) {
@@ -7809,7 +7853,14 @@ export function createChatService(
       }
       await persistThread(peer, thread);
       if (session?.accountId !== current.accountId) return working;
-      if (thread.mls && loadCursor === 0 && !sawUndecryptableApp) {
+      const topicHead = topicHeadSeq.get(thread.topicId) ?? thread.cursor;
+      if (
+        thread.mls &&
+        loadCursor === 0 &&
+        !sawUndecryptableApp &&
+        historyReadComplete &&
+        thread.cursor >= topicHead
+      ) {
         clearThreadUndecryptable(current.accountId, peer);
       }
       const convId = topicConversationIds.get(thread.topicId);
