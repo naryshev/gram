@@ -1,12 +1,18 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import {
   FRAME_ANCESTORS_NONE,
   dappIdFromRequest,
   frameAncestorsDirective,
+  isEmbedMiddlewareHost,
+  isProductionDeploy,
   parseDevOrigins,
   parseEmbedOriginsBody,
   resolveEmbedFrameAncestors,
 } from "../../embed-chat-csp.js";
+import middleware, { config as middlewareConfig } from "../../middleware.js";
 
 const APP = "dapp_0123456789abcdef0123456789abcdef";
 const approved = {
@@ -134,9 +140,61 @@ describe("embed chat frame-ancestors", () => {
   it("ignores GRAM_EMBED_DEV_ORIGINS on production deploys", () => {
     expect(parseDevOrigins("http://127.0.0.1:5199", { VERCEL_ENV: "production" })).toEqual([]);
     expect(parseDevOrigins("http://127.0.0.1:5199", { NODE_ENV: "production" })).toEqual([]);
+    expect(parseDevOrigins("http://127.0.0.1:5199", {})).toEqual([]);
+    expect(isProductionDeploy({})).toBe(true);
+    expect(isProductionDeploy({ NODE_ENV: "development" })).toBe(false);
     expect(parseDevOrigins("http://127.0.0.1:5199", { VERCEL_ENV: "preview" })).toEqual([
       "http://127.0.0.1:5199",
     ]);
+    expect(parseDevOrigins("https://hashpop.example", { VERCEL_ENV: "preview" })).toEqual([]);
+    expect(
+      parseDevOrigins(
+        Array.from({ length: 11 }, (_, i) => `http://127.0.0.1:${5100 + i}`).join(","),
+        { NODE_ENV: "development" },
+      ),
+    ).toEqual([]);
+  });
+
+  it("does not use the 404 fallback for a 200 response that is not approved", async () => {
+    await expect(
+      resolveEmbedFrameAncestors({
+        url: new URL(`https://app.usegram.app/embed/chat?app=${APP}&v=1`),
+        enabled: true,
+        apiBase: "https://api.example",
+        devOrigins: ["http://127.0.0.1:5190"],
+        fetchImpl: async () =>
+          Response.json({
+            dappId: APP,
+            status: "suspended",
+            origins: ["https://hashpop.example"],
+            updatedAt: "2027-01-02T00:00:00Z",
+          }),
+      }),
+    ).resolves.toBe(FRAME_ANCESTORS_NONE);
+  });
+
+  it("keeps the 404 fallback behind the flag and dappId checks", async () => {
+    const fetchImpl = vi.fn(async () => new Response("missing", { status: 404 }));
+    await expect(
+      resolveEmbedFrameAncestors({
+        url: new URL(`https://app.usegram.app/embed/chat?app=${APP}&v=1`),
+        enabled: false,
+        apiBase: "https://api.example",
+        devOrigins: ["http://127.0.0.1:5190"],
+        fetchImpl,
+      }),
+    ).resolves.toBe(FRAME_ANCESTORS_NONE);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    await expect(
+      resolveEmbedFrameAncestors({
+        url: new URL("https://app.usegram.app/embed/chat?app=hashpop&v=1"),
+        enabled: true,
+        apiBase: "https://api.example",
+        devOrigins: ["http://127.0.0.1:5190"],
+        fetchImpl,
+      }),
+    ).resolves.toBe(FRAME_ANCESTORS_NONE);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it("allows only exact https origins from an approved registry body", () => {
@@ -151,5 +209,51 @@ describe("embed chat frame-ancestors", () => {
       dappIdFromRequest(new URL(`https://app.usegram.app/embed/chat?app=${APP}&v=1&peer=0.0.1`)),
     ).toBeNull();
     expect(dappIdFromRequest(new URL("https://app.usegram.app/embed/chat?app=hashpop&v=1"))).toBeNull();
+  });
+});
+
+describe("embed chat middleware headers", () => {
+  it("matches the proxy matcher and acts only on app and preview hosts", async () => {
+    const vercel = JSON.parse(
+      readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../vercel.json"), "utf8"),
+    ) as { proxy: { matcher: string[] } };
+    expect(vercel.proxy.matcher).toEqual(middlewareConfig.matcher);
+    expect(isEmbedMiddlewareHost("app.usegram.app")).toBe(true);
+    expect(isEmbedMiddlewareHost("gram-preview.vercel.app")).toBe(true);
+    expect(isEmbedMiddlewareHost("usegram.app")).toBe(false);
+
+    const previous = process.env.MESSAGING_APPS_ENABLED;
+    process.env.MESSAGING_APPS_ENABLED = "1";
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      Response.json({
+        dappId: APP,
+        status: "approved",
+        origins: ["https://hashpop.example"],
+        updatedAt: "2027-01-02T00:00:00Z",
+      }),
+    );
+    const allowed = await middleware(
+      new Request(`https://app.usegram.app/embed/chat?app=${APP}&v=1`, {
+        headers: { host: "app.usegram.app" },
+      }),
+    );
+    expect(allowed.headers.get("content-security-policy")).toContain(
+      "frame-ancestors https://hashpop.example",
+    );
+    expect(allowed.headers.get("strict-transport-security")).toContain("max-age=63072000");
+    expect(allowed.headers.get("permissions-policy")).toContain("camera=()");
+    expect(allowed.headers.get("reporting-endpoints")).toContain("csp-endpoint=");
+    expect(allowed.headers.get("content-security-policy")).toContain("report-to csp-endpoint");
+    expect(allowed.headers.get("x-frame-options")).toBeNull();
+
+    const landing = await middleware(
+      new Request(`https://usegram.app/embed/chat?app=${APP}&v=1`, {
+        headers: { host: "usegram.app" },
+      }),
+    );
+    expect(landing.headers.get("content-security-policy")).toBeNull();
+    fetchSpy.mockRestore();
+    if (previous === undefined) delete process.env.MESSAGING_APPS_ENABLED;
+    else process.env.MESSAGING_APPS_ENABLED = previous;
   });
 });

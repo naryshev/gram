@@ -67,8 +67,6 @@ describe("embed and app framing headers", () => {
       "/settings",
       "/devices",
       "/groups/1",
-      "/embed/chat",
-      "/embed/chat/",
       "/embed/extra",
       "/embedded",
       "/assets/app.js",
@@ -78,6 +76,12 @@ describe("embed and app framing headers", () => {
       expect(frameAncestors(headers.get("content-security-policy") ?? ""), path).toBe(
         "frame-ancestors 'none'",
       );
+    }
+
+    for (const path of ["/embed/chat", "/embed/chat/", "/embed-chat.html", "/embed-chat.html/"]) {
+      const headers = effective(host, path);
+      expect(headers.has("x-frame-options"), path).toBe(false);
+      expect(headers.has("content-security-policy"), path).toBe(false);
     }
 
     for (const path of ["/embed", "/embed/", "/embed.html", "/embed.html/"]) {
@@ -100,4 +104,18 @@ describe("embed and app framing headers", () => {
       }
     },
   );
+
+  it.each(["usegram.app", "www.usegram.app"])("keeps landing embed chat on DENY for %s", (host) => {
+    for (const path of ["/embed/chat", "/embed/chat/", "/embed-chat.html"]) {
+      const headers = effective(host, path);
+      expect(headers.get("x-frame-options"), path).toBe("DENY");
+      expect(headers.get("content-security-policy"), path).toContain("frame-ancestors 'none'");
+    }
+  });
+
+  it("leaves preview embed chat framing headers to middleware", () => {
+    const headers = effective("gram-preview.vercel.app", "/embed/chat");
+    expect(headers.has("x-frame-options")).toBe(false);
+    expect(headers.has("content-security-policy")).toBe(false);
+  });
 });

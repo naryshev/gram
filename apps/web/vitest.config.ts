@@ -35,6 +35,9 @@ export default defineConfig({
       "ts-mls-ratchet": join(packageRoot("ts-mls"), "dist/src/ratchetTree.js"),
     },
   },
+  define: {
+    __GRAM_DEV__: "true",
+  },
   test: {
     environment: "jsdom",
     setupFiles: ["./test/setup.ts"],

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ancestorChainAllows,
   createHostGuard,
+  fetchEmbedOrigins,
   openEmbedPopup,
   parseEmbedChatQuery,
 } from "../src/embed-chat/host-guard.js";
@@ -56,6 +57,7 @@ describe("embed chat host guard", () => {
       origins: [HOST],
       log: () => undefined,
     });
+    expect(guard.pinHost()).toBe(true);
     expect(guard.handle(hostMessage(parent, HOST, { gram: "embed", v: 1, type: "setTheme", theme: "dark" }))?.type).toBe(
       "setTheme",
     );
@@ -69,7 +71,7 @@ describe("embed chat host guard", () => {
     expect(parent.postMessage).toHaveBeenCalledTimes(1);
   });
 
-  it("drops messages from another window or another origin", () => {
+  it("drops messages from another window without going inert", () => {
     const parent = { postMessage: vi.fn() };
     setParent(parent);
     setAncestors([HOST]);
@@ -77,7 +79,12 @@ describe("embed chat host guard", () => {
     expect(
       guard.handle(hostMessage({}, HOST, { gram: "embed", v: 1, type: "setTheme", theme: "dark" })),
     ).toBeNull();
-    expect(guard.inert).toBe(true);
+    expect(guard.inert).toBe(false);
+    expect(guard.pinHost()).toBe(true);
+    expect(
+      guard.handle(hostMessage({}, HOST, { gram: "embed", v: 1, type: "setTheme", theme: "dark" })),
+    ).toBeNull();
+    expect(guard.inert).toBe(false);
     expect(parent.postMessage).not.toHaveBeenCalled();
   });
 
@@ -86,9 +93,7 @@ describe("embed chat host guard", () => {
     setParent(parent);
     setAncestors([HOST, "null"]);
     const guard = createHostGuard({ win: window, origins: [HOST], log: () => undefined });
-    expect(
-      guard.handle(hostMessage(parent, HOST, { gram: "embed", v: 1, type: "close" })),
-    ).toBeNull();
+    expect(guard.pinHost()).toBe(false);
     expect(guard.inert).toBe(true);
 
     setAncestors([HOST, "https://wallet.example"]);
@@ -100,23 +105,29 @@ describe("embed chat host guard", () => {
     setParent(parent);
     setAncestors([HOST]);
     const guard = createHostGuard({ win: window, origins: [HOST], log: () => undefined });
+    expect(guard.pinHost()).toBe(true);
     guard.handle(hostMessage(parent, HOST, { gram: "embed", v: 1, type: "close" }));
     guard.handle(hostMessage(parent, HOST, { gram: "embed", v: 1, type: "nope" }));
+    guard.handle(hostMessage(parent, HOST, { gram: "embed", v: 2, type: "close" }));
     expect(guard.inert).toBe(false);
     expect(parent.postMessage).toHaveBeenCalledWith(
       { gram: "embed", v: 1, type: "error", code: "BAD_MESSAGE" },
       HOST,
     );
+    expect(parent.postMessage).toHaveBeenCalledTimes(2);
   });
 
   it("goes inert with no further posts when a registry refresh drops the host origin", () => {
     const parent = { postMessage: vi.fn() };
     setParent(parent);
     setAncestors([HOST]);
-    const guard = createHostGuard({ win: window, origins: [HOST], log: () => undefined });
+    const onInert = vi.fn();
+    const guard = createHostGuard({ win: window, origins: [HOST], log: () => undefined, onInert });
+    expect(guard.pinHost()).toBe(true);
     guard.handle(hostMessage(parent, HOST, { gram: "embed", v: 1, type: "close" }));
     guard.post({ gram: "embed", v: 1, type: "ready" });
     guard.refreshOrigins(["https://other.example"]);
+    expect(onInert).toHaveBeenCalledTimes(1);
     expect(guard.inert).toBe(true);
     guard.post({ gram: "embed", v: 1, type: "resize", h: 200 });
     expect(parent.postMessage).toHaveBeenCalledTimes(1);
@@ -131,6 +142,7 @@ describe("embed chat host guard", () => {
       origins: [HOST],
       log: () => undefined,
     });
+    expect(guard.pinHost()).toBe(true);
     guard.handle(hostMessage(parent, HOST, { gram: "embed", v: 1, type: "close" }));
     guard.post({ gram: "embed", v: 1, type: "state", signedIn: true, unread: 1 });
     expect(parent.postMessage).not.toHaveBeenCalled();
@@ -150,10 +162,51 @@ describe("embed chat host guard", () => {
     Object.defineProperty(window, "opener", { configurable: true, value: opener });
     setAncestors([HOST]);
     const guard = createHostGuard({ win: window, origins: [HOST], log: () => undefined });
+    expect(guard.pinHost()).toBe(true);
     expect(
       guard.handle(hostMessage(opener, HOST, { gram: "embed", v: 1, type: "close" })),
     ).toBeNull();
-    expect(guard.hostOrigin).toBeNull();
+    expect(guard.inert).toBe(false);
+  });
+
+  it("rejects a top-level window and an empty Firefox referrer", () => {
+    const parent = { postMessage: vi.fn() };
+    setAncestors(undefined);
+    Object.defineProperty(document, "referrer", { configurable: true, value: "" });
+    expect(ancestorChainAllows(window, HOST)).toBe(false);
+
+    setParent(parent);
+    setAncestors([HOST]);
+    Object.defineProperty(window, "parent", { configurable: true, value: window });
+    expect(ancestorChainAllows(window, HOST)).toBe(false);
+    const guard = createHostGuard({ win: window, origins: [HOST], log: () => undefined });
+    expect(guard.pinHost()).toBe(false);
+    expect(guard.inert).toBe(true);
+  });
+
+  it("rejects registry bodies with http origins, IP literals, or extra keys", async () => {
+    const approved = {
+      dappId: APP,
+      status: "approved",
+      origins: [HOST],
+      updatedAt: "2027-01-02T00:00:00Z",
+    };
+    await expect(
+      fetchEmbedOrigins("https://api.example", APP, async () => Response.json(approved)),
+    ).resolves.toEqual([HOST]);
+    await expect(
+      fetchEmbedOrigins("https://api.example", APP, async () =>
+        Response.json({ ...approved, origins: ["http://hashpop.example"] }),
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      fetchEmbedOrigins("https://api.example", APP, async () =>
+        Response.json({ ...approved, origins: ["https://127.0.0.1"] }),
+      ),
+    ).resolves.toBeNull();
+    await expect(
+      fetchEmbedOrigins("https://api.example", APP, async () => Response.json({ ...approved, extra: true })),
+    ).resolves.toBeNull();
   });
 });
 

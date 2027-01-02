@@ -28,7 +28,15 @@ export function isProductionDeploy(env: {
   VERCEL_ENV?: string;
   NODE_ENV?: string;
 }): boolean {
-  return env.VERCEL_ENV === "production" || env.NODE_ENV === "production";
+  if (env.VERCEL_ENV === "preview" || env.VERCEL_ENV === "development") return false;
+  if (env.VERCEL_ENV) return true;
+  return env.NODE_ENV !== "development";
+}
+
+export function isEmbedMiddlewareHost(host: string): boolean {
+  const hostname = host.split(":")[0]?.toLowerCase() ?? "";
+  if (hostname === "app.usegram.app" || hostname === "www.app.usegram.app") return true;
+  return hostname.endsWith(".vercel.app");
 }
 
 export function isExactHttpsOrigin(value: string): boolean {
@@ -68,6 +76,7 @@ export function parseDevOrigins(
     if (!isDevHttpOrigin(origin)) return [];
     origins.push(origin);
   }
+  if (origins.length > EMBED_ORIGINS_MAX) return [];
   return origins;
 }
 
@@ -148,7 +157,7 @@ export async function resolveEmbedFrameAncestors(input: {
     }
     const body: unknown = await response.json();
     const origins = parseEmbedOriginsBody(body, dappId);
-    if (!origins) return frameAncestorsDirective(devOrigins.length > 0 ? [...devOrigins] : null);
+    if (!origins) return FRAME_ANCESTORS_NONE;
     return frameAncestorsDirective(mergeAllowedOrigins(origins, devOrigins));
   } catch {
     return frameAncestorsDirective(devOrigins.length > 0 ? [...devOrigins] : null);
