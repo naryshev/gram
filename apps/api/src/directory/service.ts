@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from "drizzle-orm";
+import { and, asc, eq, sql , inArray } from "drizzle-orm";
 import { ErrorCode } from "@gram/api-client";
 import {
   EnvelopeKind,
@@ -607,14 +607,11 @@ export async function revokeDevice(
   return { sequence };
 }
 
-export async function directoryForAccount(
-  db: Database,
+function formatDirectoryRows(
+  rows: ReadonlyArray<typeof devices.$inferSelect>,
   runtime: ApiRuntime,
-  account: string,
-  viewerAccount?: string | null,
+  includeDeviceLabel: boolean,
 ) {
-  const includeDeviceLabel = viewerAccount === account;
-  const rows = await db.select().from(devices).where(eq(devices.account, account));
   const inboxTopics: Record<string, string> = {};
   const list = [];
   for (const row of rows) {
@@ -649,6 +646,40 @@ export async function directoryForAccount(
     });
   }
   return { devices: list, inboxTopics };
+}
+
+export async function directoryForAccount(
+  db: Database,
+  runtime: ApiRuntime,
+  account: string,
+  viewerAccount?: string | null,
+) {
+  const rows = await db.select().from(devices).where(eq(devices.account, account));
+  return formatDirectoryRows(rows, runtime, viewerAccount === account);
+}
+
+/** Single-query batched directory lookup for /v1/directory and /v1/directory/batch. */
+export async function directoriesForAccounts(
+  db: Database,
+  runtime: ApiRuntime,
+  accounts: readonly string[],
+  viewerAccount?: string | null,
+) {
+  const unique = [...new Set(accounts)];
+  const rows =
+    unique.length > 0
+      ? await db.select().from(devices).where(inArray(devices.account, unique))
+      : [];
+  const byAccount = new Map<string, Array<typeof devices.$inferSelect>>();
+  for (const row of rows) {
+    const list = byAccount.get(row.account) ?? [];
+    list.push(row);
+    byAccount.set(row.account, list);
+  }
+  return accounts.map((account) => ({
+    account,
+    directory: formatDirectoryRows(byAccount.get(account) ?? [], runtime, viewerAccount === account),
+  }));
 }
 
 export async function listOwnDevices(db: Database, account: string) {
