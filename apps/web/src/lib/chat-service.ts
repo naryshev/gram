@@ -674,9 +674,16 @@ export interface ChatService {
   setHistoryBackupEnabled?(
     enabled: boolean,
     deleteServerCopy: boolean,
-  ): Promise<{ recoveryCode: string | null } | void>;
+    gesture?: import("./history-backup/signer.js").BackupGesture,
+  ): Promise<{ recoveryCode: string | null; needsConfirm?: boolean } | void>;
+  confirmHistoryBackupEnable?(
+    gesture: import("./history-backup/signer.js").BackupGesture,
+  ): Promise<{ recoveryCode: string | null }>;
+  cancelHistoryBackupConfirm?(): Promise<{ recoveryCode: string }>;
   syncHistoryBackup?(): Promise<void>;
-  restoreHistoryBackup?(): Promise<Record<string, ChatBubble[]>>;
+  restoreHistoryBackup?(
+    gesture?: import("./history-backup/signer.js").BackupGesture,
+  ): Promise<Record<string, ChatBubble[]>>;
   historyBackupSigner?: import("./history-backup/signer.js").BackupSigner;
 }
 
@@ -9907,7 +9914,7 @@ export function createChatService(
       };
     },
 
-    async setHistoryBackupEnabled(enabled, deleteServerCopy) {
+    async setHistoryBackupEnabled(enabled, deleteServerCopy, gesture) {
       const current = requireSession();
       const api = apiSession;
       if (!api) throw new Error(MISSING_API_NOTICE);
@@ -9920,10 +9927,51 @@ export function createChatService(
         return;
       }
       const signer = this.historyBackupSigner;
-      if (!signer) throw new Error("Backup signing is not available until Chain exposes signMessage.");
+      if (!signer) throw new Error("Backup signing is not available until Chain exposes signHistoryBackupMessage.");
+      if (!gesture) throw new Error("Backup signing needs a tap gesture.");
+      if (!storedDevice) throw new Error(MISSING_API_NOTICE);
+      const { decodeBase64Url } = await import("@gram/protocol");
+      const { signDeviceAuth, signingKeyHex } = await import("./device-keys.js");
       return backup.enableHistoryBackup({
         api: explicitApiClient(api),
         signer,
+        gesture,
+        accountId: current.accountId,
+        device: {
+          deviceId: storedDevice.material.deviceId,
+          deviceSigningKeyHex: signingKeyHex(storedDevice.material),
+          async sign(bytes) {
+            const sig = await signDeviceAuth(storedDevice!, new TextDecoder().decode(bytes));
+            const raw = decodeBase64Url(sig);
+            if (!raw) throw new Error("device signature did not decode");
+            return raw;
+          },
+        },
+      });
+    },
+
+    async confirmHistoryBackupEnable(gesture) {
+      const current = requireSession();
+      const api = apiSession;
+      if (!api) throw new Error(MISSING_API_NOTICE);
+      const signer = this.historyBackupSigner;
+      if (!signer) throw new Error("Backup signing is not available until Chain exposes signHistoryBackupMessage.");
+      const backup = await import("./history-backup/client.js");
+      return backup.confirmHistoryBackupEnable({
+        api: explicitApiClient(api),
+        signer,
+        gesture,
+        accountId: current.accountId,
+      });
+    },
+
+    async cancelHistoryBackupConfirm() {
+      const current = requireSession();
+      const api = apiSession;
+      if (!api) throw new Error(MISSING_API_NOTICE);
+      const backup = await import("./history-backup/client.js");
+      return backup.cancelHistoryBackupConfirm({
+        api: explicitApiClient(api),
         accountId: current.accountId,
       });
     },
@@ -9932,23 +9980,39 @@ export function createChatService(
       return;
     },
 
-    async restoreHistoryBackup() {
+    async restoreHistoryBackup(gesture) {
       const current = requireSession();
       const api = apiSession;
       if (!api || !storedDevice) throw new Error(MISSING_API_NOTICE);
       await ensureApiAuthenticated(true, true);
       const silent = await import("./history-backup/client.js");
+      const { decodeBase64Url } = await import("@gram/protocol");
+      const { signDeviceAuth, signingKeyHex } = await import("./device-keys.js");
+      const device = {
+        deviceId: storedDevice.material.deviceId,
+        deviceSigningKeyHex: signingKeyHex(storedDevice.material),
+        async sign(bytes: Uint8Array) {
+          const sig = await signDeviceAuth(storedDevice!, new TextDecoder().decode(bytes));
+          const raw = decodeBase64Url(sig);
+          if (!raw) throw new Error("device signature did not decode");
+          return raw;
+        },
+      };
       const restored = await silent.trySilentHistoryBackupRestore({
         api: explicitApiClient(api),
         accountId: current.accountId,
+        device,
       });
       if (restored) return this.cachedThreadBubbles();
       const signer = this.historyBackupSigner;
-      if (!signer) throw new Error("Backup signing is not available until Chain exposes signMessage.");
+      if (!signer) throw new Error("Backup signing is not available until Chain exposes signHistoryBackupMessage.");
+      if (!gesture) throw new Error("Backup signing needs a tap gesture.");
       return silent.restoreHistoryBackupWithTap({
         api: explicitApiClient(api),
         signer,
+        gesture,
         accountId: current.accountId,
+        device,
       });
     },
   };

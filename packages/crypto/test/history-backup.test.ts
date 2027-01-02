@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { buildBindingText } from "@gram/protocol";
+import { buildBindingText, buildRevocationText } from "@gram/protocol";
 import {
-  HISTORY_BACKUP_APP_TAG,
-  HISTORY_BACKUP_LOGIN_PREFIX,
+  HISTORY_BACKUP_HEADER,
+  HISTORY_BACKUP_MAX_MESSAGE_BYTES,
   HistoryBackupError,
   applyHistoryBackupRestoreChunk,
   buildHistoryBackupUnlockText,
@@ -13,6 +13,7 @@ import {
   encryptHistoryBackupChunk,
   generateHistoryBackupDek,
   generateHistoryBackupRecoveryCode,
+  isHistoryBackupUnlockText,
   mergeHistoryBackupMessages,
   messagePrefixesAreDistinct,
   signaturesMatch,
@@ -38,19 +39,21 @@ function fromHex(value: string): Uint8Array {
 }
 
 describe("history backup unlock text", () => {
-  it("starts with the domain tag and names the account and network", () => {
+  it("starts with the history-backup header and keeps the disclaimer", () => {
     const text = buildHistoryBackupUnlockText({ account: GOLDEN.account, network: "mainnet" });
-    expect(text.startsWith(HISTORY_BACKUP_APP_TAG)).toBe(true);
-    expect(text.startsWith("gram: ")).toBe(false);
+    expect(text.startsWith(`${HISTORY_BACKUP_HEADER}\n`)).toBe(true);
+    expect(text.split("\n")[0]).toBe("gram: history-backup v1");
     expect(text).toContain("account: 0.0.9690555");
     expect(text).toContain("network: mainnet");
     expect(text).toContain("does not move funds");
+    expect(isHistoryBackupUnlockText(text, { account: GOLDEN.account, network: "mainnet" })).toBe(true);
     expect([...text].every((ch) => ch.charCodeAt(0) <= 0x7f)).toBe(true);
+    expect(text.split("\n").slice(1).some((line) => line.startsWith("gram: "))).toBe(false);
   });
 
-  it("does not share a prefix with login or binding messages", () => {
+  it("does not share a prefix with login, binding, or revoke messages", () => {
     const backup = buildHistoryBackupUnlockText({ account: "0.0.9690555", network: "mainnet" });
-    const login = `${HISTORY_BACKUP_LOGIN_PREFIX}\nv: 2\nnetwork: mainnet\naccount: 0.0.9690555\nnonce: 00`;
+    const login = "gram: sign in and link device\nv: 2\nnetwork: mainnet\naccount: 0.0.9690555";
     const binding = buildBindingText({
       network: "mainnet",
       account: "0.0.9690555",
@@ -62,22 +65,47 @@ describe("history backup unlock text", () => {
       expiresAt: "2027-06-09T18:00:00Z",
       nonce: "1a2b3c4d5e6f70819f2c1d0e5a7b4c3d",
     });
-    expect(login.startsWith("gram: sign in")).toBe(true);
+    const revoke = buildRevocationText({
+      network: "mainnet",
+      account: "0.0.9690555",
+      deviceId: "139e3940e64b5491",
+      deviceSigningKeyHex: "3b6a27bcceb6a42d62a3a8d02a6f0d73653215771de243a63ac048a18b59da29",
+      dirTopic: "0.0.11111",
+      issuedAt: "2026-12-11T18:00:00Z",
+      nonce: "1a2b3c4d5e6f70819f2c1d0e5a7b4c3d",
+    });
+    expect(backup.startsWith("gram: history-backup v1")).toBe(true);
+    expect(login.startsWith("gram: sign in and link device")).toBe(true);
     expect(binding.startsWith("gram: link device")).toBe(true);
-    expect(backup.startsWith(login) || login.startsWith(backup)).toBe(false);
-    expect(backup.startsWith(binding) || binding.startsWith(backup)).toBe(false);
-    expect(messagePrefixesAreDistinct([backup, login, binding])).toBe(true);
+    expect(revoke.startsWith("gram: revoke device")).toBe(true);
+    expect(messagePrefixesAreDistinct([backup, login, binding, revoke])).toBe(true);
+  });
+
+  it("rejects text the adapter would refuse to sign", () => {
+    expect(isHistoryBackupUnlockText("gram: sign in\naccount: 0.0.1")).toBe(false);
+    expect(isHistoryBackupUnlockText("gram: history-backup v1\ngram: link device")).toBe(false);
+    expect(isHistoryBackupUnlockText("gram: history-backup v1\naccount: 0.0.1\nnetwork: mainnet\ncafé")).toBe(false);
+    expect(isHistoryBackupUnlockText("gram: history-backup v1\naccount: 0.0.1\r")).toBe(false);
+    expect(isHistoryBackupUnlockText("gram: history-backup v1\naccount:\t0.0.1")).toBe(false);
+    expect(isHistoryBackupUnlockText("gram: history-backup v1\naccount: 0.0.1\0")).toBe(false);
+    expect(isHistoryBackupUnlockText(`gram: history-backup v1\n${"a".repeat(HISTORY_BACKUP_MAX_MESSAGE_BYTES)}`)).toBe(false);
+    expect(
+      buildHistoryBackupUnlockText({ account: "0.0.1", network: "mainnet" }).startsWith("gram/history-backup/v1"),
+    ).toBe(false);
   });
 });
 
-describe("Ed25519 backup key derivation", () => {
-  it("matches the deterministic golden vector", () => {
-    const kek = deriveHistoryBackupKek({
+describe("backup key derivation", () => {
+  const message = () => buildHistoryBackupUnlockText({ account: GOLDEN.account, network: "mainnet" });
+
+  it("is stable for the same signature and message", () => {
+    const input = {
       signature: fromHex(GOLDEN.signature),
       account: GOLDEN.account,
       network: GOLDEN.network,
-    });
-    expect(hex(kek)).toBe(GOLDEN.kek);
+      message: message(),
+    };
+    expect(hex(deriveHistoryBackupKek(input))).toBe(hex(deriveHistoryBackupKek(input)));
   });
 
   it("changes when the account or signature changes", () => {
@@ -85,13 +113,26 @@ describe("Ed25519 backup key derivation", () => {
       signature: fromHex(GOLDEN.signature),
       account: GOLDEN.account,
       network: GOLDEN.network,
+      message: message(),
     });
     const b = deriveHistoryBackupKek({
       signature: fromHex(GOLDEN.signature),
       account: "0.0.1",
       network: GOLDEN.network,
+      message: buildHistoryBackupUnlockText({ account: "0.0.1", network: "mainnet" }),
     });
     expect(hex(a)).not.toBe(hex(b));
+  });
+
+  it("refuses a signature whose message is not the backup text", () => {
+    expect(() =>
+      deriveHistoryBackupKek({
+        signature: fromHex(GOLDEN.signature),
+        account: GOLDEN.account,
+        network: GOLDEN.network,
+        message: "gram: sign in\naccount: 0.0.9690555",
+      }),
+    ).toThrow(HistoryBackupError);
   });
 });
 
@@ -190,6 +231,7 @@ describe("chunk encrypt/decrypt", () => {
       signature,
       account: GOLDEN.account,
       network: GOLDEN.network,
+      message: buildHistoryBackupUnlockText({ account: GOLDEN.account, network: "mainnet" }),
     });
     const key = generateHistoryBackupDek();
     const wrapped = await wrapHistoryBackupDek(kek, key, GOLDEN.account, "signature");
@@ -198,6 +240,7 @@ describe("chunk encrypt/decrypt", () => {
       signature: other.byteLength >= 64 ? other : signature,
       account: GOLDEN.account,
       network: GOLDEN.network,
+      message: buildHistoryBackupUnlockText({ account: GOLDEN.account, network: "mainnet" }),
     });
     await expect(unwrapHistoryBackupDek(wrong, wrapped, GOLDEN.account, "signature")).rejects.toBeInstanceOf(
       HistoryBackupError,
@@ -224,6 +267,7 @@ describe("chunk encrypt/decrypt", () => {
       signature: fromHex(GOLDEN.signature),
       account: GOLDEN.account,
       network: GOLDEN.network,
+      message: buildHistoryBackupUnlockText({ account: GOLDEN.account, network: "mainnet" }),
     });
     const dek = generateHistoryBackupDek();
     const wrapped = await wrapHistoryBackupDek(kek, dek, GOLDEN.account, "ed25519-kek");

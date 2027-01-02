@@ -422,6 +422,7 @@ export {
   HistoryBackupPutMetadataRequestSchema,
   HistoryBackupPutWrapperRequestSchema,
   HistoryBackupWrapKeyRequestSchema,
+  HistoryBackupWrapperParamsSchema,
   HistoryBackupWrapperRefSchema,
 } from "./history-backup.js";
 export type {

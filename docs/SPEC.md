@@ -8,7 +8,7 @@
 
 ### Changelog
 
-**v0.4.2 — 2027-01-01.** Reverses D7's "new devices see only post-link messages" rule. Gram adds a wallet-locked encrypted chat history backup. The backup key is random. A signature wrapper is created only when two wallet signatures of `gram/history-backup/v1` match. Otherwise a new device uses device handoff or a recovery code. Details: `docs/history-backup.md`.
+**v0.4.2 — 2027-01-01.** Reverses D7's "new devices see only post-link messages" rule. Gram adds a wallet-locked encrypted chat history backup. The backup key is random. A signature wrapper is created only when two wallet signatures of `gram: history-backup v1` match. Otherwise a new device uses device handoff or a recovery code. Details: `docs/history-backup.md`.
 
 **v0.4.1 — 2026-12-26.** Profile customizations from any standard Hedera wallet (HashPack, Blade, and others) are enabled and displayed by default when present. They remain display-only metadata shown alongside the verified `0.0.x` account ID, and they never replace cryptographic identity checks (§4.10).
 

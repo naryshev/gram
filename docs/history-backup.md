@@ -4,7 +4,7 @@ A newly linked device can restore decrypted chat history from before it was link
 
 ## Why the key is random
 
-A KEK derived from a signature can be re-derived on a new device only when that signature is byte-stable. HashPack ECDSA determinism is unverified. A design where a signature over a server nonce only authorizes download lets the server unwrap the key, so it is unsound.
+A KEK derived from a signature can be re-derived on a new device only when that signature is byte-stable. HashPack ECDSA determinism is unverified. A design where a signature over a server nonce only authorizes download lets the server unwrap the key, so it is unsound. Feeding a non-deterministic signature into the KDF does not work either, because a new device cannot re-derive the same KEK.
 
 Gram generates a random 32-byte backup key `K` on the client. Chunks and wrappers are encrypted under `K` or under a KEK that wraps `K`. The server stores opaque blobs. It never receives `K`, a backup signature, or a KEK.
 
@@ -12,12 +12,12 @@ Login signs a server nonce that the server sees. That signature is never backup 
 
 ## Domain separation
 
-HashPack prefixes every `hedera_signMessage` with `"\x19Hedera Signed Message:\n" + len`. That prefix separates message signatures from transaction signatures. It does not separate Gram login, device binding, and backup messages from each other.
+HashPack prefixes every `hedera_signMessage` with `"\x19Hedera Signed Message:\n" + len`. That prefix separates message signatures from transaction signatures. It does not separate Gram login, device binding, revoke, and backup messages from each other.
 
-The backup message starts with the ASCII tag `gram/history-backup/v1`, with nothing before it, then the account id and network:
+Gram owns the backup text. `buildHistoryBackupUnlockText` in `@gram/crypto` is the single builder. The first line is exactly `gram: history-backup v1`. Then the account and network lines, then the disclaimer:
 
 ```text
-gram/history-backup/v1
+gram: history-backup v1
 account: 0.0.9690555
 network: mainnet
 
@@ -26,25 +26,31 @@ It does not move funds or authorize any transaction.
 Only approve this if you are using Gram.
 ```
 
-Login messages start with `gram: sign in`. Binding messages start with `gram: link device`. A unit test checks that none of these texts is a prefix of another. Backup text is ASCII only, because the Hedera length prefix counts UTF-16 units.
+The text is printable ASCII `0x20`–`0x7E` plus `\n` only. No CR, NUL, or tab. It is at most 4,096 bytes. The header line comes first, and no other line starts with `gram: `. `isHistoryBackupUnlockText` enforces those rules. The KEK path refuses to derive from a signature unless the message passes that validator, and HKDF info includes SHA-256 of the exact message bytes.
+
+Login messages start with `gram: sign in and link device`. Binding messages start with `gram: link device`. Revoke messages start with `gram: revoke device`. A unit test checks that none of these texts, including `gram: history-backup v1`, is a prefix of another.
+
+This pull request does not depend on #107 for the text. It depends only on Chain's adapter function `signHistoryBackupMessage(accountId, gesture, text)`.
 
 ## Wrappers
 
-1. **Signature wrapper.** Created only when the wallet signs the backup message twice and the raw signatures match. `KEK = HKDF-SHA256(signature, salt, info gram/history-backup/v1/kek)`. `K` is AES-GCM wrapped under that KEK, with a key-check. If the two signatures differ, Gram records a non-deterministic signer and does not create this wrapper. A later AEAD failure falls through to the other wrappers.
-2. **Device handoff.** Always available. An existing device that holds `K` wraps it to the new device's published X25519 key only after the new device's `KEY_BINDING` verifies against the directory. A new device tries this first, with no wallet prompt.
-3. **Recovery code.** If the signer is non-deterministic, Gram shows a 32-byte code once. The recovery KEK comes from HKDF of that code. Offered in Settings with a warning that the code is shown once.
+1. **Signature wrapper.** Created only when two wallet signatures of the backup message match. The first tap signs once. The UI then asks the user to tap again to confirm, because a gesture allows exactly one signature and iOS needs a fresh deep link inside that tap. `KEK = HKDF-SHA256(signature, salt, info)` where info includes the account, network, and hash of the exact message. If the two signatures differ, Gram does not create this wrapper and offers a recovery code. If the user cancels the second tap, the backup stays enabled with the device-handoff wrapper, Gram offers a recovery code, and no signature wrapper is created.
+2. **Device handoff.** Always available. The new device signs `gram/history-backup/v1/wrap-key` plus account, device id, wrap public key, and key id with its verified device signing key. The sender checks that signature against the key in the directory `VerifiedBinding` before sealing `K`. A server-substituted wrap public key is rejected and nothing is sealed. The device wrap uses AAD and HKDF info that bind version, account, recipient device id, and key id, plus a per-wrap salt.
+3. **Recovery code.** Shown once when the signer is non-deterministic or the second tap is cancelled.
 
-After `K` is obtained, the device stores it wrapped under a non-extractable AES-GCM key in IndexedDB, following the KeyStore pattern. The wallet is prompted for backup only from the Restore button or the enable toggle.
+After `K` is obtained, the device stores it wrapped under a non-extractable AES-GCM key in IndexedDB. The X25519 wrap secret is stored the same way, not in `localStorage`. Callers that load raw `K` zero it after use.
+
+Re-enable reuses the existing `K` from cache or device handoff. If a backup already exists and this device cannot recover `K`, Gram refuses to mint a competing key.
 
 ## New-device order
 
-1. Device handoff, if another active device has published a wrap. Zero prompts.
-2. Signature wrapper, only after the user taps.
+1. Device handoff, if another active device can verify the signed wrap key. Zero wallet prompts.
+2. Signature wrapper, only after the user taps Restore.
 3. Recovery code, last.
 
 ## UX cost
 
-The determinism check needs two signatures. First enable is two prompts from the same tap when iOS allows it. Otherwise the UI asks for a second tap. This is an open decision for Security and Daniel.
+The determinism check needs two HashPack approvals: the first tap, then an explicit "Tap again to confirm" step. This is an open decision for Daniel.
 
 ## API
 
@@ -55,15 +61,25 @@ All routes use the access-token account. Account ids are `0.0.N`. No IP or user-
 | GET | `/v1/me/history-backup` | Metadata and ETag |
 | PUT | `/v1/me/history-backup` | `{ enabled }` |
 | DELETE | `/v1/me/history-backup` | Delete index rows in one transaction, then S3 objects, with a retry sweep |
-| PUT | `/v1/me/history-backup/chunks` | Idempotent content-addressed put `{ ciphertext, sha256 }` |
-| GET | `/v1/me/history-backup/chunks` | List `chunkId`, `seq`, `size`, `createdAt` |
+| PUT | `/v1/me/history-backup/chunks` | Idempotent content-addressed put `{ ciphertext, sha256, keyId }` |
+| GET | `/v1/me/history-backup/chunks` | List `chunkId`, `keyId`, `seq`, `size`, `createdAt` |
 | GET | `/v1/me/history-backup/chunks/:chunkId` | Get one chunk, ETag is the chunk id |
 | PUT/GET | `/v1/me/history-backup/wrappers` | Opaque wrapped-key blobs |
-| GET | `/v1/me/history-backup/wrappers/:chunkId` | Get one wrapper |
-| PUT | `/v1/me/history-backup/wrap-key` | Publish this device's X25519 public key |
-| GET | `/v1/me/history-backup/wrap-keys` | List active devices' wrap public keys |
+| GET | `/v1/me/history-backup/wrappers/:wrapperId` | Get one wrapper |
+| PUT | `/v1/me/history-backup/wrap-key` | Publish this device's signed X25519 public key |
+| GET | `/v1/me/history-backup/wrap-keys` | List active devices' wrap public keys and signatures |
 
-Chunks are at most 1 MiB. Quota is 256 MiB and 2,000 chunks. Over quota returns 413. Stored chunk metadata is size, created_at, and seq, plus the content hash used as the id. Wrapped-key blobs follow the same rule.
+Chunks are at most 1 MiB. Quota is 256 MiB and 2,000 chunks, and wrapper bytes count toward the byte quota. Over quota returns 413.
+
+Stored fields beyond size, created_at, and seq:
+- `chunkId` / `wrapperId`: content hash, required for idempotent PUT and GET.
+- `keyId` on chunks: epoch so a new backup key can restart seq without colliding.
+- `enabled`: the Settings toggle.
+- `generation`: included in the S3 key so a delete cannot sweep a later re-upload.
+- `totalBytes`, `chunkCount`, `wrapperCount`, `updatedAt`: quota and ETag.
+- wrap-key `deviceId`, `wrapPk`, `wrapSig`, `keyId`: the signed handoff record. The server stores the signature opaquely and does not verify it. The sender verifies it against the directory binding.
+
+List ETags are a hash of the listed ids. PUT and DELETE take a per-account advisory lock. The pending sweep row is written before the S3 object.
 
 ## Login hook
 
@@ -76,18 +92,24 @@ The hook only notifies. It never prompts. `isNewDevice` means the device was jus
 Signing uses the injected interface:
 
 ```ts
-signMessage(accountId, bytes, { signal }): Promise<Uint8Array>
+signHistoryBackupMessage(accountId, gesture, text): Promise<Uint8Array>
 ```
 
-Chain will add that method to `wallet-connect.ts`. This change does not edit that file.
+`gesture` comes from `createWalletGesture(accountId)`, called synchronously at the top of each tap handler, before any await. The token is created only while `navigator.userActivation.isActive` is true, lasts at most 5 seconds, and is bound to the account and the history-backup purpose. Each token allows one signature, so the confirm step creates a new token. Tokens are not stored or reused. If the token expires before the signature request starts, the UI says `tap again`. If the adapter rejects the text or gesture, it throws `HistoryBackupSignError` before any wallet request. The adapter signs only if `text` is printable ASCII plus newlines, starts with `gram: history-backup v1\n`, and has no other `gram: ` header line. This change does not edit `wallet-connect.ts`. The header string is local until #107 exports it from the shared package.
+
+#106 and #108 are on main. This schema is migration 0024, after #108's 0023. This pull request depends on #107 for `signHistoryBackupMessage` and `createWalletGesture`. Until #107 lands, the client keeps the injected `BackupSigner` with those names.
 
 ## Phishing
 
-A malicious dApp can ask for the same backup signature. The leading `gram/history-backup/v1` tag and the funds disclaimer make the prompt specific. Residual risk: a user who approves it on a look-alike site can leak a deterministic signature, which unwraps `K`. The signature is still never sent to Gram's server.
+A malicious dApp can ask for the same backup signature. The `gram: history-backup v1` header and the funds disclaimer make the prompt specific. Residual risk: a user who approves it on a look-alike site can leak a deterministic signature, which unwraps `K`. The signature is still never sent to Gram's server.
 
 ## Security reviewer
 
-- Confirm HashPack signatures of the backup text on a real wallet.
-- The two-prompt enable cost is an open product decision.
-- Device handoff must keep requiring a verified binding.
+- The server cannot choose the wrap public key. Handoff seals `K` only after the recipient device signature verifies against the directory binding.
+- The wrap secret and `K` are wrapped under non-extractable IndexedDB keys.
+- Device wraps bind version, account, recipient device id, and key id.
+- Re-enable reuses `K` and does not orphan existing chunks.
+- A signature unwraps `K` only for the exact backup message bytes.
+- Cancelling the second tap leaves device handoff in place and offers a recovery code. It does not create a signature wrapper.
+- The two-approval enable cost is an open product decision for Daniel.
 - XSS can read IndexedDB backup state, same class as local chat history.

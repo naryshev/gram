@@ -3,6 +3,16 @@ import { sha256 } from "@noble/hashes/sha2.js";
 
 /** Domain tag shown in the wallet prompt and bound into HKDF info. */
 export const HISTORY_BACKUP_APP_TAG = "gram/history-backup/v1";
+/**
+ * First line of the wallet backup message. The adapter accepts only this header.
+ * TODO: import HISTORY_BACKUP_HEADER from the shared package (probably @gram/protocol)
+ * once #107 merges with that export.
+ */
+export const HISTORY_BACKUP_HEADER = "gram: history-backup v1";
+/** @deprecated Use HISTORY_BACKUP_HEADER. */
+export const HISTORY_BACKUP_MESSAGE_HEADER = HISTORY_BACKUP_HEADER;
+export const HISTORY_BACKUP_MAX_MESSAGE_BYTES = 4096;
+export const HISTORY_BACKUP_WRAP_KEY_HEADER = "gram/history-backup/v1/wrap-key";
 export const HISTORY_BACKUP_VERSION = 1;
 export const HISTORY_BACKUP_CHUNK_BUCKET = 4096;
 export const HISTORY_BACKUP_KEY_CHECK_PLAINTEXT = "gram-history-backup-key-check-v1";
@@ -44,17 +54,58 @@ export const HISTORY_BACKUP_LOGIN_PREFIX = "gram: sign in";
 /** Device binding messages start with this header. */
 export const HISTORY_BACKUP_BINDING_PREFIX = "gram: link device";
 
+function isPrintableBackupText(text: string): boolean {
+  for (const ch of text) {
+    const code = ch.charCodeAt(0);
+    if (ch === "\n") continue;
+    if (code < 0x20 || code > 0x7e) return false;
+  }
+  return true;
+}
+
 /**
- * ASCII backup unlock text. The domain tag is the first bytes, with nothing
- * before it. HashPack's Hedera prefix does not separate login, binding, and
- * backup messages from each other.
+ * Adapter rule: ASCII, first line exactly `gram: history-backup v1`, and no
+ * other line starts with `gram: `.
+ */
+export function isHistoryBackupUnlockText(
+  text: string,
+  expected?: { account: string; network: HistoryBackupNetwork },
+): boolean {
+  if (typeof text !== "string" || !isPrintableBackupText(text)) return false;
+  if (new TextEncoder().encode(text).byteLength > HISTORY_BACKUP_MAX_MESSAGE_BYTES) return false;
+  if (!text.startsWith(`${HISTORY_BACKUP_HEADER}\n`)) return false;
+  const lines = text.split("\n");
+  if (lines[0] !== HISTORY_BACKUP_HEADER) return false;
+  for (let i = 1; i < lines.length; i++) {
+    if ((lines[i] ?? "").startsWith("gram: ")) return false;
+  }
+  if (expected) {
+    if (lines[1] !== `account: ${expected.account}`) return false;
+    if (lines[2] !== `network: ${expected.network}`) return false;
+  }
+  return true;
+}
+
+export function assertHistoryBackupUnlockText(
+  text: string,
+  expected?: { account: string; network: HistoryBackupNetwork },
+): void {
+  if (!isHistoryBackupUnlockText(text, expected)) {
+    throw new HistoryBackupError("malformed", "backup unlock text is not the fixed history-backup message");
+  }
+}
+
+/**
+ * ASCII backup unlock text. We own this builder. The first line is exactly
+ * `gram: history-backup v1`. HashPack's Hedera prefix does not separate login,
+ * binding, and backup messages from each other.
  */
 export function buildHistoryBackupUnlockText(input: {
   account: string;
   network: HistoryBackupNetwork;
 }): string {
   const text = [
-    HISTORY_BACKUP_APP_TAG,
+    HISTORY_BACKUP_HEADER,
     `account: ${input.account}`,
     `network: ${input.network}`,
     "",
@@ -62,8 +113,25 @@ export function buildHistoryBackupUnlockText(input: {
     "It does not move funds or authorize any transaction.",
     "Only approve this if you are using Gram.",
   ].join("\n");
-  if ([...text].some((ch) => ch.charCodeAt(0) > 0x7f)) {
-    throw new HistoryBackupError("malformed", "backup unlock text must be ASCII");
+  assertHistoryBackupUnlockText(text, input);
+  return text;
+}
+
+export function buildHistoryBackupWrapKeyText(input: {
+  account: string;
+  deviceId: string;
+  wrapPk: string;
+  keyId: string;
+}): string {
+  const text = [
+    HISTORY_BACKUP_WRAP_KEY_HEADER,
+    `account: ${input.account}`,
+    `device-id: ${input.deviceId}`,
+    `wrap-pk: ${input.wrapPk}`,
+    `key-id: ${input.keyId}`,
+  ].join("\n");
+  if (!isPrintableBackupText(text)) {
+    throw new HistoryBackupError("malformed", "wrap-key statement must be printable ASCII");
   }
   return text;
 }
@@ -84,8 +152,16 @@ export function historyBackupHkdfSalt(): Uint8Array {
   return sha256(textEncoder.encode(`${HISTORY_BACKUP_APP_TAG}/hkdf-salt`));
 }
 
-export function historyBackupHkdfInfo(account: string, network: string): Uint8Array {
-  return textEncoder.encode(`${HISTORY_BACKUP_APP_TAG}/kek|${network}|${account}`);
+export function historyBackupHkdfInfo(account: string, network: string, message: string): Uint8Array {
+  assertHistoryBackupUnlockText(message, {
+    account,
+    network: network as HistoryBackupNetwork,
+  });
+  const messageHash = sha256(textEncoder.encode(message));
+  return concat([
+    textEncoder.encode(`${HISTORY_BACKUP_APP_TAG}/kek|${network}|${account}|`),
+    messageHash,
+  ]);
 }
 
 export function signaturesMatch(left: Uint8Array, right: Uint8Array): boolean {
@@ -103,15 +179,20 @@ export function deriveHistoryBackupKek(input: {
   signature: Uint8Array;
   account: string;
   network: string;
+  message: string;
 }): Uint8Array {
   if (input.signature.byteLength < 64) {
     throw new HistoryBackupError("malformed", "backup signature is too short");
   }
+  assertHistoryBackupUnlockText(input.message, {
+    account: input.account,
+    network: input.network as HistoryBackupNetwork,
+  });
   return hkdf(
     sha256,
     input.signature,
     historyBackupHkdfSalt(),
-    historyBackupHkdfInfo(input.account, input.network),
+    historyBackupHkdfInfo(input.account, input.network, input.message),
     32,
   );
 }
@@ -178,10 +259,10 @@ function u32be(value: number): Uint8Array {
   return out;
 }
 
-function chunkAad(account: string, chunkIndex: number): Uint8Array {
+function chunkAad(account: string, chunkIndex: number, keyId = ""): Uint8Array {
   return concat([
     new Uint8Array([HISTORY_BACKUP_VERSION]),
-    textEncoder.encode(`|${account}|`),
+    textEncoder.encode(`|${account}|${keyId}|`),
     u32be(chunkIndex),
     textEncoder.encode(`|${HISTORY_BACKUP_APP_TAG}`),
   ]);
@@ -301,6 +382,7 @@ export async function encryptHistoryBackupChunk(input: {
   account: string;
   conversationId: string;
   chunkIndex: number;
+  keyId?: string;
   plaintext: HistoryBackupChunkPlaintext;
 }): Promise<Uint8Array> {
   if (input.plaintext.conversationId !== input.conversationId) {
@@ -308,7 +390,7 @@ export async function encryptHistoryBackupChunk(input: {
   }
   const json = textEncoder.encode(JSON.stringify(input.plaintext));
   const padded = padHistoryBackupPlaintext(json);
-  return seal(input.backupKey, padded, chunkAad(input.account, input.chunkIndex));
+  return seal(input.backupKey, padded, chunkAad(input.account, input.chunkIndex, input.keyId ?? ""));
 }
 
 export async function decryptHistoryBackupChunk(input: {
@@ -316,6 +398,7 @@ export async function decryptHistoryBackupChunk(input: {
   account: string;
   conversationId: string;
   chunkIndex: number;
+  keyId?: string;
   ciphertext: Uint8Array;
 }): Promise<HistoryBackupChunkPlaintext> {
   let padded: Uint8Array;
@@ -323,7 +406,7 @@ export async function decryptHistoryBackupChunk(input: {
     padded = await open(
       input.backupKey,
       input.ciphertext,
-      chunkAad(input.account, input.chunkIndex),
+      chunkAad(input.account, input.chunkIndex, input.keyId ?? ""),
     );
   } catch (cause) {
     if (cause instanceof HistoryBackupError) {

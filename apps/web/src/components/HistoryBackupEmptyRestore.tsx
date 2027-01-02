@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { openHashPackApp } from "../adapters/wallet-connect.js";
+import { createWalletGesture } from "../lib/history-backup/signer.js";
 import { useRuntime } from "./RuntimeProvider.js";
 import { useSession } from "../state/session.js";
 
@@ -10,7 +11,6 @@ export function HistoryBackupEmptyRestore({ threadKey }: { threadKey: string }) 
   const session = useSession((state) => state.session);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [needsSecondTap, setNeedsSecondTap] = useState(false);
 
   if (!session || !runtime.chat.restoreHistoryBackup) return null;
 
@@ -21,24 +21,24 @@ export function HistoryBackupEmptyRestore({ threadKey }: { threadKey: string }) 
         className="btn"
         disabled={busy}
         onClick={() => {
+          const gesture = createWalletGesture(session.accountId);
           openHashPackApp(session.accountId);
           setBusy(true);
           setError("");
           void runtime.chat
-            .restoreHistoryBackup?.()
+            .restoreHistoryBackup?.(gesture)
             .then((history) => {
               const rows = history[threadKey] ?? [];
               if (rows.length > 0) mergeThread(threadKey, rows);
             })
             .catch((cause: unknown) => {
               const message = cause instanceof Error ? cause.message : "Could not restore chat history.";
-              setError(message);
-              if (/second|again|tap/i.test(message)) setNeedsSecondTap(true);
+              setError(/tap again/i.test(message) ? "tap again" : message);
             })
             .finally(() => setBusy(false));
         }}
       >
-        {busy ? "Restoring…" : needsSecondTap ? "Tap again to finish restore" : "Restore from backup"}
+        {busy ? "Restoring…" : "Restore from backup"}
       </button>
       {error ? (
         <p className="hint err" role="alert">

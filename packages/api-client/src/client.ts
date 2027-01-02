@@ -295,7 +295,7 @@ export interface ApiClient {
   historyBackupPutChunk(body: HistoryBackupPutChunkRequest): Promise<HistoryBackupChunkRef>;
   historyBackupListChunks(): Promise<HistoryBackupListChunksResponse>;
   historyBackupGetChunk(chunkId: string): Promise<HistoryBackupGetChunkResponse>;
-  historyBackupPutWrapper(body: HistoryBackupPutChunkRequest): Promise<{
+  historyBackupPutWrapper(body: { ciphertext: string; sha256: string }): Promise<{
     wrapperId: string;
     seq: number;
     size: number;
@@ -303,7 +303,7 @@ export interface ApiClient {
   }>;
   historyBackupListWrappers(): Promise<HistoryBackupListWrappersResponse>;
   historyBackupGetWrapper(wrapperId: string): Promise<HistoryBackupGetWrapperResponse>;
-  historyBackupPutWrapKey(body: { wrapPk: string }): Promise<void>;
+  historyBackupPutWrapKey(body: { wrapPk: string; wrapSig: string; keyId: string }): Promise<void>;
   historyBackupListWrapKeys(): Promise<HistoryBackupDeviceWrapKeysResponse>;
   conversationsReceiptsAck(
     id: string,

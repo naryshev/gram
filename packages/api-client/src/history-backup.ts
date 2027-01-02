@@ -24,16 +24,20 @@ export const HistoryBackupPutMetadataRequestSchema = z
   })
   .strict();
 
+export const HistoryBackupKeyIdSchema = z.string().regex(/^[0-9a-f]{32}$/);
+
 export const HistoryBackupPutChunkRequestSchema = z
   .object({
     ciphertext: UnpaddedBase64UrlSchema,
     sha256: Sha256B64UrlSchema,
+    keyId: HistoryBackupKeyIdSchema,
   })
   .strict();
 
 export const HistoryBackupChunkRefSchema = z
   .object({
     chunkId: HistoryBackupChunkIdSchema,
+    keyId: HistoryBackupKeyIdSchema,
     seq: z.number().int().min(1),
     size: z.number().int().min(1),
     createdAt: z.string(),
@@ -49,6 +53,7 @@ export const HistoryBackupListChunksResponseSchema = z
 export const HistoryBackupGetChunkResponseSchema = z
   .object({
     chunkId: HistoryBackupChunkIdSchema,
+    keyId: HistoryBackupKeyIdSchema,
     seq: z.number().int().min(1),
     size: z.number().int().min(1),
     createdAt: z.string(),
@@ -91,6 +96,8 @@ export const HistoryBackupGetWrapperResponseSchema = HistoryBackupWrapperRefSche
 export const HistoryBackupWrapKeyRequestSchema = z
   .object({
     wrapPk: UnpaddedBase64UrlSchema,
+    wrapSig: UnpaddedBase64UrlSchema,
+    keyId: z.string().regex(/^[0-9a-f]{32}$/),
   })
   .strict();
 
@@ -98,6 +105,14 @@ export const HistoryBackupDeviceWrapKeySchema = z
   .object({
     deviceId: z.string().regex(/^[0-9a-f]{16}$/),
     wrapPk: UnpaddedBase64UrlSchema.nullable(),
+    wrapSig: UnpaddedBase64UrlSchema.nullable(),
+    keyId: z.string().regex(/^[0-9a-f]{32}$/).nullable(),
+  })
+  .strict();
+
+export const HistoryBackupWrapperParamsSchema = z
+  .object({
+    wrapperId: HistoryBackupChunkIdSchema,
   })
   .strict();
 

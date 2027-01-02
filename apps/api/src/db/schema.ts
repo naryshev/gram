@@ -499,9 +499,10 @@ export const historyBackupAccounts = pgTable("history_backup_accounts", {
     .primaryKey()
     .references(() => accounts.account),
   enabled: boolean("enabled").notNull().default(true),
+  generation: integer("generation").notNull().default(1),
   totalBytes: bigint("total_bytes", { mode: "number" }).notNull().default(0),
   chunkCount: integer("chunk_count").notNull().default(0),
-  nextSeq: integer("next_seq").notNull().default(1),
+  wrapperCount: integer("wrapper_count").notNull().default(0),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
@@ -512,6 +513,7 @@ export const historyBackupChunks = pgTable(
       .notNull()
       .references(() => accounts.account),
     chunkId: text("chunk_id").notNull(),
+    keyId: text("key_id").notNull(),
     seq: integer("seq").notNull(),
     size: integer("size").notNull(),
     objectKey: text("object_key").notNull(),
@@ -543,6 +545,8 @@ export const historyBackupWrapKeys = pgTable(
       .references(() => accounts.account),
     deviceId: text("device_id").notNull(),
     wrapPk: text("wrap_pk").notNull(),
+    wrapSig: text("wrap_sig").notNull(),
+    keyId: text("key_id").notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [primaryKey({ columns: [table.account, table.deviceId] })],
@@ -551,5 +555,7 @@ export const historyBackupWrapKeys = pgTable(
 export const historyBackupPendingDeletes = pgTable("history_backup_pending_deletes", {
   objectKey: text("object_key").primaryKey(),
   account: text("account").notNull(),
+  attempts: integer("attempts").notNull().default(0),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).notNull().defaultNow(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

@@ -87,17 +87,28 @@ export class EphemeralCleanupWorker {
 
   start(): void {
     if (this.timer) return;
+    void this.tick();
     this.timer = setInterval(() => {
-      if (this.running) return;
-      this.running = true;
-      void cleanupEphemeralTables(this.db)
-        .then(() => (this.blobs ? sweepHistoryBackupDeletes(this.db, this.blobs) : undefined))
-        .catch(() => undefined)
-        .finally(() => {
-          this.running = false;
-        });
+      void this.tick();
     }, this.intervalMs);
     this.timer.unref();
+  }
+
+  private async tick(): Promise<void> {
+    if (this.running) return;
+    this.running = true;
+    try {
+      await cleanupEphemeralTables(this.db);
+    } catch (cause) {
+      console.error("ephemeral cleanup failed", cause);
+    }
+    try {
+      if (this.blobs) await sweepHistoryBackupDeletes(this.db, this.blobs);
+    } catch (cause) {
+      console.error("history backup sweep failed", cause);
+    } finally {
+      this.running = false;
+    }
   }
 
   stop(): void {

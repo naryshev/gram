@@ -100,7 +100,7 @@ Old clients that only read `transactionId` and `tinybars` continue to decode the
 
 New devices can restore chat history from before they were linked. See `docs/history-backup.md`.
 
-`@gram/crypto` exports the backup message builder, signature comparison, chunk AEAD, wrapper helpers, merge, and restore helpers. The backup message starts with `gram/history-backup/v1`.
+`@gram/crypto` exports the backup message builder, signature comparison, chunk AEAD, wrapper helpers, merge, and restore helpers. The backup message starts with `gram: history-backup v1`. The adapter signs that text only through `signHistoryBackupMessage`.
 
 `@gram/api-client` adds content-addressed `/v1/me/history-backup` chunk and wrapper routes. Every route is scoped to the access-token account.
 
