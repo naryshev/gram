@@ -1,27 +1,36 @@
 #!/usr/bin/env node
 /**
- * Drive embed-messaging proof journeys against CONTRACT_embed.md and CONTRACT_messaging_api.md.
- * Missing pieces report BLOCKED. Journeys are never weakened to pass.
+ * Drive embed-messaging proof journeys against CONTRACT_embed.md v1.0.2
+ * and CONTRACT_messaging_api.md. Missing pieces report BLOCKED.
  */
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
 import { probeHostPage, assertNoNeedles } from "./plaintext-probe.mjs";
 import { runProbeSelfTest } from "./probe-self-test.mjs";
 import {
   API_CONSENT_REQUIRED,
-  CAP_APP_CONSENT,
+  API_CONSENT_REVOKED,
   CAP_CONVERSATION_CONTEXT,
   CAP_MESSAGING_APPS,
+  CONSENT_ALLOW_PATH,
+  CONSENT_GET_CHAT_PATH,
+  CONSENT_REVOKE_ALL_PATH,
   CONSENT_REVOKE_CHAT_PATH,
-  CONTRACT_AMBIGUITIES,
+  CONTRACT_GAPS,
+  EMBED_DEV_ENTRY,
+  EMBED_DEV_ORIGINS_ENV,
   EMBED_ERROR_CODES,
   EMBED_ERRORS_NEVER_POSTED,
   EMBED_MAX_BYTES,
   EMBED_OPEN_LIMIT_PER_MIN,
   EMBED_ORIGINS_PATH,
   EMBED_PATH,
+  EMBED_PROD_ENTRY,
+  FLAG_MESSAGING_APPS,
+  POST_PIN_RECOVERABLE,
   PRE_CONSENT_EVENTS,
   VERIFY_APP_ID,
   embedChatUrl,
@@ -60,6 +69,14 @@ function repoHas(rel) {
   return existsSync(join(repoRoot, rel));
 }
 
+function grepRepo(pattern) {
+  const result = spawnSync("grep", ["-R", "-l", pattern, "apps", "packages"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  });
+  return (result.stdout || "").trim();
+}
+
 function frameAncestors(csp) {
   return (csp || "")
     .split(";")
@@ -82,26 +99,13 @@ async function inspectPieces(state) {
     }
   }
   const origins = await fetchText(`${api}${EMBED_ORIGINS_PATH(VERIFY_APP_ID)}`);
-  const consent = await fetchText(`${api}${CONSENT_REVOKE_CHAT_PATH(VERIFY_APP_ID)}`);
+  const consentGet = await fetchText(`${api}${CONSENT_GET_CHAT_PATH(VERIFY_APP_ID)}`);
   const context = await fetchText(`${api}/v1/conversations/AAAAAAAAAAAAAAAAAAAAAA/context`);
-  const loaderCandidates = [
-    `${web}/embed/loader.js`,
-    `${web}/embed.js`,
-  ];
-  let loaderPresent = false;
-  for (const url of loaderCandidates) {
-    const loader = await fetchText(url);
-    const type = loader.headers.get("content-type") || "";
-    if (loader.ok && /javascript|ecmascript/i.test(type) && !/^\s*</.test(loader.body)) {
-      loaderPresent = true;
-    }
-  }
-
+  const loaderPresent = repoHas("packages/embed/package.json");
   const chatWidget =
-    repoHas("packages/embed/package.json") ||
+    loaderPresent ||
     repoHas("packages/protocol/src/embed-messages.ts") ||
-    repoHas("apps/web/src/embed/ChatWidget.tsx") ||
-    (chat.ok && /embed\/chat|data-gram-embed-widget/.test(chat.body) && !/Connect HashPack/.test(chat.body));
+    repoHas("apps/web/src/embed/ChatWidget.tsx");
 
   return {
     chatStatus: chat.status,
@@ -110,16 +114,18 @@ async function inspectPieces(state) {
     hashpackPairing: /Connect HashPack/.test(embed.body),
     chatWidget,
     loaderPresent,
-    gramEmbedPackage: repoHas("packages/embed/package.json"),
+    embedDevEntry: repoHas("packages/embed/dev.js") || repoHas("packages/embed/src/dev.ts"),
+    embedProdEntry: loaderPresent,
     embedMessagesParser: repoHas("packages/protocol/src/embed-messages.ts"),
     capabilitiesStatus: capabilities.status,
     messagingApps: caps[CAP_MESSAGING_APPS] === true,
-    appConsent: caps[CAP_APP_CONSENT] === true,
     conversationContext: caps[CAP_CONVERSATION_CONTEXT] === true,
     embedOriginsStatus: origins.status,
-    embedOriginsBody: origins.body.slice(0, 300),
-    consentRouteStatus: consent.status,
+    consentGetStatus: consentGet.status,
     contextRouteStatus: context.status,
+    devOriginsEnv: state.GRAM_EMBED_DEV_ORIGINS || "",
+    prodDevOriginsSource: grepRepo(EMBED_DEV_ORIGINS_ENV),
+    prodLoaderIgnoreSource: grepRepo("GRAM_EMBED_ORIGIN"),
   };
 }
 
@@ -192,7 +198,7 @@ async function liveEmbedSurface(browser, state) {
   const frame = page.frameLocator("iframe");
   const pairing = await frame
     .getByRole("heading", { name: "Connect HashPack" })
-    .waitFor({ timeout: 3_000 })
+    .waitFor({ timeout: 2_000 })
     .then(() => true)
     .catch(() => false);
   const composer = await frame
@@ -200,8 +206,9 @@ async function liveEmbedSurface(browser, state) {
     .waitFor({ timeout: 2_000 })
     .then(() => true)
     .catch(() => false);
+  const messages = await page.evaluate(() => window.__gramHostMessages ?? []);
   await context.close();
-  return { pairing, composer, src, chatWidget: composer && !pairing };
+  return { pairing, composer, src, messages, chatWidget: composer && !pairing };
 }
 
 function widgetMissing(pieces) {
@@ -212,19 +219,19 @@ async function journeyA(state, pieces, browser, evidenceDir, seed) {
   if (widgetMissing(pieces) || !pieces.loaderPresent) {
     return blocked(
       "a",
-      `Item 2 missing: /embed/chat status=${pieces.chatStatus}; @gram/embed loader=${pieces.loaderPresent}; live composer=${pieces.liveComposer}.`,
+      `Item 2 missing: /embed/chat status=${pieces.chatStatus}; ${EMBED_DEV_ENTRY}=${pieces.loaderPresent}; live composer=${pieces.liveComposer}.`,
       ["2", "D1"],
     );
   }
   if (!pieces.messagingApps) {
-    return blocked("a", `Flag/capability ${CAP_MESSAGING_APPS} is not true.`, ["D1"]);
+    return blocked("a", `Flag/capability ${CAP_MESSAGING_APPS} / ${FLAG_MESSAGING_APPS} is not true.`, ["D1"]);
   }
   const gramOrigin = new URL(state.WEB_URL).origin;
   const aliceHost = await openHost(browser, state.HOST_URL, gramOrigin, seed.alice);
   await aliceHost.page.screenshot({ path: join(evidenceDir, "a-alice-host.png"), fullPage: true });
   await aliceHost.page.frameLocator("iframe").getByLabel("Message", { exact: true }).waitFor({ timeout: 30_000 });
   await aliceHost.context.close();
-  return passed("a", "Loader open() showed the peer thread with listing context");
+  return passed("a", "Dev loader open() showed the peer thread with listing context");
 }
 
 async function journeyB(state, pieces, browser, evidenceDir, seed, canary) {
@@ -290,11 +297,15 @@ async function journeyD(state, pieces, browser, evidenceDir, seed, needles) {
 async function journeyE(state, pieces) {
   const missing = [];
   if (widgetMissing(pieces)) missing.push("Item 2 chat widget");
-  if (!pieces.appConsent) missing.push(`capability ${CAP_APP_CONSENT} / DELETE ${CONSENT_REVOKE_CHAT_PATH(":appId")}`);
+  if (!pieces.messagingApps) {
+    missing.push(
+      `${FLAG_MESSAGING_APPS} / GET|PUT|DELETE ${CONSENT_GET_CHAT_PATH(":appId")} / DELETE ${CONSENT_REVOKE_ALL_PATH(":appId")}`,
+    );
+  }
   if (missing.length) {
     return blocked(
       "e",
-      `${missing.join("; ")}. Revoke route is DELETE /v1/me/apps/:appId/chat → chat "revoked"; widget then consentRequired and/or error CONSENT_REVOKED. Link without consent is 403 ${API_CONSENT_REQUIRED}.`,
+      `${missing.join("; ")}. Revoke chat: DELETE ${CONSENT_REVOKE_CHAT_PATH(":appId")} → chat "revoked"; widget consentRequired and/or error ${API_CONSENT_REVOKED}. Allow: PUT ${CONSENT_ALLOW_PATH(":appId")} {state:"allowed"}. Missing consent: 403 ${API_CONSENT_REQUIRED}.`,
       ["2", "6"],
     );
   }
@@ -302,26 +313,31 @@ async function journeyE(state, pieces) {
 }
 
 async function journeyF(state, pieces, browser, evidenceDir) {
-  return journey1(state, pieces, browser, evidenceDir, "f");
+  return journey1a(state, pieces, browser, evidenceDir, "f");
 }
 
-async function journey1(state, pieces, browser, evidenceDir, id = "1") {
+async function journey1a(state, pieces, browser, evidenceDir, id = "1a") {
   const web = state.WEB_URL.replace(/\/$/, "");
   const api = state.API_URL.replace(/\/$/, "");
   const chat = await fetchText(embedChatUrl(web));
-  const unknown = await fetchText(`${api}${EMBED_ORIGINS_PATH("no-such-app")}`);
+  const unknown = await fetchText(`${api}${EMBED_ORIGINS_PATH("dapp_ffffffffffffffffffffffffffffffff")}`);
+  const malformed = await fetchText(`${api}${EMBED_ORIGINS_PATH("not-a-dapp")}`);
   const report = {
     chatStatus: chat.status,
     chatFrameAncestors: frameAncestors(chat.headers.get("content-security-policy") || ""),
     unknownOriginsStatus: unknown.status,
+    malformedOriginsStatus: malformed.status,
     messagingApps: pieces.messagingApps,
+    hostMessagesBeforePin: pieces.liveMessages || [],
+    unregOrigin: state.UNREG_URL,
+    devOrigins: state.GRAM_EMBED_DEV_ORIGINS,
   };
-  writeFileSync(join(evidenceDir, `${id}-frame-ancestors.json`), JSON.stringify(report, null, 2));
+  writeFileSync(join(evidenceDir, `${id}-pre-pin.json`), JSON.stringify(report, null, 2));
 
-  if (chat.status === 404 || !chat.headers.get("content-security-policy")) {
+  if (!chat.headers.get("content-security-policy") || widgetMissing(pieces)) {
     return blocked(
       id,
-      `Item 2 /embed/chat headers missing (status=${chat.status}). Fail-closed cases need frame-ancestors 'none' on unknown app, registry 404/error, and flag off. GET ${EMBED_ORIGINS_PATH(":dappId")} status=${unknown.status}.`,
+      `Pre-pin fail-closed needs /embed/chat CSP and widget. status=${chat.status} csp=${Boolean(chat.headers.get("content-security-policy"))}. Cases: unknown app, registry 404/error, flag off, unregistered origin, ancestor mismatch. Widget must post NOTHING.`,
       ["2", "D1"],
     );
   }
@@ -330,22 +346,41 @@ async function journey1(state, pieces, browser, evidenceDir, id = "1") {
   const page = await unreg.newPage();
   await page.goto(state.UNREG_URL, { waitUntil: "domcontentloaded" });
   await page.waitForTimeout(1500);
+  const unregMessages = await page.evaluate(() => window.__gramHostMessages ?? []);
   await page.screenshot({ path: join(evidenceDir, `${id}-unregistered.png`), fullPage: true });
   await unreg.close();
+  if (unregMessages.length > 0) {
+    return failed(id, `unregistered host received ${unregMessages.length} widget posts; pre-pin must post NOTHING`);
+  }
+  if (state.GRAM_EMBED_DEV_ORIGINS !== state.HOST_URL) {
+    return failed(id, "GRAM_EMBED_DEV_ORIGINS is not exactly the demo host origin");
+  }
+  if ((state.GRAM_EMBED_DEV_ORIGINS || "").includes(new URL(state.UNREG_URL).host)) {
+    return failed(id, "GRAM_EMBED_DEV_ORIGINS includes the unregistered host");
+  }
+  return blocked(id, "Item 2 widget/CSP present check incomplete on this tree.", ["2", "D1"]);
+}
 
-  if (report.chatFrameAncestors !== "frame-ancestors 'none'" && pieces.messagingApps) {
-    // Registered verify origin may be listed; unregistered host must still be refused.
+async function journey1b(pieces) {
+  if (widgetMissing(pieces)) {
+    return blocked(
+      "1b",
+      `Post-pin fail-closed needs a pinned widget. Bad schema/oversize/rate-limit from the pinned host must get error{${POST_PIN_RECOVERABLE.join("|")}} and be dropped.`,
+      ["2"],
+    );
   }
-  if (!pieces.messagingApps) {
-    if (unknown.status !== 404) {
-      return failed(id, `flag/capability off but embed-origins returned ${unknown.status}, expected identical 404`);
-    }
-    if (report.chatFrameAncestors !== "frame-ancestors 'none'") {
-      return failed(id, `flag off but /embed/chat frame-ancestors is ${report.chatFrameAncestors}`);
-    }
-    return passed(id, "Flag off: embed-origins 404 and frame-ancestors 'none'");
+  return blocked("1b", "Widget present; live post-pin error checks need a framed session.", ["2"]);
+}
+
+async function journey1c(pieces) {
+  if (widgetMissing(pieces)) {
+    return blocked(
+      "1c",
+      "After pin, registry removal of the app or origin must make the widget inert with no further posts (embed §0, refetch every 60s).",
+      ["2", "D1"],
+    );
   }
-  return blocked(id, "Registry origins for the verify app are not approved on this tree.", ["D1"]);
+  return blocked("1c", "Widget present; registry-removal inert check needs an approved verify app.", ["D1"]);
 }
 
 async function journey2(state, pieces, browser, evidenceDir, seed, needles) {
@@ -364,19 +399,17 @@ async function journey3(state, pieces, browser, evidenceDir) {
   const messages = await page.evaluate(() => window.__gramHostMessages ?? []);
   writeFileSync(join(evidenceDir, "3-pre-consent-events.json"), JSON.stringify(messages, null, 2));
   await context.close();
-  const types = messages
-    .map((entry) => entry.data && entry.data.type)
-    .filter(Boolean);
+  const types = messages.map((entry) => entry.data && entry.data.type).filter(Boolean);
   const illegal = types.filter((type) => !PRE_CONSENT_EVENTS.includes(type));
   if (illegal.length) return failed("3", `pre-consent host received ${illegal.join(",")}`);
   return passed("3", `pre-consent events only: ${types.join(",") || "(none yet)"}`);
 }
 
-async function journey4(state, pieces) {
+async function journey4(pieces) {
   if (widgetMissing(pieces) || !pieces.embedMessagesParser) {
     return blocked(
       "4",
-      "Item 2 missing: widget and @gram/protocol embed-messages.ts parser. Contract drops bad schema and >2 KB both directions.",
+      "Item 2 missing: widget and @gram/protocol embed-messages.ts. After pin, bad schema or >2 KB → error{BAD_MESSAGE}.",
       ["2"],
     );
   }
@@ -384,12 +417,8 @@ async function journey4(state, pieces) {
 }
 
 async function journey5(pieces) {
-  if (!pieces.loaderPresent && !pieces.chatWidget) {
-    return blocked("5", "Item 2 loader/widget missing; cannot prove targetOrigin is exact and never '*'.", ["2"]);
-  }
-  const loaderPath = join(repoRoot, "packages/embed");
-  if (!existsSync(loaderPath)) {
-    return blocked("5", "packages/embed is absent, so loader targetOrigin cannot be inspected.", ["2"]);
+  if (!pieces.loaderPresent) {
+    return blocked("5", "Item 2 loader missing; cannot prove targetOrigin is exact and never '*'.", ["2"]);
   }
   return blocked("5", "Loader package present; runtime targetOrigin capture not wired until mount works.", ["2"]);
 }
@@ -398,11 +427,37 @@ async function journey6(pieces) {
   if (!pieces.loaderPresent) {
     return blocked(
       "6",
-      "Item 2 @gram/embed loader missing. Loader must accept only Gram origin (prod https://app.usegram.app; local verify uses launched web origin) and event.source === iframe.contentWindow.",
+      `Item 2 ${EMBED_DEV_ENTRY} missing. Dev entry may honor gramOrigin / globalThis.GRAM_EMBED_ORIGIN. Prod ${EMBED_PROD_ENTRY} ignores both. Loader accepts only matching origin and event.source === iframe.contentWindow.`,
       ["2"],
     );
   }
   return blocked("6", "Loader present; origin/source rejection needs a live mount.", ["2"]);
+}
+
+async function journey6prod(pieces) {
+  if (!pieces.loaderPresent) {
+    return blocked(
+      "6prod",
+      `Prod ${EMBED_PROD_ENTRY} is absent. When it lands, mount({ gramOrigin }) and globalThis.GRAM_EMBED_ORIGIN must be ignored.`,
+      ["2"],
+    );
+  }
+  return blocked("6prod", "Prod loader present; ignore-override check needs the built prod entry.", ["2"]);
+}
+
+async function journeyDevOriginsProd(pieces) {
+  if (!pieces.prodDevOriginsSource) {
+    return blocked(
+      "dev-origins-prod",
+      `${EMBED_DEV_ORIGINS_ENV} is not in product source yet. Contract §2: production ignores the variable, and a test asserts that.`,
+      ["2"],
+    );
+  }
+  return blocked(
+    "dev-origins-prod",
+    `${EMBED_DEV_ORIGINS_ENV} appears in source; production ignore test is not runnable from this harness yet.`,
+    ["2"],
+  );
 }
 
 async function journey7(pieces) {
@@ -416,11 +471,23 @@ async function journey7(pieces) {
   return blocked("7", "Loader present; 11th open() check needs a live widget.", ["2"]);
 }
 
-function journey8() {
-  return skipped(
-    "8",
-    "CONTRACT_embed.md §6 HashPack in-app browser is v1.1; pairing path not filled in. Not run.",
+async function journey8(state, pieces, evidenceDir) {
+  const chat = await fetchText(embedChatUrl(state.WEB_URL.replace(/\/$/, "")));
+  const ancestors = frameAncestors(chat.headers.get("content-security-policy") || "");
+  writeFileSync(
+    join(evidenceDir, "8-frame-ancestors.json"),
+    JSON.stringify({ status: chat.status, ancestors, hashpackInAncestors: /hashpack/i.test(ancestors || "") }, null, 2),
   );
+  if (ancestors && /hashpack/i.test(ancestors)) {
+    return failed("8", `frame-ancestors includes a wallet origin: ${ancestors}`);
+  }
+  if (!ancestors) {
+    return skipped(
+      "8",
+      "CONTRACT_embed.md §6 v1: HashPack uses a top-level popup with noopener,noreferrer; no wallet origins in frame-ancestors; every ancestor equals the pinned host. Popup/session path skipped. frame-ancestors check BLOCKED until /embed/chat CSP exists.",
+    );
+  }
+  return passed("8", "frame-ancestors has no HashPack/wallet origin");
 }
 
 async function main() {
@@ -448,8 +515,9 @@ async function main() {
   pieces.livePairing = live.pairing;
   pieces.liveComposer = live.composer;
   pieces.liveSrc = live.src;
+  pieces.liveMessages = live.messages;
   pieces.chatWidget = pieces.chatWidget || live.chatWidget;
-  writeFileSync(join(evidenceDir, "prereqs.json"), JSON.stringify({ pieces, ambiguities: CONTRACT_AMBIGUITIES }, null, 2));
+  writeFileSync(join(evidenceDir, "prereqs.json"), JSON.stringify({ pieces, gaps: CONTRACT_GAPS }, null, 2));
 
   const hostPreview = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   const hostPage = await hostPreview.newPage();
@@ -466,19 +534,24 @@ async function main() {
   results.push(await journeyD(state, pieces, browser, evidenceDir, seed, needles));
   results.push(await journeyE(state, pieces));
   results.push(await journeyF(state, pieces, browser, evidenceDir));
-  results.push(await journey1(state, pieces, browser, evidenceDir, "1"));
+  results.push(await journey1a(state, pieces, browser, evidenceDir, "1a"));
+  results.push(await journey1b(pieces));
+  results.push(await journey1c(pieces));
   results.push(await journey2(state, pieces, browser, evidenceDir, seed, needles));
   results.push(await journey3(state, pieces, browser, evidenceDir));
-  results.push(await journey4(state, pieces));
+  results.push(await journey4(pieces));
   results.push(await journey5(pieces));
   results.push(await journey6(pieces));
+  results.push(await journey6prod(pieces));
+  results.push(await journeyDevOriginsProd(pieces));
   results.push(await journey7(pieces));
-  results.push(journey8());
+  results.push(await journey8(state, pieces, evidenceDir));
 
   await browser.close();
 
   const summary = {
     feature: "embed-messaging",
+    contract: "CONTRACT_embed.md v1.0.2",
     commit: state.COMMIT,
     webUrl: state.WEB_URL,
     apiUrl: state.API_URL,
@@ -493,7 +566,7 @@ async function main() {
     canary,
     probeSelfTest,
     pieces,
-    ambiguities: CONTRACT_AMBIGUITIES,
+    gaps: CONTRACT_GAPS,
     journeys: results,
   };
   writeFileSync(join(evidenceDir, "result.json"), JSON.stringify(summary, null, 2));

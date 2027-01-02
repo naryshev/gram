@@ -62,6 +62,10 @@ if [[ -n "${UNREG_URL:-}" ]]; then
   pid_alive "${UNREG_PID:-}" || fail "unregistered host pid ${UNREG_PID:-} is not running"
   curl -fsS "$UNREG_URL/" | grep -q "Oak desk lamp" || fail "unregistered host did not return the listing page"
 fi
+if [[ -n "${GRAM_EMBED_DEV_ORIGINS:-}" ]]; then
+  [[ "$GRAM_EMBED_DEV_ORIGINS" == "$HOST_URL" ]] || fail "GRAM_EMBED_DEV_ORIGINS must be the demo host origin only"
+  [[ "$GRAM_EMBED_DEV_ORIGINS" != *"$UNREG_URL"* ]] || fail "GRAM_EMBED_DEV_ORIGINS must not include the unregistered host"
+fi
 
 migrated="$("$PG_BIN/psql" "$DATABASE_URL" -tAc "SELECT count(*) FROM schema_migrations")"
 [[ "$migrated" -ge 20 ]] || fail "database is not migrated (schema_migrations=$migrated)"
@@ -84,5 +88,6 @@ echo "  web $WEB_URL pid $WEB_PID port-owner ${web_owner:-unknown}"
 if [[ -n "${HOST_URL:-}" ]]; then
   echo "  host $HOST_URL pid ${HOST_PID:-unknown}"
   echo "  unreg $UNREG_URL pid ${UNREG_PID:-unknown}"
+  echo "  GRAM_EMBED_DEV_ORIGINS ${GRAM_EMBED_DEV_ORIGINS:-unset}"
 fi
 echo "  db  $DATABASE_URL migrated=$migrated latest=$latest"

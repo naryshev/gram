@@ -1,8 +1,8 @@
-/* Third-party host. Uses @gram/embed when present. No wallet keys. Probe records every window message. */
+/* Third-party host. Uses @gram/embed/dev when present. No wallet keys. */
 (function () {
   const cfg = window.__GRAM_VERIFY_HOST__ || {};
   const gramOrigin = String(cfg.gramOrigin || "").replace(/\/$/, "");
-  const appId = String(cfg.appId || "verify-demo");
+  const appId = String(cfg.appId || "dapp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
   const status = document.getElementById("embed-status");
   const root = document.getElementById("gram-embed-root");
   const originEl = document.getElementById("host-origin");
@@ -48,13 +48,18 @@
   }
 
   function loaderGlobal() {
-    return window.GramEmbed || window.gramEmbed || null;
+    return window.GramEmbedDev || window.GramEmbed || window.gramEmbed || null;
   }
 
   async function tryLoader() {
+    globalThis.GRAM_EMBED_ORIGIN = gramOrigin;
     const embed = loaderGlobal();
     if (!embed || typeof embed.mount !== "function") return false;
-    const widget = embed.mount(root, { app: appId, theme: cfg.theme || "light" });
+    const widget = embed.mount(root, {
+      app: appId,
+      theme: cfg.theme || "light",
+      gramOrigin: gramOrigin,
+    });
     window.__gramEmbed = widget;
     if (widget && typeof widget.on === "function") {
       widget.on("ready", function () {
@@ -64,7 +69,7 @@
         });
       });
     }
-    setStatus("Mounted @gram/embed");
+    setStatus("Mounted @gram/embed/dev");
     return true;
   }
 

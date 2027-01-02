@@ -37,9 +37,9 @@ What launch does, from an empty data dir:
 1. `initdb` a private Postgres cluster (does not use the shared `5432`/`gram` database).
 2. Drop and recreate `gram_verify` so leftover devices from a previous run cannot fill the 5-device cap.
 3. `NODE_ENV=development DATABASE_URL=... pnpm --filter @gram/api migrate` (SQL files in `apps/api/migrations/`). There is no separate seed SQL; session seed is `seed-session.sh`.
-4. Start the API with `GRAM_VERIFY=1`, `NOTIFY_API_ENABLED=1`, `MESSAGING_APPS_ENABLED=1`, `APP_CONSENT_ENABLED=1`, and `CONVERSATION_CONTEXT_ENABLED=1` (no-ops until those flags exist). Development uses the in-memory fake HCS relay (`HCS_LIVE=0`). Verify mode stamps that relay with wall-clock consensus times so the web client can verify device bindings (`issued-at` must not be ahead of consensus). The fixture registers `/v1/verify/*` only when `NODE_ENV` is `development` or `test`. Production refuses `GRAM_VERIFY`.
+4. Start the API with `GRAM_VERIFY=1`, `NOTIFY_API_ENABLED=1`, `MESSAGING_APPS_ENABLED=1`, `CONVERSATION_CONTEXT_ENABLED=1`, and `GRAM_EMBED_DEV_ORIGINS=http://127.0.0.1:5190` (demo host only; no-ops until those flags exist). Development uses the in-memory fake HCS relay (`HCS_LIVE=0`). Verify mode stamps that relay with wall-clock consensus times so the web client can verify device bindings (`issued-at` must not be ahead of consensus). The fixture registers `/v1/verify/*` only when `NODE_ENV` is `development` or `test`. Production refuses `GRAM_VERIFY`.
 5. Start Vite with the verify runtime. Production builds ignore `VITE_GRAM_VERIFY`.
-6. Start the demo host and unregistered host from `fixtures/demo-host/` on ports `5190` and `5192`. Both frame Gram at `/embed/chat?app=verify-demo&v=1`. Wallet keys are never written on those origins.
+6. Start the demo host and unregistered host from `fixtures/demo-host/` on ports `5190` and `5192`. Both frame Gram at `/embed/chat?app=dapp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&v=1`. `GRAM_EMBED_DEV_ORIGINS` lists only the demo host. Wallet keys are never written on those origins.
 7. Install `playwright-core` into `/tmp/gram-verify/playwright` if needed (drives system Chrome).
 
 Ready means usable, not merely a bound port:
@@ -109,7 +109,7 @@ Real selectors and routes:
 - Composer: textbox `Message` (exact; `Search messages` also matches a substring), button `Send message`, `Composer actions`, menuitem `Send payment`.
 - Settings: heading `Settings`, search `Search settings`, radiogroup `Theme`.
 - Communities: `/servers`, button path New chat → `New community`, dialogs `Create a new community` / `New community`.
-- Embed host: listing `Oak desk lamp`, iframe `/embed/chat?app=verify-demo&v=1`. Loader API is `mount` / `open` / `on` from CONTRACT_embed.md. Consent revoke is `DELETE /v1/me/apps/:appId/chat`. Inject `gram-verify-wallet` only on the Gram web origin.
+- Embed host: listing `Oak desk lamp`, iframe `/embed/chat?app=dapp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&v=1`. Dev loader is `@gram/embed/dev`. Consent flag is `MESSAGING_APPS_ENABLED`. Revoke is `DELETE /v1/me/apps/:appId/chat`. Inject `gram-verify-wallet` only on the Gram web origin.
 
 Feature recipes: [features/README.md](features/README.md).
 

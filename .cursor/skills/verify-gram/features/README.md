@@ -13,4 +13,4 @@ Primary surface: `apps/web`. Drive with headless Chrome against a launched verif
 
 Payments UI is present (`MessageComposer` → `HbarPaymentStepper`). Completing an HBAR transfer still needs HashPack `executeTransaction`, which the verify wallet does not implement.
 
-Embed messaging journeys stay `BLOCKED` until `/embed/chat`, `@gram/embed`, `GET /v1/apps/:dappId/embed-origins`, and `DELETE /v1/me/apps/:appId/chat` land. Current `/embed` is HashPack pairing from #111. Journey 8 is SKIPPED (embed contract §6 v1.1).
+Embed messaging journeys stay `BLOCKED` until `/embed/chat`, `@gram/embed/dev`, `GET /v1/apps/:dappId/embed-origins`, and consent routes under `MESSAGING_APPS_ENABLED` land. Current `/embed` is HashPack pairing from #111. Journey 8 skips the HashPack popup path (embed §6 v1).

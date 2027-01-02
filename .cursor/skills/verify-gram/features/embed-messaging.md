@@ -2,22 +2,22 @@
 
 ## Sub-features
 
-- Demo host mounts `@gram/embed` (`mount(el, { app, theme })`) and calls `open({ peer, context })`
-- Iframe `src=/embed/chat?app=<dappId>&v=1` only; `referrerpolicy=strict-origin`; contract sandbox/allow
-- Canary send/receive in the Gram-origin widget; same message in the Gram app tagged `via <App>`
-- Host probe for message text, names, and keys, including a `window` message listener
-- Consent revoke via `DELETE /v1/me/apps/:appId/chat`
-- `frame-ancestors` fail-closed: unregistered origin, registry 404, registry error, flag off
-- Pre-consent events, schema/2 KB drops, exact `targetOrigin`, loader origin+source checks, `open` 10/min
-- HashPack in-app browser (§6) documented as v1.1, not run
+- Demo host uses `@gram/embed/dev` (`mount(el, { app, theme, gramOrigin })`, `globalThis.GRAM_EMBED_ORIGIN`)
+- Iframe `/embed/chat?app=<dappId>&v=1` with `dappId` `^dapp_[0-9a-f]{32}$`
+- Local origins via `GRAM_EMBED_DEV_ORIGINS` (demo host only)
+- Canary in the widget and in the Gram app tagged `via <App>`
+- Host probe for text, names, and keys
+- Consent: `MESSAGING_APPS_ENABLED`; `GET/PUT/DELETE /v1/me/apps/:appId/chat`; `DELETE /v1/me/apps/:appId`
+- Two-stage fail-closed: pre-pin posts nothing; post-pin `BAD_MESSAGE|PEER_INVALID|RATE_LIMITED`; later registry removal inert
+- HashPack v1: popup `noopener,noreferrer`; no wallet origins in `frame-ancestors`
 
 ## How to get to it (user POV)
 
-1. Open a registered host. The host loads Gram from Gram's origin. Keys stay on Gram.
-2. Consent inside the iframe. Host calls `open` with peer and listing context.
-3. Send a message. Open Gram on another device: thread shows `via <App>`.
-4. Revoke chat consent in Gram (`DELETE /v1/me/apps/:appId/chat`). Embed cannot open threads.
-5. An unregistered origin cannot frame `/embed/chat`.
+1. Open the registered demo host. Keys stay on Gram origin.
+2. Consent inside the iframe. Host `open`s the seller with listing context.
+3. Send a message. Another Gram device shows the thread `via <App>`.
+4. Revoke chat consent. Embed cannot open threads.
+5. Unregistered origin cannot frame `/embed/chat`.
 
 ## Driving it with Playwright
 
@@ -30,26 +30,27 @@
 
 | Journey | End state |
 | --- | --- |
-| a | Loader `ready` then `open`; widget shows peer thread |
-| b | Canary in A's widget appears in B's widget |
-| c | Canary in B's Gram app on another context; `via <App>` |
-| d / 2 | Canary, names, keys absent from host DOM, postMessage, storage, network; iframe DOM throws |
-| e | After `DELETE /v1/me/apps/:appId/chat` (`chat: "revoked"`), widget `consentRequired` and/or `error{CONSENT_REVOKED}`; link without consent is `403 CONSENT_REQUIRED` |
-| f / 1 | Unregistered origin unframeable; registry 404, error, and flag off all yield `frame-ancestors 'none'` |
-| 3 | Before consent, host only sees `ready`, `consentRequired`, `resize`, `error` |
-| 4 | Bad schema or >2 KB dropped both directions |
-| 5 | `targetOrigin` exact; never `*`; never a prefix match |
-| 6 | Loader drops messages whose origin is not the Gram origin or whose `source` is not the iframe |
-| 7 | 11th `open` in a minute → `error{RATE_LIMITED}` |
-| 8 | SKIPPED: CONTRACT_embed.md §6 is v1.1 |
-
-Missing pieces are `BLOCKED`. `FAIL` means the piece exists and the end state is wrong.
+| a | Dev loader `ready` then `open` |
+| b | Canary received in B's widget |
+| c | Canary in Gram app on another context; `via <App>` |
+| d / 2 | Text, names, keys absent from host surfaces; iframe DOM throws |
+| e | After `DELETE .../chat`, `consentRequired` / `CONSENT_REVOKED`; missing consent `403 CONSENT_REQUIRED` |
+| f / 1a | Pre-pin: unregistered origin, registry 404/error, flag off → inert, posts NOTHING; `frame-ancestors 'none'` |
+| 1b | After pin, bad host messages → `error{BAD_MESSAGE\|PEER_INVALID\|RATE_LIMITED}` |
+| 1c | Later registry removal → inert, no further posts |
+| 3 | Pre-consent events only `ready`, `consentRequired`, `resize`, `error` |
+| 4 | Bad schema / >2 KB after pin → `BAD_MESSAGE` |
+| 5 | `targetOrigin` exact |
+| 6 | Dev loader origin+source checks |
+| 6prod | Prod `@gram/embed` ignores `gramOrigin` and `GRAM_EMBED_ORIGIN` |
+| dev-origins-prod | Production ignores `GRAM_EMBED_DEV_ORIGINS` |
+| 7 | 11th `open` → `RATE_LIMITED` |
+| 8 | SKIPPED popup path; fail if CSP lists a wallet origin |
 
 ## Gotchas
 
-- `/embed` (#111) is HashPack pairing. Chat widget is `/embed/chat` (CONTRACT_embed.md §2).
-- Verify `app` id is `verify-demo` (embed §2 regex). Messaging AppId is `dapp_` + 32 hex (§0); those disagree.
-- Local Gram origin is the launched web origin. Production loader origin is `https://app.usegram.app` (embed §1).
+- `/embed` (#111) is HashPack pairing. Widget is `/embed/chat`.
+- Verify app id is `dapp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa`.
+- `GRAM_EMBED_DEV_ORIGINS` is `http://127.0.0.1:5190` only, never `:5192`, never from the registry.
 - Inject `gram-verify-wallet` only on the Gram web origin.
-- `GET /v1/apps/:dappId/embed-origins` flag is `MESSAGING_APPS_ENABLED`. Consent flag is `APP_CONSENT_ENABLED`. Context flag is `CONVERSATION_CONTEXT_ENABLED`.
-- Probe self-test leaks canary, a name, and a key, then drops the scratch servers.
+- Messaging §6.1 still names `APP_CONSENT_ENABLED`; embed v1.0.2 uses `MESSAGING_APPS_ENABLED`.

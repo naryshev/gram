@@ -94,8 +94,8 @@ DATABASE_URL="postgres://${PGUSER_NAME}:${PGPASSWORD_VALUE}@127.0.0.1:${PGPORT}/
   GRAM_VERIFY=1 \
   NOTIFY_API_ENABLED="${NOTIFY_API_ENABLED:-1}" \
   MESSAGING_APPS_ENABLED="${MESSAGING_APPS_ENABLED:-1}" \
-  APP_CONSENT_ENABLED="${APP_CONSENT_ENABLED:-1}" \
   CONVERSATION_CONTEXT_ENABLED="${CONVERSATION_CONTEXT_ENABLED:-1}" \
+  GRAM_EMBED_DEV_ORIGINS="http://127.0.0.1:${HOST_PORT}" \
   LOG_LEVEL=info \
   pnpm --filter @gram/api exec tsx src/index.ts
 ) >"$RUN_ROOT/logs/api.log" 2>&1 &
@@ -118,6 +118,7 @@ curl -fsS "http://127.0.0.1:${API_PORT}/v1/verify/status" >/dev/null
   cd "$REPO_ROOT"
   VITE_GRAM_API_URL="http://127.0.0.1:${API_PORT}" \
   VITE_GRAM_VERIFY=1 \
+  GRAM_EMBED_DEV_ORIGINS="http://127.0.0.1:${HOST_PORT}" \
   pnpm --filter @gram/web exec vite --host 127.0.0.1 --port "$WEB_PORT" --strictPort
 ) >"$RUN_ROOT/logs/web.log" 2>&1 &
 WEB_PID=$!
@@ -185,6 +186,7 @@ API_URL=http://127.0.0.1:$API_PORT
 WEB_URL=http://127.0.0.1:$WEB_PORT
 HOST_URL=http://127.0.0.1:$HOST_PORT
 UNREG_URL=http://127.0.0.1:$UNREG_PORT
+GRAM_EMBED_DEV_ORIGINS=http://127.0.0.1:$HOST_PORT
 COMMIT=$COMMIT
 EVIDENCE_ROOT=$EVIDENCE_ROOT
 PW_DIR=$PW_DIR
