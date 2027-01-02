@@ -445,6 +445,12 @@ export function isTransientNetworkError(cause: unknown): boolean {
   );
 }
 
+export function isTransientInboxError(cause: unknown): boolean {
+  if (isTransientNetworkError(cause)) return true;
+  if (cause instanceof ApiError && (cause.status === 429 || cause.status >= 500)) return true;
+  return cause instanceof Error && cause.message === CONNECTION_INTERRUPTED_MESSAGE;
+}
+
 export interface ChatServiceOptions {
   apiUrl?: string | null;
   fetch?: typeof fetch;
@@ -2838,6 +2844,16 @@ export function createChatService(
     }
   }
 
+  const INBOX_HOLD_NOTICE_ATTEMPTS = 3;
+  const INBOX_HOLD_MAX_ATTEMPTS = 10;
+  const INBOX_HOLD_MAX_MS = 5 * 60_000;
+  const INBOX_HOLD_DELAY_NOTICE =
+    "Some new chat invites are temporarily delayed. Retrying automatically.";
+  const INBOX_HOLD_EXHAUSTED_NOTICE =
+    "A chat invite could not be opened after repeated retries. Ask the sender to message you again.";
+  const inboxHolds = new Map<string, { attempts: number; firstHeldAt: number }>();
+  let inboxSyncNotice: string | null = null;
+
   function resetDirectoryState(): void {
     directoryCursor = 0;
     bindings.length = 0;
@@ -2845,6 +2861,8 @@ export function createChatService(
     activeDevices.clear();
     deviceLabels.clear();
     keyPackageMissUntil.clear();
+    inboxHolds.clear();
+    inboxSyncNotice = null;
   }
 
   function hasUndecryptableFor(accountId: string, threadKey: string): boolean {
@@ -4934,131 +4952,62 @@ export function createChatService(
       if (!inbox || !apiSession) return [];
       const cursors = readAccountJson<Record<string, number>>(CURSOR_KEY, current.accountId, {});
       const after = cursors[inbox] ?? 0;
-      const messages = await readTopic(inbox, after, interactive);
+      const messages = await readTopicPaginated(inbox, after, interactive);
       if (stale()) return [];
       const opened: AccountId[] = [];
       let cursor = after;
-      for (const message of messages) {
-        cursor = Math.max(cursor, message.lastSeq);
-        const envelope = decodeEnvelope(message.payload);
-        if (!envelope || envelope.kind !== EnvelopeKind.MLS_WELCOME) continue;
-        try {
-          if (apiSession) {
-            for (const account of accountsFromWelcomeBody(envelope.body)) {
-              watchedAccounts.add(account);
+      let held = false;
+
+      const processWelcome = async (
+        message: (typeof messages)[number],
+        envelope: NonNullable<ReturnType<typeof decodeEnvelope>>,
+      ): Promise<"advance" | "stale"> => {
+        if (apiSession) {
+          for (const account of accountsFromWelcomeBody(envelope.body)) {
+            watchedAccounts.add(account);
+          }
+          await syncDirectory();
+          if (stale()) return "stale";
+        }
+        const state = await mls.joinWelcome(
+          envelope.body,
+          mls.directory.asOfAt(message.consensusTimestamp),
+        );
+        if (stale()) return "stale";
+        const topicId = readWelcomeTopic(envelope.body);
+        if (!topicId) return "advance";
+        const members = accountsFromState(state);
+        const others = members.filter((account) => account !== current.accountId);
+        const findExisting = (records: GroupRecord[]) =>
+          records.find((item) => item.topicId === topicId);
+        const existing =
+          findExisting([...groups.values()]) ??
+          findExisting(readAccountJson<GroupRecord[]>(GROUP_KEY, current.accountId, []));
+        if (stale()) return "stale";
+        if (!existing && members.length <= 2) {
+          const peer =
+            others.length === 0
+              ? current.accountId
+              : (others[0] ?? peerAccountFromState(state, current.accountId));
+          if (!peer) return "advance";
+          const prev = threads.get(peer);
+          // Never allow a Welcome to hijack an existing DM to a different topic.
+          if (prev && isRemoteTopicId(prev.topicId) && prev.topicId !== topicId) {
+            return "advance";
+          }
+          if (prev?.mls) {
+            if (sameGroupId(prev.mls, state)) {
+              if (prev.mls.groupContext.epoch >= state.groupContext.epoch) return "advance";
+            } else if (peer === current.accountId || hasActivePeerLeaf(prev.mls, peer)) {
+              // Never replace a working DM group while the peer still has an active leaf in it.
+              return "advance";
             }
-            await syncDirectory();
-            if (stale()) return opened;
           }
-          const state = await mls.joinWelcome(
-            envelope.body,
-            mls.directory.asOfAt(message.consensusTimestamp),
-          );
-          if (stale()) return opened;
-          const topicId = readWelcomeTopic(envelope.body);
-          if (!topicId) continue;
-          const members = accountsFromState(state);
-          const others = members.filter((account) => account !== current.accountId);
-          const findExisting = (records: GroupRecord[]) =>
-            records.find((item) => item.topicId === topicId);
-          const existing =
-            findExisting([...groups.values()]) ??
-            findExisting(readAccountJson<GroupRecord[]>(GROUP_KEY, current.accountId, []));
-          if (stale()) return opened;
-          if (!existing && members.length <= 2) {
-            const peer =
-              members.length === 1 && members[0] === current.accountId
-                ? current.accountId
-                : (others[0] ?? peerAccountFromState(state, current.accountId));
-            if (!peer) continue;
-            const prev = threads.get(peer);
-            // Never allow a Welcome to hijack an existing DM to a different topic.
-            if (prev && isRemoteTopicId(prev.topicId) && prev.topicId !== topicId) {
-              continue;
-            }
-            if (prev?.mls) {
-              if (sameGroupId(prev.mls, state)) {
-                if (prev.mls.groupContext.epoch >= state.groupContext.epoch) continue;
-              } else if (peer === current.accountId || hasActivePeerLeaf(prev.mls, peer)) {
-                // Never replace a working DM group while the peer still has an active leaf in it.
-                continue;
-              }
-            }
-            const thread = {
-              topicId,
-              mls: state,
-              cursor: prev?.mls ? prev.cursor : 0,
-              startedAt: prev?.startedAt ?? message.consensusTimestamp,
-            };
-            const starts = readAccountJson<Record<string, string>>(
-              THREAD_START_KEY,
-              current.accountId,
-              {},
-            );
-            if (!starts[topicId]) {
-              starts[topicId] = thread.startedAt;
-              writeAccountJson(THREAD_START_KEY, current.accountId, starts);
-            }
-            threads.set(peer, thread);
-            await persistThread(peer, thread);
-            if (stale()) return opened;
-            const stored = readAccountJson<Record<string, string>>(
-              THREAD_KEY,
-              current.accountId,
-              {},
-            );
-            stored[peer] = topicId;
-            writeAccountJson(THREAD_KEY, current.accountId, stored);
-            opened.push(peer);
-            continue;
-          }
-          const welcomeName = `Group with ${others.join(", ")}`;
-          // The server sync (GET /v1/conversations) may already have added this group
-          // under the server conversation id before its Welcome was processed. Reuse
-          // that record (by topicId) instead of creating a duplicate UUID group.
-          const group: GroupRecord = existing
-            ? {
-                ...existing,
-                // Upgrade the server-sync placeholder name; keep any real local name.
-                name: isPlaceholderGroupName(existing.name, topicId)
-                  ? welcomeName
-                  : existing.name,
-                members: [...new Set([...existing.members, ...members])],
-              }
-            : {
-                id: newConversationId(),
-                name: welcomeName,
-                topicId,
-                owner: others[0] ?? current.accountId,
-                members,
-                kind: "group",
-              };
-          if (stale()) {
-            // Keep the joined group for this account's next login, without touching
-            // the shared maps now owned by another account (or cleared by logout).
-            mergeStoredGroups(current.accountId, [group]);
-            return opened;
-          }
-          hydrateLocalGroups(current.accountId);
-          groups.set(group.id, group);
-          persistGroups(current.accountId);
-          const prevGroupThread = threads.get(`group:${group.id}`);
-          if (
-            prevGroupThread &&
-            isRemoteTopicId(prevGroupThread.topicId) &&
-            prevGroupThread.topicId !== topicId
-          ) {
-            continue;
-          }
-          if (prevGroupThread?.mls) {
-            if (!sameGroupId(prevGroupThread.mls, state)) continue;
-            if (prevGroupThread.mls.groupContext.epoch >= state.groupContext.epoch) continue;
-          }
-          const groupThread = {
+          const thread = {
             topicId,
             mls: state,
-            cursor: prevGroupThread?.mls ? prevGroupThread.cursor : 0,
-            startedAt: prevGroupThread?.startedAt ?? message.consensusTimestamp,
+            cursor: prev?.mls ? prev.cursor : 0,
+            startedAt: prev?.startedAt ?? message.consensusTimestamp,
           };
           const starts = readAccountJson<Record<string, string>>(
             THREAD_START_KEY,
@@ -5066,18 +5015,157 @@ export function createChatService(
             {},
           );
           if (!starts[topicId]) {
-            starts[topicId] = groupThread.startedAt;
+            starts[topicId] = thread.startedAt;
             writeAccountJson(THREAD_START_KEY, current.accountId, starts);
           }
-          threads.set(`group:${group.id}`, groupThread);
-          await persistThread(`group:${group.id}`, groupThread);
-          if (stale()) return opened;
-          opened.push(group.id);
-        } catch {
-          // Ignore Welcomes for another device or already-joined groups.
+          threads.set(peer, thread);
+          await persistThread(peer, thread);
+          if (stale()) return "stale";
+          const stored = readAccountJson<Record<string, string>>(
+            THREAD_KEY,
+            current.accountId,
+            {},
+          );
+          stored[peer] = topicId;
+          writeAccountJson(THREAD_KEY, current.accountId, stored);
+          opened.push(peer);
+          return "advance";
         }
+        const welcomeName = `Group with ${others.join(", ")}`;
+        // The server sync (GET /v1/conversations) may already have added this group
+        // under the server conversation id before its Welcome was processed. Reuse
+        // that record (by topicId) instead of creating a duplicate UUID group.
+        const group: GroupRecord = existing
+          ? {
+              ...existing,
+              // Upgrade the server-sync placeholder name; keep any real local name.
+              name: isPlaceholderGroupName(existing.name, topicId)
+                ? welcomeName
+                : existing.name,
+              members: [...new Set([...existing.members, ...members])],
+            }
+          : {
+              id: newConversationId(),
+              name: welcomeName,
+              topicId,
+              owner: others[0] ?? current.accountId,
+              members,
+              kind: "group",
+            };
+        if (stale()) {
+          // Keep the joined group for this account's next login, without touching
+          // the shared maps now owned by another account (or cleared by logout).
+          mergeStoredGroups(current.accountId, [group]);
+          return "stale";
+        }
+        hydrateLocalGroups(current.accountId);
+        groups.set(group.id, group);
+        persistGroups(current.accountId);
+        const prevGroupThread = threads.get(`group:${group.id}`);
+        if (
+          prevGroupThread &&
+          isRemoteTopicId(prevGroupThread.topicId) &&
+          prevGroupThread.topicId !== topicId
+        ) {
+          return "advance";
+        }
+        if (prevGroupThread?.mls) {
+          if (!sameGroupId(prevGroupThread.mls, state)) return "advance";
+          if (prevGroupThread.mls.groupContext.epoch >= state.groupContext.epoch) return "advance";
+        }
+        const groupThread = {
+          topicId,
+          mls: state,
+          cursor: prevGroupThread?.mls ? prevGroupThread.cursor : 0,
+          startedAt: prevGroupThread?.startedAt ?? message.consensusTimestamp,
+        };
+        const starts = readAccountJson<Record<string, string>>(
+          THREAD_START_KEY,
+          current.accountId,
+          {},
+        );
+        if (!starts[topicId]) {
+          starts[topicId] = groupThread.startedAt;
+          writeAccountJson(THREAD_START_KEY, current.accountId, starts);
+        }
+        threads.set(`group:${group.id}`, groupThread);
+        await persistThread(`group:${group.id}`, groupThread);
+        if (stale()) return "stale";
+        opened.push(group.id);
+        return "advance";
+      };
+
+      for (const message of messages) {
+        const envelope = decodeEnvelope(message.payload);
+        if (!envelope || envelope.kind !== EnvelopeKind.MLS_WELCOME) {
+          cursor = Math.max(cursor, message.lastSeq);
+          continue;
+        }
+        const holdKey = `${current.accountId}:${inbox}:${message.lastSeq}`;
+        let retriedAuth = false;
+        while (true) {
+          try {
+            const outcome = await processWelcome(message, envelope);
+            if (outcome === "stale") return opened;
+            inboxHolds.delete(holdKey);
+            cursor = Math.max(cursor, message.lastSeq);
+            break;
+          } catch (cause) {
+            if (stale()) return opened;
+            let activeCause: unknown = cause;
+            if (
+              !retriedAuth &&
+              activeCause instanceof ApiError &&
+              activeCause.status === 401 &&
+              apiSession?.tokens?.refresh
+            ) {
+              retriedAuth = true;
+              try {
+                await apiSession.refresh();
+                if (stale()) return opened;
+                continue;
+              } catch (refreshCause) {
+                if (stale()) return opened;
+                activeCause = refreshCause;
+              }
+            }
+            const isAuth401 = activeCause instanceof ApiError && activeCause.status === 401;
+            if (isTransientInboxError(activeCause) || isAuth401) {
+              const now = Date.now();
+              const prevHold = inboxHolds.get(holdKey);
+              const attempts = (prevHold?.attempts ?? 0) + 1;
+              const firstHeldAt = prevHold?.firstHeldAt ?? now;
+              if (
+                attempts >= INBOX_HOLD_MAX_ATTEMPTS ||
+                now - firstHeldAt >= INBOX_HOLD_MAX_MS
+              ) {
+                inboxHolds.delete(holdKey);
+                cursor = Math.max(cursor, message.lastSeq);
+                inboxSyncNotice = INBOX_HOLD_EXHAUSTED_NOTICE;
+                notifyRealtime();
+                break;
+              }
+              inboxHolds.set(holdKey, { attempts, firstHeldAt });
+              if (attempts >= INBOX_HOLD_NOTICE_ATTEMPTS) {
+                inboxSyncNotice = INBOX_HOLD_DELAY_NOTICE;
+                notifyRealtime();
+              }
+              held = true;
+              break;
+            }
+            // Non-transient error (Welcome for another device or already-joined group): skip past it.
+            inboxHolds.delete(holdKey);
+            cursor = Math.max(cursor, message.lastSeq);
+            break;
+          }
+        }
+        if (held) break;
       }
       if (stale()) return opened;
+      if (!held && inboxHolds.size === 0 && inboxSyncNotice === INBOX_HOLD_DELAY_NOTICE) {
+        inboxSyncNotice = null;
+        notifyRealtime();
+      }
       cursors[inbox] = cursor;
       writeAccountJson(CURSOR_KEY, current.accountId, cursors);
       topicSync?.update(watchedTopics());
@@ -8932,7 +9020,8 @@ export function createChatService(
     },
 
     relayNotice() {
-      return apiSession ? null : MISSING_API_NOTICE;
+      if (!apiSession) return MISSING_API_NOTICE;
+      return inboxSyncNotice;
     },
 
     listServers() {
