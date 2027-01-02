@@ -3342,8 +3342,8 @@ export function createChatService(
     const pending = thread.pendingCommit;
     if (!pending) return false;
     if (message.lastSeq !== pending.postedSeq) {
-      if (message.lastSeq > pending.postedSeq || isPendingCommitExpired(pending)) {
-        // Posted sequence was skipped/dropped by the relay or TTL expired without seeing postedSeq: clear.
+      if (message.lastSeq > pending.postedSeq) {
+        // Posted sequence was skipped/dropped by the relay: clear so sending never deadlocks.
         thread.pendingCommit = null;
         await persistPendingCommit(accountId, thread.topicId, null);
       }

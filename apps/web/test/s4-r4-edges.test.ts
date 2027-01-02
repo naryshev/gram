@@ -283,11 +283,16 @@ describe("S4 / R4 MLS sync edge cases (Issues 2, 5, 9, garbage-after-gap)", { ti
       /confirm commit ordering/i,
     );
 
+    // Bob1 applies Alice's posted commit (advancing Bob1 to epoch E+1) BEFORE Alice reads it back at +61s.
+    await on(bob1, () => bob1.chat.loadThread(ALICE));
+
     // Advance clock 61s past the 60s TTL, then release the relay so the exact commit is returned on the next read!
     const realNow = Date.now.bind(Date);
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 61_000);
     try {
       hideCommit = false;
+      // First read at +61s MUST adopt pendingCommit on exact postedSeq match (not drop it due to TTL)!
+      await on(alice, () => alice.chat.loadThread(BOB));
       countCommits = true;
       await on(alice, () => alice.chat.sendText(BOB, "after-61s-adopt"));
       countCommits = false;
@@ -297,7 +302,10 @@ describe("S4 / R4 MLS sync edge cases (Issues 2, 5, 9, garbage-after-gap)", { ti
       nowSpy.mockRestore();
     }
 
+    await on(bob2, () => bob2.chat.pollInbox());
     const b1 = texts(await on(bob1, () => bob1.chat.loadThread(ALICE)));
+    const b2 = texts(await on(bob2, () => bob2.chat.loadThread(ALICE)));
     expect(b1).toContain("after-61s-adopt");
+    expect(b2).toContain("after-61s-adopt");
   });
 });
