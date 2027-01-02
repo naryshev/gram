@@ -30,7 +30,13 @@ export async function putKeyPackages(
   if (!device[0] || device[0].status !== "active") {
     throw new HttpError(401, ErrorCode.DEVICE_NOT_ACTIVE, "device is not active");
   }
-  let stored = 0;
+  const rows: Array<{
+    id: string;
+    account: string;
+    deviceId: string;
+    blob: string;
+    lastResort: boolean;
+  }> = [];
   for (let i = 0; i < packages.length; i++) {
     const blob = packages[i];
     if (!blob) continue;
@@ -38,9 +44,23 @@ export async function putKeyPackages(
     if (!raw || raw.length === 0 || raw.length > MAX_KEYPACKAGE_BYTES) {
       throw new HttpError(400, ErrorCode.INVALID_REQUEST, "key package bytes are invalid");
     }
-    const isLast = lastResort && i === packages.length - 1;
-    if (isLast) {
-      await db
+    rows.push({
+      id: randomNonce(),
+      account,
+      deviceId,
+      blob,
+      lastResort: lastResort && i === packages.length - 1,
+    });
+  }
+  if (rows.length === 0) return { stored: 0 };
+
+  const hasLastResort = rows.some((row) => row.lastResort);
+  await db.transaction(async (tx) => {
+    if (hasLastResort) {
+      await tx.execute(
+        sql`SELECT pg_advisory_xact_lock(hashtext(${`gram:kp:${account}:${deviceId}`}))`,
+      );
+      await tx
         .delete(keyPackages)
         .where(
           and(
@@ -51,16 +71,9 @@ export async function putKeyPackages(
           ),
         );
     }
-    await db.insert(keyPackages).values({
-      id: randomNonce(),
-      account,
-      deviceId,
-      blob,
-      lastResort: isLast,
-    });
-    stored += 1;
-  }
-  return { stored };
+    await tx.insert(keyPackages).values(rows);
+  });
+  return { stored: rows.length };
 }
 
 async function claimOne(
