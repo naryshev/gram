@@ -21,6 +21,10 @@ export interface ApiConfig {
   directoryTopic: string | null;
   blobDailyQuotaBytes: number;
   relayMsgsPerMin: number;
+  /** Wallet sign-in v2 issuance. Off until v1+v2 verifiers ship in web and protocol. */
+  walletSigninV2Enabled: boolean;
+  /** Domain pinned in the v2 sign-in message. Never taken from Origin. */
+  walletSigninDomain: string;
   hcs: {
     live: boolean;
     backend: "hedera" | "postgres" | "fake";
@@ -206,6 +210,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     directoryTopic: env.GRAM_DIRECTORY_TOPIC?.trim() || null,
     blobDailyQuotaBytes: Number(env.BLOB_DAILY_QUOTA_BYTES ?? String(DEFAULT_BLOB_QUOTA)),
     relayMsgsPerMin: Number(env.RELAY_MSGS_PER_MIN ?? "30"),
+    walletSigninV2Enabled: parseBooleanFlag(env.WALLET_SIGNIN_V2_ENABLED) ?? false,
+    walletSigninDomain: env.WALLET_SIGNIN_DOMAIN?.trim() || "app.usegram.app",
     hcs: {
       live,
       backend,

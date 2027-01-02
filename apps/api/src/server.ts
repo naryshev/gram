@@ -15,6 +15,8 @@ import type { Database } from "./db/client.js";
 import { EphemeralCleanupWorker } from "./db/cleanup.js";
 import { HttpError, retryAfterSeconds, sendError, zodToHttpError } from "./errors.js";
 import { authRoutes } from "./routes/auth.js";
+import { walletSigninRoutes } from "./routes/wallet-signin.js";
+import { DeviceCapError } from "./auth/wallet-signin.js";
 import { blobRoutes } from "./routes/blobs.js";
 import { deviceRoutes } from "./routes/devices.js";
 import { diagnosticRoutes, enforceDiagnosticsSunset } from "./routes/diagnostics.js";
@@ -141,6 +143,14 @@ const redactPaths = [
   "access",
   "refresh",
   "sig",
+  "signature",
+  "deviceSignature",
+  "devicePubKey",
+  "nonce",
+  "*.signature",
+  "*.deviceSignature",
+  "*.devicePubKey",
+  "*.nonce",
   "token",
   "ticket",
   "jwt",
@@ -264,6 +274,29 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   });
 
   app.setErrorHandler((error, request, reply) => {
+    if (
+      request.method === "POST" &&
+      request.routeOptions.url === "/v1/auth/wallet/verify" &&
+      !(error instanceof HttpError)
+    ) {
+      const e = error as { validation?: unknown; statusCode?: number; code?: string };
+      if (
+        e.statusCode !== 413 &&
+        e.code !== "FST_ERR_CTP_BODY_TOO_LARGE" &&
+        (error instanceof ZodError ||
+          Boolean(e.validation) ||
+          (typeof e.statusCode === "number" && e.statusCode >= 400 && e.statusCode < 500 && e.statusCode !== 429))
+      ) {
+        request.log.info({ reason: "invalid_request" }, "wallet sign-in failed");
+        return sendError(reply, 401, "UNAUTHORIZED", "wallet sign-in failed");
+      }
+    }
+    if (error instanceof DeviceCapError) {
+      return reply.status(409).send({
+        error: { code: error.code, message: error.message },
+        devices: error.devices,
+      });
+    }
     if (error instanceof HttpError) {
       if (error.status === 429 && error.retryAt !== undefined) {
         reply.header("Retry-After", String(retryAfterSeconds(error.retryAt)));
@@ -315,6 +348,14 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
 
   await app.register(diagnosticRoutes);
   await app.register(authRoutes, { db, jwtSecret: config.jwtSecret });
+  if (config.walletSigninV2Enabled) {
+    await app.register(walletSigninRoutes, {
+      db,
+      jwtSecret: config.jwtSecret,
+      runtime: resolved,
+      config,
+    });
+  }
   await app.register(deviceRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(keyPackageRoutes, { db, jwtSecret: config.jwtSecret });
   await app.register(topicRoutes, {

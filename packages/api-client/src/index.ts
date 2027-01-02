@@ -387,3 +387,21 @@ export type {
   ChatThreadStatePatch,
   ClientSettings,
 } from "./chat-state.js";
+
+export {
+  WalletSigninChallengeRequestSchema,
+  WalletSigninChallengeResponseSchema,
+  WalletSigninDeviceCapResponseSchema,
+  WalletSigninInstallationIdSchema,
+  WalletSigninNetworkSchema,
+  WalletSigninNonceSchema,
+  WalletSigninVerifyRequestSchema,
+  WalletSigninVerifyResponseSchema,
+} from "./wallet-signin.js";
+export type {
+  WalletSigninChallengeRequest,
+  WalletSigninChallengeResponse,
+  WalletSigninDeviceCapResponse,
+  WalletSigninVerifyRequest,
+  WalletSigninVerifyResponse,
+} from "./wallet-signin.js";
