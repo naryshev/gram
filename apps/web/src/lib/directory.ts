@@ -9,8 +9,8 @@ import {
   encodeEnvelope,
   encodeKeyBindingBody,
   encodeKeyRevokeBody,
-  parseBindingText,
-  parseRevocationText,
+  parseBindingAny,
+  parseRevocationAny,
   deviceRevokeSigningBytes,
   type AccountId,
   type KeyRevokeBody,
@@ -22,6 +22,14 @@ import type { MirrorClient } from "./mirror.js";
 import { signWalletBinding, signWalletRevocation } from "./wallet-sign.js";
 import { verifyWalletSignature } from "./wallet-verify.js";
 import { isSmallOrderEd25519Key } from "./curve-fallback.js";
+import { allowedWalletSigninDomains } from "./config.js";
+
+export function isAllowedWalletSigninDomain(
+  domain: string,
+  allowed: readonly string[] = allowedWalletSigninDomains(),
+): boolean {
+  return allowed.includes(domain);
+}
 
 export interface VerifiedBinding {
   account: AccountId;
@@ -151,6 +159,7 @@ export async function applyDirectoryMessage(input: {
   message: LedgerMessage;
   activeDevices: Map<string, Set<string>>;
   revoked: Set<string>;
+  allowedDomains?: readonly string[];
 }): Promise<VerifiedBinding | null> {
   if (input.message.topicId !== input.directoryTopic) return null;
   const envelope = decodeEnvelope(input.message.payload);
@@ -158,8 +167,9 @@ export async function applyDirectoryMessage(input: {
   if (envelope.kind === EnvelopeKind.KEY_BINDING) {
     const body = decodeKeyBindingBody(envelope.body);
     if (!body) return null;
-    const binding = parseBindingText(body.text);
+    const binding = parseBindingAny(body.text);
     if (!binding || binding.network !== "mainnet" || binding.dirTopic !== input.directoryTopic) return null;
+    if (binding.version === 2 && !isAllowedWalletSigninDomain(binding.domain, input.allowedDomains)) return null;
     if (!issuedAtOk(binding.issuedAt, input.message.consensusTimestamp)) return null;
     if (!notExpired(binding.expiresAt)) return null;
     const key = await accountKey(input.mirror, binding.account);
@@ -198,8 +208,11 @@ export async function applyDirectoryMessage(input: {
   if (envelope.kind !== EnvelopeKind.KEY_REVOKE) return null;
   const body = decodeKeyRevokeBody(envelope.body);
   if (!body) return null;
-  const revocation = parseRevocationText(body.text);
+  const revocation = parseRevocationAny(body.text);
   if (!revocation || revocation.network !== "mainnet" || revocation.dirTopic !== input.directoryTopic) {
+    return null;
+  }
+  if (revocation.version === 2 && (body.by !== "wallet" || !isAllowedWalletSigninDomain(revocation.domain, input.allowedDomains))) {
     return null;
   }
   if (!issuedAtOk(revocation.issuedAt, input.message.consensusTimestamp)) return null;
@@ -320,10 +333,11 @@ interface DirectoryBindingInput {
   revocation?: DirectoryRevocationInput;
   activeDevices: Map<string, Set<string>>;
   revoked: Set<string>;
+  allowedDomains?: readonly string[];
 }
 
 interface CheckedBinding {
-  binding: NonNullable<ReturnType<typeof parseBindingText>>;
+  binding: NonNullable<ReturnType<typeof parseBindingAny>>;
   raw: Uint8Array;
   key: NonNullable<Awaited<ReturnType<typeof accountKey>>>;
   id: string;
@@ -338,8 +352,9 @@ async function checkDirectoryBinding(
   if (!Number.isSafeInteger(input.sequence) || input.sequence <= 0) return null;
   const bindingTs = parseConsensusTimestamp(input.consensusTimestamp);
   if (!bindingTs) return null;
-  const binding = parseBindingText(input.text);
+  const binding = parseBindingAny(input.text);
   if (!binding || binding.network !== "mainnet" || binding.dirTopic !== input.directoryTopic) return null;
+  if (binding.version === 2 && !isAllowedWalletSigninDomain(binding.domain, input.allowedDomains)) return null;
   if (binding.account !== input.account || binding.deviceId !== input.deviceId) return null;
   if (!issuedAtOk(binding.issuedAt, input.consensusTimestamp)) return null;
   if (!options.allowExpired && !notExpired(binding.expiresAt) && input.status === "active") return null;
@@ -385,7 +400,7 @@ function checkRevocationEnvelope(
   if (!envelope || envelope.offchain || envelope.kind !== EnvelopeKind.KEY_REVOKE) return null;
   const body = decodeKeyRevokeBody(envelope.body);
   if (!body) return null;
-  const revocation = parseRevocationText(body.text);
+  const revocation = parseRevocationAny(body.text);
   if (
     !revocation ||
     revocation.network !== "mainnet" ||
@@ -394,6 +409,9 @@ function checkRevocationEnvelope(
     revocation.deviceId !== binding.deviceId ||
     revocation.deviceSigningKeyHex !== binding.deviceSigningKeyHex
   ) {
+    return null;
+  }
+  if (revocation.version === 2 && (body.by !== "wallet" || !isAllowedWalletSigninDomain(revocation.domain, input.allowedDomains))) {
     return null;
   }
   if (!issuedAtOk(revocation.issuedAt, input.revocation.hcs.consensusTimestamp)) return null;
@@ -517,6 +535,7 @@ export async function applyDirectorySnapshot(input: {
   devices: readonly DirectorySnapshotDevice[];
   activeDevices: Map<string, Set<string>>;
   revoked: Set<string>;
+  allowedDomains?: readonly string[];
 }): Promise<VerifiedBinding[]> {
   const locallyRevokedAtStart = new Set(input.revoked);
   const ordered = [...input.devices].sort(
@@ -546,6 +565,7 @@ export async function applyDirectorySnapshot(input: {
       revocation: device.revocation,
       activeDevices: input.activeDevices,
       revoked: input.revoked,
+      ...(input.allowedDomains ? { allowedDomains: input.allowedDomains } : {}),
     };
     if (device.status !== "revoked") {
       const binding = await verifyDirectoryBinding(entry);
@@ -620,7 +640,7 @@ export async function verifyDeviceRevocation(input: {
   try {
     const row = input.devices.find((device) => device.deviceId === input.deviceId);
     if (!row || row.status !== "revoked" || !row.revocation) return false;
-    const binding = parseBindingText(row.binding.text);
+    const binding = parseBindingAny(row.binding.text);
     const expected = [...input.signingPublicKey]
       .map((byte) => byte.toString(16).padStart(2, "0"))
       .join("");

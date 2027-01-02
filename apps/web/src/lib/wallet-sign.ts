@@ -11,7 +11,7 @@ import {
   type DeviceResetFields,
   type RevocationInput,
 } from "@gram/protocol";
-import type { WalletSession } from "../adapters/interfaces.js";
+import type { WalletSession, WalletSignOptions } from "../adapters/interfaces.js";
 
 /** Sign a device binding. WalletConnect builds the text; memory wallets sign that same text. */
 export async function signWalletBinding(
@@ -56,11 +56,12 @@ export async function signWalletRevocationText(
 export async function signWalletLogin(
   session: WalletSession,
   messageString: string,
+  options?: WalletSignOptions,
 ): Promise<{ signatureMapB64url: string }> {
   if (!parseWalletSigninMessage(messageString)) {
     throw new Error("Wallet sign-in requires the canonical v2 challenge message.");
   }
-  if (session.signLogin) return session.signLogin(messageString);
+  if (session.signLogin) return session.signLogin(messageString, options);
   return session.signMessage(messageString);
 }
 

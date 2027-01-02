@@ -1,13 +1,23 @@
 import { confirmIfFramed } from "../components/FramedConfirm.js";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { connectWallet } from "../adapters/chain-wallet.js";
+import { assertMainnetSession, connectWallet } from "../adapters/chain-wallet.js";
+import type { WalletSession } from "../adapters/interfaces.js";
+import { openHashPackApp } from "../adapters/wallet-connect.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
+import { DeviceCapPanel } from "../components/DeviceCapPanel.js";
+import { DEVICE_LINK_RESPONSE_WAIT_MS } from "../components/DeviceLinkRetryBanner.js";
 import { DEVICE_LIMIT_NOTICE, MISSING_API_NOTICE, MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
 import {
   CONNECTION_INTERRUPTED_MESSAGE,
   isTransientNetworkError,
 } from "../lib/chat-service.js";
+import {
+  DeviceCapReachedError,
+  WalletLoginNoResponseError,
+  WalletLoginRejectedError,
+  type DeviceCapListItem,
+} from "../lib/wallet-signin-v2.js";
 import { MANUAL_REFRESH_EVENT } from "../components/AppShell.js";
 import { resolveWalletProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
@@ -21,17 +31,109 @@ export function ConnectPage() {
   const reset = useSession((state) => state.reset);
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
+  const [waitingWallet, setWaitingWallet] = useState<WalletSession | null>(null);
+  const [noResponse, setNoResponse] = useState(false);
+  const [capWallet, setCapWallet] = useState<WalletSession | null>(null);
+  const [capDevices, setCapDevices] = useState<DeviceCapListItem[] | undefined>(undefined);
+  const waitTimer = useRef<number | null>(null);
+  const signAbort = useRef<AbortController | null>(null);
   const configured = Boolean(runtime.projectId);
+
+  const clearWait = () => {
+    if (waitTimer.current !== null) window.clearTimeout(waitTimer.current);
+    waitTimer.current = null;
+  };
 
   useEffect(() => {
     const clear = () => setError("");
     window.addEventListener(MANUAL_REFRESH_EVENT, clear);
-    return () => window.removeEventListener(MANUAL_REFRESH_EVENT, clear);
+    return () => {
+      window.removeEventListener(MANUAL_REFRESH_EVENT, clear);
+      clearWait();
+      signAbort.current?.abort();
+    };
   }, []);
+
+  const startWait = () => {
+    clearWait();
+    const schedule = () => {
+      waitTimer.current = window.setTimeout(() => {
+        if (typeof document !== "undefined" && document.visibilityState === "hidden") {
+          schedule();
+          return;
+        }
+        setNoResponse(true);
+      }, DEVICE_LINK_RESPONSE_WAIT_MS);
+    };
+    schedule();
+  };
+
+  async function finishSignIn(next: WalletSession, revokeDeviceId?: string) {
+    const controller = new AbortController();
+    signAbort.current = controller;
+    setNoResponse(false);
+    setCapWallet(null);
+    setCapDevices(undefined);
+    try {
+      await runtime.chat.ensureReady(next, {
+        explicitDeviceLink: true,
+        ...(revokeDeviceId ? { revokeDeviceId } : {}),
+        signal: controller.signal,
+        onPhase: (phase) => {
+          if (phase === "waiting") {
+            setWaitingWallet(next);
+            startWait();
+          } else {
+            clearWait();
+          }
+        },
+      });
+      await runtime.chat.openSelf();
+      navigate(`/chats/${next.accountId}`);
+    } catch (cause) {
+      clearWait();
+      if (cause instanceof DeviceCapReachedError) {
+        setCapWallet(next);
+        setCapDevices(cause.devices);
+        setError(cause.message);
+        return;
+      }
+      if (cause instanceof WalletLoginNoResponseError) {
+        setWaitingWallet(next);
+        setNoResponse(true);
+        setError(cause.message);
+        return;
+      }
+      if (cause instanceof WalletLoginRejectedError) {
+        setError(cause.message);
+        return;
+      }
+      const raw = cause instanceof Error ? cause.message : "Wallet connection failed.";
+      if (raw === DEVICE_LIMIT_NOTICE || /5 active devices|device limit/i.test(raw)) {
+        setCapWallet(next);
+      }
+      if (
+        raw === CONNECTION_INTERRUPTED_MESSAGE ||
+        isTransientNetworkError(cause) ||
+        /^load failed$/i.test(raw)
+      ) {
+        setError(CONNECTION_INTERRUPTED_MESSAGE);
+      } else {
+        setError(raw);
+      }
+    } finally {
+      clearWait();
+      if (signAbort.current === controller) signAbort.current = null;
+      setWaitingWallet((prev) => (noResponse ? prev : null));
+    }
+  }
 
   async function connect() {
     setPending(true);
     setError("");
+    setNoResponse(false);
+    setCapWallet(null);
+    setCapDevices(undefined);
     try {
       const next = await connectWallet(runtime.connector);
       const previous = useSession.getState().session;
@@ -45,16 +147,39 @@ export function ConnectPage() {
           }
         })
         .catch(() => {});
-      await runtime.chat.ensureReady(next, { explicitDeviceLink: true });
-      await runtime.chat.openSelf();
-      navigate(`/chats/${next.accountId}`);
+      await finishSignIn(next);
     } catch (cause) {
       const raw = cause instanceof Error ? cause.message : "Wallet connection failed.";
-      if (raw === CONNECTION_INTERRUPTED_MESSAGE || isTransientNetworkError(cause) || /^load failed$/i.test(raw)) {
+      if (
+        raw === CONNECTION_INTERRUPTED_MESSAGE ||
+        isTransientNetworkError(cause) ||
+        /^load failed$/i.test(raw)
+      ) {
         setError(CONNECTION_INTERRUPTED_MESSAGE);
       } else {
         setError(raw);
       }
+    } finally {
+      setPending(false);
+    }
+  }
+
+  async function reconnect() {
+    const targetAccount = waitingWallet?.accountId ?? session?.accountId;
+    signAbort.current?.abort();
+    signAbort.current = null;
+    setPending(true);
+    setError("");
+    setNoResponse(false);
+    try {
+      const next = runtime.connector.reconnect
+        ? assertMainnetSession(await runtime.connector.reconnect(targetAccount))
+        : await connectWallet(runtime.connector);
+      setSession(next);
+      await finishSignIn(next);
+    } catch (cause) {
+      const raw = cause instanceof Error ? cause.message : "Could not reconnect your wallet.";
+      setError(raw);
     } finally {
       setPending(false);
     }
@@ -91,21 +216,74 @@ export function ConnectPage() {
         </p>
       ) : null}
       <div className="hero-actions">
-        <button className="btn" type="button" disabled={pending || !configured} onClick={() => void connect()}>
+        <button
+          className="btn"
+          type="button"
+          disabled={pending || !configured}
+          onClick={() => void connect()}
+        >
           Connect wallet
         </button>
+        {waitingWallet && pending && !noResponse ? (
+          <button
+            className="ghost"
+            type="button"
+            onClick={() => openHashPackApp(waitingWallet.accountId)}
+          >
+            Open HashPack
+          </button>
+        ) : null}
+        {noResponse ? (
+          <button
+            className="ghost"
+            type="button"
+            onClick={() => {
+              void (async () => {
+                if (!(await confirmIfFramed("Reconnect your wallet?"))) return;
+                void reconnect();
+              })();
+            }}
+          >
+            Reconnect wallet
+          </button>
+        ) : null}
         {session ? (
-          <button className="ghost" type="button" onClick={() => {
-            void (async () => {
-              if (!(await confirmIfFramed("Disconnect this wallet?"))) return;
-              void disconnect();
-            })();
-          }}>
+          <button
+            className="ghost"
+            type="button"
+            onClick={() => {
+              void (async () => {
+                if (!(await confirmIfFramed("Disconnect this wallet?"))) return;
+                void disconnect();
+              })();
+            }}
+          >
             Disconnect
           </button>
         ) : null}
       </div>
-      {error ? (
+      {capWallet ? (
+        <DeviceCapPanel
+          wallet={capWallet}
+          onContinue={() => {
+            setPending(true);
+            void finishSignIn(capWallet).finally(() => setPending(false));
+          }}
+          onReplace={async (deviceId) => {
+            setPending(true);
+            try {
+              await finishSignIn(capWallet, deviceId);
+            } finally {
+              setPending(false);
+            }
+          }}
+          {...(capDevices ? { initialDevices: capDevices } : {})}
+        />
+      ) : waitingWallet && pending && !noResponse ? (
+        <p className="hint" role="status">
+          Approve sign-in in HashPack.
+        </p>
+      ) : error ? (
         <p
           className={
             error === DEVICE_LIMIT_NOTICE || /5 active devices|device limit/i.test(error)

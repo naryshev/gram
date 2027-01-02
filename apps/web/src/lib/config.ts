@@ -72,3 +72,25 @@ export const MISSING_API_NOTICE =
 
 export const DEVICE_LIMIT_NOTICE =
   "This account already has 5 active devices. Revoke one before linking another.";
+
+const DOMAIN_RE = /^[a-z0-9.-]{1,253}$/;
+
+export function walletSigninV2Enabled(): boolean {
+  const raw = import.meta.env.VITE_WALLET_SIGNIN_V2_ENABLED;
+  if (typeof raw !== "string") return false;
+  const norm = raw.trim().toLowerCase();
+  return norm === "1" || norm === "true";
+}
+
+export function walletSigninDomain(): string {
+  const raw = import.meta.env.VITE_WALLET_SIGNIN_DOMAIN;
+  if (typeof raw === "string") {
+    const norm = raw.trim().toLowerCase();
+    if (DOMAIN_RE.test(norm)) return norm;
+  }
+  return "app.usegram.app";
+}
+
+export function allowedWalletSigninDomains(): readonly string[] {
+  return [walletSigninDomain()];
+}

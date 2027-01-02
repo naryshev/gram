@@ -3,6 +3,10 @@ import { deriveDeviceId } from "./device-id.js";
 import { ProtocolError } from "./errors.js";
 import type { BindingInput, Bytes, Network, RevocationInput } from "./types.js";
 import { DEVICE_REVOKE_DOMAIN } from "./types.js";
+import {
+  parseWalletSigninMessage,
+  type WalletSigninMessageFields,
+} from "./wallet-signin-message.js";
 
 const LINK_HEADER = "gram: link device";
 const REVOKE_HEADER = "gram: revoke device";
@@ -231,4 +235,60 @@ export function deviceRevokeSigningBytes(text: string): Bytes {
     );
   }
   return encodeUtf8(DEVICE_REVOKE_DOMAIN + text);
+}
+
+export type ParsedBinding =
+  | (BindingInput & { version: 1 })
+  | (WalletSigninMessageFields & { version: 2 });
+
+/**
+ * Strict v1/v2 binding dispatcher for peer verification. Reuses the canonical
+ * v1 parser ({@link parseBindingText}) and v2 parser ({@link parseWalletSigninMessage}).
+ * Rejects unknown versions and malformed messages. Does not enforce auth-expires-at
+ * against the verifier clock.
+ */
+export function parseBindingAny(text: string): ParsedBinding | null {
+  if (typeof text !== "string") return null;
+  const v1 = parseBindingText(text);
+  if (v1) return { ...v1, version: 1 };
+  const v2 = parseWalletSigninMessage(text);
+  if (v2) return { ...v2, version: 2 };
+  return null;
+}
+
+export type ParsedRevocation =
+  | (RevocationInput & { version: 1 })
+  | (RevocationInput & {
+      version: 2;
+      domain: string;
+      authExpiresAt: string;
+      replacedByDeviceId: string;
+    });
+
+/**
+ * Strict v1/v2 wallet revocation dispatcher for peer verification. Accepts a
+ * canonical v1 revocation or a canonical v2 sign-in message that explicitly
+ * names a revoked device.
+ */
+export function parseRevocationAny(text: string): ParsedRevocation | null {
+  if (typeof text !== "string") return null;
+  const v1 = parseRevocationText(text);
+  if (v1) return { ...v1, version: 1 };
+  const v2 = parseWalletSigninMessage(text);
+  if (v2 && v2.revokeDeviceId !== null && v2.revokeDeviceSigningKeyHex !== null) {
+    return {
+      version: 2,
+      network: v2.network,
+      account: v2.account,
+      deviceId: v2.revokeDeviceId,
+      deviceSigningKeyHex: v2.revokeDeviceSigningKeyHex,
+      dirTopic: v2.dirTopic,
+      issuedAt: v2.issuedAt,
+      nonce: v2.nonce,
+      domain: v2.domain,
+      authExpiresAt: v2.authExpiresAt,
+      replacedByDeviceId: v2.deviceId,
+    };
+  }
+  return null;
 }

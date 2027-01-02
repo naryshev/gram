@@ -7,7 +7,7 @@ import {
   encodeKeyRevokeBody,
   deviceRevokeSigningBytes,
   buildRevocationText,
-  parseBindingText,
+  parseBindingAny,
   type AccountId,
   type LedgerMessage,
 } from "@gram/protocol";
@@ -20,6 +20,9 @@ import {
 import {
   ApiError,
   FRIEND_REQUEST_INTRO_MAX,
+  WalletSigninDeviceCapResponseSchema,
+  WalletSigninVerifyResponseSchema,
+  type WalletSigninChallengeResponse,
   type DirectoryResponse,
   type FriendRequest,
   type FriendRequestsCreateResponse,
@@ -30,12 +33,29 @@ import {
   type WsConversationDetachedEvent,
   type ServerAvatarResponse,
 } from "@gram/api-client";
+import {
+  DeviceCapReachedError,
+  WalletLoginNoResponseError,
+  WalletLoginRejectedError,
+  WalletSigninMismatchError,
+  validateWalletSigninChallenge,
+  type DeviceCapListItem,
+} from "./wallet-signin-v2.js";
+import {
+  WALLET_CONNECT_TIMEOUT_MESSAGE,
+  WALLET_RECONNECT_MESSAGE,
+  WALLET_SESSION_NOT_READY_MESSAGE,
+  WALLET_SIGN_REJECTED_MESSAGE,
+  WALLET_SIGN_TIMEOUT_MESSAGE,
+  isWalletNotResponding,
+} from "../adapters/wallet-connect.js";
 import type { ClientState } from "ts-mls";
 import type { HederaWalletSession } from "../adapters/hedera-session.js";
 import { isHederaWalletSession } from "../adapters/hedera-session.js";
 import type { WalletSession } from "../adapters/interfaces.js";
 import {
   signWalletBindingTemplate,
+  signWalletLogin,
   signWalletDeviceReset,
   signWalletManageDevices,
   signWalletRevocation,
@@ -80,6 +100,8 @@ import {
 import {
   blobStoreEndpoint,
   DEVICE_LIMIT_NOTICE,
+  walletSigninDomain,
+  walletSigninV2Enabled,
   directoryTopicId,
   gramApiUrl,
   MISSING_API_NOTICE,
@@ -198,6 +220,8 @@ import {
   createDevice,
   DeviceLoadError,
   devicePkB64,
+  signDeviceLoginProof,
+  signingKeyHex,
   loadDevice,
   readDeviceRecord,
   saveDevice,
@@ -425,6 +449,12 @@ export interface EnsureReadyOptions {
    * rejected or failed HashPack device-link signature is not re-prompted by them.
    */
   explicitDeviceLink?: boolean;
+  /** Optional device ID to revoke atomically during v2 sign-in (device cap / replace). */
+  revokeDeviceId?: string;
+  /** Optional abort signal for interactive wallet signing (e.g. explicit Reconnect). */
+  signal?: AbortSignal;
+  /** Optional progress callback for login UI states. */
+  onPhase?: (phase: "challenge" | "waiting" | "verifying") => void;
 }
 
 export const CONNECTION_INTERRUPTED_MESSAGE =
@@ -446,6 +476,8 @@ export function isTransientNetworkError(cause: unknown): boolean {
 export interface ChatServiceOptions {
   apiUrl?: string | null;
   fetch?: typeof fetch;
+  walletSigninV2Enabled?: boolean;
+  walletSigninDomain?: string;
 }
 
 export class RevokedDeviceError extends Error {
@@ -895,6 +927,8 @@ export function createChatService(
 ): ChatService {
   const apiUrl = options.apiUrl === undefined ? gramApiUrl() : options.apiUrl;
   const baseFetch = options.fetch ?? fetch;
+  const v2Enabled = options.walletSigninV2Enabled ?? walletSigninV2Enabled();
+  const v2Domain = options.walletSigninDomain ?? walletSigninDomain();
   let chatStateRetryAfterAt = 0;
   const fetchImpl: typeof fetch = async (input, init) => {
     const id = installationId();
@@ -1094,6 +1128,14 @@ export function createChatService(
   }
 
   function formatAuthError(cause: unknown): Error {
+    if (
+      cause instanceof DeviceCapReachedError ||
+      cause instanceof WalletSigninMismatchError ||
+      cause instanceof WalletLoginRejectedError ||
+      cause instanceof WalletLoginNoResponseError
+    ) {
+      return cause;
+    }
     if (cause instanceof Error) {
       if (
         cause.message === DEVICE_LIMIT_NOTICE ||
@@ -1244,6 +1286,8 @@ export function createChatService(
   const PUBLIC_CLIENT_METHODS = new Set<string>([
     "authChallenge",
     "authToken",
+    "walletSigninChallenge",
+    "walletSigninVerify",
     "authRefresh",
     "authLogout",
     "devicesPrepare",
@@ -3167,7 +3211,7 @@ export function createChatService(
     if (!activeDirectoryTopic) {
       for (const device of directory.devices) {
         rememberDirectoryTopic(
-          parseBindingText(device.binding.text)?.dirTopic ?? device.hcs.topicId,
+          parseBindingAny(device.binding.text)?.dirTopic ?? device.hcs.topicId,
         );
         if (activeDirectoryTopic) break;
       }
@@ -4274,6 +4318,324 @@ export function createChatService(
    * asking the user to approve again.
    */
   let pendingDeviceRegistration: PendingDeviceRegistration | null = null;
+
+  interface PendingV2Signin {
+    accountId: string;
+    deviceId: string;
+    revokeDeviceId: string | null;
+    challenge: WalletSigninChallengeResponse;
+    signature: string;
+    signatureType?: "ed25519" | "ecdsa_secp256k1";
+  }
+  let pendingV2Signin: PendingV2Signin | null = null;
+  let inFlightV2Sign: {
+    key: string;
+    accountId: string;
+    deviceId: string;
+    revokeDeviceId: string | null;
+    challenge: WalletSigninChallengeResponse;
+    promise: Promise<{ signatureMapB64url: string }>;
+  } | null = null;
+
+  function classifyWalletSignError(cause: unknown): Error {
+    if (
+      cause instanceof WalletLoginRejectedError ||
+      cause instanceof WalletLoginNoResponseError ||
+      cause instanceof WalletSigninMismatchError ||
+      cause instanceof DeviceCapReachedError
+    ) {
+      return cause;
+    }
+    const msg = cause instanceof Error ? cause.message : String(cause ?? "");
+    const code = cause && typeof cause === "object" ? (cause as { code?: unknown }).code : undefined;
+    if (
+      msg === WALLET_SIGN_REJECTED_MESSAGE ||
+      code === 4001 ||
+      code === 5000 ||
+      /user rejected|user disapproved|rejected|declined|cancell?ed|USER_REJECT/i.test(msg)
+    ) {
+      return new WalletLoginRejectedError(
+        msg === WALLET_SIGN_REJECTED_MESSAGE ? msg : WALLET_SIGN_REJECTED_MESSAGE,
+      );
+    }
+    if (
+      msg === WALLET_SIGN_TIMEOUT_MESSAGE ||
+      msg === WALLET_CONNECT_TIMEOUT_MESSAGE ||
+      msg === WALLET_SESSION_NOT_READY_MESSAGE ||
+      msg === WALLET_RECONNECT_MESSAGE ||
+      isWalletNotResponding(cause) ||
+      /did not respond|not responding|timed out|expired|not ready|reconnect your wallet/i.test(msg)
+    ) {
+      return new WalletLoginNoResponseError(msg || WALLET_SIGN_TIMEOUT_MESSAGE);
+    }
+    if (cause instanceof Error) return cause;
+    return new Error(msg || DEVICE_LINK_REQUIRED_MESSAGE);
+  }
+
+  async function submitWalletSigninV2Verify(
+    api: GramApiSession,
+    device: StoredDevice,
+    pending: PendingV2Signin,
+  ): Promise<{ access: string; refresh: string; deviceId: string; replaced: boolean }> {
+    const deviceSignature = await signDeviceLoginProof(device, pending.challenge.message);
+    const body = {
+      account: pending.accountId,
+      devicePubKey: devicePkB64(device),
+      installationId: installationId(),
+      nonce: pending.challenge.nonce,
+      signature: pending.signature,
+      deviceSignature,
+      ...(pending.signatureType ? { signatureType: pending.signatureType } : {}),
+      domain: pending.challenge.domain,
+      expiresAt: pending.challenge.expiresAt,
+      network: "hedera:mainnet" as const,
+    };
+    if (!apiUrl) {
+      return api.client.walletSigninVerify(body);
+    }
+    const response = await fetchImpl(`${apiUrl.replace(/\/$/, "")}/v1/auth/wallet/verify`, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(body),
+    });
+    let json: unknown = null;
+    try {
+      json = await response.json();
+    } catch {
+      json = null;
+    }
+    if (!response.ok) {
+      if (response.status === 409) {
+        const cap = WalletSigninDeviceCapResponseSchema.safeParse(json);
+        if (cap.success) {
+          const capDevices: DeviceCapListItem[] | undefined = cap.data.devices?.map((d) => ({
+            deviceId: d.deviceId,
+            inboxTopic: d.inboxTopic,
+            linkedAt: d.linkedAt,
+          }));
+          throw new DeviceCapReachedError(pending.accountId, capDevices);
+        }
+      }
+      const errObj =
+        json && typeof json === "object" && "error" in json
+          ? (json as { error?: { code?: string; message?: string } }).error
+          : undefined;
+      throw new ApiError(
+        response.status,
+        errObj?.code ?? "UNAUTHORIZED",
+        errObj?.message ?? "Wallet sign-in failed.",
+        null,
+      );
+    }
+    return WalletSigninVerifyResponseSchema.parse(json);
+  }
+
+  async function bindDeviceV2(
+    api: GramApiSession,
+    next: HederaWalletSession,
+    device: StoredDevice,
+    epoch: number,
+    ownDevices: ReadonlyArray<{ deviceId: string; binding: { text: string } }>,
+    bindOpts?: { revokeDeviceId?: string; signal?: AbortSignal; onPhase?: EnsureReadyOptions["onPhase"] },
+  ): Promise<void> {
+    const revokeDeviceId = bindOpts?.revokeDeviceId ?? null;
+    const now = Date.now();
+
+    // 1. Reuse an already-signed (or late-arriving) v2 signature while its nonce is still valid.
+    if (
+      pendingV2Signin &&
+      pendingV2Signin.accountId === next.accountId &&
+      pendingV2Signin.deviceId === device.material.deviceId &&
+      pendingV2Signin.revokeDeviceId === revokeDeviceId &&
+      Date.parse(pendingV2Signin.challenge.expiresAt) > now
+    ) {
+      const pending = pendingV2Signin;
+      bindOpts?.onPhase?.("verifying");
+      try {
+        const verified = await submitWalletSigninV2Verify(api, device, pending);
+        if (isStale(epoch, next.accountId) || apiSession !== api) return;
+        if (verified.deviceId !== device.material.deviceId) {
+          throw new WalletSigninMismatchError("Server returned a different device ID than the one signed.");
+        }
+        api.setTokens(next.accountId, { access: verified.access, refresh: verified.refresh });
+        rememberDirectoryTopic(pending.challenge.dirTopic);
+        inboxTopic = pending.challenge.inboxTopic;
+        if (pendingV2Signin === pending) pendingV2Signin = null;
+        deviceBindRequired = false;
+        deviceLinkRejected = null;
+        markAccountNeedsResign(next.accountId, false);
+        return;
+      } catch (cause) {
+        if (!isStale(epoch, next.accountId)) {
+          deviceBindRequired = true;
+          if (session) markAccountNeedsResign(session.accountId, true);
+          if (
+            (cause instanceof ApiError && (cause.status === 400 || cause.status === 401 || cause.status === 409)) ||
+            cause instanceof DeviceCapReachedError
+          ) {
+            if (pendingV2Signin === pending) pendingV2Signin = null;
+          }
+        }
+        throw cause;
+      }
+    }
+
+    // 2. Check if a signLoginMessage is already in flight for this (account, device, revokeTarget) with a valid nonce.
+    const inflightKey = `${epoch}:${next.accountId}:${device.material.deviceId}:${revokeDeviceId ?? ""}`;
+    let challenge: WalletSigninChallengeResponse;
+    let signPromise: Promise<{ signatureMapB64url: string }>;
+    let signatureType: "ed25519" | "ecdsa_secp256k1" | undefined;
+
+    const existingSign = inFlightV2Sign;
+    if (
+      existingSign &&
+      existingSign.key === inflightKey &&
+      Date.parse(existingSign.challenge.expiresAt) > now &&
+      !bindOpts?.signal?.aborted
+    ) {
+      challenge = existingSign.challenge;
+      signPromise = existingSign.promise;
+    } else {
+      bindOpts?.onPhase?.("challenge");
+      try {
+        challenge = await api.client.walletSigninChallenge({
+          account: next.accountId,
+          devicePubKey: devicePkB64(device),
+          installationId: installationId(),
+          network: "hedera:mainnet",
+          ...(revokeDeviceId ? { revokeDeviceId } : {}),
+        });
+      } catch (cause) {
+        if (cause instanceof ApiError && cause.status === 409 && cause.code === "DEVICE_CAP") {
+          if (!isStale(epoch, next.accountId)) {
+            deviceBindRequired = true;
+            markAccountNeedsResign(next.accountId, true);
+          }
+          throw new DeviceCapReachedError(next.accountId);
+        }
+        throw cause;
+      }
+      if (isStale(epoch, next.accountId) || apiSession !== api) return;
+
+      // Validate the server challenge strictly BEFORE prompting the wallet.
+      let expectedRevokeSigningKeyHex: string | null = null;
+      if (revokeDeviceId) {
+        const targetRow = ownDevices.find((item) => item.deviceId === revokeDeviceId);
+        const parsedTarget = targetRow ? parseBindingAny(targetRow.binding.text) : null;
+        if (parsedTarget) expectedRevokeSigningKeyHex = parsedTarget.deviceSigningKeyHex;
+      }
+      validateWalletSigninChallenge(challenge, {
+        accountId: next.accountId,
+        deviceId: device.material.deviceId,
+        deviceSigningKeyHex: signingKeyHex(device.material),
+        expectedDomain: v2Domain,
+        expectedDirTopic: directoryTopic,
+        revokeDeviceId,
+        expectedRevokeSigningKeyHex,
+      });
+
+      const account = await mirror.getAccount(next.accountId);
+      if (isStale(epoch, next.accountId) || apiSession !== api) return;
+      if (account?.keyType === "ED25519") signatureType = "ed25519";
+      else if (account?.keyType === "ECDSA_SECP256K1") signatureType = "ecdsa_secp256k1";
+
+      bindOpts?.onPhase?.("waiting");
+      const activeChallenge = challenge;
+      const activeSigType = signatureType;
+      const rawPromise = signWalletLogin(next, activeChallenge.message, {
+        ...(bindOpts?.signal ? { signal: bindOpts.signal } : {}),
+      });
+      // Accept a late signature while its nonce is still valid: stash it for immediate verify on retry.
+      rawPromise.then(
+        (lateSigned) => {
+          if (
+            !isStale(epoch, next.accountId) &&
+            Date.parse(activeChallenge.expiresAt) > Date.now()
+          ) {
+            pendingV2Signin = {
+              accountId: next.accountId,
+              deviceId: device.material.deviceId,
+              revokeDeviceId,
+              challenge: activeChallenge,
+              signature: lateSigned.signatureMapB64url,
+              ...(activeSigType ? { signatureType: activeSigType } : {}),
+            };
+          }
+        },
+        () => {},
+      );
+      const tracked = rawPromise.finally(() => {
+        if (inFlightV2Sign?.promise === tracked) inFlightV2Sign = null;
+      });
+      inFlightV2Sign = {
+        key: inflightKey,
+        accountId: next.accountId,
+        deviceId: device.material.deviceId,
+        revokeDeviceId,
+        challenge: activeChallenge,
+        promise: tracked,
+      };
+      signPromise = tracked;
+    }
+
+    let signed: { signatureMapB64url: string };
+    try {
+      bindOpts?.onPhase?.("waiting");
+      signed = await signPromise;
+    } catch (cause) {
+      if (!isStale(epoch, next.accountId)) {
+        deviceBindRequired = true;
+        if (session) markAccountNeedsResign(session.accountId, true);
+        deviceLinkRejected = { epoch, accountId: next.accountId };
+      }
+      throw classifyWalletSignError(cause);
+    }
+    if (isStale(epoch, next.accountId) || apiSession !== api) return;
+
+    if (!signatureType) {
+      const account = await mirror.getAccount(next.accountId).catch(() => null);
+      if (account?.keyType === "ED25519") signatureType = "ed25519";
+      else if (account?.keyType === "ECDSA_SECP256K1") signatureType = "ecdsa_secp256k1";
+    }
+
+    const approved: PendingV2Signin = {
+      accountId: next.accountId,
+      deviceId: device.material.deviceId,
+      revokeDeviceId,
+      challenge,
+      signature: signed.signatureMapB64url,
+      ...(signatureType ? { signatureType } : {}),
+    };
+    pendingV2Signin = approved;
+    bindOpts?.onPhase?.("verifying");
+    try {
+      const verified = await submitWalletSigninV2Verify(api, device, approved);
+      if (isStale(epoch, next.accountId) || apiSession !== api) return;
+      if (verified.deviceId !== device.material.deviceId) {
+        throw new WalletSigninMismatchError("Server returned a different device ID than the one signed.");
+      }
+      api.setTokens(next.accountId, { access: verified.access, refresh: verified.refresh });
+      rememberDirectoryTopic(challenge.dirTopic);
+      inboxTopic = challenge.inboxTopic;
+      if (pendingV2Signin === approved) pendingV2Signin = null;
+      deviceBindRequired = false;
+      deviceLinkRejected = null;
+      markAccountNeedsResign(next.accountId, false);
+    } catch (cause) {
+      if (!isStale(epoch, next.accountId)) {
+        deviceBindRequired = true;
+        if (session) markAccountNeedsResign(session.accountId, true);
+        if (
+          (cause instanceof ApiError && (cause.status === 400 || cause.status === 401 || cause.status === 409)) ||
+          cause instanceof DeviceCapReachedError
+        ) {
+          if (pendingV2Signin === approved) pendingV2Signin = null;
+        }
+      }
+      throw cause;
+    }
+  }
+
   /** Set when the user rejects (or the wallet fails) the device-link signature. */
   let deviceLinkRejected: { epoch: number; accountId: string } | null = null;
   let bindInFlight: {
@@ -4549,6 +4911,7 @@ export function createChatService(
     device: StoredDevice,
     interactive = true,
     explicit = false,
+    bindOpts?: { revokeDeviceId?: string; signal?: AbortSignal; onPhase?: EnsureReadyOptions["onPhase"] },
   ): Promise<void> {
     const api = requireApi();
     const epoch = lifecycle;
@@ -4561,7 +4924,7 @@ export function createChatService(
       setUnverifiedDeviceRevocation(next.accountId, null);
       if (pendingDeviceRegistration?.accountId === next.accountId) pendingDeviceRegistration = null;
       rememberDirectoryTopic(
-        parseBindingText(currentRow.binding.text)?.dirTopic ?? currentRow.hcs.topicId,
+        parseBindingAny(currentRow.binding.text)?.dirTopic ?? currentRow.hcs.topicId,
       );
       inboxTopic = own.inboxTopics[device.material.deviceId] ?? inboxTopic;
       return;
@@ -4570,7 +4933,7 @@ export function createChatService(
       const topic =
         directoryTopic ??
         activeDirectoryTopic ??
-        parseBindingText(currentRow.binding.text)?.dirTopic ??
+        parseBindingAny(currentRow.binding.text)?.dirTopic ??
         "";
       const verified = await verifyDeviceRevocation({
         mirror,
@@ -4625,6 +4988,10 @@ export function createChatService(
       if (!isStale(epoch, next.accountId)) deviceBindRequired = true; if (session) markAccountNeedsResign(session.accountId, true);
       throw new Error(DEVICE_LINK_REQUIRED_MESSAGE);
     }
+    if (v2Enabled) {
+      await bindDeviceV2(api, next, device, epoch, own.devices, bindOpts);
+      return;
+    }
     // The server enforces the 5-device cap and allows re-linking the same installation
     // to replace its previous device, so do not dead-end here before prepare.
     // R2-C1: if this installation still has an active device, declare a replacement so
@@ -4658,7 +5025,13 @@ export function createChatService(
         devicePk: devicePkB64(device),
       });
     } catch (cause) {
-      if (!(replaceCandidate && cause instanceof ApiError && cause.status === 409) || !apiUrl) throw cause;
+      if (!(replaceCandidate && cause instanceof ApiError && cause.status === 409) || !apiUrl) {
+        if (cause instanceof ApiError && cause.status === 409 && !isStale(epoch, next.accountId)) {
+          deviceBindRequired = true;
+          markAccountNeedsResign(next.accountId, true);
+        }
+        throw cause;
+      }
       const response = await fetchImpl(`${apiUrl.replace(/\/$/, "")}/v1/devices/prepare`, {
         method: "POST",
         headers: { "content-type": "application/json", "x-gram-replace-device": "1" },
@@ -4748,8 +5121,9 @@ export function createChatService(
     epoch: number,
     interactive = true,
     explicit = false,
+    bindOpts?: { revokeDeviceId?: string; signal?: AbortSignal; onPhase?: EnsureReadyOptions["onPhase"] },
   ): Promise<StoredDevice> {
-    const key = String(epoch) + ":" + next.accountId;
+    const key = String(epoch) + ":" + next.accountId + ":" + (bindOpts?.revokeDeviceId ?? "");
     const existing = bindInFlight;
     if (existing && existing.key === key) {
       if (existing.interactive || !interactive) {
@@ -4763,7 +5137,7 @@ export function createChatService(
             deviceLinkCoolingDown(epoch, next.accountId) &&
             bindInFlight !== existing
           ) {
-            return bindDeviceWithRevokeRecovery(next, epoch, interactive, explicit);
+            return bindDeviceWithRevokeRecovery(next, epoch, interactive, explicit, bindOpts);
           }
           throw cause;
         }
@@ -4786,7 +5160,7 @@ export function createChatService(
       interactive,
       promise: null as unknown as Promise<StoredDevice>,
     };
-    entry.promise = bindDeviceUncoalesced(next, epoch, interactive, explicit).finally(() => {
+    entry.promise = bindDeviceUncoalesced(next, epoch, interactive, explicit, bindOpts).finally(() => {
       if (bindInFlight === entry) bindInFlight = null;
     });
     bindInFlight = entry;
@@ -4830,6 +5204,7 @@ export function createChatService(
     epoch: number,
     interactive: boolean,
     explicit: boolean,
+    bindOpts?: { revokeDeviceId?: string; signal?: AbortSignal; onPhase?: EnsureReadyOptions["onPhase"] },
   ): Promise<StoredDevice> {
     const deviceStore = keyStoreFor(next.accountId + ":device");
     let device = storedDevice;
@@ -4842,7 +5217,7 @@ export function createChatService(
       engine = loadedEngine;
     }
     try {
-      await bindDeviceIfNeeded(next, device, interactive, explicit);
+      await bindDeviceIfNeeded(next, device, interactive, explicit, bindOpts);
       return device;
     } catch (cause) {
       if (!(cause instanceof RevokedDeviceError) || cause.code !== "REVOKED_DEVICE") throw cause;
@@ -4870,7 +5245,7 @@ export function createChatService(
       if (isStale(epoch, next.accountId)) return fresh;
       engine = freshEngine;
       resetDirectoryState();
-      await bindDeviceIfNeeded(next, fresh, interactive, explicit);
+      await bindDeviceIfNeeded(next, fresh, interactive, explicit, bindOpts);
       return fresh;
     }
   }
@@ -5668,7 +6043,7 @@ export function createChatService(
             (explicitChoice || !candidate || candidate.deviceId !== target.deviceId)
           ) {
             // The installation replacement endpoint can't revoke this older binding.
-            const parsed = parseBindingText(target.binding.text);
+            const parsed = parseBindingAny(target.binding.text);
             const topic = directoryTopic ?? activeDirectoryTopic ?? parsed?.dirTopic ?? target.hcs.topicId;
             const previousBinding = await verifyResetPreviousDevice({
               mirror,
@@ -5827,6 +6202,8 @@ export function createChatService(
         authInFlight = null;
         bindInFlight = null;
         pendingDeviceRegistration = null;
+        pendingV2Signin = null;
+        inFlightV2Sign = null;
         deviceLinkRejected = null;
         deviceBindRequired = false;
         engine = null;
@@ -5964,6 +6341,8 @@ export function createChatService(
         authInFlight = null;
         bindInFlight = null;
         pendingDeviceRegistration = null;
+        pendingV2Signin = null;
+        inFlightV2Sign = null;
         deviceLinkRejected = null;
         deviceBindRequired = false;
         // A direct wallet switch (no logout) must drop the previous account's cached
@@ -6048,6 +6427,11 @@ export function createChatService(
             interactiveDeviceLink,
             interactiveDeviceLink &&
               readyOptions?.explicitDeviceLink === true,
+            {
+              ...(readyOptions?.revokeDeviceId ? { revokeDeviceId: readyOptions.revokeDeviceId } : {}),
+              ...(readyOptions?.signal ? { signal: readyOptions.signal } : {}),
+              ...(readyOptions?.onPhase ? { onPhase: readyOptions.onPhase } : {}),
+            },
           );
             if (!isStale(epoch, next.accountId) && apiSession === api) {
               storedDevice = boundDevice;
@@ -6065,7 +6449,9 @@ export function createChatService(
           if (!interactiveDeviceLink && deviceBindRequired) {
             // Skip API auth: it can route DEVICE_NOT_ACTIVE back into interactive signing.
           } else {
-          await api.authenticate(next.accountId, storedDevice);
+          if (!api.tokens?.access) {
+            await api.authenticate(next.accountId, storedDevice);
+          }
           if (isStale(epoch, next.accountId) || apiSession !== api) return;
           if (!api.tokens?.access) throw new Error(AUTH_FAILURE_MESSAGE);
           // Auth succeeded: start realtime and pull friend requests + server groups right
@@ -6112,6 +6498,14 @@ export function createChatService(
           } else {
             await localRestore;
             if (isStale(epoch, next.accountId)) return;
+            if (
+              cause instanceof DeviceCapReachedError ||
+              cause instanceof WalletSigninMismatchError ||
+              cause instanceof WalletLoginRejectedError ||
+              cause instanceof WalletLoginNoResponseError
+            ) {
+              throw cause;
+            }
             if (isTransientNetworkError(cause)) {
             throw new Error(CONNECTION_INTERRUPTED_MESSAGE);
           }
@@ -7016,7 +7410,7 @@ export function createChatService(
       if (isStale(epoch, next.accountId)) return [];
       return previous.active.map((row) => {
         const details = listed.find((item) => item.deviceId === row.deviceId);
-        const binding = parseBindingText(row.binding.text);
+        const binding = parseBindingAny(row.binding.text);
         return {
           deviceId: row.deviceId,
           label: details?.label ?? row.deviceLabel ?? null,
@@ -9347,7 +9741,11 @@ export function createChatService(
       }
       if (apiSession) {
         try {
-          const redeemed = await explicitApiClient(apiSession).invitesJoin(code);
+          const redeemed = await passiveClientCall<Awaited<ReturnType<GramApiSession["client"]["invitesJoin"]>>>(
+            apiSession,
+            "invitesJoin",
+            code,
+          );
           const groupId = redeemed.conversationId ?? local?.conversationId ?? null;
           if (groupId && redeemed.status !== "member") {
             const group = groups.get(groupId);
@@ -9397,6 +9795,8 @@ export function createChatService(
       authInFlight = null;
       bindInFlight = null;
       pendingDeviceRegistration = null;
+      pendingV2Signin = null;
+      inFlightV2Sign = null;
       deviceLinkRejected = null;
       deviceBindRequired = false;
       topicSync?.stop();
@@ -9439,6 +9839,8 @@ export function createChatService(
       authInFlight = null;
       bindInFlight = null;
       pendingDeviceRegistration = null;
+      pendingV2Signin = null;
+      inFlightV2Sign = null;
       deviceLinkRejected = null;
       deviceBindRequired = false;
       topicSync?.stop();
@@ -9490,6 +9892,8 @@ export function createChatService(
         authInFlight = null;
         bindInFlight = null;
         pendingDeviceRegistration = null;
+        pendingV2Signin = null;
+        inFlightV2Sign = null;
         deviceLinkRejected = null;
         deviceBindRequired = false;
         topicSync?.stop();

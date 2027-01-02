@@ -56,9 +56,13 @@ export { encodeEnvelope, decodeEnvelope } from "./envelope.js";
 export {
   buildBindingText,
   parseBindingText,
+  parseBindingAny,
   buildRevocationText,
   parseRevocationText,
+  parseRevocationAny,
   deviceRevokeSigningBytes,
+  type ParsedBinding,
+  type ParsedRevocation,
 } from "./binding-text.js";
 export {
   encodeKeyBindingBody,
