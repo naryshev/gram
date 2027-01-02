@@ -106,7 +106,12 @@ export async function setupApi(options?: { mirror?: MirrorFetcher }) {
       relay_state,
       relay_topics,
       ws_tickets,
-      wallet_directory
+      wallet_directory,
+      history_backup_pending_deletes,
+      history_backup_chunks,
+      history_backup_wrappers,
+      history_backup_wrap_keys,
+      history_backup_accounts
     RESTART IDENTITY CASCADE
   `;
   const mirror = options?.mirror ?? new MemoryMirrorFetcher();

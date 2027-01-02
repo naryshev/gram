@@ -4,11 +4,32 @@ import type {
   ChatThreadStatePatch,
   ClientSettings,
 } from "./chat-state.js";
+import type {
+  HistoryBackupChunkRef,
+  HistoryBackupDeviceWrapKeysResponse,
+  HistoryBackupGetChunkResponse,
+  HistoryBackupGetWrapperResponse,
+  HistoryBackupListChunksResponse,
+  HistoryBackupListWrappersResponse,
+  HistoryBackupMetadata,
+  HistoryBackupPutChunkRequest,
+  HistoryBackupPutMetadataRequest,
+} from "./history-backup.js";
 import {
   ChatStateResponseSchema,
   ChatThreadStateSchema,
   ClientSettingsSchema,
 } from "./chat-state.js";
+import {
+  HistoryBackupChunkRefSchema,
+  HistoryBackupDeviceWrapKeysResponseSchema,
+  HistoryBackupGetChunkResponseSchema,
+  HistoryBackupGetWrapperResponseSchema,
+  HistoryBackupListChunksResponseSchema,
+  HistoryBackupListWrappersResponseSchema,
+  HistoryBackupMetadataSchema,
+  HistoryBackupWrapperRefSchema,
+} from "./history-backup.js";
 import type { ErrorBody } from "./errors.js";
 import { ErrorBodySchema } from "./errors.js";
 import type {
@@ -268,6 +289,22 @@ export interface ApiClient {
   chatStateGet(): Promise<ChatStateResponse>;
   chatStateThreadUpdate(threadKey: string, body: ChatThreadStatePatch): Promise<ChatThreadState>;
   clientSettingsUpdate(body: ClientSettings): Promise<ClientSettings>;
+  historyBackupGet(): Promise<HistoryBackupMetadata>;
+  historyBackupPut(body: HistoryBackupPutMetadataRequest): Promise<HistoryBackupMetadata>;
+  historyBackupDelete(): Promise<void>;
+  historyBackupPutChunk(body: HistoryBackupPutChunkRequest): Promise<HistoryBackupChunkRef>;
+  historyBackupListChunks(): Promise<HistoryBackupListChunksResponse>;
+  historyBackupGetChunk(chunkId: string): Promise<HistoryBackupGetChunkResponse>;
+  historyBackupPutWrapper(body: HistoryBackupPutChunkRequest): Promise<{
+    wrapperId: string;
+    seq: number;
+    size: number;
+    createdAt: string;
+  }>;
+  historyBackupListWrappers(): Promise<HistoryBackupListWrappersResponse>;
+  historyBackupGetWrapper(wrapperId: string): Promise<HistoryBackupGetWrapperResponse>;
+  historyBackupPutWrapKey(body: { wrapPk: string }): Promise<void>;
+  historyBackupListWrapKeys(): Promise<HistoryBackupDeviceWrapKeysResponse>;
   conversationsReceiptsAck(
     id: string,
     body: ConversationReceiptAckRequest,
@@ -531,6 +568,44 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       }),
     clientSettingsUpdate: (body) =>
       request("PATCH", "/v1/me/settings", { body, schema: ClientSettingsSchema }),
+    historyBackupGet: () =>
+      request("GET", "/v1/me/history-backup", { schema: HistoryBackupMetadataSchema }),
+    historyBackupPut: (body) =>
+      request("PUT", "/v1/me/history-backup", { body, schema: HistoryBackupMetadataSchema }),
+    historyBackupDelete: () =>
+      request("DELETE", "/v1/me/history-backup", { expectEmpty: true }),
+    historyBackupPutChunk: (body) =>
+      request("PUT", "/v1/me/history-backup/chunks", {
+        body,
+        schema: HistoryBackupChunkRefSchema,
+      }),
+    historyBackupListChunks: () =>
+      request("GET", "/v1/me/history-backup/chunks", {
+        schema: HistoryBackupListChunksResponseSchema,
+      }),
+    historyBackupGetChunk: (chunkId) =>
+      request("GET", `/v1/me/history-backup/chunks/${encodeURIComponent(chunkId)}`, {
+        schema: HistoryBackupGetChunkResponseSchema,
+      }),
+    historyBackupPutWrapper: (body) =>
+      request("PUT", "/v1/me/history-backup/wrappers", {
+        body,
+        schema: HistoryBackupWrapperRefSchema,
+      }),
+    historyBackupListWrappers: () =>
+      request("GET", "/v1/me/history-backup/wrappers", {
+        schema: HistoryBackupListWrappersResponseSchema,
+      }),
+    historyBackupGetWrapper: (wrapperId) =>
+      request("GET", `/v1/me/history-backup/wrappers/${encodeURIComponent(wrapperId)}`, {
+        schema: HistoryBackupGetWrapperResponseSchema,
+      }),
+    historyBackupPutWrapKey: (body) =>
+      request("PUT", "/v1/me/history-backup/wrap-key", { body, expectEmpty: true }),
+    historyBackupListWrapKeys: () =>
+      request("GET", "/v1/me/history-backup/wrap-keys", {
+        schema: HistoryBackupDeviceWrapKeysResponseSchema,
+      }),
     conversationsReceiptsGet: (id) =>
       request("GET", `/v1/conversations/${encodeURIComponent(id)}/receipts`, {
         schema: ConversationReceiptsListResponseSchema,

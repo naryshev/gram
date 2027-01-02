@@ -405,3 +405,33 @@ export type {
   WalletSigninVerifyRequest,
   WalletSigninVerifyResponse,
 } from "./wallet-signin.js";
+export {
+  HISTORY_BACKUP_MAX_ACCOUNT_BYTES,
+  HISTORY_BACKUP_MAX_CHUNK_BYTES,
+  HISTORY_BACKUP_MAX_CHUNKS,
+  HISTORY_BACKUP_MAX_WRAPPERS,
+  HistoryBackupChunkParamsSchema,
+  HistoryBackupChunkRefSchema,
+  HistoryBackupDeviceWrapKeysResponseSchema,
+  HistoryBackupGetChunkResponseSchema,
+  HistoryBackupGetWrapperResponseSchema,
+  HistoryBackupListChunksResponseSchema,
+  HistoryBackupListWrappersResponseSchema,
+  HistoryBackupMetadataSchema,
+  HistoryBackupPutChunkRequestSchema,
+  HistoryBackupPutMetadataRequestSchema,
+  HistoryBackupPutWrapperRequestSchema,
+  HistoryBackupWrapKeyRequestSchema,
+  HistoryBackupWrapperRefSchema,
+} from "./history-backup.js";
+export type {
+  HistoryBackupChunkRef,
+  HistoryBackupDeviceWrapKeysResponse,
+  HistoryBackupGetChunkResponse,
+  HistoryBackupGetWrapperResponse,
+  HistoryBackupListChunksResponse,
+  HistoryBackupListWrappersResponse,
+  HistoryBackupMetadata,
+  HistoryBackupPutChunkRequest,
+  HistoryBackupPutMetadataRequest,
+} from "./history-backup.js";

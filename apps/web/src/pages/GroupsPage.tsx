@@ -18,6 +18,7 @@ import { ThreadHeader } from "../components/ThreadHeader.js";
 import { GroupInvitePanel } from "../components/GroupInvitePanel.js";
 import { GroupShareSheet } from "../components/GroupShareSheet.js";
 import { GramIcon } from "../components/GramIcons.js";
+import { HistoryBackupEmptyRestore } from "../components/HistoryBackupEmptyRestore.js";
 import { isGroupAdmin, resolveGroupDisplay } from "../lib/group-settings.js";
 import { isPhantomSelfGroup, parseMemberAccounts } from "../lib/groups.js";
 import { groupThreadKey, useSession } from "../state/session.js";
@@ -174,9 +175,12 @@ export function GroupsPage() {
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>
             {runtime.chat.hasUndecryptableMessages?.(threadKey) ||
             (visibleBubbles.length === 0 && (threadActivity[threadKey]?.messageCount ?? 0) > 0) ? (
-              <p className="encrypt-pill undecryptable-notice" role="status">
-                Messages from before this device was linked can&apos;t be shown
-              </p>
+              <>
+                <p className="encrypt-pill undecryptable-notice" role="status">
+                  Messages from before this device was linked can&apos;t be shown
+                </p>
+                <HistoryBackupEmptyRestore threadKey={threadKey} />
+              </>
             ) : null}
             {!communityGroup && group.members.length <= 1 && group.owner === current.accountId ? (
               <GroupInvitePanel group={group} accountId={current.accountId} />

@@ -665,6 +665,19 @@ export interface ChatService {
   cachedThreadBubbles(): Record<string, ChatBubble[]>;
   refreshAll(): Promise<void>;
   watchedTopics(): string[];
+  historyBackupStatus?(): Promise<{
+    enabled: boolean;
+    lastBackupAt: string | null;
+    wrapScheme: "ed25519-kek" | "device-wrap" | null;
+    hasLocalKey: boolean;
+  }>;
+  setHistoryBackupEnabled?(
+    enabled: boolean,
+    deleteServerCopy: boolean,
+  ): Promise<{ recoveryCode: string | null } | void>;
+  syncHistoryBackup?(): Promise<void>;
+  restoreHistoryBackup?(): Promise<Record<string, ChatBubble[]>>;
+  historyBackupSigner?: import("./history-backup/signer.js").BackupSigner;
 }
 
 interface ThreadState {
@@ -9622,6 +9635,7 @@ export function createChatService(
       if (isStale(epoch, accountId)) return;
       await syncChatStateInternal(false);
       if (isStale(epoch, accountId)) return;
+      if (isStale(epoch, accountId)) return;
       emitGroups();
       notifyRealtime();
     },
@@ -9874,6 +9888,68 @@ export function createChatService(
       }
       const approved = approvePendingMember(serverId, parsed.accountId, current.accountId);
       return getServer(serverId, current.accountId) ?? approved;
+    },
+
+    async historyBackupStatus() {
+      const current = session;
+      const api = apiSession;
+      if (!current || !api) {
+        return { enabled: true, lastBackupAt: null, wrapScheme: null, hasLocalKey: false };
+      }
+      await ensureApiAuthenticated(false, false);
+      const meta = await explicitApiClient(api).historyBackupGet();
+      const { readHistoryBackupEnabled } = await import("./history-backup/client.js");
+      return {
+        enabled: readHistoryBackupEnabled(current.accountId) && meta.enabled,
+        lastBackupAt: meta.lastBackupAt,
+        wrapScheme: null,
+        hasLocalKey: false,
+      };
+    },
+
+    async setHistoryBackupEnabled(enabled, deleteServerCopy) {
+      const current = requireSession();
+      const api = apiSession;
+      if (!api) throw new Error(MISSING_API_NOTICE);
+      await ensureApiAuthenticated(true, true);
+      const backup = await import("./history-backup/client.js");
+      if (!enabled) {
+        await backup.setHistoryBackupEnabledFlag(current.accountId, false);
+        await explicitApiClient(api).historyBackupPut({ enabled: false });
+        if (deleteServerCopy) await explicitApiClient(api).historyBackupDelete();
+        return;
+      }
+      const signer = this.historyBackupSigner;
+      if (!signer) throw new Error("Backup signing is not available until Chain exposes signMessage.");
+      return backup.enableHistoryBackup({
+        api: explicitApiClient(api),
+        signer,
+        accountId: current.accountId,
+      });
+    },
+
+    async syncHistoryBackup() {
+      return;
+    },
+
+    async restoreHistoryBackup() {
+      const current = requireSession();
+      const api = apiSession;
+      if (!api || !storedDevice) throw new Error(MISSING_API_NOTICE);
+      await ensureApiAuthenticated(true, true);
+      const silent = await import("./history-backup/client.js");
+      const restored = await silent.trySilentHistoryBackupRestore({
+        api: explicitApiClient(api),
+        accountId: current.accountId,
+      });
+      if (restored) return this.cachedThreadBubbles();
+      const signer = this.historyBackupSigner;
+      if (!signer) throw new Error("Backup signing is not available until Chain exposes signMessage.");
+      return silent.restoreHistoryBackupWithTap({
+        api: explicitApiClient(api),
+        signer,
+        accountId: current.accountId,
+      });
     },
   };
 

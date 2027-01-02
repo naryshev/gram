@@ -492,3 +492,64 @@ export const walletSigninChallenges = pgTable("wallet_signin_challenges", {
   sessionJti: text("session_jti"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });
+
+/** Encrypted chat-history backup metadata (migration 0024). Ciphertext is in S3. */
+export const historyBackupAccounts = pgTable("history_backup_accounts", {
+  account: text("account")
+    .primaryKey()
+    .references(() => accounts.account),
+  enabled: boolean("enabled").notNull().default(true),
+  totalBytes: bigint("total_bytes", { mode: "number" }).notNull().default(0),
+  chunkCount: integer("chunk_count").notNull().default(0),
+  nextSeq: integer("next_seq").notNull().default(1),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+export const historyBackupChunks = pgTable(
+  "history_backup_chunks",
+  {
+    account: text("account")
+      .notNull()
+      .references(() => accounts.account),
+    chunkId: text("chunk_id").notNull(),
+    seq: integer("seq").notNull(),
+    size: integer("size").notNull(),
+    objectKey: text("object_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.account, table.chunkId] })],
+);
+
+export const historyBackupWrappers = pgTable(
+  "history_backup_wrappers",
+  {
+    account: text("account")
+      .notNull()
+      .references(() => accounts.account),
+    wrapperId: text("wrapper_id").notNull(),
+    seq: integer("seq").notNull(),
+    size: integer("size").notNull(),
+    objectKey: text("object_key").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.account, table.wrapperId] })],
+);
+
+export const historyBackupWrapKeys = pgTable(
+  "history_backup_wrap_keys",
+  {
+    account: text("account")
+      .notNull()
+      .references(() => accounts.account),
+    deviceId: text("device_id").notNull(),
+    wrapPk: text("wrap_pk").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.account, table.deviceId] })],
+);
+
+export const historyBackupPendingDeletes = pgTable("history_backup_pending_deletes", {
+  objectKey: text("object_key").primaryKey(),
+  account: text("account").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+});

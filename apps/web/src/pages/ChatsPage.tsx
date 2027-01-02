@@ -3,6 +3,7 @@ import { PAYMENT_RESEND_CONFIRM } from "../lib/payment-ids.js";
 import { formatPaymentUiError, withPaymentOutcome } from "../lib/payment-errors.js";
 import { useThreadScroll } from "../hooks/useThreadScroll.js";
 import { ThreadLog } from "../components/ThreadLog.js";
+import { HistoryBackupEmptyRestore } from "../components/HistoryBackupEmptyRestore.js";
 import { Link, useLocation, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ThreadAvatar } from "../components/ConversationSidebar.js";
@@ -690,9 +691,12 @@ export function ChatsPage() {
             {peerId &&
             (runtime.chat.hasUndecryptableMessages?.(peerId) ||
               (visibleMessages.length === 0 && (threadActivity[peerId]?.messageCount ?? 0) > 0)) ? (
-              <p className="encrypt-pill undecryptable-notice" role="status">
-                Messages from before this device was linked can&apos;t be shown
-              </p>
+              <>
+                <p className="encrypt-pill undecryptable-notice" role="status">
+                  Messages from before this device was linked can&apos;t be shown
+                </p>
+                <HistoryBackupEmptyRestore threadKey={peerId} />
+              </>
             ) : null}
             {visibleMessages.map((message, index) => {
               const mine = message.from === current.accountId;
