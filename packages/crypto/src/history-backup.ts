@@ -286,6 +286,8 @@ export async function encryptHistoryBackupManifest(input: {
   chunkCount: number;
   lastIndex: number;
   nextIndex: number;
+  skipped?: number[];
+  reservations?: Array<{ index: number; owner: string; expiresAt: number }>;
 }): Promise<Uint8Array> {
   const plain = textEncoder.encode(
     JSON.stringify({
@@ -294,6 +296,8 @@ export async function encryptHistoryBackupManifest(input: {
       chunkCount: input.chunkCount,
       lastIndex: input.lastIndex,
       nextIndex: input.nextIndex,
+      skipped: input.skipped ?? [],
+      reservations: input.reservations ?? [],
     }),
   );
   return seal(
@@ -310,7 +314,14 @@ export async function decryptHistoryBackupManifest(input: {
   generation: number;
   manifestSeq: number;
   ciphertext: Uint8Array;
-}): Promise<{ manifestSeq: number; chunkCount: number; lastIndex: number; nextIndex: number }> {
+}): Promise<{
+  manifestSeq: number;
+  chunkCount: number;
+  lastIndex: number;
+  nextIndex: number;
+  skipped: number[];
+  reservations: Array<{ index: number; owner: string; expiresAt: number }>;
+}> {
   const plain = await open(
     input.backupKey,
     input.ciphertext,
@@ -322,8 +333,12 @@ export async function decryptHistoryBackupManifest(input: {
     chunkCount?: number;
     lastIndex?: number;
     nextIndex?: number;
+    skipped?: number[];
+    reservations?: Array<{ index: number; owner: string; expiresAt: number }>;
   };
   const nextIndex = parsed.nextIndex ?? (parsed.lastIndex ?? 0) + 1;
+  const skipped = Array.isArray(parsed.skipped) ? parsed.skipped : [];
+  const reservations = Array.isArray(parsed.reservations) ? parsed.reservations : [];
   if (
     parsed.v !== 1 ||
     !Number.isInteger(parsed.manifestSeq) ||
@@ -337,11 +352,25 @@ export async function decryptHistoryBackupManifest(input: {
   if (parsed.manifestSeq !== input.manifestSeq) {
     throw new HistoryBackupError("malformed", "backup manifest sequence does not match");
   }
+  if (
+    skipped.some((index) => !Number.isInteger(index) || index < 1) ||
+    reservations.some(
+      (row) =>
+        !Number.isInteger(row.index) ||
+        row.index < 1 ||
+        typeof row.owner !== "string" ||
+        !Number.isFinite(row.expiresAt),
+    )
+  ) {
+    throw new HistoryBackupError("malformed", "backup manifest is not valid");
+  }
   return {
     manifestSeq: parsed.manifestSeq!,
     chunkCount: parsed.chunkCount!,
     lastIndex: parsed.lastIndex!,
     nextIndex,
+    skipped,
+    reservations,
   };
 }
 

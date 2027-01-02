@@ -490,12 +490,28 @@ async function sleep(ms: number): Promise<void> {
   await new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+type ManifestReservation = { index: number; owner: string; expiresAt: number };
+
 type RemoteManifest = {
   revision: number | null;
   manifestSeq: number;
   lastIndex: number;
   nextIndex: number;
+  skipped: number[];
+  reservations: ManifestReservation[];
 };
+
+const HISTORY_BACKUP_RESERVATION_TTL_MS = 15 * 60 * 1000;
+let reservationTtlMs = HISTORY_BACKUP_RESERVATION_TTL_MS;
+let backupNow = () => Date.now();
+
+export function setHistoryBackupClockForTests(now: () => number): void {
+  backupNow = now;
+}
+
+export function setHistoryBackupReservationTtlForTests(ttlMs: number): void {
+  reservationTtlMs = ttlMs;
+}
 
 async function readRemoteManifest(
   api: ApiClient,
@@ -505,7 +521,9 @@ async function readRemoteManifest(
 ): Promise<RemoteManifest> {
   const listed = await api.historyBackupListWrappers();
   const slot = listed.wrappers.find((wrapper) => wrapper.slot === `manifest:${generation}`);
-  if (!slot) return { revision: null, manifestSeq: 0, lastIndex: 0, nextIndex: 1 };
+  if (!slot) {
+    return { revision: null, manifestSeq: 0, lastIndex: 0, nextIndex: 1, skipped: [], reservations: [] };
+  }
   const got = await api.historyBackupGetWrapper(slot.wrapperId);
   const bytes = decodeBase64Url(got.ciphertext);
   if (!bytes || bytes[0] !== 4 || bytes.byteLength < 21) {
@@ -538,7 +556,50 @@ async function readRemoteManifest(
     manifestSeq: opened.manifestSeq,
     lastIndex: opened.lastIndex,
     nextIndex: opened.nextIndex,
+    skipped: opened.skipped,
+    reservations: opened.reservations,
   };
+}
+
+async function committedChunkIndexes(api: ApiClient): Promise<Set<number>> {
+  const listed = await api.historyBackupListChunks();
+  const indexes = new Set<number>();
+  for (const chunk of listed.chunks) {
+    const got = await api.historyBackupGetChunk(chunk.chunkId);
+    const bytes = decodeBase64Url(got.ciphertext);
+    if (bytes) indexes.add(historyBackupChunkIndex(bytes));
+  }
+  return indexes;
+}
+
+function contiguousLastIndex(committed: Set<number>, skipped: number[]): number {
+  const skip = new Set(skipped);
+  let last = 0;
+  while (committed.has(last + 1) || skip.has(last + 1)) last += 1;
+  return last;
+}
+
+async function settleManifest(
+  api: ApiClient,
+  accountId: string,
+  key: Uint8Array,
+  keyId: string,
+  generation: number,
+): Promise<RemoteManifest> {
+  return writeManifestCas(api, accountId, key, keyId, generation, async (remote) => {
+    const now = backupNow();
+    const expired = remote.reservations.filter((row) => row.expiresAt <= now);
+    const live = remote.reservations.filter((row) => row.expiresAt > now);
+    const skipped = [...new Set([...remote.skipped, ...expired.map((row) => row.index)])].sort((a, b) => a - b);
+    const committed = await committedChunkIndexes(api);
+    const lastIndex = Math.max(remote.lastIndex, contiguousLastIndex(committed, skipped));
+    return {
+      lastIndex,
+      nextIndex: Math.max(remote.nextIndex, lastIndex + 1),
+      skipped,
+      reservations: live,
+    };
+  });
 }
 
 async function writeManifestCas(
@@ -547,11 +608,25 @@ async function writeManifestCas(
   key: Uint8Array,
   keyId: string,
   generation: number,
-  update: (remote: RemoteManifest) => { lastIndex: number; nextIndex: number },
+  update: (
+    remote: RemoteManifest,
+  ) =>
+    | {
+        lastIndex: number;
+        nextIndex: number;
+        skipped: number[];
+        reservations: ManifestReservation[];
+      }
+    | Promise<{
+        lastIndex: number;
+        nextIndex: number;
+        skipped: number[];
+        reservations: ManifestReservation[];
+      }>,
 ): Promise<RemoteManifest> {
   for (let attempt = 0; attempt < 6; attempt++) {
     const remote = await readRemoteManifest(api, accountId, key, generation);
-    const next = update(remote);
+    const next = await update(remote);
     if (next.lastIndex < remote.lastIndex || next.nextIndex < remote.nextIndex) {
       throw new HistoryBackupClientError("wrong-key", "backup manifest rolled back");
     }
@@ -566,6 +641,8 @@ async function writeManifestCas(
       chunkCount: next.lastIndex,
       lastIndex: next.lastIndex,
       nextIndex: Math.max(next.nextIndex, next.lastIndex + 1),
+      skipped: next.skipped,
+      reservations: next.reservations,
     });
     try {
       const stored = await putWrapper(
@@ -575,7 +652,14 @@ async function writeManifestCas(
         remote.revision === null ? { ifNoneMatch: "*" } : { ifMatch: `"${remote.revision}"` },
       );
       rememberManifestFloor(accountId, { generation, manifestSeq, lastIndex: next.lastIndex });
-      return { revision: stored.revision, manifestSeq, lastIndex: next.lastIndex, nextIndex: next.nextIndex };
+      return {
+        revision: stored.revision,
+        manifestSeq,
+        lastIndex: next.lastIndex,
+        nextIndex: next.nextIndex,
+        skipped: next.skipped,
+        reservations: next.reservations,
+      };
     } catch (cause) {
       if (!isPreconditionFailed(cause) || attempt === 5) throw cause;
       await sleep(40 * 2 ** attempt);
@@ -781,7 +865,7 @@ export async function enableHistoryBackup(input: {
   });
     secret.fill(0);
     await putWrapper(input.api, `2:${input.device.deviceId}`, encodeWrapper(2, keyId, selfWrap));
-    await uploadLocalHistory(input.api, input.accountId, key, generation);
+    await uploadLocalHistory(input.api, input.accountId, key, generation, input.device.deviceId);
     if (!firstEnable || !firstSignature) {
       key.fill(0);
       return { recoveryCode: null, needsConfirm: false, deterministic: true };
@@ -1036,19 +1120,31 @@ async function uploadLocalHistory(
   accountId: string,
   key: Uint8Array,
   generation: number,
+  deviceId: string,
 ): Promise<void> {
   const history = readLocalHistory(accountId);
   const uploaded = readJson<Record<string, string>>(`${UPLOADED_KEY}:${accountId}`, {});
   const keyId = hexOf((await loadKeyId(accountId)) ?? new Uint8Array(16));
-  await readRemoteManifest(api, accountId, key, generation);
+  await settleManifest(api, accountId, key, keyId, generation);
   for (const [conversationId, bubbles] of Object.entries(history)) {
     const fingerprint = conversationFingerprint(conversationId, bubbles);
     if (uploaded[conversationId] === fingerprint) continue;
-    const reserved = await writeManifestCas(api, accountId, key, keyId, generation, (remote) => ({
-      lastIndex: remote.lastIndex,
-      nextIndex: remote.nextIndex + 1,
-    }));
+    const reserved = await writeManifestCas(api, accountId, key, keyId, generation, (remote) => {
+      const index = remote.nextIndex;
+      return {
+        lastIndex: remote.lastIndex,
+        nextIndex: remote.nextIndex + 1,
+        skipped: remote.skipped,
+        reservations: [
+          ...remote.reservations.filter((row) => row.index !== index),
+          { index, owner: deviceId, expiresAt: backupNow() + reservationTtlMs },
+        ],
+      };
+    });
     const index = reserved.nextIndex - 1;
+    if (reserved.skipped.includes(index)) {
+      throw new HistoryBackupClientError("wrong-key", "backup chunk index was skipped");
+    }
     const messages: HistoryBackupMessage[] = bubbles.map((bubble) => ({
       conversationId,
       id: bubble.id,
@@ -1084,17 +1180,21 @@ async function uploadLocalHistory(
       });
     }
     uploaded[conversationId] = fingerprint;
-    await writeManifestCas(api, accountId, key, keyId, generation, (remote) => ({
-      lastIndex: Math.max(remote.lastIndex, index),
-      nextIndex: Math.max(remote.nextIndex, index + 1),
-    }));
+    await writeManifestCas(api, accountId, key, keyId, generation, async (remote) => {
+      const committed = await committedChunkIndexes(api);
+      const reservations = remote.reservations.filter((row) => row.index !== index);
+      const lastIndex = Math.max(remote.lastIndex, contiguousLastIndex(committed, remote.skipped));
+      return {
+        lastIndex,
+        nextIndex: Math.max(remote.nextIndex, index + 1),
+        skipped: remote.skipped,
+        reservations,
+      };
+    });
   }
   localStorage.setItem(`${UPLOADED_KEY}:${accountId}`, JSON.stringify(uploaded));
-  const remote = await readRemoteManifest(api, accountId, key, generation);
+  const remote = await settleManifest(api, accountId, key, keyId, generation);
   await saveNextChunkIndex(accountId, remote.nextIndex);
-  if (remote.revision === null) {
-    await writeManifestCas(api, accountId, key, keyId, generation, () => ({ lastIndex: 0, nextIndex: 1 }));
-  }
 }
 
 async function downloadHistory(
@@ -1103,12 +1203,19 @@ async function downloadHistory(
   key: Uint8Array,
 ): Promise<Record<string, ChatBubble[]>> {
   const generation = await currentGeneration(api, accountId);
+  const keyId = hexOf((await loadKeyId(accountId)) ?? (await keyIdFromServer(api)) ?? new Uint8Array(16));
+  const existingManifest = await readRemoteManifest(api, accountId, key, generation);
+  if (existingManifest.revision === null) {
+    throw new HistoryBackupClientError("wrong-key", "backup manifest is missing");
+  }
+  const settled = await settleManifest(api, accountId, key, keyId, generation);
   const listed = await api.historyBackupListChunks();
   const history = readLocalHistory(accountId);
   const uploaded = readJson<Record<string, string>>(`${UPLOADED_KEY}:${accountId}`, {});
   let nextIndex = await loadNextChunkIndex(accountId);
   const seen = new Set<number>();
-  const keyId = hexOf((await loadKeyId(accountId)) ?? (await keyIdFromServer(api)) ?? new Uint8Array(16));
+  const byIndex = new Map<number, Awaited<ReturnType<typeof decryptHistoryBackupChunk>>>();
+  let previousIndex = 0;
   for (const chunk of listed.chunks) {
     const got = await api.historyBackupGetChunk(chunk.chunkId);
     const bytes = decodeBase64Url(got.ciphertext);
@@ -1129,10 +1236,12 @@ async function downloadHistory(
       if (seen.has(chunkIndex)) {
         throw new HistoryBackupClientError("wrong-key", "backup restore found a duplicate chunk index");
       }
-      if (chunkIndex !== seen.size + 1) {
+      if (chunkIndex < previousIndex) {
         throw new HistoryBackupClientError("wrong-key", "backup restore found reordered or missing chunks");
       }
+      previousIndex = chunkIndex;
       seen.add(chunkIndex);
+      byIndex.set(chunkIndex, opened);
       nextIndex = Math.max(nextIndex, chunkIndex + 1);
     } catch (cause) {
       if (cause instanceof HistoryBackupClientError) throw cause;
@@ -1140,6 +1249,14 @@ async function downloadHistory(
         "wrong-key",
         cause instanceof Error ? cause.message : "backup chunk failed to restore",
       );
+    }
+  }
+  const skipped = new Set(settled.skipped);
+  for (let index = 1; index <= settled.lastIndex; index++) {
+    if (skipped.has(index)) continue;
+    const opened = byIndex.get(index);
+    if (!opened) {
+      throw new HistoryBackupClientError("wrong-key", "backup restore found reordered or missing chunks");
     }
     const local = (history[opened.conversationId] ?? []).map((bubble) => ({
       conversationId: opened!.conversationId,
@@ -1162,11 +1279,13 @@ async function downloadHistory(
       history[opened.conversationId] ?? [],
     );
   }
-  const indexes = [...seen].sort((a, b) => a - b);
-  if (indexes.some((value, offset) => value !== offset + 1)) {
-    throw new HistoryBackupClientError("wrong-key", "backup restore found a gap in chunk indexes");
-  }
-  let manifest: { manifestSeq: number; chunkCount: number; lastIndex: number; nextIndex: number } | null = null;
+  let manifest: {
+    manifestSeq: number;
+    chunkCount: number;
+    lastIndex: number;
+    nextIndex: number;
+    skipped: number[];
+  } | null = null;
   for (const blob of await listWrapperBytes(api)) {
     if (blob[0] !== 4 || blob.byteLength < 21) continue;
     const manifestSeq = new DataView(blob.buffer, blob.byteOffset, blob.byteLength).getUint32(17);
@@ -1195,7 +1314,14 @@ async function downloadHistory(
   ) {
     throw new HistoryBackupClientError("wrong-key", "backup manifest rolled back");
   }
-  if (manifest.chunkCount !== indexes.length || manifest.lastIndex !== (indexes.at(-1) ?? 0)) {
+  const skippedNow = new Set(manifest.skipped);
+  for (let index = 1; index <= manifest.lastIndex; index++) {
+    if (skippedNow.has(index)) continue;
+    if (!byIndex.has(index)) {
+      throw new HistoryBackupClientError("wrong-key", "backup manifest does not match the restored chunks");
+    }
+  }
+  if (manifest.chunkCount !== manifest.lastIndex) {
     throw new HistoryBackupClientError("wrong-key", "backup manifest does not match the restored chunks");
   }
   rememberManifestFloor(accountId, {
