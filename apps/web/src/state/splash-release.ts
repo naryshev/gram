@@ -35,6 +35,20 @@ export function waitForSplashRelease(): Promise<void> {
   });
 }
 
+function gateDefinedMethod<Args extends unknown[], Result>(
+  session: WalletSession,
+  method: ((...args: Args) => Promise<Result>) | undefined,
+): ((...args: Args) => Promise<Result>) | undefined {
+  if (!method) return undefined;
+  const gated = async (...args: Args) => {
+    await waitForSplashRelease();
+    return method.apply(session, args);
+  };
+  // Keep the inner method's arity so callers that inspect length still match.
+  Object.defineProperty(gated, "length", { value: method.length });
+  return gated;
+}
+
 /** Wallet prompts from a restored session wait until the user enters the app. */
 export function gateSessionUntilSplashRelease(session: WalletSession): WalletSession {
   if (isSplashReleased()) return session;
@@ -45,37 +59,27 @@ export function gateSessionUntilSplashRelease(session: WalletSession): WalletSes
       await waitForSplashRelease();
       return session.signMessage(ascii);
     },
-    async signBinding(input, options) {
-      await waitForSplashRelease();
-      if (!session.signBinding) throw new Error("WalletConnect signs only through typed domain methods.");
-      return session.signBinding(input, options);
-    },
-    async signRevocation(input, options) {
-      await waitForSplashRelease();
-      if (!session.signRevocation) throw new Error("WalletConnect signs only through typed domain methods.");
-      return session.signRevocation(input, options);
-    },
-    async signLogin(messageString, options) {
-      await waitForSplashRelease();
-      if (!session.signLogin) throw new Error("WalletConnect signs only through typed domain methods.");
-      return session.signLogin(messageString, options);
-    },
-    async signManageDevices(messageString, options) {
-      await waitForSplashRelease();
-      if (!session.signManageDevices) throw new Error("WalletConnect signs only through typed domain methods.");
-      return session.signManageDevices(messageString, options);
-    },
-    async signDeviceReset(input, options) {
-      await waitForSplashRelease();
-      if (!session.signDeviceReset) throw new Error("WalletConnect signs only through typed domain methods.");
-      return session.signDeviceReset(input, options);
-    },
-    async signHistoryBackup(gesture, text, options) {
-      await waitForSplashRelease();
-      if (!session.signHistoryBackup) throw new Error("WalletConnect signs only through typed domain methods.");
-      return session.signHistoryBackup(gesture, text, options);
-    },
   };
+  // Only wrap methods the inner session actually defines. A missing method must
+  // stay missing so signWalletBinding can fall back to signMessage.
+  const signBinding = gateDefinedMethod(session, session.signBinding);
+  if (signBinding) gated.signBinding = signBinding;
+  else delete gated.signBinding;
+  const signRevocation = gateDefinedMethod(session, session.signRevocation);
+  if (signRevocation) gated.signRevocation = signRevocation;
+  else delete gated.signRevocation;
+  const signLogin = gateDefinedMethod(session, session.signLogin);
+  if (signLogin) gated.signLogin = signLogin;
+  else delete gated.signLogin;
+  const signManageDevices = gateDefinedMethod(session, session.signManageDevices);
+  if (signManageDevices) gated.signManageDevices = signManageDevices;
+  else delete gated.signManageDevices;
+  const signDeviceReset = gateDefinedMethod(session, session.signDeviceReset);
+  if (signDeviceReset) gated.signDeviceReset = signDeviceReset;
+  else delete gated.signDeviceReset;
+  const signHistoryBackup = gateDefinedMethod(session, session.signHistoryBackup);
+  if (signHistoryBackup) gated.signHistoryBackup = signHistoryBackup;
+  else delete gated.signHistoryBackup;
   if (isHederaWalletSession(session)) {
     const hedera: HederaWalletSession = {
       ...gated,
