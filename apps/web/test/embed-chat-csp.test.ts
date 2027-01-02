@@ -216,8 +216,15 @@ describe("embed chat middleware headers", () => {
   it("matches the proxy matcher and acts only on app and preview hosts", async () => {
     const vercel = JSON.parse(
       readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../vercel.json"), "utf8"),
-    ) as { proxy: { matcher: string[] } };
-    expect(vercel.proxy.matcher).toEqual(middlewareConfig.matcher);
+    ) as { proxy: { entrypoint: string; matcher?: string[] } };
+    expect(vercel.proxy.entrypoint).toBe("middleware.ts");
+    expect(vercel.proxy.matcher).toBeUndefined();
+    expect(middlewareConfig.matcher).toEqual([
+      "/embed/chat",
+      "/embed/chat/",
+      "/embed-chat.html",
+      "/embed-chat.html/",
+    ]);
     expect(isEmbedMiddlewareHost("app.usegram.app")).toBe(true);
     expect(isEmbedMiddlewareHost("gram-preview.vercel.app")).toBe(true);
     expect(isEmbedMiddlewareHost("usegram.app")).toBe(false);

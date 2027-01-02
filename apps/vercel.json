@@ -1,12 +1,6 @@
 {
   "proxy": {
-    "entrypoint": "middleware.ts",
-    "matcher": [
-      "/embed/chat",
-      "/embed/chat/",
-      "/embed-chat.html",
-      "/embed-chat.html/"
-    ]
+    "entrypoint": "middleware.ts"
   },
   "installCommand": "cd .. && pnpm install --frozen-lockfile",
   "buildCommand": "cd .. && pnpm turbo run build --filter=@gram/web...",
