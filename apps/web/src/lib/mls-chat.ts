@@ -61,14 +61,32 @@ export interface SyncMembersResult {
 export interface CommitPolicy {
   isDm: boolean;
   revoked: Set<string>;
-  admins?: Set<string>;
 }
 
+export type MlsPolicyErrorCode =
+  | "UNAUTHORIZED_ADD"
+  | "MISSING_REVOCATION"
+  | "POLICY_EXTENSION_VIOLATION";
+
 export class MlsPolicyError extends Error {
-  constructor(message: string) {
+  readonly code: MlsPolicyErrorCode;
+  readonly missingDevices: string[];
+
+  constructor(
+    message: string,
+    code: MlsPolicyErrorCode = "UNAUTHORIZED_ADD",
+    missingDevices: string[] = [],
+  ) {
     super(message);
     this.name = "MlsPolicyError";
+    this.code = code;
+    this.missingDevices = missingDevices;
   }
+}
+
+export interface MlsMembershipChange {
+  addedAccounts: string[];
+  removedAccounts: string[];
 }
 
 export interface MlsEngine {
@@ -98,7 +116,12 @@ export interface MlsEngine {
     topicId: string,
     message: LedgerMessage,
     policy?: CommitPolicy,
-  ): Promise<{ state: ClientState; plaintext: Uint8Array | null; sender: string | null }>;
+  ): Promise<{
+    state: ClientState;
+    plaintext: Uint8Array | null;
+    sender: string | null;
+    membershipChange?: MlsMembershipChange;
+  }>;
 }
 
 function encodeKeyPackageBytes(keyPackage: KeyPackage): Uint8Array {
@@ -383,13 +406,27 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
         return { state, plaintext: null, sender: null };
       }
       const before = state;
-      const result = await process({ ctx, state, topicId, message });
+      const processCtx =
+        envelope.kind === EnvelopeKind.MLS_COMMIT
+          ? { cipherSuite: ctx.cipherSuite, directory: ctx.directory }
+          : ctx;
+      const result = await process({ ctx: processCtx, state, topicId, message });
       const next = "newState" in result && result.newState ? result.newState : state;
       const sender = senderAccount(before, result.senderLeafIndex);
-      if (envelope.kind === EnvelopeKind.MLS_COMMIT && policy && next !== before) {
-        assertCommitPolicy(before, next, sender, policy);
+      let membershipChange: MlsMembershipChange | undefined;
+      if (envelope.kind === EnvelopeKind.MLS_COMMIT && next !== before) {
+        if (policy) assertCommitPolicy(before, next, sender, policy);
+        const beforeAccts = new Set(accountsFromState(before));
+        const nextAccts = new Set(accountsFromState(next));
+        const addedAccounts = [...nextAccts].filter((a) => !beforeAccts.has(a));
+        const removedAccounts = [...beforeAccts].filter((a) => !nextAccts.has(a));
+        if (addedAccounts.length > 0 || removedAccounts.length > 0) {
+          membershipChange = { addedAccounts, removedAccounts };
+        }
       }
-      if (result.kind !== "applicationMessage") return { state: next, plaintext: null, sender };
+      if (result.kind !== "applicationMessage") {
+        return { state: next, plaintext: null, sender, ...(membershipChange ? { membershipChange } : {}) };
+      }
       return { state: next, plaintext: result.message, sender };
     },
   };
@@ -459,26 +496,144 @@ export function leafIndicesForDevices(state: ClientState, targets: Set<string>):
   return indices;
 }
 
-function policyAdminsFromState(state: ClientState): Set<string> {
+interface ParsedPolicyExtension {
+  count: number;
+  raw: Uint8Array | null;
+  validJson: boolean;
+  version: number | null;
+  network: string | null;
+  owner: string | null;
+  admins: Set<string>;
+}
+
+function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function parsePolicyExtension(state: ClientState): ParsedPolicyExtension {
+  let count = 0;
+  let raw: Uint8Array | null = null;
+  let validJson = true;
+  let version: number | null = null;
+  let network: string | null = null;
+  let owner: string | null = null;
   const admins = new Set<string>();
   for (const ext of state.groupContext.extensions) {
     if (ext.extensionType !== POLICY_EXTENSION_TYPE) continue;
+    count += 1;
+    if (count === 1) raw = ext.extensionData;
     try {
       const parsed = JSON.parse(new TextDecoder().decode(ext.extensionData)) as {
+        v?: unknown;
+        network?: unknown;
         owner?: unknown;
         admins?: unknown;
       };
-      if (typeof parsed.owner === "string") admins.add(parsed.owner);
+      if (typeof parsed.v === "number") version = parsed.v;
+      if (typeof parsed.network === "string") network = parsed.network;
+      if (typeof parsed.owner === "string") {
+        if (owner === null) owner = parsed.owner;
+        admins.add(parsed.owner);
+      }
       if (Array.isArray(parsed.admins)) {
         for (const admin of parsed.admins) {
           if (typeof admin === "string") admins.add(admin);
         }
       }
     } catch {
-      // Ignore malformed policy extension.
+      validJson = false;
     }
   }
-  return admins;
+  return { count, raw, validJson, version, network, owner, admins };
+}
+
+export function policyAdminsFromState(state: ClientState): Set<string> {
+  return parsePolicyExtension(state).admins;
+}
+
+function assertPolicyExtensionUnchangedOrAuthorized(
+  before: ClientState,
+  next: ClientState,
+  sender: string | null,
+  isDm: boolean,
+): void {
+  const prev = parsePolicyExtension(before);
+  const curr = parsePolicyExtension(next);
+
+  // Reject injecting a policy extension onto a group that had none.
+  if (prev.count === 0) {
+    if (curr.count > 0) {
+      throw new MlsPolicyError(
+        "Commit tried to inject a policy extension.",
+        "POLICY_EXTENSION_VIOLATION",
+      );
+    }
+    return;
+  }
+
+  // Reject stripping or duplicating the policy extension.
+  if (curr.count !== 1 || !curr.raw || !prev.raw) {
+    throw new MlsPolicyError(
+      "Commit tried to strip or duplicate the group policy extension.",
+      "POLICY_EXTENSION_VIOLATION",
+    );
+  }
+
+  if (bytesEqual(prev.raw, curr.raw)) return;
+
+  // Any mutation of 0xff01 requires a non-DM group and a sender who is already an admin in BEFORE.
+  if (isDm || !sender || !prev.admins.has(sender)) {
+    throw new MlsPolicyError(
+      "Non-admin commit tried to modify the group policy extension.",
+      "POLICY_EXTENSION_VIOLATION",
+    );
+  }
+
+  if (!curr.validJson || curr.version !== prev.version || curr.network !== prev.network) {
+    throw new MlsPolicyError(
+      "Commit tried to corrupt group policy extension version or network.",
+      "POLICY_EXTENSION_VIOLATION",
+    );
+  }
+
+  // Owner is strictly immutable and can never be dropped from admins.
+  if (curr.owner !== prev.owner) {
+    throw new MlsPolicyError(
+      "Commit tried to change the immutable group owner.",
+      "POLICY_EXTENSION_VIOLATION",
+    );
+  }
+  if (prev.owner && !curr.admins.has(prev.owner)) {
+    throw new MlsPolicyError(
+      "Commit tried to drop the group owner from admins.",
+      "POLICY_EXTENSION_VIOLATION",
+    );
+  }
+
+  // Existing admins cannot be demoted by another member (protects owners/admins from kick-after-demote).
+  for (const admin of prev.admins) {
+    if (!curr.admins.has(admin) && admin !== sender) {
+      throw new MlsPolicyError(
+        `Commit tried to demote admin ${admin}.`,
+        "POLICY_EXTENSION_VIOLATION",
+      );
+    }
+  }
+
+  // Admins may only include accounts that are members in the next state.
+  const nextAccounts = new Set(accountsFromState(next));
+  for (const admin of curr.admins) {
+    if (!nextAccounts.has(admin)) {
+      throw new MlsPolicyError(
+        `Commit tried to include non-member ${admin} in group admins.`,
+        "POLICY_EXTENSION_VIOLATION",
+      );
+    }
+  }
 }
 
 function assertCommitPolicy(
@@ -487,37 +642,53 @@ function assertCommitPolicy(
   sender: string | null,
   policy: CommitPolicy,
 ): void {
+  // 0. Validate 0xff01 policy extension before trusting any membership change.
+  assertPolicyExtensionUnchangedOrAuthorized(before, next, sender, policy.isDm);
+
   const beforeDevices = devicesInState(before);
   const nextDevices = devicesInState(next);
   const beforeAccounts = new Set(accountsFromState(before));
-  const admins = new Set<string>([
-    ...policyAdminsFromState(before),
-    ...(policy.admins ?? []),
-  ]);
+  // Derive admins/owner SOLELY from shared MLS groupContext POLICY_EXTENSION (0xff01).
+  const admins = policyAdminsFromState(before);
 
   // 1. Check added leaves: same-account device adds are allowed for any existing member;
-  //    adding a new account is only allowed in a group by a group admin.
+  //    adding a new account is only allowed in a non-DM group by an MLS policy admin/owner.
   for (const key of nextDevices) {
     if (beforeDevices.has(key)) continue;
     const account = key.split("/")[0] ?? "";
     if (!beforeAccounts.has(account)) {
       if (policy.isDm || !sender || !admins.has(sender)) {
-        throw new MlsPolicyError(`Commit tried to add unauthorized account ${account}.`);
+        throw new MlsPolicyError(
+          `Commit tried to add unauthorized account ${account}.`,
+          "UNAUTHORIZED_ADD",
+        );
       }
     }
   }
 
-  // 2. Check removed leaves: allowed if the leaf has a verified signed revocation,
-  //    or the sender is removing their own account (self-leave), or a group admin is removing a member.
+  // 2. Check removed leaves:
+  //    - Verified signed revocation of that device is always allowed.
+  //    - Self-leave (sender === account) is always allowed.
+  //    - Group admin/owner may remove a non-admin member in a non-DM group,
+  //      NEVER an owner or admin leaf.
+  const missingRevocations: string[] = [];
   for (const key of beforeDevices) {
     if (nextDevices.has(key)) continue;
     const account = key.split("/")[0] ?? "";
     const allowedByRevocation = policy.revoked.has(key);
     const allowedBySelfLeave = sender !== null && sender === account;
-    const allowedByGroupAdmin = !policy.isDm && sender !== null && admins.has(sender);
+    const allowedByGroupAdmin =
+      !policy.isDm && sender !== null && admins.has(sender) && !admins.has(account);
     if (!allowedByRevocation && !allowedBySelfLeave && !allowedByGroupAdmin) {
-      throw new MlsPolicyError(`Commit tried to remove active device ${key} without a verified revocation.`);
+      missingRevocations.push(key);
     }
+  }
+  if (missingRevocations.length > 0) {
+    throw new MlsPolicyError(
+      `Commit tried to remove active device ${missingRevocations[0]} without a verified revocation.`,
+      "MISSING_REVOCATION",
+      missingRevocations,
+    );
   }
 }
 
