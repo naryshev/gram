@@ -73,3 +73,36 @@ export {
   encodeRatchetTreeReference,
   type RatchetTreeField,
 } from "./ratchet-tree.js";
+export {
+  HISTORY_BACKUP_HEADER,
+  HISTORY_BACKUP_PREFIX,
+  WALLET_SIGN_MAX_BYTES,
+  isWalletSignText,
+} from "./sign-headers.js";
+export {
+  WALLET_SIGNIN_HEADER,
+  WALLET_SIGNIN_VERSION_LINE,
+  WALLET_SIGNIN_DISCLAIMER,
+  WALLET_SIGNIN_REVOKE_DISCLAIMER,
+  WALLET_SIGNIN_AUTH_TTL_MS,
+  WALLET_SIGNIN_BINDING_LIFETIME_MS,
+  DEVICE_LOGIN_PROOF_PREFIX,
+  buildWalletSigninMessage,
+  parseWalletSigninMessage,
+  isPrintableAsciiWithLf,
+  isoSeconds,
+  deviceIdForPubKey,
+  signingKeyHex,
+  isUsableEd25519Key,
+  type WalletSigninMessageFields,
+} from "./wallet-signin-message.js";
+export {
+  MANAGE_DEVICES_HEADER,
+  DEVICE_RESET_HEADER,
+  buildManageDevicesListText,
+  parseManageDevicesListText,
+  buildDeviceResetText,
+  parseDeviceResetText,
+  type ManageDevicesListFields,
+  type DeviceResetFields,
+} from "./device-manage-text.js";
