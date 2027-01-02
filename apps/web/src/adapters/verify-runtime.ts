@@ -58,6 +58,7 @@ function createVerifySession(seed: VerifyWalletSeed): HederaWalletSession {
   return {
     accountId: seed.accountId,
     network: "mainnet",
+    kind: "dev",
     walletName: "Gram verify fixture",
     async signMessage(ascii: string) {
       const signature = ed25519.sign(hederaPrefixed(ascii), secretKey);

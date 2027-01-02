@@ -66,6 +66,7 @@ describe("splash gate typed signers", () => {
     const session = createMemorySession({ accountId: "0.0.1234" });
     expect(session.signBinding).toBeUndefined();
     const gated = gateSessionUntilSplashRelease(session);
+    expect(gated.kind).toBe("memory");
     expect(gated.signBinding).toBeUndefined();
     expect(gated.signRevocation).toBeUndefined();
     expect(gated.signLogin).toBeUndefined();
@@ -74,7 +75,7 @@ describe("splash gate typed signers", () => {
     expect(gated.signHistoryBackup).toBeUndefined();
   });
 
-  it("calls a WalletConnect typed signBinding once after splash release", async () => {
+  it("calls a memory session typed signBinding once after splash release", async () => {
     holdForSplash();
     const inner = await walletSession("0.0.2234");
     const signBinding = vi.fn(async function (this: { accountId: string }, input: ReturnType<typeof testBindingInput>) {
@@ -125,5 +126,30 @@ describe("splash gate typed signers", () => {
   it("does not treat an unknown wallet session as dead", () => {
     expect(sessionState("0.0.1234")).toBe("unknown");
     expect(walletSessionIsLive("0.0.1234")).toBe(false);
+  });
+
+  it("keeps the session kind across splash and mainnet wrappers", async () => {
+    const { assertMainnetSession } = await import("../src/adapters/chain-wallet.js");
+    holdForSplash();
+    const memory = createMemorySession({ accountId: "0.0.1234" });
+    const gated = gateSessionUntilSplashRelease(memory);
+    expect(gated.kind).toBe("memory");
+    expect(assertMainnetSession(gated).kind).toBe("memory");
+    const spread = { ...gated };
+    expect(spread.kind).toBe("memory");
+  });
+
+  it("rejects an unknown session kind before any signature", async () => {
+    const { signWalletBinding } = await import("../src/lib/wallet-sign.js");
+    const { UNKNOWN_WALLET_SESSION_KIND_MESSAGE } = await import("../src/lib/wallet-sign.js");
+    const signMessage = vi.fn(async () => ({ signatureMapB64url: "nope" }));
+    const session = {
+      ...createMemorySession({ accountId: "0.0.1234", signMessage }),
+      kind: "other" as never,
+    };
+    await expect(signWalletBinding(session, testBindingInput("0.0.1234"))).rejects.toThrow(
+      UNKNOWN_WALLET_SESSION_KIND_MESSAGE,
+    );
+    expect(signMessage).not.toHaveBeenCalled();
   });
 });

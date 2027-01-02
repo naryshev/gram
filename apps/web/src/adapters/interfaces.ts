@@ -27,9 +27,13 @@ export interface WalletGesture {
   readonly createdAt: number;
 }
 
+export type WalletSessionKind = "walletconnect" | "memory" | "dev";
+
 export interface WalletSession {
   accountId: AccountId;
   network: Network;
+  /** Survives spreads and wrappers. Wallet-sign uses this instead of method presence. */
+  kind: WalletSessionKind;
   walletName?: string;
   signMessage(ascii: string): Promise<{ signatureMapB64url: string }>;
   signBinding?(

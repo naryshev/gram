@@ -68,6 +68,7 @@ export function createMemorySession(options: {
   return {
     accountId: options.accountId,
     network: options.network ?? "mainnet",
+    kind: "memory",
     walletName: options.walletName,
     signMessage:
       options.signMessage ??

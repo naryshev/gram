@@ -12,7 +12,7 @@ export function assertMainnetSession(session: WalletSession): WalletSession {
   if (session.network !== "mainnet") {
     throw new Error("Gram runs on Hedera mainnet. This wallet session is on another network.");
   }
-  return { ...session, accountId: parsed.accountId };
+  return { ...session, accountId: parsed.accountId, kind: session.kind };
 }
 
 export async function connectWallet(connector: WalletConnector): Promise<WalletSession> {
