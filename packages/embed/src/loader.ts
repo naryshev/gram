@@ -35,10 +35,17 @@ export type MountOptions = {
   theme?: EmbedTheme;
 };
 
+export type DevMountOptions = MountOptions & {
+  gramOrigin?: string;
+};
+
 type Runtime = {
   origin: string;
   allowOverride: boolean;
 };
+
+const LOCAL_GRAM = /^http:\/\/(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}$/;
+const PREVIEW_GRAM = /^https:\/\/[a-z0-9-]+\.vercel\.app$/;
 
 const QUEUE_MAX = 8;
 const OPEN_LIMIT = 10;
@@ -51,21 +58,31 @@ function widgetSrc(origin: string, app: string): string {
   return `${origin}/embed/chat?app=${encodeURIComponent(app)}&v=1`;
 }
 
+export function isAllowedGramOrigin(value: string): boolean {
+  return value === EMBED_APP_ORIGIN || PREVIEW_GRAM.test(value) || LOCAL_GRAM.test(value);
+}
+
 function resolveOrigin(runtime: Runtime, override: string | undefined): string {
-  if (runtime.allowOverride && override) return override;
+  if (!runtime.allowOverride) return runtime.origin;
+  const candidate =
+    override ||
+    (typeof globalThis !== "undefined"
+      ? (globalThis as typeof globalThis & { GRAM_EMBED_ORIGIN?: string }).GRAM_EMBED_ORIGIN
+      : undefined);
+  if (candidate && isAllowedGramOrigin(candidate)) return candidate;
   return runtime.origin;
 }
 
 export function createMount(runtime: Runtime) {
   return function mount(
     el: HTMLElement,
-    opts: MountOptions & { origin?: string },
+    opts: DevMountOptions,
   ): GramEmbed {
     if (mounted) throw new GramEmbedError("ALREADY_MOUNTED");
     if (!el || typeof opts?.app !== "string" || !isEmbedDappId(opts.app)) {
       throw new GramEmbedError("BAD_APP");
     }
-    const origin = resolveOrigin(runtime, opts.origin);
+    const origin = resolveOrigin(runtime, opts.gramOrigin);
     const iframe = document.createElement("iframe");
     iframe.src = widgetSrc(origin, opts.app);
     iframe.setAttribute("sandbox", SANDBOX);

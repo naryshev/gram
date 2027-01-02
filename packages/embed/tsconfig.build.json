@@ -11,5 +11,5 @@
     "declarationMap": false,
     "sourceMap": false
   },
-  "include": ["src/index.ts", "src/loader.ts", "src/parser.ts"]
+  "include": ["src/index.ts", "src/dev.ts", "src/loader.ts", "src/parser.ts"]
 }

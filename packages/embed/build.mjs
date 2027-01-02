@@ -31,6 +31,13 @@ await esbuild.build({
   globalName: "GramEmbed",
 });
 
+await esbuild.build({
+  ...shared,
+  entryPoints: [join(root, "src/dev.ts")],
+  outfile: join(dist, "dev.js"),
+  format: "esm",
+});
+
 execFileSync("pnpm", ["exec", "tsc", "-p", "tsconfig.build.json"], { cwd: root, stdio: "inherit" });
 
 const iife = readFileSync(join(dist, "embed.iife.js"));

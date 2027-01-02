@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { GramEmbedError, mount, resetEmbedMountForTests } from "../src/dev.js";
 
 const APP = "dapp_0123456789abcdef0123456789abcdef";
-const ORIGIN = "https://widget.test";
+const ORIGIN = "http://127.0.0.1:5199";
 
 function hostEl(): HTMLElement {
   const el = document.createElement("div");
@@ -31,7 +31,7 @@ afterEach(() => {
 describe("@gram/embed loader", () => {
   it("creates a sandboxed iframe with only app and v in the URL", () => {
     const el = hostEl();
-    const embed = mount(el, { app: APP, origin: ORIGIN, theme: "dark" });
+    const embed = mount(el, { app: APP, gramOrigin: ORIGIN, theme: "dark" });
     const frame = iframeOf(el);
     expect(frame.src).toBe(`${ORIGIN}/embed/chat?app=${APP}&v=1`);
     expect(frame.getAttribute("sandbox")).toBe(
@@ -43,10 +43,10 @@ describe("@gram/embed loader", () => {
   });
 
   it("throws ALREADY_MOUNTED for a second widget", () => {
-    const embed = mount(hostEl(), { app: APP, origin: ORIGIN });
-    expect(() => mount(hostEl(), { app: APP, origin: ORIGIN })).toThrow(GramEmbedError);
+    const embed = mount(hostEl(), { app: APP, gramOrigin: ORIGIN });
+    expect(() => mount(hostEl(), { app: APP, gramOrigin: ORIGIN })).toThrow(GramEmbedError);
     try {
-      mount(hostEl(), { app: APP, origin: ORIGIN });
+      mount(hostEl(), { app: APP, gramOrigin: ORIGIN });
     } catch (error) {
       expect((error as GramEmbedError).code).toBe("ALREADY_MOUNTED");
     }
@@ -55,7 +55,7 @@ describe("@gram/embed loader", () => {
 
   it("accepts a widget event only from the iframe origin and source", () => {
     const el = hostEl();
-    const embed = mount(el, { app: APP, origin: ORIGIN });
+    const embed = mount(el, { app: APP, gramOrigin: ORIGIN });
     const frame = iframeOf(el);
     const seen: string[] = [];
     embed.on("ready", () => seen.push("ready"));
@@ -70,7 +70,7 @@ describe("@gram/embed loader", () => {
 
   it("posts to the widget origin and queues until ready", () => {
     const el = hostEl();
-    const embed = mount(el, { app: APP, origin: ORIGIN, theme: "light" });
+    const embed = mount(el, { app: APP, gramOrigin: ORIGIN, theme: "light" });
     const frame = iframeOf(el);
     const posted: Array<{ data: unknown; origin: string }> = [];
     Object.defineProperty(frame, "contentWindow", {
@@ -99,7 +99,7 @@ describe("@gram/embed loader", () => {
 
   it("keeps at most 8 queued commands and last-one-wins per type", () => {
     const el = hostEl();
-    const embed = mount(el, { app: APP, origin: ORIGIN });
+    const embed = mount(el, { app: APP, gramOrigin: ORIGIN });
     const frame = iframeOf(el);
     const posted: unknown[] = [];
     Object.defineProperty(frame, "contentWindow", {
@@ -127,7 +127,7 @@ describe("@gram/embed loader", () => {
 
   it("rate-limits open to 10 per minute", () => {
     const el = hostEl();
-    const embed = mount(el, { app: APP, origin: ORIGIN });
+    const embed = mount(el, { app: APP, gramOrigin: ORIGIN });
     const frame = iframeOf(el);
     dispatch({ gram: "embed", v: 1, type: "ready" }, ORIGIN, frame.contentWindow);
     const codes: string[] = [];
@@ -135,5 +135,15 @@ describe("@gram/embed loader", () => {
     for (let i = 0; i < 11; i++) embed.open({ peer: "0.0.7" });
     expect(codes).toEqual(["RATE_LIMITED"]);
     embed.destroy();
+  });
+
+  it("lets the production entry ignore gramOrigin and GRAM_EMBED_ORIGIN", async () => {
+    const { mount: productionMount } = await import("../src/index.js");
+    (globalThis as typeof globalThis & { GRAM_EMBED_ORIGIN?: string }).GRAM_EMBED_ORIGIN = ORIGIN;
+    const el = hostEl();
+    const embed = productionMount(el, { app: APP, gramOrigin: ORIGIN } as { app: string });
+    expect(iframeOf(el).src).toBe(`https://app.usegram.app/embed/chat?app=${APP}&v=1`);
+    embed.destroy();
+    delete (globalThis as typeof globalThis & { GRAM_EMBED_ORIGIN?: string }).GRAM_EMBED_ORIGIN;
   });
 });
