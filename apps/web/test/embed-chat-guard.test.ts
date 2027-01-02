@@ -48,6 +48,27 @@ describe("embed chat host guard", () => {
     expect(parseEmbedChatQuery("?app=hashpop&v=1")).toBeNull();
   });
 
+  it("checks origin before parsing a parent message", () => {
+    const parent = { postMessage: vi.fn() };
+    setParent(parent);
+    setAncestors([HOST]);
+    const guard = createHostGuard({ win: window, origins: [HOST], log: () => undefined });
+    expect(guard.pinHost()).toBe(true);
+    let parsed = false;
+    const data = {
+      gram: "embed",
+      v: 1,
+      type: "close",
+      get extra() {
+        parsed = true;
+        return true;
+      },
+    };
+    expect(guard.handle(hostMessage(parent, "https://evil.example", data))).toBeNull();
+    expect(parsed).toBe(false);
+    expect(guard.inert).toBe(true);
+  });
+
   it("pins the first allowed host origin and goes inert on mismatch", () => {
     const parent = { postMessage: vi.fn() };
     setParent(parent);

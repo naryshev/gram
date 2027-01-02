@@ -132,4 +132,93 @@ describe("embed chat boot handshake", () => {
     expect(guard?.inert).toBe(false);
     expect(parent.postMessage).toHaveBeenCalledWith({ gram: "embed", v: 1, type: "ready" }, HOST);
   });
+
+  it("ignores a stale registry refresh that would re-allow a dropped origin", async () => {
+    history.replaceState(null, "", `/embed/chat?app=${APP}&v=1`);
+    const pending: Array<(value: Response) => void> = [];
+    let calls = 0;
+    const fetchImpl = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) {
+        return Promise.resolve(
+          Response.json({
+            dappId: APP,
+            status: "approved",
+            origins: [HOST],
+            updatedAt: "2027-01-02T00:00:00Z",
+          }),
+        );
+      }
+      return new Promise<Response>((resolve) => {
+        pending.push(resolve);
+      });
+    });
+    const parent = { postMessage: vi.fn() };
+    setParent(parent);
+    setAncestors([HOST]);
+
+    const guard = await startEmbedChat({
+      apiBase: "https://api.example",
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      refreshMs: 20,
+    });
+    expect(guard?.inert).toBe(false);
+    await vi.waitFor(() => {
+      expect(pending.length).toBeGreaterThanOrEqual(2);
+    });
+    pending[1]!(
+      Response.json({
+        dappId: APP,
+        status: "approved",
+        origins: ["https://other.example"],
+        updatedAt: "2027-01-02T00:00:01Z",
+      }),
+    );
+    await vi.waitFor(() => {
+      expect(guard?.inert).toBe(true);
+    });
+    pending[0]!(
+      Response.json({
+        dappId: APP,
+        status: "approved",
+        origins: [HOST],
+        updatedAt: "2027-01-02T00:00:02Z",
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(guard?.inert).toBe(true);
+  });
+
+  it("shows the dappId only as the unverified app-name placeholder", async () => {
+    history.replaceState(null, "", `/embed/chat?app=${APP}&v=1`);
+    const parent = { postMessage: vi.fn() };
+    setParent(parent);
+    setAncestors([HOST]);
+    await startEmbedChat({
+      apiBase: "https://api.example",
+      refreshMs: 0,
+      fetchImpl: async () =>
+        Response.json({
+          dappId: APP,
+          status: "approved",
+          origins: [HOST],
+          updatedAt: "2027-01-02T00:00:00Z",
+        }),
+    });
+    const open = new MessageEvent("message", {
+      data: {
+        gram: "embed",
+        v: 1,
+        type: "open",
+        peer: "0.0.42",
+        context: { kind: "listing", id: "abc-1", title: "Bike" },
+      },
+      origin: HOST,
+    });
+    Object.defineProperty(open, "source", { value: parent });
+    window.dispatchEvent(open);
+    const label = document.getElementById("embed-context");
+    expect(label?.textContent).toBe(`From ${APP}, unverified: Bike`);
+    expect(document.body.textContent?.split(APP).length).toBe(2);
+  });
 });
