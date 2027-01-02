@@ -1,0 +1,12 @@
+{
+  "name": "gram-notify-demo",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "send": "tsx send-alert.ts"
+  },
+  "dependencies": {
+    "@gram/notify-sdk": "workspace:*",
+    "@noble/curves": "2.5.0"
+  }
+}
