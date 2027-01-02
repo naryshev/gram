@@ -99,3 +99,25 @@ h1 {
 .embed-hint a {
   color: inherit;
 }
+
+.embed-card {
+  padding: 16px;
+}
+.embed-card h1 {
+  font-size: 28px;
+  font-weight: 700;
+  text-wrap: balance;
+}
+.embed-card p {
+  text-wrap: pretty;
+  overflow-wrap: break-word;
+}
+.embed-card :is(a, button):focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 2px;
+}
+@media (min-width: 480px) {
+  .embed-card {
+    padding: 24px;
+  }
+}

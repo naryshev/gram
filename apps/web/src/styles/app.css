@@ -7412,3 +7412,47 @@ dialog.framed-confirm-dialog::backdrop {
 .device-reset-confirm p {
   margin: 0 0 8px;
 }
+
+/* UI-35a: Chats shell polish (alignment, legibility, touch targets) */
+/* New chat: option icons share the 44px avatar column so labels line up with contacts. */
+.new-chat-option-icon {
+  margin-inline: 4px;
+}
+
+/* New chat: empty index letters stay muted but readable (was 0.4 opacity, ~2:1). */
+.new-chat-index-letter.is-empty {
+  opacity: 1;
+}
+
+/* Account menu: signed-in / needs-sign-in status readable on dark surfaces. */
+.account-switcher-status.signed-in {
+  color: light-dark(#15803d, #86efac);
+}
+.account-switcher-status.needs-resign {
+  color: light-dark(#b45309, #fdba74);
+}
+
+/* Account menu: 44px touch target for Sign out without changing its look. */
+@media (pointer: coarse) {
+  .account-switcher-signout {
+    position: relative;
+  }
+  .account-switcher-signout::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, var(--button-target-touch));
+    height: max(100%, var(--button-target-touch));
+    transform: translate(-50%, -50%);
+  }
+}
+
+/* Mobile Chats header/tab bar: same ink focus ring as the other controls. */
+@media (max-width: 767px) {
+  .mobile-new-chat-btn:focus-visible,
+  .mobile-more-btn:focus-visible,
+  .mobile-tabbar-tab:focus-visible {
+    outline: var(--button-focus-ring);
+  }
+}

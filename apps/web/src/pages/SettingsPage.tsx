@@ -102,8 +102,11 @@ function LinkRow({
   id?: string;
   detail?: string;
 }) {
+  const { pathname } = useLocation();
+  const current =
+    to.startsWith("/settings/") && (pathname === to || pathname.startsWith(to + "/"));
   return (
-    <Link className="ios-row" to={to} id={id}>
+    <Link className="ios-row" to={to} id={id} aria-current={current ? "page" : undefined}>
       <RowIcon name={icon} tone={tone} />
       <span className="ios-row-text">
         <span className="ios-row-label">{label}</span>

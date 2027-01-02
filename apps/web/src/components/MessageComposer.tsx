@@ -1,3 +1,4 @@
+import "../styles/thread-polish.css";
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useRuntime } from "./RuntimeProvider.js";
 import { useTypingIndicators } from "./TypingIndicator.js";

@@ -134,7 +134,7 @@ export function InvitePage() {
 
   if (evm) {
     return (
-      <section className="card stack">
+      <section className="card stack invite-page">
         <h2>Invite</h2>
         <p className="hint err" role="alert">
           {EVM_ACCOUNT_MESSAGE}
@@ -145,7 +145,7 @@ export function InvitePage() {
 
   if (!parsedCode) {
     return (
-      <section className="card stack">
+      <section className="card stack invite-page">
         <h2>Invite</h2>
         <p className="hint err" role="alert">
           That invite code is not valid.
@@ -156,7 +156,7 @@ export function InvitePage() {
 
   if (!checked) {
     return (
-      <section className="card stack">
+      <section className="card stack invite-page">
         <h2>Join with an invite</h2>
         <p className="hint" role="status">
           Checking this invite…
@@ -167,7 +167,7 @@ export function InvitePage() {
 
   if ((known && isInviteExpired(known.expiresAt)) || message === GROUP_INVITE_EXPIRED_COPY) {
     return (
-      <section className="card stack">
+      <section className="card stack invite-page">
         <h2>Join with an invite</h2>
         <p className="hint err" role="alert">
           {GROUP_INVITE_EXPIRED_COPY}
@@ -178,7 +178,7 @@ export function InvitePage() {
 
   if (!known) {
     return (
-      <section className="card stack">
+      <section className="card stack invite-page">
         <h2>Join with an invite</h2>
         <p className="hint err" role="alert">
           This invite is not available on this device. Ask an admin for a current invite created on
@@ -190,7 +190,7 @@ export function InvitePage() {
 
   if (!session) {
     return (
-      <section className="card stack">
+      <section className="card stack invite-page">
         <h2>Join with an invite</h2>
         <p>Connect a Hedera wallet with a native 0.0.x account to redeem this invite.</p>
         <Link className="btn" to="/connect">
@@ -203,7 +203,7 @@ export function InvitePage() {
   const account = parseAccountId(session.accountId);
 
   return (
-    <section className="card stack">
+    <section className="card stack invite-page">
       <h2>Join with an invite</h2>
       <p>
         Invite <code>{parsedCode}</code>

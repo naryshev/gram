@@ -6,6 +6,7 @@ import { App } from "./App.js";
 import { createLiveRuntime } from "./adapters/runtime.js";
 import type { AppRuntime } from "./adapters/runtime.js";
 import "./styles/app.css";
+import "./styles/secondary-screens.css";
 
 export async function bootSignedInApp(root: HTMLElement): Promise<void> {
   const queryClient = new QueryClient({
