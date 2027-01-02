@@ -1,11 +1,10 @@
 import { importWrappedState } from "@gram/crypto";
+import { validateAppSessionLeafExtensions } from "@gram/protocol";
 import { nodeTypes, type ClientState } from "ts-mls";
 import { indexedDbKeyStore } from "./keystore-idb.js";
 import { useSession } from "../state/session.js";
 
-const APP_SESSION_IDENTITY = /^hedera:mainnet:0\.0\.(?:0|[1-9][0-9]*)\/ses:(dapp_[0-9a-f]{32}):[0-9a-f]{16}$/;
-
-/** App ids from `/ses:<dappId>:<sessionId>` leaves in the MLS tree of `state`. */
+/** App ids from `/ses:<dappId>:<sessionId>` leaves in the MLS tree whose grant extension validates. */
 export function sessionAppsFromState(state: ClientState): string[] {
   const apps = new Set<string>();
   for (let i = 0; i < state.ratchetTree.length; i += 2) {
@@ -13,8 +12,11 @@ export function sessionAppsFromState(state: ClientState): string[] {
     if (!node || node.nodeType !== nodeTypes.leaf) continue;
     const identity = node.leaf.credential;
     if (identity.credentialType !== 1 || !("identity" in identity)) continue;
-    const match = APP_SESSION_IDENTITY.exec(new TextDecoder().decode(identity.identity));
-    if (match?.[1]) apps.add(match[1]);
+    const checked = validateAppSessionLeafExtensions(
+      new TextDecoder().decode(identity.identity),
+      Array.isArray(node.leaf.extensions) ? node.leaf.extensions : [],
+    );
+    if (checked?.kind === "session") apps.add(checked.identity.dappId);
   }
   return [...apps];
 }

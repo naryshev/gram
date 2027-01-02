@@ -224,7 +224,7 @@ async function threadApps(
       appId: c.appId,
       conversationId,
       linked: true,
-      via: true ? `via ${app.name} (${app.domain})` : null,
+      via: sessionApps.includes(c.appId) ? `via ${app.name} (${app.domain})` : null,
       providedBy: `Provided by ${app.name} (${app.domain})`,
       title: null,
       href: null,
