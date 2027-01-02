@@ -6,6 +6,7 @@ import {
   type WsReceiptEvent,
   type WsConversationDetachedEvent,
   type WsChatStateEvent,
+  type WsNotifyEvent,
 } from "@gram/api-client";
 import { HttpError } from "../errors.js";
 
@@ -219,7 +220,7 @@ export class WsHub {
   }
 
   /** Deliver an account-scoped event only to sockets authenticated as that account. */
-  publishAccountEvent(account: string, event: WsChatStateEvent): number {
+  publishAccountEvent(account: string, event: WsChatStateEvent | WsNotifyEvent): number {
     const payload = JSON.stringify(event);
     let sent = 0;
     for (const client of this.clients) {

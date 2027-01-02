@@ -13,7 +13,11 @@ import {
   DappRegistryChallengeRequestSchema,
   DappRegistryChallengeResponseSchema,
   DappSchema,
+  DeliveredNotificationSchema,
+  NOTIFY_MAX_BODY_BYTES,
   ErrorBodySchema,
+  NotifyAckRequestSchema,
+  NotifyAckResponseSchema,
   NotifyAuthChallengeRequestSchema,
   NotifyAuthChallengeResponseSchema,
   NotifyAuthKeyResponseSchema,
@@ -22,9 +26,17 @@ import {
   NotifyAuthRotateRequestSchema,
   NotifyDeviceKeyPutRequestSchema,
   NotifyDeviceKeySchema,
+  NotifyInboxItemParamsSchema,
+  NotifyInboxQuerySchema,
+  NotifyInboxResponseSchema,
   NotifyPaginationQuerySchema,
   NotifyRecipientLookupResponseSchema,
   NotifyRecipientParamsSchema,
+  NotifySendRequestSchema,
+  NotifySendResponseSchema,
+  NotifySubscriptionMutateBodySchema,
+  NotifySubscriptionSchema,
+  NotifySubscriptionsListResponseSchema,
 } from "@gram/api-client";
 import type { ApiConfig } from "../config.js";
 import { createAuthGuards } from "../auth/middleware.js";
@@ -32,6 +44,17 @@ import type { Database } from "../db/client.js";
 import type { ApiRuntime } from "../runtime.js";
 import type { DomainProofFetch } from "./crypto.js";
 import { hitNotifyDailyQuota, hitNotifyQuota } from "./quotas.js";
+import {
+  ackNotifications,
+  deleteNotification,
+  getInboxItem,
+  getSubscription,
+  listInbox,
+  listSubscriptions,
+  sendNotification,
+  setSubscriptionState,
+  unsubscribeDapp,
+} from "./send-service.js";
 import {
   authenticateDappBearer,
   createDappAuthChallenge,
@@ -222,6 +245,180 @@ export const notifyRoutes: FastifyPluginAsync<NotifyRoutesOptions> = async (app,
       await hitNotifyQuota(opts.db, `notify:dapp-lookup-min:${dapp.dappId}`, 120, MIN_MS);
       await hitNotifyDailyQuota(opts.db, `notify:dapp-lookup-day:${dapp.dappId}`, 5000);
       return lookupRecipientDevices(opts.db, opts.runtime, dapp, request.params.account);
+    },
+  );
+
+  // Send route (Dapp API key only, 40 KiB body cap)
+  typed.post(
+    "/v1/notify",
+    {
+      bodyLimit: NOTIFY_MAX_BODY_BYTES,
+      schema: {
+        body: NotifySendRequestSchema,
+        response: {
+          200: NotifySendResponseSchema,
+          201: NotifySendResponseSchema,
+          400: ErrorBodySchema,
+          401: ErrorBodySchema,
+          403: ErrorBodySchema,
+          409: ErrorBodySchema,
+          413: ErrorBodySchema,
+          429: ErrorBodySchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const dapp = await requireDapp(request);
+      const result = await sendNotification(opts.db, opts.runtime, opts.config, dapp, request.body);
+      return reply.status(result.status).send(result.body);
+    },
+  );
+
+  // User subscription routes
+  typed.get(
+    "/v1/notify/subscriptions",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        querystring: NotifyPaginationQuerySchema,
+        response: { 200: NotifySubscriptionsListResponseSchema },
+      },
+    },
+    async (request) => {
+      const caller = request.device!;
+      await hitNotifyQuota(opts.db, `notify:user-read:${caller.account}`, 120, MIN_MS);
+      return listSubscriptions(opts.db, caller.account, request.query);
+    },
+  );
+
+  typed.get(
+    "/v1/notify/subscriptions/:dappId",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: DappIdParamsSchema,
+        response: { 200: NotifySubscriptionSchema, 404: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      const caller = request.device!;
+      await hitNotifyQuota(opts.db, `notify:user-read:${caller.account}`, 120, MIN_MS);
+      return getSubscription(opts.db, caller.account, request.params.dappId);
+    },
+  );
+
+  typed.put(
+    "/v1/notify/subscriptions/:dappId/allow",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: DappIdParamsSchema,
+        body: NotifySubscriptionMutateBodySchema,
+        response: { 200: NotifySubscriptionSchema, 404: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      const caller = request.device!;
+      await hitNotifyQuota(opts.db, `notify:user-write:${caller.account}`, 60, MIN_MS);
+      return setSubscriptionState(opts.db, caller.account, request.params.dappId, "allowed");
+    },
+  );
+
+  typed.put(
+    "/v1/notify/subscriptions/:dappId/mute",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: DappIdParamsSchema,
+        body: NotifySubscriptionMutateBodySchema,
+        response: { 200: NotifySubscriptionSchema, 404: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      const caller = request.device!;
+      await hitNotifyQuota(opts.db, `notify:user-write:${caller.account}`, 60, MIN_MS);
+      return setSubscriptionState(opts.db, caller.account, request.params.dappId, "muted");
+    },
+  );
+
+  typed.delete(
+    "/v1/notify/subscriptions/:dappId",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: DappIdParamsSchema,
+        response: { 200: NotifySubscriptionSchema, 404: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      const caller = request.device!;
+      await hitNotifyQuota(opts.db, `notify:user-write:${caller.account}`, 60, MIN_MS);
+      return unsubscribeDapp(opts.db, caller.account, request.params.dappId);
+    },
+  );
+
+  // User inbox, delivery & ack routes
+  typed.get(
+    "/v1/notify/inbox",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        querystring: NotifyInboxQuerySchema,
+        response: { 200: NotifyInboxResponseSchema },
+      },
+    },
+    async (request) => {
+      const caller = request.device!;
+      await hitNotifyQuota(opts.db, `notify:user-read:${caller.account}`, 120, MIN_MS);
+      return listInbox(opts.db, caller, request.query);
+    },
+  );
+
+  typed.get(
+    "/v1/notify/inbox/:dappId/:notificationId",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: NotifyInboxItemParamsSchema,
+        response: { 200: DeliveredNotificationSchema, 404: ErrorBodySchema },
+      },
+    },
+    async (request) => {
+      const caller = request.device!;
+      await hitNotifyQuota(opts.db, `notify:user-read:${caller.account}`, 120, MIN_MS);
+      return getInboxItem(opts.db, caller, request.params.dappId, request.params.notificationId);
+    },
+  );
+
+  typed.post(
+    "/v1/notify/ack",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        body: NotifyAckRequestSchema,
+        response: { 200: NotifyAckResponseSchema },
+      },
+    },
+    async (request) => {
+      const caller = request.device!;
+      await hitNotifyQuota(opts.db, `notify:user-write:${caller.account}`, 60, MIN_MS);
+      return ackNotifications(opts.db, caller, request.body.notifications);
+    },
+  );
+
+  typed.delete(
+    "/v1/notify/inbox/:dappId/:notificationId",
+    {
+      preHandler: guards.requireAccess,
+      schema: {
+        params: NotifyInboxItemParamsSchema,
+      },
+    },
+    async (request, reply) => {
+      const caller = request.device!;
+      await hitNotifyQuota(opts.db, `notify:user-write:${caller.account}`, 60, MIN_MS);
+      await deleteNotification(opts.db, caller, request.params.dappId, request.params.notificationId);
+      return reply.status(204).send();
     },
   );
 
