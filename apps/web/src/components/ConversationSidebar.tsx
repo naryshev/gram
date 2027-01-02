@@ -1,6 +1,7 @@
 import { deletedPlaceholderCopy } from "../lib/message-ux.js";
 import { NavLink, useLocation, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
+import { useGramDeviceActive } from "../hooks/useGramDeviceActive.js";
 import type { FriendRequest, FriendRequestsListResponse } from "@gram/api-client";
 import { isFriendWithState } from "../lib/friends.js";
 import { isValidGroupAvatarDataUrl, resolveGroupDisplay } from "../lib/group-settings.js";
@@ -233,29 +234,8 @@ function filterAllows(
   return kind === "group";
 }
 
-function useGramVerified(accountId: string): boolean {
-  const runtime = useRuntime();
-  const [verified, setVerified] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    setVerified(false);
-    void runtime.chat
-      .lookupWallet(accountId)
-      .then((lookup) => {
-        if (!cancelled) setVerified(Boolean(lookup.gramDeviceActive));
-      })
-      .catch(() => {
-        if (!cancelled) setVerified(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [accountId, runtime.chat]);
-  return verified;
-}
-
 function GramVerifiedMark({ accountId }: { accountId: string }) {
-  const verified = useGramVerified(accountId);
+  const verified = useGramDeviceActive(accountId);
   return verified ? <VerifiedMark tone="gold" /> : null;
 }
 
