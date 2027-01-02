@@ -672,7 +672,9 @@ export interface ChatService {
 interface PendingCommitRecord {
   postedSeq: number;
   baseEpoch: bigint;
+  createdAt: number;
   state: ClientState;
+  commitEnvelope: Uint8Array;
   welcomePayload?: Uint8Array;
   inboxes: string[];
 }
@@ -680,6 +682,8 @@ interface PendingCommitRecord {
 interface StoredPendingCommitMeta {
   postedSeq: number;
   baseEpoch: string;
+  createdAt: number;
+  commitB64: string;
   welcomeB64?: string;
   inboxes: string[];
 }
@@ -2725,6 +2729,24 @@ export function createChatService(
     void peer;
   }
 
+  const PENDING_COMMIT_TTL_MS = 60_000;
+
+  function isPendingCommitExpired(pending: { createdAt: number }, now = Date.now()): boolean {
+    return !Number.isFinite(pending.createdAt) || now - pending.createdAt >= PENDING_COMMIT_TTL_MS;
+  }
+
+  function pendingStateMatchesThread(
+    threadMls: ClientState | null,
+    pendingState: ClientState,
+    baseEpoch: bigint,
+  ): boolean {
+    if (!threadMls) return false;
+    if (!sameGroupId(pendingState, threadMls)) return false;
+    if (pendingState.groupContext.epoch !== baseEpoch + 1n) return false;
+    if (baseEpoch < threadMls.groupContext.epoch) return false;
+    return true;
+  }
+
   async function persistPendingCommit(
     accountId: string,
     topicId: string,
@@ -2748,6 +2770,8 @@ export function createChatService(
     metaMap[topicId] = {
       postedSeq: pending.postedSeq,
       baseEpoch: pending.baseEpoch.toString(),
+      createdAt: pending.createdAt,
+      commitB64: encodeBase64Url(pending.commitEnvelope),
       ...(pending.welcomePayload ? { welcomeB64: encodeBase64Url(pending.welcomePayload) } : {}),
       inboxes: pending.inboxes,
     };
@@ -2769,19 +2793,50 @@ export function createChatService(
       thread.pendingCommit = null;
       return;
     }
+    const discard = async () => {
+      thread.pendingCommit = null;
+      await persistPendingCommit(accountId, thread.topicId, null);
+    };
+    if (
+      !Number.isSafeInteger(meta.postedSeq) ||
+      meta.postedSeq <= 0 ||
+      typeof meta.baseEpoch !== "string" ||
+      typeof meta.commitB64 !== "string" ||
+      isPendingCommitExpired({ createdAt: meta.createdAt })
+    ) {
+      await discard();
+      return;
+    }
+    const commitEnvelope = decodeBase64Url(meta.commitB64);
+    if (!commitEnvelope || commitEnvelope.length === 0) {
+      await discard();
+      return;
+    }
     const pendingStore = keyStoreFor(accountId + ":" + thread.topicId + ":pending");
     try {
+      const baseEpoch = BigInt(meta.baseEpoch);
+      if (baseEpoch < 0n) {
+        await discard();
+        return;
+      }
       const state = await importWrappedState(pendingStore);
+      // Bind plaintext localStorage metadata to the AES-GCM wrapped MLS state.
+      if (!pendingStateMatchesThread(thread.mls, state, baseEpoch)) {
+        await discard();
+        return;
+      }
       const welcomePayload = meta.welcomeB64 ? decodeBase64Url(meta.welcomeB64) ?? undefined : undefined;
       thread.pendingCommit = {
         postedSeq: meta.postedSeq,
-        baseEpoch: BigInt(meta.baseEpoch),
+        baseEpoch,
+        createdAt: meta.createdAt,
         state,
+        commitEnvelope,
         ...(welcomePayload ? { welcomePayload } : {}),
-        inboxes: meta.inboxes,
+        inboxes: Array.isArray(meta.inboxes) ? meta.inboxes : [],
       };
     } catch {
-      thread.pendingCommit = null;
+      await discard();
     }
   }
 
@@ -2901,6 +2956,7 @@ export function createChatService(
     deviceLabels.clear();
     keyPackageMissUntil.clear();
     deferredPolicyMisses.clear();
+    deferredGapMisses.clear();
   }
 
   function hasUndecryptableFor(accountId: string, threadKey: string): boolean {
@@ -2917,9 +2973,39 @@ export function createChatService(
 
   const KEYPACKAGE_MISS_COOLDOWN_MS = 30_000;
   const keyPackageMissUntil = new Map<string, number>();
-  const deferredPolicyMisses = new Map<string, { misses: number; lastRefreshAt: number }>();
+  const deferredPolicyMisses = new Map<string, { refreshes: number; lastRefreshAt: number; firstSeenAt: number }>();
+  const deferredGapMisses = new Map<string, { reloads: number; firstSeenAt: number }>();
   const REVOCATION_REFRESH_COOLDOWN_MS = 1_000;
+  const REVOCATION_DEFER_WINDOW_MS = 30_000;
+  const REVOCATION_DEFER_MIN_REFRESHES = 2;
+  const GAP_DEFER_WINDOW_MS = 30_000;
+  const GAP_DEFER_MIN_RELOADS = 2;
   const RELAY_ORDER_BACKOFF_MS = [0, 100, 200, 400, 800, 1000, 1000] as const;
+
+  function bytesEqual(a: Uint8Array, b: Uint8Array): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (a[i] !== b[i]) return false;
+    }
+    return true;
+  }
+
+  function consensusTimestampMs(ts: string): number | null {
+    const [secStr, nanoStr = "0"] = ts.split(".");
+    const sec = Number(secStr);
+    const nano = Number(nanoStr.padEnd(9, "0").slice(0, 9));
+    if (!Number.isFinite(sec) || !Number.isFinite(nano)) return null;
+    return sec * 1000 + Math.floor(nano / 1_000_000);
+  }
+
+  function maxBatchConsensusMs(messages: LedgerMessage[]): number | null {
+    let best: number | null = null;
+    for (const m of messages) {
+      const ms = consensusTimestampMs(m.consensusTimestamp);
+      if (ms !== null && (best === null || ms > best)) best = ms;
+    }
+    return best;
+  }
 
   function isSequenceGap(cursor: number, message: LedgerMessage): boolean {
     return cursor > 0 && message.firstSeq > cursor + 1;
@@ -2933,13 +3019,37 @@ export function createChatService(
     if (!state || !isSequenceGap(cursor, message)) return false;
     const peek = peekPrivateMessageEpoch(message.payload);
     if (!peek) return false;
-    const gA = peek.groupId;
-    const gB = state.groupContext.groupId;
-    if (gA.length !== gB.length) return false;
-    for (let i = 0; i < gA.length; i += 1) {
-      if (gA[i] !== gB[i]) return false;
-    }
+    if (!bytesEqual(peek.groupId, state.groupContext.groupId)) return false;
     return peek.epoch > state.groupContext.epoch;
+  }
+
+  /**
+   * Returns true if a future-epoch sequence gap should still be deferred; false once
+   * bounded consensus-time window + min reloads have elapsed so a permanently dropped seq
+   * can never wedge a thread forever.
+   */
+  function shouldDeferSequenceGap(
+    threadKey: string,
+    cursor: number,
+    state: ClientState | null,
+    message: LedgerMessage,
+    batchConsensusMs: number | null,
+  ): boolean {
+    if (!isFutureEpochSequenceGap(cursor, state, message)) return false;
+    const gapKey = `${threadKey}:${message.lastSeq}`;
+    const prev = deferredGapMisses.get(gapKey);
+    const now = Date.now();
+    const reloads = (prev?.reloads ?? 0) + 1;
+    const firstSeenAt = prev?.firstSeenAt ?? now;
+    const commitMs = consensusTimestampMs(message.consensusTimestamp);
+    const refMs = Math.max(now, batchConsensusMs ?? 0);
+    const elapsedMs = commitMs !== null ? refMs - commitMs : now - firstSeenAt;
+    if (reloads >= GAP_DEFER_MIN_RELOADS && elapsedMs >= GAP_DEFER_WINDOW_MS) {
+      deferredGapMisses.delete(gapKey);
+      return false;
+    }
+    deferredGapMisses.set(gapKey, { reloads, firstSeenAt });
+    return true;
   }
 
   function commitPolicyFor(threadKey: string): CommitPolicy {
@@ -3014,9 +3124,10 @@ export function createChatService(
   }
 
   /**
-   * When `message` matches our persisted `thread.pendingCommit`, resolves it:
-   * - If no earlier commit advanced the epoch, adopts `pending.state` and sends its Welcomes.
-   * - If another commit already won, drops `pending` and skips our losing sequence.
+   * Resolves a persisted `thread.pendingCommit` as topic messages arrive:
+   * - Clears if TTL expired or `message.lastSeq > pending.postedSeq` (relay dropped postedSeq).
+   * - At `message.lastSeq === pending.postedSeq`: validates groupId, epoch === baseEpoch + 1n,
+   *   and exact commit envelope bytes before adopting `pending.state` and sending Welcomes.
    */
   async function resolvePendingCommitAtMessage(
     accountId: string,
@@ -3027,8 +3138,19 @@ export function createChatService(
     stale: () => boolean,
   ): Promise<boolean> {
     const pending = thread.pendingCommit;
-    if (!pending || message.lastSeq !== pending.postedSeq) return false;
-    if (thread.mls && thread.mls.groupContext.epoch === pending.baseEpoch) {
+    if (!pending) return false;
+    if (isPendingCommitExpired(pending) || message.lastSeq > pending.postedSeq) {
+      // Posted sequence was skipped/dropped by the relay or TTL expired: clear so sending never deadlocks.
+      thread.pendingCommit = null;
+      await persistPendingCommit(accountId, thread.topicId, null);
+      return false;
+    }
+    if (message.lastSeq !== pending.postedSeq) return false;
+    const validBinding =
+      pendingStateMatchesThread(thread.mls, pending.state, pending.baseEpoch) &&
+      thread.mls!.groupContext.epoch === pending.baseEpoch &&
+      bytesEqual(message.payload, pending.commitEnvelope);
+    if (validBinding) {
       thread.mls = pending.state;
       thread.cursor = Math.max(thread.cursor, pending.postedSeq);
       thread.pendingCommit = null;
@@ -3037,19 +3159,24 @@ export function createChatService(
       await deliverPendingWelcomes(pending, explicit, stale);
       return true;
     }
-    // Another commit already won and advanced the epoch: discard our losing pending commit.
+    // Another commit won or payload at postedSeq is not ours: discard pending.
     thread.pendingCommit = null;
-    thread.cursor = Math.max(thread.cursor, pending.postedSeq);
     await persistPendingCommit(accountId, thread.topicId, null);
-    return true;
+    if (bytesEqual(message.payload, pending.commitEnvelope)) {
+      // Our own losing commit at postedSeq: skip it and advance cursor.
+      thread.cursor = Math.max(thread.cursor, pending.postedSeq);
+      return true;
+    }
+    // Payload at postedSeq belongs to another member (compromised relay lied about lastSeq):
+    // let normal receiver processing handle it.
+    return false;
   }
 
   /**
-   * Decrypts/processes one envelope with policy enforcement and directory refresh:
-   * - On MISSING_REVOCATION: never advances cursor permanently; refreshes directory (rate-limited)
-   *   and retries, holding cursor on miss so later loads converge once directory heals.
-   * - On non-policy MLS_COMMIT failure (e.g. admin added a new member not yet in local directory):
-   *   refreshes group membership + directory once and retries before deciding.
+   * Decrypts/processes one envelope with policy enforcement and bounded directory refresh:
+   * - On MISSING_REVOCATION: holds until BOTH >= 30s past the commit's consensus timestamp
+   *   AND >= 2 fresh syncDirectory(true) calls confirm no revocation, then rejects & advances.
+   * - On non-policy MLS_COMMIT failure with missed directory accounts: refreshes once and retries.
    */
   async function decryptWithRevocationRefresh(
     mls: MlsEngine,
@@ -3057,6 +3184,7 @@ export function createChatService(
     thread: ThreadState,
     message: LedgerMessage,
     stale: () => boolean,
+    batchConsensusMs: number | null = null,
   ): Promise<
     | { status: "ok"; decoded: Awaited<ReturnType<MlsEngine["decryptApp"]>> }
     | { status: "defer" }
@@ -3064,6 +3192,15 @@ export function createChatService(
   > {
     if (!thread.mls) return { status: "reject" };
     const missKey = `${threadKey}:${message.lastSeq}`;
+
+    const revocationWindowExpired = (refreshes: number, firstSeenAt: number): boolean => {
+      if (refreshes < REVOCATION_DEFER_MIN_REFRESHES) return false;
+      const commitMs = consensusTimestampMs(message.consensusTimestamp);
+      const now = Date.now();
+      const refMs = Math.max(now, batchConsensusMs ?? 0);
+      const elapsedMs = commitMs !== null ? refMs - commitMs : now - firstSeenAt;
+      return elapsedMs >= REVOCATION_DEFER_WINDOW_MS;
+    };
 
     const handlePolicyError = async (
       cause: MlsPolicyError,
@@ -3082,8 +3219,13 @@ export function createChatService(
       }
       const prev = deferredPolicyMisses.get(missKey);
       const now = Date.now();
+      const firstSeenAt = prev?.firstSeenAt ?? now;
+      if (prev && revocationWindowExpired(prev.refreshes, firstSeenAt)) {
+        deferredPolicyMisses.delete(missKey);
+        return { status: "reject" };
+      }
       const shouldRefresh =
-        !prev || prev.misses < 3 || now - prev.lastRefreshAt >= REVOCATION_REFRESH_COOLDOWN_MS;
+        !prev || prev.refreshes < 3 || now - prev.lastRefreshAt >= REVOCATION_REFRESH_COOLDOWN_MS;
       if (!shouldRefresh) {
         return { status: "defer" };
       }
@@ -3100,9 +3242,15 @@ export function createChatService(
       } catch (retryCause) {
         if (!(retryCause instanceof MlsPolicyError)) throw retryCause;
         if (retryCause.code === "MISSING_REVOCATION") {
+          const refreshes = (prev?.refreshes ?? 0) + 1;
+          if (revocationWindowExpired(refreshes, firstSeenAt)) {
+            deferredPolicyMisses.delete(missKey);
+            return { status: "reject" };
+          }
           deferredPolicyMisses.set(missKey, {
-            misses: (prev?.misses ?? 0) + 1,
+            refreshes,
             lastRefreshAt: Date.now(),
+            firstSeenAt,
           });
           return { status: "defer" };
         }
@@ -3111,6 +3259,8 @@ export function createChatService(
       }
     };
 
+    // Drain any stale missed-account markers before attempting decryption.
+    mls.directory.drainMissedAccounts();
     try {
       const decoded = await mls.decryptApp(thread.mls, thread.topicId, message, commitPolicyFor(threadKey));
       deferredPolicyMisses.delete(missKey);
@@ -3119,13 +3269,16 @@ export function createChatService(
       if (cause instanceof MlsPolicyError) {
         return handlePolicyError(cause);
       }
-      // P114-F5: If an MLS_COMMIT failed (e.g. admin added a new member whose directory binding
-      // is not yet in our local directory), refresh group membership + directory once and retry.
+      // P114-F5: Only refresh group membership + directory when authService actually reported
+      // missing directory account(s), avoiding API amplification on garbage/forged commits.
       const env = decodeEnvelope(message.payload);
-      if (env?.kind === EnvelopeKind.MLS_COMMIT && !isFutureEpochSequenceGap(thread.cursor, thread.mls, message)) {
-        for (const missed of mls.directory.drainMissedAccounts()) {
-          watchedAccounts.add(missed);
-        }
+      const missed = mls.directory.drainMissedAccounts();
+      if (
+        env?.kind === EnvelopeKind.MLS_COMMIT &&
+        missed.length > 0 &&
+        !isFutureEpochSequenceGap(thread.cursor, thread.mls, message)
+      ) {
+        for (const acct of missed) watchedAccounts.add(acct);
         if (threadKey.startsWith("group:") && apiSession) {
           try {
             const listed = await apiSession.client.conversationsList();
@@ -3206,6 +3359,7 @@ export function createChatService(
     if (stale()) return;
 
     const decryptedBubbles: ChatBubble[] = [];
+    const batchConsensusMs = maxBatchConsensusMs(messages);
     let mutated = false;
 
     for (const message of messages) {
@@ -3216,7 +3370,7 @@ export function createChatService(
         continue;
       }
       try {
-        const outcome = await decryptWithRevocationRefresh(mls, threadKey, thread, message, stale);
+        const outcome = await decryptWithRevocationRefresh(mls, threadKey, thread, message, stale, batchConsensusMs);
         if (stale()) return;
         if (outcome.status === "defer") break;
         if (outcome.status === "reject") {
@@ -3254,9 +3408,9 @@ export function createChatService(
           }
         }
       } catch {
-        // P114-F3: Defer cursor advancement on a real sequence gap so missing commits can arrive.
+        // P114-F3: Defer cursor advancement on a real sequence gap (bounded) so missing commits can arrive.
         // Contiguous undecryptable/forged commits still advance so they cannot wedge the thread.
-        if (isFutureEpochSequenceGap(thread.cursor, thread.mls, message)) {
+        if (shouldDeferSequenceGap(threadKey, thread.cursor, thread.mls, message, batchConsensusMs)) {
           break;
         }
         const env = decodeEnvelope(message.payload);
@@ -3328,7 +3482,17 @@ export function createChatService(
       const latestThread = threads.get(threadKey);
       if (!latestThread?.mls || !isRemoteTopicId(latestThread.topicId)) return;
 
-      // Never send an app message or post a second commit while a previous commit is unconfirmed.
+      // Clear pendingCommit if its TTL expired or cursor already passed it, so sending never deadlocks.
+      if (
+        latestThread.pendingCommit &&
+        (latestThread.cursor >= latestThread.pendingCommit.postedSeq ||
+          isPendingCommitExpired(latestThread.pendingCommit))
+      ) {
+        latestThread.pendingCommit = null;
+        await persistPendingCommit(accountId, latestThread.topicId, null);
+      }
+
+      // Never send an app message or post a second commit while a previous commit is still unconfirmed.
       if (latestThread.pendingCommit) {
         throw new Error(
           "Waiting for the relay to confirm a previous group update before sending. Try again.",
@@ -3429,7 +3593,9 @@ export function createChatService(
       const pendingRecord: PendingCommitRecord = {
         postedSeq: posted.lastSeq,
         baseEpoch: previous.groupContext.epoch,
+        createdAt: Date.now(),
         state: synced.state,
+        commitEnvelope: synced.commitEnvelope,
         ...(welcomePayload ? { welcomePayload } : {}),
         inboxes: [...new Set(filteredInboxes)],
       };
@@ -7649,6 +7815,7 @@ export function createChatService(
       const loadStale = () => isStale(loadEpoch, current.accountId);
       await ensurePendingCommitRestored(current.accountId, thread);
       if (loadStale()) return working;
+      const loadBatchConsensusMs = maxBatchConsensusMs(messages);
       for (const message of messages) {
         if (!thread.mls) {
           const env = decodeEnvelope(message.payload);
@@ -7662,7 +7829,7 @@ export function createChatService(
           continue;
         }
         try {
-          const outcome = await decryptWithRevocationRefresh(mls, peer, thread, message, loadStale);
+          const outcome = await decryptWithRevocationRefresh(mls, peer, thread, message, loadStale, loadBatchConsensusMs);
           if (loadStale()) return working;
           if (outcome.status === "defer") break;
           if (outcome.status === "reject") {
@@ -7887,9 +8054,9 @@ export function createChatService(
             working = [...working, textBubble];
           }
         } catch {
-          // P114-F3: Defer cursor advancement on a real sequence gap so missing commits can arrive.
+          // P114-F3: Defer cursor advancement on a real sequence gap (bounded) so missing commits can arrive.
           // Contiguous undecryptable/forged commits still advance so they cannot wedge the thread.
-          if (isFutureEpochSequenceGap(thread.cursor, thread.mls, message)) {
+          if (shouldDeferSequenceGap(peer, thread.cursor, thread.mls, message, loadBatchConsensusMs)) {
             break;
           }
           const env = decodeEnvelope(message.payload);

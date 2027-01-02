@@ -606,6 +606,17 @@ function assertPolicyExtensionUnchangedOrAuthorized(
       );
     }
   }
+
+  // Admins may only include accounts that are members in the next state.
+  const nextAccounts = new Set(accountsFromState(next));
+  for (const admin of curr.admins) {
+    if (!nextAccounts.has(admin)) {
+      throw new MlsPolicyError(
+        `Commit tried to include non-member ${admin} in group admins.`,
+        "POLICY_EXTENSION_VIOLATION",
+      );
+    }
+  }
 }
 
 function assertCommitPolicy(

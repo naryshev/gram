@@ -770,12 +770,12 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     await bob1.ensureReady(wBob, { explicitDeviceLink: true });
     await charlieChat.ensureReady(wCharlie, { explicitDeviceLink: true });
 
-    // Put Charlie into Alice's local directory bindings (not a member of Alice-Bob DM!).
-    await aliceChat.lookupWallet(CHARLIE);
-
     const opened = await aliceChat.openPeer(BOB);
     dmTopicId = opened.topicId;
     await aliceChat.sendText(BOB, "dm msg 1");
+
+    // Put Charlie into Alice's local directory bindings right before dm msg 2 (not a member of Alice-Bob DM!).
+    await aliceChat.lookupWallet(CHARLIE);
 
     countingCommits = true;
     await aliceChat.sendText(BOB, "dm msg 2");
@@ -784,6 +784,7 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     expect(appsDuringSend).toBeGreaterThan(0);
     expect(commitsDuringSend).toBe(0);
     await charlieChat.pollInbox();
+    expect(charlieChat.listGroups()).toEqual([]);
     expect(await charlieChat.loadThread(ALICE)).toEqual([]);
     expect(await charlieChat.loadThread(BOB)).toEqual([]);
   });
@@ -819,7 +820,19 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
       ...apiChatOptions(v1),
       fetch: spyFetch,
     });
-    const bobChat = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    let bobConversationsCalls = 0;
+    let countBobConversations = false;
+    const bobChat = createChatService(mirror, "0.0.77", storeFactory(), undefined, {
+      ...apiChatOptions(v1),
+      fetch: async (input, init) => {
+        const req = new Request(input, init);
+        const url = new URL(req.url);
+        if (countBobConversations && req.method === "GET" && url.pathname === "/v1/conversations") {
+          bobConversationsCalls += 1;
+        }
+        return v1.fetch(req);
+      },
+    });
 
     await aliceChat.ensureReady(aliceWallet, { explicitDeviceLink: true });
     await bobChat.ensureReady(bobWallet, { explicitDeviceLink: true });
@@ -867,8 +880,12 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     await aliceChat.sendText(BOB, "honest-after-wedge");
 
     // Bob must skip the forged commit and still decrypt Alice's honest message!
+    countBobConversations = true;
     const bobMsgs = await bobChat.loadThread(ALICE);
+    countBobConversations = false;
     expect(bobMsgs.map((m) => m.text)).toContain("honest-after-wedge");
+    // Nit F5: garbage/forged MLS_COMMIT with missedAccounts.length === 0 must not amplify via /v1/conversations.
+    expect(bobConversationsCalls).toBe(0);
   });
 
   it("R2-F2: relay read-after-write lag in 2-way concurrent sync does not adopt a losing commit or fork", async () => {
@@ -1425,13 +1442,53 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
         { isDm: false, revoked: new Set() },
       ),
     ).rejects.toThrow(MlsPolicyError);
+
+    // (d) Admin Dave tries to add a non-member account (EVE) to 0xff01 admins -> REJECTED!
+    const EVE = "0.0.10284159";
+    const daveAddNonMemberAdmin = await createCommit({
+      context: mlsContext(dEng.ctx, dState, dEng.directory.head()),
+      state: dState,
+      extraProposals: [
+        {
+          proposalType: defaultProposalTypes.group_context_extensions,
+          groupContextExtensions: {
+            extensions: [
+              makeCustomExtension({
+                extensionType: POLICY_EXTENSION_TYPE,
+                extensionData: new TextEncoder().encode(
+                  JSON.stringify({ v: 1, network: "mainnet", owner: ALICE, admins: [ALICE, DAVE, EVE] }),
+                ),
+              }),
+            ],
+          },
+        },
+      ],
+      ratchetTreeExtension: false,
+    });
+    const daveNonMemberEnv = encodeEnvelope({
+      ver: 1,
+      kind: EnvelopeKind.MLS_COMMIT,
+      offchain: false,
+      body: encode(mlsMessageEncoder, daveAddNonMemberAdmin.commit),
+    });
+    await expect(
+      cEng.decryptApp(
+        cState,
+        "0.0.99201",
+        { topicId: "0.0.99201", firstSeq: 5, lastSeq: 5, consensusTimestamp: "1700000005.000000001", payload: daveNonMemberEnv },
+        { isDm: false, revoked: new Set() },
+      ),
+    ).rejects.toThrow(MlsPolicyError);
   });
 
   it("P114-F2: relay lag exceeding backoff persists pendingCommit, fails closed, and converges without fork on retry", async () => {
+    const { decodeEnvelope, decodeBase64Url, EnvelopeKind } = await import("@gram/protocol");
     const { ALICE, BOB, v1, mirror, aliceWallet, bobWallet } = await makeHarness();
 
     let dmTopicId: string | null = null;
     let lagAllAliceGets = false;
+    let countRetryCommits = false;
+    let commitsDuringRetry = 0;
 
     const aliceFetch: typeof fetch = async (input, init) => {
       const req = new Request(input, init);
@@ -1441,6 +1498,12 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
           status: 200,
           headers: { "content-type": "application/json" },
         });
+      }
+      if (countRetryCommits && req.method === "POST" && dmTopicId && url.pathname === `/v1/topics/${dmTopicId}/messages`) {
+        const body = (await req.clone().json().catch(() => ({}))) as { envelope?: string };
+        const bytes = body.envelope ? decodeBase64Url(body.envelope) : null;
+        const env = bytes ? decodeEnvelope(bytes) : null;
+        if (env?.kind === EnvelopeKind.MLS_COMMIT) commitsDuringRetry += 1;
       }
       return v1.fetch(req);
     };
@@ -1474,9 +1537,15 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     // While still lagging, a second send must ALSO fail closed (never send on unresolved pendingCommit).
     await expect(aliceChat.sendText(BOB, "still-lagging")).rejects.toThrow(/previous group update|confirm commit ordering/i);
 
-    // Lag clears: Alice's retry adopts pendingCommit and sends cleanly; Bob1 & Bob2 converge without fork!
+    // Bob1 loads and applies Alice's already-posted commit at E -> E+1 BEFORE Alice retries.
+    await bob1.loadThread(ALICE);
+
+    // Lag clears: Alice's retry MUST adopt pendingCommit (0 new MLS_COMMITs!) and converge with Bob1 & Bob2!
     lagAllAliceGets = false;
+    countRetryCommits = true;
     await aliceChat.sendText(BOB, "secret-retry-after-lag");
+    countRetryCommits = false;
+    expect(commitsDuringRetry).toBe(0);
     await bob1.loadThread(ALICE);
     await bob1.sendText(ALICE, "bob1-after-lag");
     await bob2.pollInbox();
@@ -1771,4 +1840,285 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     const charlieMsgs = (await charlieChat.loadThread(`group:${charlieGroup.id}`)).map((m) => m.text);
     expect(charlieMsgs).not.toContain("bob-kicked-dave-via-spoofed-owner");
   });
+
+  it("R3-F1: malicious removal of active unrevoked leaf does not permanently wedge honest receivers after bounded window", async () => {
+    await import("../src/polyfills.js");
+    const { PrivateKey } = await import("@hiero-ledger/sdk");
+    const { ALICE, BOB, v1 } = await makeHarness();
+    const CHARLIE = "0.0.10284152";
+    const aliceKey = PrivateKey.generateED25519();
+    const bobKey = PrivateKey.generateED25519();
+    const charlieKey = PrivateKey.generateED25519();
+    const keys: Record<string, string> = {
+      [ALICE]: aliceKey.publicKey.toStringRaw(),
+      [BOB]: bobKey.publicKey.toStringRaw(),
+      [CHARLIE]: charlieKey.publicKey.toStringRaw(),
+    };
+    const mirror3: MirrorClient = {
+      async getAccount(accountId) {
+        const keyHex = keys[accountId];
+        if (!keyHex) return null;
+        return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex };
+      },
+      async getMessages() {
+        return [];
+      },
+      async getTransaction() {
+        return null;
+      },
+    };
+    const makeW = (accountId: string, key: typeof aliceKey) =>
+      createMemorySession({
+        accountId,
+        async signMessage(message: string) {
+          const sig = key.sign(
+            new TextEncoder().encode(`\x19Hedera Signed Message:\n${message.length}${message}`),
+          );
+          return { signatureMapB64url: encodeBase64Url(sig) };
+        },
+        async executeTransaction() {
+          return { transactionId: `${accountId}@1700000000.000000001` };
+        },
+      });
+
+    let bobAuthHeader: string | null = null;
+    let maliciousCommitSeq: number | null = null;
+    let shiftHonestTimestamp = false;
+    let groupTopicId: string | null = null;
+
+    const bobStore = storeFactory();
+    const bobChat = createChatService(mirror3, "0.0.77", bobStore, undefined, {
+      ...apiChatOptions(v1),
+      fetch: async (input, init) => {
+        const req = new Request(input, init);
+        const auth = req.headers.get("authorization");
+        if (auth) bobAuthHeader = auth;
+        return v1.fetch(req);
+      },
+    });
+    const aliceChat = createChatService(mirror3, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    // Shift consensusTimestamp of messages after maliciousCommitSeq by +35s on Charlie's reads to simulate
+    // deterministic consensus time advancing past the 30s revocation-deferral bound without sleeping 30s.
+    const charlieChat = createChatService(mirror3, "0.0.77", storeFactory(), undefined, {
+      ...apiChatOptions(v1),
+      fetch: async (input, init) => {
+        const req = new Request(input, init);
+        const url = new URL(req.url);
+        const res = await v1.fetch(req);
+        if (
+          shiftHonestTimestamp &&
+          maliciousCommitSeq !== null &&
+          groupTopicId &&
+          req.method === "GET" &&
+          url.pathname === `/v1/topics/${groupTopicId}/messages` &&
+          res.ok
+        ) {
+          const data = (await res.json()) as {
+            messages: Array<{ lastSeq: number; consensusTimestamp: string }>;
+          };
+          const shifted = {
+            messages: data.messages.map((m) => {
+              if (m.lastSeq > maliciousCommitSeq!) {
+                const [sec, nano = "000000000"] = m.consensusTimestamp.split(".");
+                return { ...m, consensusTimestamp: `${Number(sec) + 35}.${nano}` };
+              }
+              return m;
+            }),
+          };
+          return new Response(JSON.stringify(shifted), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return res;
+      },
+    });
+
+    await aliceChat.ensureReady(makeW(ALICE, aliceKey), { explicitDeviceLink: true });
+    await bobChat.ensureReady(makeW(BOB, bobKey), { explicitDeviceLink: true });
+    await charlieChat.ensureReady(makeW(CHARLIE, charlieKey), { explicitDeviceLink: true });
+
+    const group = await aliceChat.createGroup("R3-F1 DoS Group", [BOB, CHARLIE]);
+    groupTopicId = group.topicId;
+    await bobChat.pollInbox();
+    await charlieChat.pollInbox();
+    const charlieGroup = charlieChat.listGroups().find((g) => g.topicId === group.topicId)!;
+    await charlieChat.loadThread(`group:${charlieGroup.id}`);
+
+    // Malicious non-admin Bob posts a raw MLS_COMMIT removing active, unrevoked Alice!
+    const { importWrappedState } = await import("@gram/crypto");
+    const { loadDevice } = await import("../src/lib/device-keys.js");
+    const { createMlsEngine } = await import("../src/lib/mls-chat.js");
+    const { parseBindingText } = await import("@gram/protocol");
+    const bobDevice = (await loadDevice(bobStore(`${BOB}:device`), BOB))!;
+    const bobMlsState = await importWrappedState(bobStore(`${BOB}:${group.topicId}`));
+    const bobEng = await createMlsEngine(bobDevice);
+    const rawDirRes = await v1.fetch(`https://api.test/v1/directory?accounts=${ALICE},${BOB},${CHARLIE}`);
+    const rawDir = (await rawDirRes.json()) as {
+      results: Array<{
+        account: string;
+        directory: { devices: Array<{ deviceId: string; binding: { text: string }; hcs: { consensusTimestamp: string } }> };
+      }>;
+    };
+    for (const row of rawDir.results) {
+      for (const dev of row.directory.devices) {
+        const parsed = parseBindingText(dev.binding.text);
+        if (!parsed) continue;
+        const rawKey = Uint8Array.from(parsed.deviceSigningKeyHex.match(/../g)!.map((h) => parseInt(h, 16)));
+        const seq = bobEng.directory.bind({
+          network: "mainnet",
+          account: row.account,
+          deviceId: dev.deviceId,
+          signaturePublicKey: rawKey,
+        });
+        bobEng.directory.note(seq, dev.hcs.consensusTimestamp);
+      }
+    }
+    const maliciousKick = await bobEng.removeAccounts(bobMlsState, [ALICE]);
+    const postRes = await v1.fetch(`https://api.test/v1/topics/${group.topicId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: bobAuthHeader! },
+      body: JSON.stringify({ envelope: encodeBase64Url(maliciousKick.commitEnvelope) }),
+    });
+    const posted = (await postRes.json()) as { lastSeq: number };
+    maliciousCommitSeq = posted.lastSeq;
+
+    // Honest Alice sends a message after Bob's malicious commit.
+    await aliceChat.sendText(`group:${group.id}`, "honest-after-malicious-remove");
+
+    // 1st reload (within 30s): Charlie defers (only 1 fresh directory read so far).
+    const try1 = (await charlieChat.loadThread(`group:${charlieGroup.id}`)).map((m) => m.text);
+    expect(try1).not.toContain("honest-after-malicious-remove");
+
+    // Once >= 30s past commit consensus timestamp AND >= 2 fresh directory reads confirm no revocation,
+    // Charlie rejects Bob's malicious commit, advances cursor, and decrypts Alice's honest message!
+    shiftHonestTimestamp = true;
+    const try2 = (await charlieChat.loadThread(`group:${charlieGroup.id}`)).map((m) => m.text);
+    expect(try2).toContain("honest-after-malicious-remove");
+  });
+
+  it("R3-F2: dropped postedSeq clears pendingCommit on lastSeq > postedSeq and on 60s TTL; corrupted metadata is discarded", async () => {
+    const { decodeEnvelope, decodeBase64Url, EnvelopeKind } = await import("@gram/protocol");
+    const { ALICE, BOB, v1, mirror, aliceWallet, bobWallet } = await makeHarness();
+
+    let dmTopicId: string | null = null;
+    const droppedCommitSeqs = new Set<number>();
+    let captureAndDropNextCommit = false;
+
+    const aliceStore = storeFactory();
+    const aliceFetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      if (dmTopicId && url.pathname === `/v1/topics/${dmTopicId}/messages`) {
+        if (captureAndDropNextCommit && req.method === "POST") {
+          const body = (await req.clone().json().catch(() => ({}))) as { envelope?: string };
+          const bytes = body.envelope ? decodeBase64Url(body.envelope) : null;
+          const env = bytes ? decodeEnvelope(bytes) : null;
+          const res = await v1.fetch(req);
+          if (env?.kind === EnvelopeKind.MLS_COMMIT && res.ok) {
+            const posted = (await res.clone().json()) as { lastSeq: number };
+            droppedCommitSeqs.add(posted.lastSeq);
+            captureAndDropNextCommit = false;
+          }
+          return res;
+        }
+        if (droppedCommitSeqs.size > 0 && req.method === "GET") {
+          const res = await v1.fetch(req);
+          if (res.ok) {
+            const data = (await res.json()) as { messages: Array<{ lastSeq: number }> };
+            return new Response(
+              JSON.stringify({ messages: data.messages.filter((m) => !droppedCommitSeqs.has(m.lastSeq)) }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          return res;
+        }
+      }
+      return v1.fetch(req);
+    };
+
+    const aliceChat = createChatService(mirror, "0.0.77", aliceStore, undefined, {
+      ...apiChatOptions(v1),
+      fetch: aliceFetch,
+    });
+    const bob1 = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+
+    await aliceChat.ensureReady(aliceWallet, { explicitDeviceLink: true });
+    await bob1.ensureReady(bobWallet, { explicitDeviceLink: true });
+
+    const opened = await aliceChat.openPeer(BOB);
+    dmTopicId = opened.topicId!;
+    await aliceChat.sendText(BOB, "seed-r3f2");
+    await bob1.pollInbox();
+    await bob1.loadThread(ALICE);
+
+    // Link Bob2 so Alice posts an MLS_COMMIT, but relay permanently omits that postedSeq on Alice's GETs.
+    localStorage.clear();
+    sessionStorage.clear();
+    const bob2 = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    await bob2.ensureReady(bobWallet, { explicitDeviceLink: true });
+
+    captureAndDropNextCommit = true;
+    await expect(aliceChat.sendText(BOB, "dropped-seq-send")).rejects.toThrow(/confirm commit ordering/i);
+    expect(droppedCommitSeqs.size).toBe(1);
+
+    // (a) Verify corrupted StoredPendingCommitMeta (mismatched baseEpoch) is discarded on restore.
+    const metaKey = `gram-pending-commits:${ALICE}`;
+    const savedMeta = JSON.parse(localStorage.getItem(metaKey) ?? "{}") as Record<string, Record<string, unknown>>;
+    expect(savedMeta[dmTopicId]).toBeDefined();
+    const tampered = { ...savedMeta, [dmTopicId]: { ...savedMeta[dmTopicId], baseEpoch: "999" } };
+    localStorage.setItem(metaKey, JSON.stringify(tampered));
+
+    // Fresh Alice instance restores thread -> must discard tampered metadata cleanly.
+    const aliceReloaded = createChatService(mirror, "0.0.77", aliceStore, undefined, {
+      ...apiChatOptions(v1),
+      fetch: aliceFetch,
+    });
+    await aliceReloaded.ensureReady(aliceWallet, { explicitDeviceLink: true });
+    await aliceReloaded.loadThread(BOB);
+    const afterDiscard = JSON.parse(localStorage.getItem(metaKey) ?? "{}") as Record<string, unknown>;
+    expect(afterDiscard[dmTopicId]).toBeUndefined();
+
+    // (b) Trigger a dropped commit on aliceReloaded, then verify 60s TTL clears deadlock and sendText recovers!
+    // Force directory refresh via lookupWallet so aliceReloaded sees bob2's unadded device.
+    await aliceReloaded.lookupWallet(BOB);
+    captureAndDropNextCommit = true;
+    await expect(aliceReloaded.sendText(BOB, "dropped-seq-ttl")).rejects.toThrow(/confirm commit ordering/i);
+    expect(droppedCommitSeqs.size).toBe(2);
+
+    // Backdate createdAt by 65s in localStorage and reload into a fresh instance to test TTL recovery.
+    const meta2 = JSON.parse(localStorage.getItem(metaKey) ?? "{}") as Record<string, Record<string, unknown>>;
+    expect(meta2[dmTopicId]).toBeDefined();
+    meta2[dmTopicId]!.createdAt = Date.now() - 65_000;
+    localStorage.setItem(metaKey, JSON.stringify(meta2));
+    droppedCommitSeqs.clear();
+
+    const aliceAfterTtl = createChatService(mirror, "0.0.77", aliceStore, undefined, apiChatOptions(v1));
+    await aliceAfterTtl.ensureReady(aliceWallet, { explicitDeviceLink: true });
+    const recovered = await aliceAfterTtl.sendText(BOB, "recovered-after-ttl");
+    expect(recovered?.text).toBe("recovered-after-ttl");
+
+    // (c) Verify lastSeq > postedSeq also clears pendingCommit when relay dropped postedSeq and a later message arrives.
+    localStorage.clear();
+    sessionStorage.clear();
+    const bob3 = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    await bob3.ensureReady(bobWallet, { explicitDeviceLink: true });
+    const aliceSeqGap = createChatService(mirror, "0.0.77", aliceStore, undefined, {
+      ...apiChatOptions(v1),
+      fetch: aliceFetch,
+    });
+    await aliceSeqGap.ensureReady(aliceWallet, { explicitDeviceLink: true });
+    await aliceSeqGap.loadThread(BOB);
+    captureAndDropNextCommit = true;
+    await expect(aliceSeqGap.sendText(BOB, "dropped-seq-gap")).rejects.toThrow(/confirm commit ordering/i);
+    expect(JSON.parse(localStorage.getItem(metaKey) ?? "{}")[dmTopicId]).toBeDefined();
+
+    // Bob1 posts a message at a higher sequence number (lastSeq > postedSeq).
+    await bob1.loadThread(ALICE);
+    await bob1.sendText(ALICE, "bob-later-seq");
+
+    // Alice loads thread: sees lastSeq > postedSeq, clears stuck pendingCommit, and can send again!
+    await aliceSeqGap.loadThread(BOB);
+    expect(JSON.parse(localStorage.getItem(metaKey) ?? "{}")[dmTopicId]).toBeUndefined();
+  }, 20_000);
 });
