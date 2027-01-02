@@ -2760,7 +2760,7 @@ export function createChatService(
     if (!threadMls) return false;
     if (!sameGroupId(pendingState, threadMls)) return false;
     if (pendingState.groupContext.epoch !== baseEpoch + 1n) return false;
-    if (baseEpoch < threadMls.groupContext.epoch) return false;
+    if (baseEpoch !== threadMls.groupContext.epoch) return false;
     return true;
   }
 
@@ -3344,7 +3344,6 @@ export function createChatService(
     if (message.lastSeq !== pending.postedSeq) return false;
     const validBinding =
       pendingStateMatchesThread(thread.mls, pending.state, pending.baseEpoch) &&
-      thread.mls!.groupContext.epoch === pending.baseEpoch &&
       bytesEqual(message.payload, pending.commitEnvelope);
     if (validBinding) {
       thread.mls = pending.state;

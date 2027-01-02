@@ -2059,6 +2059,7 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     let dmTopicId: string | null = null;
     const droppedCommitSeqs = new Set<number>();
     let captureAndDropNextCommit = false;
+    let quietRelay = false;
 
     const aliceStore = storeFactory();
     const aliceFetch: typeof fetch = async (input, init) => {
@@ -2076,6 +2077,12 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
             captureAndDropNextCommit = false;
           }
           return res;
+        }
+        if (quietRelay && req.method === "GET") {
+          return new Response(JSON.stringify({ messages: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
         }
         if (droppedCommitSeqs.size > 0 && req.method === "GET") {
           const res = await v1.fetch(req);
@@ -2218,10 +2225,19 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     // Advance Date.now by +65s on the SAME in-memory instance (no reload!) while relay still drops postedSeq.
     const realNow = Date.now.bind(Date);
     const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 65_000);
+    // Quiet relay returns no messages for the first GET (inside syncThreadDevices's catchUpThreadEnvelopes),
+    // then resumes so the new commit/app message can confirm!
+    quietRelay = true;
     try {
-      const sent = await aliceSeqGap.sendText(BOB, "in-memory-ttl-recovered");
+      const p = aliceSeqGap.sendText(BOB, "in-memory-ttl-recovered");
+      // Release quietRelay after catchUpThreadEnvelopes's initial GET so the newly posted commit can confirm.
+      setTimeout(() => {
+        quietRelay = false;
+      }, 50);
+      const sent = await p;
       expect(sent?.text).toBe("in-memory-ttl-recovered");
     } finally {
+      quietRelay = false;
       nowSpy.mockRestore();
       droppedCommitSeqs.clear();
     }
@@ -2450,9 +2466,8 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
           });
         }
         if (advanceClockOnFirstDirSync) {
-          // Simulate a slow 35s first directory refresh so elapsed >= 30s with refreshes === 1 (kills r4-drop-2-sync-check!)
+          // Simulate a slow 35s directory refresh so elapsed >= 30s with refreshes === 1 (kills r4-drop-2-sync-check!)
           nowOffsetMs += 35_000;
-          advanceClockOnFirstDirSync = false;
         }
         return new Response(
           JSON.stringify({
@@ -2506,6 +2521,7 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
       // refreshes === 1 < 2 -> MUST STILL DEFER and NOT park yet (kills r4-drop-2-sync-check)!
       advanceClockOnFirstDirSync = true;
       await charlieChat.loadThread(`group:${charlieGroup.id}`);
+      advanceClockOnFirstDirSync = false;
       const parkedAfter1 = JSON.parse(localStorage.getItem(`gram-parked-revocations:${CHARLIE}`) ?? "{}") as Record<
         string,
         unknown[]
