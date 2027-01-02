@@ -21,6 +21,7 @@ import {
 } from "../lib/chat-storage.js";
 import { APP_ORIGIN, MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
 import { formatHandle } from "../lib/handles.js";
+import { sanitizeDisplayName } from "../lib/display-name.js";
 import { resolveWalletProfile } from "../lib/profile.js";
 import { useWalletAccounts, type WalletAccountSummary } from "../lib/accounts.js";
 import { showCopiedToast } from "../components/MessageContextMenu.js";
@@ -368,7 +369,7 @@ function ProfileCard() {
   if (!session) return null;
   const profile = profiles[session.accountId];
   const name = profile?.displayName?.trim() ? formatHandle(profile.displayName.trim()) : session.accountId;
-  const initial = profile?.displayName?.trim() ? profile.displayName.trim().slice(0, 1).toUpperCase() : session.accountId.slice(-2);
+  const initial = profile?.displayName?.trim() ? sanitizeDisplayName(profile.displayName).trim().slice(0, 1).toUpperCase() : session.accountId.slice(-2);
   return (
     <div className="ios-group ios-profile-card">
       <Link className="ios-row ios-profile-main" to="/settings/account">
@@ -797,7 +798,7 @@ function useChatNames(): (threadKey: string) => string {
     if (session && threadKey === session.accountId) return "Saved notes";
     if (threadKey.startsWith("group:")) {
       const id = threadKey.slice("group:".length);
-      return groups.find((group) => group.id === id)?.name || "Group";
+      return sanitizeDisplayName(groups.find((group) => group.id === id)?.name ?? "") || "Group";
     }
     const name = profiles[threadKey]?.displayName?.trim();
     return name ? formatHandle(name) : threadKey;

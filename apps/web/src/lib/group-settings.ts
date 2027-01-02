@@ -1,3 +1,4 @@
+import { sanitizeDisplayNameOrNull } from "./display-name.js";
 import type { AccountId } from "@gram/protocol";
 import type { ChatBubble } from "./chat-service.js";
 import { fallbackGroupName, isPlaceholderGroupName, type GroupRecord } from "./groups.js";
@@ -173,8 +174,9 @@ export function resolveGroupDisplay(
     settings?.avatarDataUrl !== undefined
       ? settings.avatarDataUrl
       : (group.lastServerAvatar ?? null);
+  const shownName = sanitizeDisplayNameOrNull(trimmedName ? trimmedName : baseName);
   return {
-    name: trimmedName ? trimmedName : baseName,
+    name: shownName ?? (sanitizeDisplayNameOrNull(baseName) ?? baseName),
     about: settings?.about?.trim() ?? "",
     avatarDataUrl: isValidGroupAvatarDataUrl(candidateAvatar) ? candidateAvatar : null,
   };

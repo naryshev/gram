@@ -10,6 +10,10 @@ import {
   type ExploreWalletView,
 } from "../lib/explore.js";
 import { formatHandle } from "../lib/handles.js";
+import {
+  WALLET_SEARCH_UNAVAILABLE,
+  walletSearchErrorMessage,
+} from "../lib/wallet-search-errors.js";
 import { isPhantomSelfGroup } from "../lib/groups.js";
 import { openOrStartDm } from "../lib/pending-dms-store.js";
 import { viewProfile } from "../lib/profile.js";
@@ -63,6 +67,7 @@ export function SearchWalletRow({ wallet }: { wallet: ExploreWalletView }) {
   const profile = useWalletProfile(wallet.account);
   const openProfileCard = useShell((state) => state.openProfileCard);
   const [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState("");
   const view = viewProfile(
     wallet.account,
     profile.data ??
@@ -105,9 +110,13 @@ export function SearchWalletRow({ wallet }: { wallet: ExploreWalletView }) {
           onClick={() => {
             void (async () => {
               setOpening(true);
+              setOpenError("");
               try {
                 const opened = await openOrStartDm(runtime.chat, session.accountId, wallet.account);
                 if (opened.ok) navigate(`/chats/${opened.accountId}`);
+                else setOpenError(opened.message || "Could not open that chat. Try again.");
+              } catch {
+                setOpenError("Could not open that chat. Try again.");
               } finally {
                 setOpening(false);
               }
@@ -116,6 +125,11 @@ export function SearchWalletRow({ wallet }: { wallet: ExploreWalletView }) {
         >
           Message
         </button>
+      ) : null}
+      {openError ? (
+        <p className="hint err search-wallet-open-error" role="alert">
+          {openError}
+        </p>
       ) : null}
     </div>
   );
@@ -152,6 +166,7 @@ export function SidebarSearchResults({ query }: { query: string }) {
   const [wallets, setWallets] = useState<ExploreWalletView[]>([]);
   const [walletError, setWalletError] = useState("");
   const [walletLoading, setWalletLoading] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -174,6 +189,7 @@ export function SidebarSearchResults({ query }: { query: string }) {
       abortRef.current = controller;
       void (async () => {
         const found: ExploreWalletView[] = [];
+        let unavailable = false;
         try {
           if (runtime.apiUrl) {
             const parsed = parseExploreQuery(needle);
@@ -185,6 +201,7 @@ export function SidebarSearchResults({ query }: { query: string }) {
               });
               if (controller.signal.aborted) return;
               if (exact.ok) found.push(exact.data);
+              else if ("unavailable" in exact) unavailable = true;
             }
             const listed = await fetchExploreWallets({
               apiUrl: runtime.apiUrl,
@@ -196,6 +213,8 @@ export function SidebarSearchResults({ query }: { query: string }) {
               for (const item of listed.data.items) {
                 if (!found.some((row) => row.account === item.account)) found.push(item);
               }
+            } else {
+              unavailable = true;
             }
           } else {
             const parsed = parseExploreQuery(needle);
@@ -208,12 +227,14 @@ export function SidebarSearchResults({ query }: { query: string }) {
           }
           if (!controller.signal.aborted) {
             setWallets(found);
+            // A 503/502 from the directory is "unavailable", not "no matches".
+            if (unavailable && found.length === 0) setWalletError(WALLET_SEARCH_UNAVAILABLE);
             setWalletLoading(false);
           }
         } catch (cause) {
           if (controller.signal.aborted) return;
           setWalletLoading(false);
-          setWalletError(cause instanceof Error ? cause.message : "Could not search wallets.");
+          setWalletError(walletSearchErrorMessage(cause));
         }
       })();
     }, SEARCH_DEBOUNCE_MS);
@@ -221,7 +242,7 @@ export function SidebarSearchResults({ query }: { query: string }) {
       window.clearTimeout(timer);
       abortRef.current?.abort();
     };
-  }, [query, runtime.apiUrl, runtime.chat, session]);
+  }, [query, runtime.apiUrl, runtime.chat, session, retryTick]);
 
   if (!session) return null;
 
@@ -249,6 +270,23 @@ export function SidebarSearchResults({ query }: { query: string }) {
         {walletError ? (
           <p className="hint err" role="alert">
             {walletError}
+            {walletError !== EVM_ACCOUNT_MESSAGE ? (
+              <>
+                {" "}
+                <button
+                  type="button"
+                  className="ghost compact search-wallet-retry"
+                  onClick={() => setRetryTick((tick) => tick + 1)}
+                >
+                  Retry
+                </button>
+              </>
+            ) : null}
+          </p>
+        ) : null}
+        {walletLoading ? (
+          <p className="hint search-wallet-loading" role="status">
+            Searching wallets…
           </p>
         ) : null}
         {channels.length > 0 ? (
