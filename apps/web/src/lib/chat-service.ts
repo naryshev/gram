@@ -667,6 +667,8 @@ export interface ChatService {
   cachedThreadBubbles(): Record<string, ChatBubble[]>;
   refreshAll(): Promise<void>;
   watchedTopics(): string[];
+  /** True when a future-epoch sequence gap is stalling the thread while backfilling. */
+  isThreadOutOfSync?(threadKey: string): boolean;
 }
 
 interface PendingCommitRecord {
@@ -686,6 +688,15 @@ interface StoredPendingCommitMeta {
   commitB64: string;
   welcomeB64?: string;
   inboxes: string[];
+}
+
+interface ParkedRevocationCommit {
+  epoch: string;
+  firstSeq: number;
+  lastSeq: number;
+  consensusTimestamp: string;
+  payloadB64: string;
+  missingDevices: string[];
 }
 
 interface ThreadState {
@@ -713,6 +724,8 @@ const SELF_BUBBLE_KEY = "gram-self-bubbles";
 const BUBBLE_KEY = "gram-bubbles";
 const UNDECRYPTABLE_KEY = "gram-undecryptable-threads";
 const PENDING_COMMIT_KEY = "gram-pending-commits";
+const PARKED_REVOCATION_KEY = "gram-parked-revocations";
+const MAX_PARKED_REVOCATIONS_PER_TOPIC = 16;
 const MAX_CACHED_BUBBLES = 500;
 const DIR_TOPIC_KEY = "gram-dir-topic";
 
@@ -2965,6 +2978,7 @@ export function createChatService(
     keyPackageMissUntil.clear();
     deferredPolicyMisses.clear();
     deferredGapMisses.clear();
+    outOfSyncThreads.clear();
   }
 
   function hasUndecryptableFor(accountId: string, threadKey: string): boolean {
@@ -2983,6 +2997,7 @@ export function createChatService(
   const keyPackageMissUntil = new Map<string, number>();
   const deferredPolicyMisses = new Map<string, { refreshes: number; lastRefreshAt: number; firstSeenAt: number }>();
   const deferredGapMisses = new Map<string, { reloads: number; firstSeenAt: number }>();
+  const outOfSyncThreads = new Set<string>();
   const REVOCATION_REFRESH_COOLDOWN_MS = 1_000;
   const REVOCATION_DEFER_WINDOW_MS = 30_000;
   const REVOCATION_DEFER_MIN_REFRESHES = 2;
@@ -2998,21 +3013,189 @@ export function createChatService(
     return true;
   }
 
-  function consensusTimestampMs(ts: string): number | null {
-    const [secStr, nanoStr = "0"] = ts.split(".");
-    const sec = Number(secStr);
-    const nano = Number(nanoStr.padEnd(9, "0").slice(0, 9));
-    if (!Number.isFinite(sec) || !Number.isFinite(nano)) return null;
-    return sec * 1000 + Math.floor(nano / 1_000_000);
+  function loadParkedRevocations(accountId: string, topicId: string): ParkedRevocationCommit[] {
+    const all = readAccountJson<Record<string, ParkedRevocationCommit[]>>(
+      PARKED_REVOCATION_KEY,
+      accountId,
+      {},
+    );
+    const raw = all[topicId];
+    if (!Array.isArray(raw)) return [];
+    const valid: ParkedRevocationCommit[] = [];
+    for (const item of raw) {
+      if (
+        !item ||
+        typeof item.epoch !== "string" ||
+        !Number.isSafeInteger(item.firstSeq) ||
+        item.firstSeq <= 0 ||
+        !Number.isSafeInteger(item.lastSeq) ||
+        item.lastSeq < item.firstSeq ||
+        typeof item.consensusTimestamp !== "string" ||
+        typeof item.payloadB64 !== "string" ||
+        item.payloadB64.length === 0 ||
+        !Array.isArray(item.missingDevices)
+      ) {
+        continue;
+      }
+      try {
+        if (BigInt(item.epoch) < 0n) continue;
+      } catch {
+        continue;
+      }
+      valid.push(item);
+    }
+    return valid;
   }
 
-  function maxBatchConsensusMs(messages: LedgerMessage[]): number | null {
-    let best: number | null = null;
-    for (const m of messages) {
-      const ms = consensusTimestampMs(m.consensusTimestamp);
-      if (ms !== null && (best === null || ms > best)) best = ms;
+  function saveParkedRevocations(
+    accountId: string,
+    topicId: string,
+    entries: ParkedRevocationCommit[],
+  ): void {
+    const all = readAccountJson<Record<string, ParkedRevocationCommit[]>>(
+      PARKED_REVOCATION_KEY,
+      accountId,
+      {},
+    );
+    if (entries.length === 0) {
+      if (topicId in all) {
+        delete all[topicId];
+        writeAccountJson(PARKED_REVOCATION_KEY, accountId, all);
+      }
+      return;
     }
-    return best;
+    const sorted = [...entries].sort((a, b) => a.lastSeq - b.lastSeq);
+    all[topicId] = sorted.slice(-MAX_PARKED_REVOCATIONS_PER_TOPIC);
+    writeAccountJson(PARKED_REVOCATION_KEY, accountId, all);
+  }
+
+  function parkRevocationCommit(
+    accountId: string,
+    topicId: string,
+    epoch: bigint,
+    message: LedgerMessage,
+    missingDevices: string[],
+  ): void {
+    const entries = loadParkedRevocations(accountId, topicId);
+    const epochStr = epoch.toString();
+    const filtered = entries.filter(
+      (e) => !(e.epoch === epochStr && e.lastSeq === message.lastSeq),
+    );
+    filtered.push({
+      epoch: epochStr,
+      firstSeq: message.firstSeq,
+      lastSeq: message.lastSeq,
+      consensusTimestamp: message.consensusTimestamp,
+      payloadB64: encodeBase64Url(message.payload),
+      missingDevices: [...missingDevices],
+    });
+    saveParkedRevocations(accountId, topicId, filtered);
+  }
+
+  /**
+   * Re-evaluates durably parked MISSING_REVOCATION commits for `thread` at its current epoch.
+   * When a late revocation arrives in the directory, applies the commit, rewinds `thread.cursor`
+   * to `parked.lastSeq` so any post-commit messages are re-fetched and decrypted, and persists.
+   */
+  async function retryParkedRevocationCommits(
+    accountId: string,
+    threadKey: string,
+    thread: ThreadState,
+    mls: MlsEngine,
+    stale: () => boolean,
+  ): Promise<ChatBubble[]> {
+    if (!thread.mls || !isRemoteTopicId(thread.topicId)) return [];
+    let entries = loadParkedRevocations(accountId, thread.topicId);
+    if (entries.length === 0) return [];
+    for (const entry of entries) {
+      for (const devKey of entry.missingDevices) {
+        const acct = devKey.split("/")[0];
+        if (acct) watchedAccounts.add(acct);
+      }
+    }
+    const emitted: ChatBubble[] = [];
+    let appliedAny = false;
+    let listChanged = false;
+
+    for (let pass = 0; pass < MAX_PARKED_REVOCATIONS_PER_TOPIC && thread.mls; pass += 1) {
+      if (stale()) break;
+      const currentEpoch = thread.mls.groupContext.epoch;
+      const pruned = entries.filter((e) => BigInt(e.epoch) >= currentEpoch);
+      if (pruned.length !== entries.length) {
+        entries = pruned;
+        listChanged = true;
+      }
+      const candidates = entries
+        .filter((e) => BigInt(e.epoch) === currentEpoch)
+        .sort((a, b) => a.lastSeq - b.lastSeq);
+      if (candidates.length === 0) break;
+
+      let advancedThisPass = false;
+      for (const candidate of candidates) {
+        if (stale() || !thread.mls) break;
+        const payload = decodeBase64Url(candidate.payloadB64);
+        if (!payload || payload.length === 0) {
+          entries = entries.filter((e) => e !== candidate);
+          listChanged = true;
+          continue;
+        }
+        const parkedMsg: LedgerMessage = {
+          topicId: thread.topicId,
+          firstSeq: candidate.firstSeq,
+          lastSeq: candidate.lastSeq,
+          consensusTimestamp: candidate.consensusTimestamp,
+          payload,
+        };
+        try {
+          const decoded = await mls.decryptApp(
+            thread.mls,
+            thread.topicId,
+            parkedMsg,
+            commitPolicyFor(threadKey),
+          );
+          if (stale()) break;
+          thread.mls = decoded.state;
+          thread.cursor = Math.min(thread.cursor, candidate.lastSeq);
+          if (
+            thread.pendingCommit &&
+            thread.mls.groupContext.epoch > thread.pendingCommit.baseEpoch
+          ) {
+            thread.pendingCommit = null;
+          }
+          if (decoded.membershipChange) {
+            emitted.push(
+              ...membershipChangeBubbles(
+                thread.topicId,
+                parkedMsg,
+                decoded.sender,
+                decoded.membershipChange,
+              ),
+            );
+          }
+          entries = entries.filter((e) => BigInt(e.epoch) > currentEpoch);
+          listChanged = true;
+          appliedAny = true;
+          advancedThisPass = true;
+          break;
+        } catch (cause) {
+          if (cause instanceof MlsPolicyError && cause.code === "MISSING_REVOCATION") {
+            continue;
+          }
+          // Permanently invalid or unapplicable at this epoch: drop from retry queue.
+          entries = entries.filter((e) => e !== candidate);
+          listChanged = true;
+        }
+      }
+      if (!advancedThisPass) break;
+    }
+
+    if (listChanged) {
+      saveParkedRevocations(accountId, thread.topicId, entries);
+    }
+    if (appliedAny && !stale()) {
+      await persistThread(threadKey, thread);
+    }
+    return emitted;
   }
 
   function isSequenceGap(cursor: number, message: LedgerMessage): boolean {
@@ -3032,16 +3215,17 @@ export function createChatService(
   }
 
   /**
-   * Returns true if a future-epoch sequence gap should still be deferred; false once
-   * bounded consensus-time window + min reloads have elapsed so a permanently dropped seq
-   * can never wedge a thread forever.
+   * R4-F2: Never advance cursor past a real future-epoch sequence gap (skipping causes a
+   * permanent fork). Always returns true on a future-epoch gap so the caller stalls before
+   * the gap and backfills; once the gap persists past the stall window, marks the thread
+   * out-of-sync so the UI surfaces "out of sync, resyncing".
    */
-  function shouldDeferSequenceGap(
+  function handleSequenceGap(
+    accountId: string,
     threadKey: string,
     cursor: number,
     state: ClientState | null,
     message: LedgerMessage,
-    batchConsensusMs: number | null,
   ): boolean {
     if (!isFutureEpochSequenceGap(cursor, state, message)) return false;
     const gapKey = `${threadKey}:${message.lastSeq}`;
@@ -3049,15 +3233,19 @@ export function createChatService(
     const now = Date.now();
     const reloads = (prev?.reloads ?? 0) + 1;
     const firstSeenAt = prev?.firstSeenAt ?? now;
-    const commitMs = consensusTimestampMs(message.consensusTimestamp);
-    const refMs = Math.max(now, batchConsensusMs ?? 0);
-    const elapsedMs = Math.max(now - firstSeenAt, commitMs !== null ? refMs - commitMs : 0);
-    if (reloads >= GAP_DEFER_MIN_RELOADS && elapsedMs >= GAP_DEFER_WINDOW_MS) {
-      deferredGapMisses.delete(gapKey);
-      return false;
-    }
     deferredGapMisses.set(gapKey, { reloads, firstSeenAt });
+    if (reloads >= GAP_DEFER_MIN_RELOADS && now - firstSeenAt >= GAP_DEFER_WINDOW_MS) {
+      outOfSyncThreads.add(`${accountId}:${threadKey}`);
+      markThreadUndecryptable(accountId, threadKey);
+    }
     return true;
+  }
+
+  function clearThreadOutOfSync(accountId: string, threadKey: string): void {
+    outOfSyncThreads.delete(`${accountId}:${threadKey}`);
+    for (const key of deferredGapMisses.keys()) {
+      if (key.startsWith(`${threadKey}:`)) deferredGapMisses.delete(key);
+    }
   }
 
   function commitPolicyFor(threadKey: string): CommitPolicy {
@@ -3187,27 +3375,40 @@ export function createChatService(
    * - On non-policy MLS_COMMIT failure with missed directory accounts: refreshes once and retries.
    */
   async function decryptWithRevocationRefresh(
+    accountId: string,
     mls: MlsEngine,
     threadKey: string,
     thread: ThreadState,
     message: LedgerMessage,
     stale: () => boolean,
-    batchConsensusMs: number | null = null,
   ): Promise<
     | { status: "ok"; decoded: Awaited<ReturnType<MlsEngine["decryptApp"]>> }
     | { status: "defer" }
+    | { status: "parked" }
     | { status: "reject" }
   > {
     if (!thread.mls) return { status: "reject" };
     const missKey = `${threadKey}:${message.lastSeq}`;
 
+    // R4-F1 & R4-F3: Bound measures ONLY local wait time since firstSeenAt + >=2 fresh directory reads,
+    // never relay-supplied consensusTimestamp or commit age.
     const revocationWindowExpired = (refreshes: number, firstSeenAt: number): boolean => {
       if (refreshes < REVOCATION_DEFER_MIN_REFRESHES) return false;
-      const commitMs = consensusTimestampMs(message.consensusTimestamp);
-      const now = Date.now();
-      const refMs = Math.max(now, batchConsensusMs ?? 0);
-      const elapsedMs = Math.max(now - firstSeenAt, commitMs !== null ? refMs - commitMs : 0);
-      return elapsedMs >= REVOCATION_DEFER_WINDOW_MS;
+      return Date.now() - firstSeenAt >= REVOCATION_DEFER_WINDOW_MS;
+    };
+
+    const parkAndRelease = (missingDevices: string[]): { status: "parked" } => {
+      if (thread.mls) {
+        parkRevocationCommit(
+          accountId,
+          thread.topicId,
+          thread.mls.groupContext.epoch,
+          message,
+          missingDevices,
+        );
+      }
+      deferredPolicyMisses.delete(missKey);
+      return { status: "parked" };
     };
 
     const handlePolicyError = async (
@@ -3215,6 +3416,7 @@ export function createChatService(
     ): Promise<
       | { status: "ok"; decoded: Awaited<ReturnType<MlsEngine["decryptApp"]>> }
       | { status: "defer" }
+      | { status: "parked" }
       | { status: "reject" }
     > => {
       if (cause.code !== "MISSING_REVOCATION") {
@@ -3229,8 +3431,7 @@ export function createChatService(
       const now = Date.now();
       const firstSeenAt = prev?.firstSeenAt ?? now;
       if (prev && revocationWindowExpired(prev.refreshes, firstSeenAt)) {
-        deferredPolicyMisses.delete(missKey);
-        return { status: "reject" };
+        return parkAndRelease(cause.missingDevices);
       }
       const shouldRefresh =
         !prev || prev.refreshes < 3 || now - prev.lastRefreshAt >= REVOCATION_REFRESH_COOLDOWN_MS;
@@ -3252,8 +3453,7 @@ export function createChatService(
         if (retryCause.code === "MISSING_REVOCATION") {
           const refreshes = (prev?.refreshes ?? 0) + 1;
           if (revocationWindowExpired(refreshes, firstSeenAt)) {
-            deferredPolicyMisses.delete(missKey);
-            return { status: "reject" };
+            return parkAndRelease(retryCause.missingDevices);
           }
           deferredPolicyMisses.set(missKey, {
             refreshes,
@@ -3367,21 +3567,24 @@ export function createChatService(
     if (stale()) return;
 
     const decryptedBubbles: ChatBubble[] = [];
-    const batchConsensusMs = maxBatchConsensusMs(messages);
+    const parkedBubbles = await retryParkedRevocationCommits(accountId, threadKey, thread, mls, stale);
+    if (stale()) return;
+    if (parkedBubbles.length > 0) decryptedBubbles.push(...parkedBubbles);
     let mutated = false;
 
     for (const message of messages) {
       if (!thread.mls || stale()) break;
       if (message.lastSeq <= thread.cursor) continue;
       if (await resolvePendingCommitAtMessage(accountId, threadKey, thread, message, explicit, stale)) {
+        clearThreadOutOfSync(accountId, threadKey);
         mutated = true;
         continue;
       }
       try {
-        const outcome = await decryptWithRevocationRefresh(mls, threadKey, thread, message, stale, batchConsensusMs);
+        const outcome = await decryptWithRevocationRefresh(accountId, mls, threadKey, thread, message, stale);
         if (stale()) return;
         if (outcome.status === "defer") break;
-        if (outcome.status === "reject") {
+        if (outcome.status === "reject" || outcome.status === "parked") {
           thread.cursor = Math.max(thread.cursor, message.lastSeq);
           mutated = true;
           continue;
@@ -3389,6 +3592,7 @@ export function createChatService(
         const { decoded } = outcome;
         thread.mls = decoded.state;
         thread.cursor = Math.max(thread.cursor, message.lastSeq);
+        clearThreadOutOfSync(accountId, threadKey);
         mutated = true;
         if (
           thread.pendingCommit &&
@@ -3416,9 +3620,9 @@ export function createChatService(
           }
         }
       } catch {
-        // P114-F3: Defer cursor advancement on a real sequence gap (bounded) so missing commits can arrive.
+        // R4-F2: Never skip past a real future-epoch sequence gap; stall so backfill can recover without forking.
         // Contiguous undecryptable/forged commits still advance so they cannot wedge the thread.
-        if (shouldDeferSequenceGap(threadKey, thread.cursor, thread.mls, message, batchConsensusMs)) {
+        if (handleSequenceGap(accountId, threadKey, thread.cursor, thread.mls, message)) {
           break;
         }
         const env = decodeEnvelope(message.payload);
@@ -3454,8 +3658,20 @@ export function createChatService(
     if (!thread?.mls || !isRemoteTopicId(thread.topicId)) return;
     const epoch = lifecycle;
     const accountId = current.accountId;
+    const stale = () => isStale(epoch, accountId);
+    if (loadParkedRevocations(accountId, thread.topicId).length > 0) {
+      try {
+        await syncDirectory(true);
+      } catch {
+        // Best-effort directory refresh for parked revocations.
+      }
+      if (stale()) return;
+      const parkedBubbles = await retryParkedRevocationCommits(accountId, threadKey, thread, mls, stale);
+      if (stale()) return;
+      if (parkedBubbles.length > 0) rememberBubbles(accountId, threadKey, parkedBubbles);
+    }
     const messages = await readTopicPaginated(thread.topicId, thread.cursor, interactive, upToSeq);
-    if (isStale(epoch, accountId) || messages.length === 0) return;
+    if (stale() || messages.length === 0) return;
     await applyThreadEnvelopes(threadKey, messages, interactive);
   }
 
@@ -7774,7 +7990,21 @@ export function createChatService(
         markStartupEnd("history-fetch", peer);
         return notes;
       }
-      await syncDirectory();
+      const loadEpoch = lifecycle;
+      const loadStale = () => isStale(loadEpoch, current.accountId);
+      const hasParkedRevocations =
+        isRemoteTopicId(thread.topicId) &&
+        loadParkedRevocations(current.accountId, thread.topicId).length > 0;
+      await syncDirectory(hasParkedRevocations);
+      if (loadStale()) return cachedHistoryFor(current.accountId, peer);
+      const parkedRecoveryBubbles = await retryParkedRevocationCommits(
+        current.accountId,
+        peer,
+        thread,
+        mls,
+        loadStale,
+      );
+      if (loadStale()) return cachedHistoryFor(current.accountId, peer);
       markStartupStart("history-fetch");
       const messages: LedgerMessage[] = [];
       try {
@@ -7819,12 +8049,18 @@ export function createChatService(
         }
       };
 
-      const loadEpoch = lifecycle;
-      const loadStale = () => isStale(loadEpoch, current.accountId);
+      for (const notice of parkedRecoveryBubbles) {
+        if (!working.some((b) => b.id && b.id === notice.id)) {
+          newBubbles.push(notice);
+          working = [...working, notice];
+        }
+      }
       await ensurePendingCommitRestored(current.accountId, thread);
       if (loadStale()) return working;
-      const loadBatchConsensusMs = maxBatchConsensusMs(messages);
-      for (const message of messages) {
+      let loadBackfillAttempted = false;
+      const loadQueue = [...messages];
+      for (let qi = 0; qi < loadQueue.length; qi += 1) {
+        const message = loadQueue[qi]!;
         if (!thread.mls) {
           const env = decodeEnvelope(message.payload);
           if (env?.kind === EnvelopeKind.MLS_APP) {
@@ -7834,19 +8070,21 @@ export function createChatService(
         }
         if (message.lastSeq <= thread.cursor) continue;
         if (await resolvePendingCommitAtMessage(current.accountId, peer, thread, message, false, loadStale)) {
+          clearThreadOutOfSync(current.accountId, peer);
           continue;
         }
         try {
-          const outcome = await decryptWithRevocationRefresh(mls, peer, thread, message, loadStale, loadBatchConsensusMs);
+          const outcome = await decryptWithRevocationRefresh(current.accountId, mls, peer, thread, message, loadStale);
           if (loadStale()) return working;
           if (outcome.status === "defer") break;
-          if (outcome.status === "reject") {
+          if (outcome.status === "reject" || outcome.status === "parked") {
             thread.cursor = Math.max(thread.cursor, message.lastSeq);
             continue;
           }
           const { decoded } = outcome;
           thread.mls = decoded.state;
           thread.cursor = Math.max(thread.cursor, message.lastSeq);
+          clearThreadOutOfSync(current.accountId, peer);
           if (
             thread.pendingCommit &&
             thread.mls.groupContext.epoch > thread.pendingCommit.baseEpoch
@@ -8062,9 +8300,28 @@ export function createChatService(
             working = [...working, textBubble];
           }
         } catch {
-          // P114-F3: Defer cursor advancement on a real sequence gap (bounded) so missing commits can arrive.
-          // Contiguous undecryptable/forged commits still advance so they cannot wedge the thread.
-          if (shouldDeferSequenceGap(peer, thread.cursor, thread.mls, message, loadBatchConsensusMs)) {
+          // R4-F2: Never skip past a real future-epoch sequence gap. Attempt backfill once, then stall
+          // before the gap so the missing commit can be applied when it arrives without forking.
+          if (isFutureEpochSequenceGap(thread.cursor, thread.mls, message)) {
+            if (!loadBackfillAttempted && isRemoteTopicId(thread.topicId)) {
+              loadBackfillAttempted = true;
+              const backfill = await readTopicPaginated(
+                thread.topicId,
+                thread.cursor,
+                interactive,
+                message.firstSeq - 1,
+              );
+              if (loadStale()) return working;
+              const missing = backfill.filter(
+                (m) => m.lastSeq > thread.cursor && m.lastSeq < message.firstSeq,
+              );
+              if (missing.length > 0) {
+                loadQueue.splice(qi, 0, ...missing);
+                qi -= 1;
+                continue;
+              }
+            }
+            handleSequenceGap(current.accountId, peer, thread.cursor, thread.mls, message);
             break;
           }
           const env = decodeEnvelope(message.payload);
@@ -10390,6 +10647,10 @@ export function createChatService(
     },
 
     watchedTopics,
+    isThreadOutOfSync(threadKey: string) {
+      if (!session) return false;
+      return outOfSyncThreads.has(`${session.accountId}:${threadKey}`);
+    },
 
     async approvePending(serverId, account) {
       const current = requireSession();

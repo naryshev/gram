@@ -1483,6 +1483,42 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
         { isDm: false, revoked: new Set() },
       ),
     ).rejects.toThrow(MlsPolicyError);
+
+    // (e) Admin Dave tries to mutate 0xff01 network ("testnet") -> REJECTED (kills r4-drop-v-network-check)!
+    const daveMutateNetwork = await createCommit({
+      context: mlsContext(dEng.ctx, dState, dEng.directory.head()),
+      state: dState,
+      extraProposals: [
+        {
+          proposalType: defaultProposalTypes.group_context_extensions,
+          groupContextExtensions: {
+            extensions: [
+              makeCustomExtension({
+                extensionType: POLICY_EXTENSION_TYPE,
+                extensionData: new TextEncoder().encode(
+                  JSON.stringify({ v: 1, network: "testnet", owner: ALICE, admins: [ALICE, DAVE] }),
+                ),
+              }),
+            ],
+          },
+        },
+      ],
+      ratchetTreeExtension: false,
+    });
+    const daveMutateNetEnv = encodeEnvelope({
+      ver: 1,
+      kind: EnvelopeKind.MLS_COMMIT,
+      offchain: false,
+      body: encode(mlsMessageEncoder, daveMutateNetwork.commit),
+    });
+    await expect(
+      cEng.decryptApp(
+        cState,
+        "0.0.99201",
+        { topicId: "0.0.99201", firstSeq: 6, lastSeq: 6, consensusTimestamp: "1700000006.000000001", payload: daveMutateNetEnv },
+        { isDm: false, revoked: new Set() },
+      ),
+    ).rejects.toThrow(MlsPolicyError);
   });
 
   it("P114-F2: relay lag exceeding backoff persists pendingCommit, fails closed, and converges without fork on retry", async () => {
@@ -1585,7 +1621,6 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
         });
         if (commitMsg) {
           droppedSeq = commitMsg.lastSeq;
-          dropCommitOnce = false;
           return new Response(
             JSON.stringify({ messages: data.messages.filter((m) => m.lastSeq !== commitMsg.lastSeq) }),
             { status: 200, headers: { "content-type": "application/json" } },
@@ -1625,6 +1660,7 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     expect(try1).not.toContain("after-gap-1");
 
     // Gap heals: Bob1 must apply seq N and decrypt both messages!
+    dropCommitOnce = false;
     await aliceChat.sendText(BOB, "after-gap-healed");
     const try2 = (await bob1.loadThread(ALICE)).map((m) => m.text);
     expect(try2).toContain("after-gap-1");
@@ -1990,15 +2026,30 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     // Honest Alice sends a message after Bob's malicious commit.
     await aliceChat.sendText(`group:${group.id}`, "honest-after-malicious-remove");
 
-    // 1st reload (within 30s): Charlie defers (only 1 fresh directory read so far).
-    const try1 = (await charlieChat.loadThread(`group:${charlieGroup.id}`)).map((m) => m.text);
-    expect(try1).not.toContain("honest-after-malicious-remove");
-
-    // Once >= 30s past commit consensus timestamp AND >= 2 fresh directory reads confirm no revocation,
-    // Charlie rejects Bob's malicious commit, advances cursor, and decrypts Alice's honest message!
+    // R4-F3: Even if the relay forges a +35s later-message consensus timestamp, the local wait-time bound
+    // must NOT expire early!
     shiftHonestTimestamp = true;
-    const try2 = (await charlieChat.loadThread(`group:${charlieGroup.id}`)).map((m) => m.text);
-    expect(try2).toContain("honest-after-malicious-remove");
+    const realNow = Date.now.bind(Date);
+    let nowOffsetMs = 0;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + nowOffsetMs);
+    try {
+      // 1st reload at t=0: defers (refreshes = 1, local wait = 0ms).
+      const try1 = (await charlieChat.loadThread(`group:${charlieGroup.id}`)).map((m) => m.text);
+      expect(try1).not.toContain("honest-after-malicious-remove");
+
+      // 2nd reload at t=5s: STILL defers (local wait = 5s < 30s despite forged +35s consensus timestamp!).
+      nowOffsetMs = 5_000;
+      const try2Early = (await charlieChat.loadThread(`group:${charlieGroup.id}`)).map((m) => m.text);
+      expect(try2Early).not.toContain("honest-after-malicious-remove");
+
+      // 3rd reload at t=35s (refreshes >= 2 AND local wait >= 30s): parks Bob's malicious commit,
+      // advances cursor, and decrypts Alice's honest epoch-E message!
+      nowOffsetMs = 35_000;
+      const try3 = (await charlieChat.loadThread(`group:${charlieGroup.id}`)).map((m) => m.text);
+      expect(try3).toContain("honest-after-malicious-remove");
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 
   it("R3-F2: dropped postedSeq clears pendingCommit on lastSeq > postedSeq and on 60s TTL; corrupted metadata is discarded", async () => {
@@ -2066,10 +2117,36 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     await expect(aliceChat.sendText(BOB, "dropped-seq-send")).rejects.toThrow(/confirm commit ordering/i);
     expect(droppedCommitSeqs.size).toBe(1);
 
-    // (a) Verify corrupted StoredPendingCommitMeta (mismatched baseEpoch) is discarded on restore.
+    // (a1) Verify future-dated createdAt (> now + 5s) is discarded on restore (kills r4-drop-future-createdAt-check).
     const metaKey = `gram-pending-commits:${ALICE}`;
     const savedMeta = JSON.parse(localStorage.getItem(metaKey) ?? "{}") as Record<string, Record<string, unknown>>;
     expect(savedMeta[dmTopicId]).toBeDefined();
+    localStorage.setItem(
+      metaKey,
+      JSON.stringify({ ...savedMeta, [dmTopicId]: { ...savedMeta[dmTopicId], createdAt: Date.now() + 60_000 } }),
+    );
+    const aliceFuture = createChatService(mirror, "0.0.77", aliceStore, undefined, {
+      ...apiChatOptions(v1),
+      fetch: aliceFetch,
+    });
+    await aliceFuture.ensureReady(aliceWallet, { explicitDeviceLink: true });
+    await aliceFuture.loadThread(BOB);
+    expect(JSON.parse(localStorage.getItem(metaKey) ?? "{}")[dmTopicId]).toBeUndefined();
+
+    // (a2) Verify invalid inbox topic ID in StoredPendingCommitMeta is discarded on restore (kills r4-drop-inbox-topic-validation).
+    localStorage.setItem(
+      metaKey,
+      JSON.stringify({ ...savedMeta, [dmTopicId]: { ...savedMeta[dmTopicId], inboxes: ["not-a-topic"] } }),
+    );
+    const aliceBadInbox = createChatService(mirror, "0.0.77", aliceStore, undefined, {
+      ...apiChatOptions(v1),
+      fetch: aliceFetch,
+    });
+    await aliceBadInbox.ensureReady(aliceWallet, { explicitDeviceLink: true });
+    await aliceBadInbox.loadThread(BOB);
+    expect(JSON.parse(localStorage.getItem(metaKey) ?? "{}")[dmTopicId]).toBeUndefined();
+
+    // (a3) Verify corrupted StoredPendingCommitMeta (mismatched baseEpoch) is discarded on restore.
     const tampered = { ...savedMeta, [dmTopicId]: { ...savedMeta[dmTopicId], baseEpoch: "999" } };
     localStorage.setItem(metaKey, JSON.stringify(tampered));
 
@@ -2129,5 +2206,535 @@ describe("new-device MLS join and undecryptable pre-link history", () => {
     // Alice loads thread: sees lastSeq > postedSeq, clears stuck pendingCommit, and can send again!
     await aliceSeqGap.loadThread(BOB);
     expect(JSON.parse(localStorage.getItem(metaKey) ?? "{}")[dmTopicId]).toBeUndefined();
+
+    // (d) In-memory TTL clear in syncThreadDevices WITHOUT reload (kills r4-drop-sync-cursor-ttl-clear):
+    localStorage.clear();
+    sessionStorage.clear();
+    const bob4 = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    await bob4.ensureReady(bobWallet, { explicitDeviceLink: true });
+    await aliceSeqGap.lookupWallet(BOB);
+    captureAndDropNextCommit = true;
+    await expect(aliceSeqGap.sendText(BOB, "in-memory-ttl-drop")).rejects.toThrow(/confirm commit ordering/i);
+    // Advance Date.now by +65s on the SAME in-memory instance (no reload!) while relay still drops postedSeq.
+    const realNow = Date.now.bind(Date);
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + 65_000);
+    try {
+      const sent = await aliceSeqGap.sendText(BOB, "in-memory-ttl-recovered");
+      expect(sent?.text).toBe("in-memory-ttl-recovered");
+    } finally {
+      nowSpy.mockRestore();
+      droppedCommitSeqs.clear();
+    }
+  }, 25_000);
+
+  it("R4-F1a: late directory revocation (>30s) parks commit durably; after reload + directory heal, commit applies and messages decrypt", async () => {
+    await import("../src/polyfills.js");
+    const { PrivateKey } = await import("@hiero-ledger/sdk");
+    const { ALICE, BOB, v1 } = await makeHarness();
+    const CHARLIE = "0.0.10284161";
+    const DAVE = "0.0.10284162";
+    const keys: Record<string, ReturnType<typeof PrivateKey.generateED25519>> = {
+      [ALICE]: PrivateKey.generateED25519(),
+      [BOB]: PrivateKey.generateED25519(),
+      [CHARLIE]: PrivateKey.generateED25519(),
+      [DAVE]: PrivateKey.generateED25519(),
+    };
+    const mirror4: MirrorClient = {
+      async getAccount(accountId) {
+        const k = keys[accountId];
+        if (!k) return null;
+        return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex: k.publicKey.toStringRaw() };
+      },
+      async getMessages() {
+        return [];
+      },
+      async getTransaction() {
+        return null;
+      },
+    };
+    const makeW = (accountId: string) =>
+      createMemorySession({
+        accountId,
+        async signMessage(message: string) {
+          const sig = keys[accountId]!.sign(
+            new TextEncoder().encode(`\x19Hedera Signed Message:\n${message.length}${message}`),
+          );
+          return { signatureMapB64url: encodeBase64Url(sig) };
+        },
+        async executeTransaction() {
+          return { transactionId: `${accountId}@1700000000.000000001` };
+        },
+      });
+
+    let hideDaveRevocation = false;
+    let cachedStaleDaveDir: unknown = null;
+    const charlieStore = storeFactory();
+    const charlieFetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      const res = await v1.fetch(req);
+      if (req.method === "GET" && url.pathname === "/v1/directory" && res.ok) {
+        const data = (await res.json()) as {
+          results: Array<{ account: string; directory: unknown }>;
+        };
+        if (!hideDaveRevocation) {
+          const daveRow = data.results.find((row) => row.account === DAVE && row.directory);
+          if (daveRow) cachedStaleDaveDir = daveRow.directory;
+          return new Response(JSON.stringify(data), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            results: data.results.map((row) =>
+              row.account === DAVE && cachedStaleDaveDir
+                ? { ...row, directory: cachedStaleDaveDir }
+                : row,
+            ),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return res;
+    };
+
+    const aliceChat = createChatService(mirror4, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    const bobChat = createChatService(mirror4, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    const charlieChat = createChatService(mirror4, "0.0.77", charlieStore, undefined, {
+      ...apiChatOptions(v1),
+      fetch: charlieFetch,
+    });
+    const daveChat = createChatService(mirror4, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+
+    await aliceChat.ensureReady(makeW(ALICE), { explicitDeviceLink: true });
+    await bobChat.ensureReady(makeW(BOB), { explicitDeviceLink: true });
+    await charlieChat.ensureReady(makeW(CHARLIE), { explicitDeviceLink: true });
+    await daveChat.ensureReady(makeW(DAVE), { explicitDeviceLink: true });
+
+    const group = await aliceChat.createGroup("R4-F1 Late Revocation Group", [BOB, CHARLIE, DAVE]);
+    await bobChat.pollInbox();
+    await charlieChat.pollInbox();
+    await daveChat.pollInbox();
+    const bobGroup = bobChat.listGroups().find((g) => g.topicId === group.topicId)!;
+    const charlieGroup = charlieChat.listGroups().find((g) => g.topicId === group.topicId)!;
+    await bobChat.loadThread(`group:${bobGroup.id}`);
+    await charlieChat.loadThread(`group:${charlieGroup.id}`);
+
+    // Dave revokes his device legitimately while Charlie's directory hides the revocation!
+    hideDaveRevocation = true;
+    const daveDevices = await daveChat.listDevices();
+    expect(daveDevices.length).toBeGreaterThan(0);
+    await daveChat.revokeDevice(daveDevices[0]!.deviceId);
+
+    // Bob syncs directory (sees Dave's revocation), removes Dave via syncThreadDevices, and sends at epoch E+1!
+    await bobChat.lookupWallet(DAVE);
+    await bobChat.sendText(`group:${bobGroup.id}`, "after-dave-revoked");
+
+    // Charlie's directory lags > 30s (hiding Dave's revocation):
+    const realNow = Date.now.bind(Date);
+    let nowOffsetMs = 0;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + nowOffsetMs);
+    try {
+      // t=0: defers (refreshes = 1)
+      expect((await charlieChat.loadThread(`group:${charlieGroup.id}`)).map((m) => m.text)).not.toContain(
+        "after-dave-revoked",
+      );
+      // t=15s: still defers (refreshes = 2, wait = 15s < 30s)
+      nowOffsetMs = 15_000;
+      expect((await charlieChat.loadThread(`group:${charlieGroup.id}`)).map((m) => m.text)).not.toContain(
+        "after-dave-revoked",
+      );
+      // t=35s: bound expires -> Charlie PARKS the removal commit durably in localStorage!
+      nowOffsetMs = 35_000;
+      await charlieChat.loadThread(`group:${charlieGroup.id}`);
+      const parked = JSON.parse(localStorage.getItem(`gram-parked-revocations:${CHARLIE}`) ?? "{}") as Record<
+        string,
+        unknown[]
+      >;
+      expect((parked[group.topicId] ?? []).length).toBeGreaterThan(0);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    // Full page/service reload (charlieReloaded with same charlieStore), THEN directory heals,
+    // and Bob posts "after-dir-healed"!
+    hideDaveRevocation = false;
+    await bobChat.sendText(`group:${bobGroup.id}`, "after-dir-healed");
+
+    const charlieReloaded = createChatService(mirror4, "0.0.77", charlieStore, undefined, {
+      ...apiChatOptions(v1),
+      fetch: charlieFetch,
+    });
+    await charlieReloaded.ensureReady(makeW(CHARLIE), { explicitDeviceLink: true });
+    await charlieReloaded.pollInbox();
+    const reloadedGroup = charlieReloaded.listGroups().find((g) => g.topicId === group.topicId)!;
+    const msgs = (await charlieReloaded.loadThread(`group:${reloadedGroup.id}`)).map((m) => m.text);
+
+    // Charlie MUST apply the parked removal commit, rewind cursor, and decrypt BOTH post-removal messages!
+    expect(msgs).toContain("after-dave-revoked");
+    expect(msgs).toContain("after-dir-healed");
+    // Parked queue for this topic is now cleared!
+    const parkedAfter = JSON.parse(localStorage.getItem(`gram-parked-revocations:${CHARLIE}`) ?? "{}") as Record<
+      string,
+      unknown[]
+    >;
+    expect(parkedAfter[group.topicId]).toBeUndefined();
+    // Verify Dave is actually removed from Charlie's MLS state!
+    const { importWrappedState } = await import("@gram/crypto");
+    const { accountsFromState } = await import("../src/lib/mls-chat.js");
+    const charlieMls = await importWrappedState(charlieStore(`${CHARLIE}:${group.topicId}`));
+    expect(accountsFromState(charlieMls)).not.toContain(DAVE);
+  }, 25_000);
+
+  it("R4-F1b: offline catch-up of 10-minute-old removal commit gets full local grace period and requires >= 2 refreshes", async () => {
+    await import("../src/polyfills.js");
+    const { PrivateKey } = await import("@hiero-ledger/sdk");
+    const { ALICE, BOB, v1 } = await makeHarness();
+    const CHARLIE = "0.0.10284163";
+    const DAVE = "0.0.10284164";
+    const keys: Record<string, ReturnType<typeof PrivateKey.generateED25519>> = {
+      [ALICE]: PrivateKey.generateED25519(),
+      [BOB]: PrivateKey.generateED25519(),
+      [CHARLIE]: PrivateKey.generateED25519(),
+      [DAVE]: PrivateKey.generateED25519(),
+    };
+    const mirror4: MirrorClient = {
+      async getAccount(accountId) {
+        const k = keys[accountId];
+        if (!k) return null;
+        return { accountId, tinybars: 500_000_000n, hbar: "5", keyType: "ED25519", keyHex: k.publicKey.toStringRaw() };
+      },
+      async getMessages() {
+        return [];
+      },
+      async getTransaction() {
+        return null;
+      },
+    };
+    const makeW = (accountId: string) =>
+      createMemorySession({
+        accountId,
+        async signMessage(message: string) {
+          const sig = keys[accountId]!.sign(
+            new TextEncoder().encode(`\x19Hedera Signed Message:\n${message.length}${message}`),
+          );
+          return { signatureMapB64url: encodeBase64Url(sig) };
+        },
+        async executeTransaction() {
+          return { transactionId: `${accountId}@1700000000.000000001` };
+        },
+      });
+
+    let hideDaveRevocation = false;
+    let cachedStaleDaveDir: unknown = null;
+    let groupTopicId: string | null = null;
+    let advanceClockOnFirstDirSync = false;
+    const realNow = Date.now.bind(Date);
+    let nowOffsetMs = 0;
+
+    const charlieFetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      const res = await v1.fetch(req);
+      if (req.method === "GET" && url.pathname === "/v1/directory" && res.ok) {
+        const data = (await res.json()) as {
+          results: Array<{ account: string; directory: unknown }>;
+        };
+        if (!hideDaveRevocation) {
+          const daveRow = data.results.find((row) => row.account === DAVE && row.directory);
+          if (daveRow) cachedStaleDaveDir = daveRow.directory;
+          return new Response(JSON.stringify(data), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (advanceClockOnFirstDirSync) {
+          // Simulate a slow 35s first directory refresh so elapsed >= 30s with refreshes === 1 (kills r4-drop-2-sync-check!)
+          nowOffsetMs += 35_000;
+          advanceClockOnFirstDirSync = false;
+        }
+        return new Response(
+          JSON.stringify({
+            results: data.results.map((row) =>
+              row.account === DAVE && cachedStaleDaveDir
+                ? { ...row, directory: cachedStaleDaveDir }
+                : row,
+            ),
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      void groupTopicId;
+      return res;
+    };
+
+    const aliceChat = createChatService(mirror4, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    const bobChat = createChatService(mirror4, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    const charlieChat = createChatService(mirror4, "0.0.77", storeFactory(), undefined, {
+      ...apiChatOptions(v1),
+      fetch: charlieFetch,
+    });
+    const daveChat = createChatService(mirror4, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+
+    await aliceChat.ensureReady(makeW(ALICE), { explicitDeviceLink: true });
+    await bobChat.ensureReady(makeW(BOB), { explicitDeviceLink: true });
+    await charlieChat.ensureReady(makeW(CHARLIE), { explicitDeviceLink: true });
+    await daveChat.ensureReady(makeW(DAVE), { explicitDeviceLink: true });
+
+    const group = await aliceChat.createGroup("R4-F1b Offline Old Commit", [BOB, CHARLIE, DAVE]);
+    groupTopicId = group.topicId;
+    await bobChat.pollInbox();
+    await charlieChat.pollInbox();
+    await daveChat.pollInbox();
+    const bobGroup = bobChat.listGroups().find((g) => g.topicId === group.topicId)!;
+    const charlieGroup = charlieChat.listGroups().find((g) => g.topicId === group.topicId)!;
+    await bobChat.loadThread(`group:${bobGroup.id}`);
+    await charlieChat.loadThread(`group:${charlieGroup.id}`);
+
+    hideDaveRevocation = true;
+    const daveDevices = await daveChat.listDevices();
+    await daveChat.revokeDevice(daveDevices[0]!.deviceId);
+    await bobChat.lookupWallet(DAVE);
+    await bobChat.sendText(`group:${bobGroup.id}`, "offline-catchup-msg");
+
+    // Charlie comes back online 10 minutes AFTER the commit was posted:
+    nowOffsetMs = 600_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + nowOffsetMs);
+    try {
+      // 1st load: even if the 1st refresh takes 35s AND commit is 10 minutes old,
+      // refreshes === 1 < 2 -> MUST STILL DEFER and NOT park yet (kills r4-drop-2-sync-check)!
+      advanceClockOnFirstDirSync = true;
+      await charlieChat.loadThread(`group:${charlieGroup.id}`);
+      const parkedAfter1 = JSON.parse(localStorage.getItem(`gram-parked-revocations:${CHARLIE}`) ?? "{}") as Record<
+        string,
+        unknown[]
+      >;
+      expect(parkedAfter1[group.topicId]).toBeUndefined();
+
+      // Directory heals before 2nd load -> Charlie applies the 10-minute-old removal commit immediately!
+      hideDaveRevocation = false;
+      const msgs = (await charlieChat.loadThread(`group:${charlieGroup.id}`)).map((m) => m.text);
+      expect(msgs).toContain("offline-catchup-msg");
+    } finally {
+      nowSpy.mockRestore();
+    }
   }, 20_000);
+
+  it("R4-F2: sequence gap lasting >30s stalls and marks out-of-sync without skipping, then backfills cleanly without forking", async () => {
+    const { decodeEnvelope, decodeBase64Url, EnvelopeKind } = await import("@gram/protocol");
+    const { ALICE, BOB, v1, mirror, aliceWallet, bobWallet } = await makeHarness();
+
+    let dmTopicId: string | null = null;
+    let hideCommit = false;
+    let hiddenSeq: number | null = null;
+
+    const bob1Store = storeFactory();
+    const bob1Fetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      const res = await v1.fetch(req);
+      if (hideCommit && req.method === "GET" && dmTopicId && url.pathname === `/v1/topics/${dmTopicId}/messages` && res.ok) {
+        const data = (await res.json()) as { messages: Array<{ lastSeq: number; payload: string }> };
+        const commitMsg = data.messages.find((m) => {
+          const bytes = decodeBase64Url(m.payload);
+          const env = bytes ? decodeEnvelope(bytes) : null;
+          return env?.kind === EnvelopeKind.MLS_COMMIT;
+        });
+        if (commitMsg) {
+          hiddenSeq = commitMsg.lastSeq;
+          return new Response(
+            JSON.stringify({ messages: data.messages.filter((m) => m.lastSeq !== commitMsg.lastSeq) }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+      }
+      return res;
+    };
+
+    const aliceChat = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    const bob1 = createChatService(mirror, "0.0.77", bob1Store, undefined, {
+      ...apiChatOptions(v1),
+      fetch: bob1Fetch,
+    });
+
+    await aliceChat.ensureReady(aliceWallet, { explicitDeviceLink: true });
+    await bob1.ensureReady(bobWallet, { explicitDeviceLink: true });
+
+    const opened = await aliceChat.openPeer(BOB);
+    dmTopicId = opened.topicId!;
+    await aliceChat.sendText(BOB, "before-45s-gap");
+    await bob1.pollInbox();
+    expect((await bob1.loadThread(ALICE)).map((m) => m.text)).toContain("before-45s-gap");
+
+    // Link Bob2 so Alice posts MLS_COMMIT (seq N) + "after-gap-1" (seq N+1).
+    localStorage.clear();
+    sessionStorage.clear();
+    const bob2 = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    await bob2.ensureReady(bobWallet, { explicitDeviceLink: true });
+
+    await aliceChat.lookupWallet(BOB);
+    await aliceChat.sendText(BOB, "after-gap-1");
+
+    // Hide seq N for 45 seconds across 3 loads (exceeding old 30s bound):
+    hideCommit = true;
+    const realNow = Date.now.bind(Date);
+    let nowOffsetMs = 0;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + nowOffsetMs);
+    try {
+      await bob1.loadThread(ALICE);
+      expect(hiddenSeq).not.toBeNull();
+      expect(bob1.isThreadOutOfSync?.(ALICE)).toBe(false);
+
+      nowOffsetMs = 15_000;
+      await bob1.loadThread(ALICE);
+
+      nowOffsetMs = 45_000;
+      await bob1.loadThread(ALICE);
+      // Stalled past 30s -> marked out-of-sync, cursor MUST NOT have skipped past hiddenSeq!
+      expect(bob1.isThreadOutOfSync?.(ALICE)).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    // Gap heals after 45s & Alice sends "after-gap-healed" -> Bob1 backfills and decrypts BOTH without forking!
+    hideCommit = false;
+    await aliceChat.sendText(BOB, "after-gap-healed");
+    const healed = (await bob1.loadThread(ALICE)).map((m) => m.text);
+    expect(healed).toContain("after-gap-1");
+    expect(healed).toContain("after-gap-healed");
+    expect(bob1.isThreadOutOfSync?.(ALICE)).toBe(false);
+  }, 20_000);
+
+  it("R4-N1: adopt-path rejects mismatched payload at postedSeq and losing commit after epoch advance", async () => {
+    const { decodeEnvelope, decodeBase64Url, EnvelopeKind } = await import("@gram/protocol");
+    const { ALICE, BOB, v1, mirror, aliceWallet, bobWallet } = await makeHarness();
+
+    let dmTopicId: string | null = null;
+    let aliceAuthHeader: string | null = null;
+    let lagAliceGets = false;
+    let spoofSeq: number | null = null;
+    let spoofPayload: string | null = null;
+
+    const aliceStore = storeFactory();
+    const aliceFetch: typeof fetch = async (input, init) => {
+      const req = new Request(input, init);
+      const url = new URL(req.url);
+      const auth = req.headers.get("authorization");
+      if (auth) aliceAuthHeader = auth;
+      if (dmTopicId && url.pathname === `/v1/topics/${dmTopicId}/messages` && req.method === "GET") {
+        if (lagAliceGets) {
+          return new Response(JSON.stringify({ messages: [] }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        const res = await v1.fetch(req);
+        if (spoofSeq !== null && spoofPayload && res.ok) {
+          const data = (await res.json()) as { messages: Array<{ lastSeq: number; payload: string }> };
+          return new Response(
+            JSON.stringify({
+              messages: data.messages.map((m) =>
+                m.lastSeq === spoofSeq ? { ...m, payload: spoofPayload! } : m,
+              ),
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        return res;
+      }
+      return v1.fetch(req);
+    };
+
+    const aliceChat = createChatService(mirror, "0.0.77", aliceStore, undefined, {
+      ...apiChatOptions(v1),
+      fetch: aliceFetch,
+    });
+    const bob1 = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+
+    await aliceChat.ensureReady(aliceWallet, { explicitDeviceLink: true });
+    await bob1.ensureReady(bobWallet, { explicitDeviceLink: true });
+
+    const opened = await aliceChat.openPeer(BOB);
+    dmTopicId = opened.topicId!;
+    await aliceChat.sendText(BOB, "seed-adopt");
+    await bob1.pollInbox();
+    await bob1.loadThread(ALICE);
+
+    // Link Bob2 so Alice posts a commit, lag Alice's GETs so pendingCommit is saved.
+    localStorage.clear();
+    sessionStorage.clear();
+    const bob2 = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    await bob2.ensureReady(bobWallet, { explicitDeviceLink: true });
+
+    await aliceChat.lookupWallet(BOB);
+    lagAliceGets = true;
+    await expect(aliceChat.sendText(BOB, "lagged-adopt-1")).rejects.toThrow(/confirm commit ordering/i);
+
+    const metaKey = `gram-pending-commits:${ALICE}`;
+    const meta = JSON.parse(localStorage.getItem(metaKey) ?? "{}") as Record<
+      string,
+      { postedSeq: number; baseEpoch: string; commitB64: string }
+    >;
+    expect(meta[dmTopicId]).toBeDefined();
+    const savedPostedSeq = meta[dmTopicId]!.postedSeq;
+
+    // (a) Compromised relay swaps the payload at postedSeq with a different valid envelope (Bob's app msg):
+    // Alice MUST NOT adopt pendingCommit (kills r4-drop-commit-bytes-binding)!
+    await bob1.sendText(ALICE, "bob-payload-at-spoofed-seq");
+    const rawMsgs = (
+      await (
+        await v1.fetch(`https://api.test/v1/topics/${dmTopicId}/messages`, {
+          headers: { authorization: aliceAuthHeader! },
+        })
+      ).json()
+    ) as {
+      messages: Array<{ lastSeq: number; payload: string }>;
+    };
+    const bobAppMsg = rawMsgs.messages.find((m) => {
+      if (m.lastSeq <= savedPostedSeq) return false;
+      const bytes = decodeBase64Url(m.payload);
+      const env = bytes ? decodeEnvelope(bytes) : null;
+      return env?.kind === EnvelopeKind.MLS_APP;
+    })!;
+    spoofSeq = savedPostedSeq;
+    spoofPayload = bobAppMsg.payload;
+    lagAliceGets = false;
+
+    const { importWrappedState } = await import("@gram/crypto");
+    const epochBefore = (await importWrappedState(aliceStore(`${ALICE}:${dmTopicId}`))).groupContext.epoch;
+    await aliceChat.loadThread(BOB);
+    const epochAfterSpoof = (await importWrappedState(aliceStore(`${ALICE}:${dmTopicId}`))).groupContext.epoch;
+    // Epoch must NOT have jumped to baseEpoch + 1n via spoofed payload adoption!
+    expect(epochAfterSpoof).toBe(epochBefore);
+    expect(JSON.parse(localStorage.getItem(metaKey) ?? "{}")[dmTopicId]).toBeUndefined();
+    spoofSeq = null;
+    spoofPayload = null;
+
+    // (b) Concurrent losing commit: Bob1 posts a winning commit at seq K (advancing E -> E+1),
+    // while Alice's pendingCommit (baseEpoch = E) is at postedSeq > K. When Alice catches up,
+    // thread.mls.epoch is already E+1 !== pending.baseEpoch -> Alice MUST NOT adopt pendingCommit
+    // (kills r4-drop-epoch-equals-base & r4-drop-adopt-binding)!
+    const bob1Msgs = await bob1.loadThread(ALICE);
+    expect(bob1Msgs.length).toBeGreaterThan(0);
+    // Link Bob3 so both Alice and Bob1 want to commit from the same epoch.
+    localStorage.clear();
+    sessionStorage.clear();
+    const bob3 = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
+    await bob3.ensureReady(bobWallet, { explicitDeviceLink: true });
+    await aliceChat.lookupWallet(BOB);
+    await bob1.lookupWallet(BOB);
+
+    // Bob1 commits first and sends a message at the new epoch.
+    await bob1.sendText(ALICE, "bob1-won-epoch");
+    // Alice lags so her commit (built before seeing Bob1's commit) lands AFTER Bob1's winning commit.
+    lagAliceGets = true;
+    await expect(aliceChat.sendText(BOB, "alice-lost-race")).rejects.toThrow(/confirm commit ordering/i);
+    lagAliceGets = false;
+
+    // Alice loads thread: sees Bob1's winning commit FIRST, then her own losing commit at postedSeq.
+    // Must keep Bob1's state (NOT overwrite with her losing pendingCommit!) and decrypt "bob1-won-epoch"!
+    const aliceMsgs = (await aliceChat.loadThread(BOB)).map((m) => m.text);
+    expect(aliceMsgs).toContain("bob1-won-epoch");
+  }, 25_000);
 });
