@@ -66,17 +66,35 @@ export function GroupsPage() {
   useEffect(() => {
     if (!session || !group || !splashReleased) return;
     let cancelled = false;
+    let running = false;
+    let rerun = false;
     const key = groupThreadKey(group.id);
     const tick = async () => {
-      await runtime.chat.pollInbox();
-      const loaded = await runtime.chat.loadGroupThread(group.id);
-      if (!cancelled && loaded.length > 0) mergeThread(key, loaded);
+      if (running) {
+        rerun = true;
+        return;
+      }
+      running = true;
+      try {
+        do {
+          rerun = false;
+          await runtime.chat.pollInbox();
+          const loaded = await runtime.chat.loadGroupThread(group.id);
+          if (!cancelled && loaded.length > 0) mergeThread(key, loaded);
+        } while (rerun && !cancelled);
+      } finally {
+        running = false;
+      }
     };
     void tick();
     const timer = window.setInterval(() => void tick(), 4000);
+    const unsubscribe = runtime.chat.onRealtime(() => {
+      void tick();
+    });
     return () => {
       cancelled = true;
       window.clearInterval(timer);
+      unsubscribe();
     };
   }, [group, mergeThread, runtime.chat, session, splashReleased]);
 

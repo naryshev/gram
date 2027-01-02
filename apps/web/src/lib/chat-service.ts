@@ -298,6 +298,7 @@ import {
 import { createTopicSync, type TopicSync } from "./ws-sync.js";
 import { TYPING_SETTINGS_EVENT, TypingIndicators } from "./typing.js";
 import { markStartupEnd, markStartupStart } from "./startup-timing.js";
+import { markSyncEnd, markSyncStart } from "./sync-timing.js";
 import { installationId, INSTALLATION_HEADER } from "./installation.js";
 import { enqueuePendingRevoke, pendingRevokesFor, removePendingRevoke } from "./pending-revokes.js";
 import { readStoredTokens } from "./api-session.js";
@@ -4224,8 +4225,13 @@ export function createChatService(
           return;
         }
         if (event?.type === "receipt") {
-          applyReceiptEvent(event);
+          if (apiSession === realtimeApi && lifecycle === realtimeEpoch) {
+            applyReceiptEvent(event);
+          }
           return;
+        }
+        if (event?.type === "msg") {
+          markSyncStart("ws-to-render", event.topicId);
         }
         notifyRealtime();
       },
@@ -4234,7 +4240,11 @@ export function createChatService(
         if (typingSession) void typingSession.refreshSetting(true);
         // Reconnects and the first connection both re-read the server as the source of truth.
         if (apiSession === realtimeApi && lifecycle === realtimeEpoch) {
-          void syncChatStateInternal();
+          markSyncStart("ws-reconnect-backfill", "ws");
+          notifyRealtime();
+          void syncChatStateInternal().finally(() => {
+            markSyncEnd("ws-reconnect-backfill", "ws");
+          });
         }
       },
     });
@@ -7836,6 +7846,7 @@ export function createChatService(
       } else if (newBubbles.length > 0) {
         rememberBubbles(current.accountId, peer, newBubbles);
       }
+      markSyncEnd("ws-to-render", thread.topicId);
       return working;
     },
 
@@ -7868,6 +7879,7 @@ export function createChatService(
       const mls = requireEngine();
       const previous = thread.mls;
       const msgId = id ?? crypto.randomUUID();
+      markSyncStart("send-to-render", msgId);
       const encrypted = await mls.encryptBytes(thread.mls, encodeTextMessage(text, msgId));
       thread.mls = encrypted.state;
       try {
@@ -7919,6 +7931,7 @@ export function createChatService(
             thread.cursor = posted.lastSeq;
           }
           await persistThread(peer, thread);
+          markSyncEnd("send-to-render", msgId);
           return sentBubble;
         }
         await persistThread(peer, thread);
