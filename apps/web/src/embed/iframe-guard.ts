@@ -71,6 +71,18 @@ function noteParentAnswer(win: Window, event: MessageEvent): boolean {
   return true;
 }
 
+/** Re-send discovery. Safe after the parent has already answered. */
+export function requestEmbedParentQuery(win: Window & typeof globalThis = window): void {
+  if (!consentGranted || !isFramedWindow(win) || originChanged) return;
+  const parent = currentParent(win);
+  if (!parent || parent === win) return;
+  try {
+    parent.postMessage({ type: IFRAME_QUERY }, "*");
+  } catch {
+    // The waiter still times out if the parent never answers.
+  }
+}
+
 export function waitForEmbedParentAnswer(
   timeoutMs: number,
   win: Window & typeof globalThis = window,

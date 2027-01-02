@@ -2,6 +2,7 @@ import { confirmIfFramed } from "../components/FramedConfirm.js";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { connectWallet } from "../adapters/chain-wallet.js";
+import { prepareConnectPairing } from "../adapters/wallet-connect.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
 import { DEVICE_LIMIT_NOTICE, MISSING_API_NOTICE, MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
 import {
@@ -24,6 +25,7 @@ export function ConnectPage() {
   const configured = Boolean(runtime.projectId);
 
   useEffect(() => {
+    prepareConnectPairing();
     const clear = () => setError("");
     window.addEventListener(MANUAL_REFRESH_EVENT, clear);
     return () => window.removeEventListener(MANUAL_REFRESH_EVENT, clear);
@@ -76,9 +78,10 @@ export function ConnectPage() {
     <section className="card stack">
       <h2>Connect a Hedera wallet</h2>
       <p>
-        Connect HashPack, Blade, or another standard Hedera wallet through WalletConnect.
-        Gram accepts native <strong>0.0.x</strong> accounts on mainnet only. A <strong>0x</strong>{" "}
-        EVM address is rejected and is not converted.
+        Connect the HashPack extension, the HashPack iOS or Android app, Blade, or another
+        standard Hedera wallet. The HashPack Web Wallet was sunset on 1 January 2027 and is
+        not a connect option. Gram accepts native <strong>0.0.x</strong> accounts on mainnet
+        only. A <strong>0x</strong> EVM address is rejected and is not converted.
       </p>
       {!configured ? (
         <p className="hint err" role="alert">

@@ -367,6 +367,27 @@ function sessionMatchesAccount(session: SessionRecord | PeerSession, accountId: 
   return accounts.some((raw) => raw === expected);
 }
 
+/** DAppConnector restores every stored session. Gram keeps only Hedera mainnet. */
+function sessionIsMainnet(session: SessionRecord | PeerSession): boolean {
+  const accounts = session.namespaces?.hedera?.accounts ?? [];
+  if (accounts.length === 0) return false;
+  return accounts.some((raw) => {
+    const parsed = parseSignerAccountId(raw);
+    if (!parsed.ok) return false;
+    return raw === hip30SignerAccountId(parsed.accountId) || raw === parsed.accountId;
+  });
+}
+
+function storedMainnetSessions(connector: ConnectorHandle): PeerSession[] {
+  try {
+    return ((connector.walletConnectClient?.session?.getAll?.() ?? []) as PeerSession[]).filter(
+      (session) => Boolean(session?.topic) && !sessionIsExpired(session) && sessionIsMainnet(session),
+    );
+  } catch {
+    return [];
+  }
+}
+
 function keepMainnetSigners(connector: ConnectorHandle): void {
   try {
     const sessions = (connector.walletConnectClient?.session?.getAll?.() ?? []) as PeerSession[];
@@ -1020,6 +1041,7 @@ function peerSessions(connector: ConnectorHandle | null | undefined, accountId?:
     return ((connector?.walletConnectClient?.session?.getAll?.() ?? []) as PeerSession[]).filter((item) => {
       if (!item?.topic) return false;
       if (item.expiry && item.expiry * 1000 <= Date.now()) return false;
+      if (!sessionIsMainnet(item)) return false;
       const accounts = item.namespaces?.hedera?.accounts;
       if (accountId) {
         if (!accounts || accounts.length === 0) return false;
@@ -1099,6 +1121,9 @@ export function hashPackDeepLink(
 
 export const HASHPACK_WC_UNIVERSAL_LINK = "https://link.hashpack.app/wc";
 export const HASHPACK_WC_NATIVE_LINK = "hashpack://wc";
+/** Chrome / Edge / Brave HashPack extension id. */
+export const HASHPACK_EXTENSION_ID = "gjagmgiddbbciopjhllkdnddhcglnemk";
+const DESKTOP_EXTENSION_WAIT_MS = 400;
 
 let activeConnector: ConnectorHandle | null = null;
 
@@ -1147,13 +1172,15 @@ export function openHashPackForConnect(): boolean {
   try {
     if (!isMobileBrowser() || isFramedWallet()) return false;
     if (hasLiveWalletSession(activeConnector)) return false;
+    const prepared = preparedConnect;
+    // A HashPack open without the pairing URI leaves Try again with nothing to approve.
+    if (!prepared) return false;
     connectHandoffArmed = true;
     queueMicrotask(() => {
       connectHandoffArmed = false;
     });
-    const prepared = preparedConnect;
-    window.location.href = prepared ? pairingDeepLink(prepared.uri) : HASHPACK_WC_UNIVERSAL_LINK;
-    return Boolean(prepared);
+    window.location.href = pairingDeepLink(prepared.uri);
+    return true;
   } catch {
     return false;
   }
@@ -1846,6 +1873,21 @@ function existingSession(connector: ConnectorHandle): HederaWalletSession | null
   return sessionFromConnector(connector, parsed.accountId);
 }
 
+/**
+ * Restore a stored mainnet session. Never opens a modal or asks the wallet to
+ * sign. If IndexedDB listed a live mainnet session before its signer appeared,
+ * wait briefly for that signer instead of treating the reload as signed out.
+ */
+async function restoreMainnetSession(connector: ConnectorHandle): Promise<HederaWalletSession | null> {
+  keepMainnetSigners(connector);
+  const restored = existingSession(connector);
+  if (restored) return restored;
+  if (storedMainnetSessions(connector).length === 0) return null;
+  await waitForSigner(connector);
+  keepMainnetSigners(connector);
+  return existingSession(connector);
+}
+
 
 async function connectFresh(
   projectId: string,
@@ -1888,7 +1930,11 @@ async function connectFresh(
   if (typeof window !== "undefined" && isFramedWindow(window)) {
     throw new Error("Gram cannot connect a wallet while framed. Open Gram in a new tab or use /embed.");
   }
-  if (!preparedConnect) prepareConnectPairing();
+  if (isMobileBrowser()) {
+    if (!preparedConnect) prepareConnectPairing();
+    if (!preparedConnect && preparingConnect) await preparingConnect;
+  }
+  const desktopExtension = !isMobileBrowser() ? await findDesktopHashPackExtension(connector) : undefined;
   const approval = preparedConnect && isMobileBrowser()
     ? Promise.resolve().then(async () => {
         const pending = preparedConnect;
@@ -1898,8 +1944,10 @@ async function connectFresh(
         if (connector.onSessionConnected) await connector.onSessionConnected(session);
         return session;
       })
-    : // throwErrorOnReject=true so closing the modal (cancel) rejects promptly.
-      Promise.resolve().then(() => connector.openModal(undefined, true));
+    : desktopExtension && connector.connectExtension
+      ? Promise.resolve().then(() => connector.connectExtension!(desktopExtension.id))
+      : // throwErrorOnReject=true so closing the modal (cancel) rejects promptly.
+        Promise.resolve().then(() => connector.openModal(undefined, true));
   // Keep a late settlement from surfacing as an unhandled rejection.
   approval.catch(() => undefined);
 
@@ -1963,6 +2011,30 @@ let preparingAdditional: Promise<void> | null = null;
  * Pre-create a pairing URI so the Connect tap can open HashPack synchronously.
  * Does nothing when a usable session already exists.
  */
+async function findDesktopHashPackExtension(
+  connector: ConnectorHandle,
+): Promise<{ id: string; available?: boolean; availableInIframe?: boolean } | undefined> {
+  const match = () =>
+    connector.extensions?.find((extension) => {
+      if (extension.available === false || extension.availableInIframe) return false;
+      return extension.id === HASHPACK_EXTENSION_ID || /hashpack/i.test(extension.id);
+    });
+  const immediate = match();
+  if (immediate) return immediate;
+  // Real DAppConnector starts with extensions = [] and fills it after the async query.
+  // If a wallet is already listed, do not wait: tests and a missing extension both
+  // fall through to the modal, and fake timers would otherwise stall the wait.
+  if (!Array.isArray(connector.extensions) || connector.extensions.length > 0) return undefined;
+  const deadline = Date.now() + DESKTOP_EXTENSION_WAIT_MS;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const found = match();
+    if (found) return found;
+    if ((connector.extensions?.length ?? 0) > 0) return match();
+  }
+  return match();
+}
+
 export function prepareConnectPairing(): void {
   const projectId = reownProjectId();
   if (!projectId || preparedConnect || preparingConnect) return;
@@ -2156,8 +2228,7 @@ export function createWalletConnectConnector(
       if (isMarkedLoggedOut()) return null;
       const connector = await loadConnector(projectId);
       if (isMarkedLoggedOut()) return null;
-      keepMainnetSigners(connector);
-      const restored = existingSession(connector);
+      const restored = await restoreMainnetSession(connector);
       if (!restored) prepareConnectPairing();
       return restored;
     },
@@ -2205,8 +2276,7 @@ export async function restore(): Promise<HederaWalletSession | null> {
   if (isMarkedLoggedOut()) return null;
   const connector = await loadConnector(projectId);
   if (isMarkedLoggedOut()) return null;
-  keepMainnetSigners(connector);
-  const restored = existingSession(connector);
+  const restored = await restoreMainnetSession(connector);
   if (!restored) prepareConnectPairing();
   return restored;
 }

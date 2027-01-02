@@ -4,6 +4,7 @@ import {
   embedParentOriginChanged,
   grantEmbedConsent,
   installEmbedIframeGuard,
+  requestEmbedParentQuery,
   waitForEmbedParentAnswer,
 } from "./iframe-guard.js";
 
@@ -79,6 +80,9 @@ async function waitForIframeExtension(connector: ConnectorLike): Promise<string>
   const deadline = Date.now() + EMBED_PARENT_TIMEOUT_MS;
   let extension = connector.extensions?.find((item) => item.availableInIframe && item.available !== false);
   while (!extension && Date.now() < deadline) {
+    // Discovery is async. Ask again in case the first reply arrived before the
+    // library listener was installed, or the parent answers only once per query.
+    requestEmbedParentQuery();
     await new Promise((resolve) => setTimeout(resolve, 100));
     extension = connector.extensions?.find((item) => item.availableInIframe && item.available !== false);
   }
@@ -100,17 +104,18 @@ export async function pairEmbedWallet(
   const projectId = options.projectId === undefined ? reownProjectId() : options.projectId;
   if (!projectId) throw new Error(MISSING_PROJECT_ID_NOTICE);
 
+  // Construct the connector before waiting. findExtensions listens immediately,
+  // and a parent that answers only once would otherwise be missed.
+  const connector = await loadConnector(projectId);
+  if (embedParentOriginChanged()) {
+    throw new Error("The embedding app changed during pairing. Reload and try again.");
+  }
   const answered = await waitForEmbedParentAnswer(EMBED_PARENT_TIMEOUT_MS);
   if (embedParentOriginChanged()) {
     throw new Error("The embedding app changed during pairing. Reload and try again.");
   }
   if (!answered) {
     throw new Error("The embedding app did not answer as a HashPack wallet. Close this page and try again.");
-  }
-
-  const connector = await loadConnector(projectId);
-  if (embedParentOriginChanged()) {
-    throw new Error("The embedding app changed during pairing. Reload and try again.");
   }
   const existing = currentAccount(connector);
   if (existing) return { accountId: existing };

@@ -19,11 +19,14 @@ const h = vi.hoisted(() => {
     signGate: null as null | (() => Promise<void>),
     account: "0.0.1234",
     extraSigners: [] as Array<{ topic: string; account: string }>,
+    delaySignersMs: 0,
     openModalCalls: 0,
     connectUriCalls: 0,
     lastConnectUriTopic: undefined as string | undefined,
     sessionListeners: new Map<string, Array<(payload: { topic?: string }) => void>>(),
     extendCalls: [] as string[],
+    hashpackDesktop: false,
+    connectExtensionCalls: 0,
   };
   return state;
 });
@@ -39,12 +42,18 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
       [];
     walletConnectClient: unknown;
     walletConnectModal = { closeModal: () => undefined };
+    extensions: Array<{ id: string; available?: boolean; availableInIframe?: boolean }> = [];
     constructor() {
       h.instances.push(this);
+      if (h.hashpackDesktop) {
+        this.extensions = [
+          { id: "gjagmgiddbbciopjhllkdnddhcglnemk", available: true, availableInIframe: false },
+        ];
+      }
     }
     async init() {
       if (h.restoreSessionsOnInit && h.sessions.length > 0) {
-        this.signers = h.sessions.flatMap((session) => {
+        const restored = h.sessions.flatMap((session) => {
           const accounts = session.namespaces?.hedera?.accounts ?? ["hedera:mainnet:" + h.account];
           return accounts.map((raw) => ({
             topic: session.topic,
@@ -53,10 +62,18 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
           }));
         });
         for (const extra of h.extraSigners) {
-          this.signers.unshift({
+          restored.unshift({
             topic: extra.topic,
             getAccountId: () => ({ toString: () => extra.account }),
+            getLedgerId: () => ({ toString: () => "mainnet" as const }),
           });
+        }
+        if (h.delaySignersMs > 0) {
+          setTimeout(() => {
+            this.signers = restored;
+          }, h.delaySignersMs);
+        } else {
+          this.signers = restored;
         }
       }
       this.walletConnectClient = {
@@ -99,6 +116,10 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
           },
         },
       };
+    }
+    async connectExtension() {
+      h.connectExtensionCalls += 1;
+      return this.openModal();
     }
     async openModal() {
       h.openModalCalls += 1;
@@ -227,11 +248,14 @@ beforeEach(() => {
   h.signGate = null;
   h.account = "0.0.1234";
   h.extraSigners = [];
+  h.delaySignersMs = 0;
   h.openModalCalls = 0;
   h.connectUriCalls = 0;
   h.lastConnectUriTopic = undefined;
   h.sessionListeners = new Map();
   h.extendCalls = [];
+  h.hashpackDesktop = false;
+  h.connectExtensionCalls = 0;
   localStorage.removeItem("gram-wc-logged-out");
   sessionStorage.clear();
   setVisibility("visible");
@@ -264,6 +288,61 @@ describe("WalletConnect lifecycle outcomes", () => {
     expect(h.openModalCalls).toBe(0);
     expect(h.signCalls).toEqual([]);
     expect(h.deletedSessions).toEqual([]);
+  });
+
+  it("does not restore a testnet or expired session, and does not prompt", async () => {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [
+      {
+        topic: "testnet",
+        expiry: Math.floor(Date.now() / 1000) + 3600,
+        namespaces: { hedera: { accounts: ["hedera:testnet:0.0.1234"] } },
+      },
+      {
+        topic: "expired",
+        expiry: Math.floor(Date.now() / 1000) - 10,
+        namespaces: { hedera: { accounts: ["hedera:mainnet:0.0.1234"] } },
+      },
+    ];
+    const restored = await createWalletConnectConnector("project").restore();
+    expect(restored).toBeNull();
+    expect(h.openModalCalls).toBe(0);
+    expect(h.signCalls).toEqual([]);
+  });
+
+  it("restores the mainnet session when a testnet session is stored beside it", async () => {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [
+      {
+        topic: "testnet",
+        expiry: Math.floor(Date.now() / 1000) + 3600,
+        namespaces: { hedera: { accounts: ["hedera:testnet:0.0.9999"] } },
+      },
+      {
+        topic: "mainnet",
+        expiry: Math.floor(Date.now() / 1000) + 3600,
+        namespaces: { hedera: { accounts: ["hedera:mainnet:0.0.1234"] } },
+      },
+    ];
+    const restored = await createWalletConnectConnector("project").restore();
+    expect(restored?.accountId).toBe("0.0.1234");
+    expect(h.openModalCalls).toBe(0);
+  });
+
+  it("waits for a delayed mainnet signer on reload instead of returning signed out", async () => {
+    h.restoreSessionsOnInit = true;
+    h.delaySignersMs = 250;
+    h.sessions = [
+      {
+        topic: "late-signer",
+        expiry: Math.floor(Date.now() / 1000) + 3600,
+        namespaces: { hedera: { accounts: ["hedera:mainnet:0.0.1234"] } },
+      },
+    ];
+    const restored = await createWalletConnectConnector("project").restore();
+    expect(restored?.accountId).toBe("0.0.1234");
+    expect(h.openModalCalls).toBe(0);
+    expect(h.signCalls).toEqual([]);
   });
 
   it("does not prune a pairing that is still pending approval", async () => {
@@ -615,6 +694,42 @@ describe("WalletConnect review follow-ups", () => {
     expect(h.pairings.map((pairing) => pairing.topic)).toEqual(["pending-no-expiry"]);
   });
 
+  it("connects the desktop HashPack extension instead of opening the modal", async () => {
+    h.hashpackDesktop = true;
+    const session = await createWalletConnectConnector("project").connect();
+    expect(session.accountId).toBe("0.0.1234");
+    expect(h.connectExtensionCalls).toBe(1);
+  });
+
+  it("waits for a prepared pairing URI on mobile instead of opening HashPack with no URI", async () => {
+    setUserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)");
+    vi.stubEnv("VITE_REOWN_PROJECT_ID", "project");
+    try {
+      const session = await createWalletConnectConnector("project").connect();
+      expect(session.accountId).toBe("0.0.1234");
+      expect(h.connectUriCalls).toBeGreaterThan(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("does not abort an in-flight login signature when the page is backgrounded", async () => {
+    await createWalletConnectConnector("project").connect();
+    let release: (() => void) | undefined;
+    h.signGate = () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    const abort = new AbortController();
+    const pending = signLoginMessage("0.0.1234", loginChallenge("0.0.1234"), { signal: abort.signal });
+    await vi.waitFor(() => expect(h.signCalls).toHaveLength(1));
+    setVisibility("hidden");
+    setVisibility("visible");
+    expect(abort.signal.aborted).toBe(false);
+    release!();
+    await expect(pending).resolves.toMatchObject({ signatureMapB64url: "AQID" });
+  });
+
   it("opens HashPack only once when Connect fires the deep link twice in one tap", async () => {
     setUserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)");
     const hrefs: string[] = [];
@@ -632,6 +747,6 @@ describe("WalletConnect review follow-ups", () => {
     });
     expect(openHashPackForConnect()).toBe(false);
     expect(openHashPackForConnect()).toBe(false);
-    expect(hrefs).toHaveLength(1);
+    expect(hrefs).toHaveLength(0);
   });
 });

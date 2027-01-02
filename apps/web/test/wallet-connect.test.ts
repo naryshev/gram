@@ -853,7 +853,11 @@ describe("device-link retry: signer restore, relay reconnect, visibility", () =>
         signers: [],
         walletConnectClient: {
           session: {
-            getAll: () => [{ topic: "s", peer: { metadata: { redirect: { universal: "https://link.hashpack.app" } } } }],
+            getAll: () => [{
+              topic: "s",
+              namespaces: { hedera: { accounts: ["hedera:mainnet:0.0.1234"] } },
+              peer: { metadata: { redirect: { universal: "https://link.hashpack.app" } } },
+            }],
           },
         },
       } as never),

@@ -282,6 +282,34 @@ describe("Gram web shell", () => {
     expect(dialog).not.toHaveTextContent(/display only/);
   });
 
+  it("restores a stored session without an interactive wallet prompt", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const source = readFileSync(join(process.cwd(), "src/App.tsx"), "utf8");
+    expect(source).toMatch(/ensureReady\(session, \{ interactiveDeviceLink: false \}\)/);
+    const ensureReady = vi.fn(async () => undefined);
+    const restored = createMemorySession({ accountId: "0.0.1234" });
+    renderApp(
+      "/",
+      mockRuntime({
+        connector: {
+          async connect() {
+            throw new Error("connect should not run during restore");
+          },
+          async restore() {
+            return restored;
+          },
+        },
+        chat: {
+          ...mockRuntime().chat,
+          ensureReady,
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(ensureReady).toHaveBeenCalled());
+    expect(ensureReady).toHaveBeenCalledWith(restored, { interactiveDeviceLink: false });
+  });
+
   it("shows an honest setup notice when the Reown project ID is missing", () => {
     renderApp("/connect");
     expect(screen.getByRole("alert")).toHaveTextContent(MISSING_PROJECT_ID_NOTICE);
