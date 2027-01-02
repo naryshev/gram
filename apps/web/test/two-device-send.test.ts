@@ -78,7 +78,10 @@ describe("two-device DM send and delivery", () => {
     const bobThread1 = await bobChat.loadThread(ALICE);
     expect(bobThread1.some((m) => m.text === "hello from device A")).toBe(true);
 
-    // Simulate Device A on a fresh/re-linked device (empty local keystore) sending a second message.
+    // Simulate Device A revoking the lost device and re-linking on a fresh device (empty local keystore).
+    const aliceDevices = await aliceChat.listDevices();
+    if (aliceDevices[0]) await aliceChat.revokeDevice(aliceDevices[0].deviceId);
+    sessionStorage.clear();
     const aliceRelinked = createChatService(mirror, "0.0.77", storeFactory(), undefined, apiChatOptions(v1));
     await aliceRelinked.ensureReady(aliceWallet, { explicitDeviceLink: true });
     await aliceRelinked.openPeer(BOB);
