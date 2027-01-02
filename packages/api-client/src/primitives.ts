@@ -80,7 +80,12 @@ export const SignatureSchema = bytesOfLength(64, "sig").refine((value) => value.
 });
 
 /** Wallet SignatureMap after adapter normalization: unpadded base64url, not hex. */
-export const WalletSignatureSchema = UnpaddedBase64UrlSchema.refine(
+export const MAX_WALLET_SIGNATURE_LENGTH = 4096;
+export const WalletSignatureSchema = z
+  .string()
+  .max(MAX_WALLET_SIGNATURE_LENGTH)
+  .pipe(UnpaddedBase64UrlSchema)
+  .refine(
   (value) => !(value.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(value)),
   { message: "sig must be unpadded base64url" },
 );

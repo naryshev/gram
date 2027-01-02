@@ -1,7 +1,6 @@
 -- Single-signature wallet sign-in (binding v2).
 CREATE TABLE IF NOT EXISTS wallet_signin_challenges (
-  nonce_hash TEXT PRIMARY KEY,
-  nonce TEXT NOT NULL,
+  nonce TEXT PRIMARY KEY,
   account TEXT NOT NULL,
   device_pk TEXT NOT NULL,
   device_id TEXT NOT NULL,

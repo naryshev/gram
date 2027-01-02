@@ -142,6 +142,14 @@ const redactPaths = [
   "access",
   "refresh",
   "sig",
+  "signature",
+  "deviceSignature",
+  "devicePubKey",
+  "nonce",
+  "*.signature",
+  "*.deviceSignature",
+  "*.devicePubKey",
+  "*.nonce",
   "token",
   "ticket",
   "jwt",
@@ -265,6 +273,23 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   });
 
   app.setErrorHandler((error, request, reply) => {
+    if (
+      request.method === "POST" &&
+      request.routeOptions.url === "/v1/auth/wallet/verify" &&
+      !(error instanceof HttpError)
+    ) {
+      const e = error as { validation?: unknown; statusCode?: number; code?: string };
+      if (
+        e.statusCode !== 413 &&
+        e.code !== "FST_ERR_CTP_BODY_TOO_LARGE" &&
+        (error instanceof ZodError ||
+          Boolean(e.validation) ||
+          (typeof e.statusCode === "number" && e.statusCode >= 400 && e.statusCode < 500 && e.statusCode !== 429))
+      ) {
+        request.log.info({ reason: "invalid_request" }, "wallet sign-in failed");
+        return sendError(reply, 401, "UNAUTHORIZED", "wallet sign-in failed");
+      }
+    }
     if (error instanceof DeviceCapError) {
       return reply.status(409).send({
         error: { code: error.code, message: error.message },
@@ -322,12 +347,14 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
 
   await app.register(diagnosticRoutes);
   await app.register(authRoutes, { db, jwtSecret: config.jwtSecret });
-  await app.register(walletSigninRoutes, {
-    db,
-    jwtSecret: config.jwtSecret,
-    runtime: resolved,
-    config,
-  });
+  if (config.walletSigninV2Enabled) {
+    await app.register(walletSigninRoutes, {
+      db,
+      jwtSecret: config.jwtSecret,
+      runtime: resolved,
+      config,
+    });
+  }
   await app.register(deviceRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(keyPackageRoutes, { db, jwtSecret: config.jwtSecret });
   await app.register(topicRoutes, {

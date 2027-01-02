@@ -1,6 +1,31 @@
 import { PublicKey } from "@hiero-ledger/sdk";
+import { ed25519 } from "@noble/curves/ed25519.js";
 import { decodeSignatureBase64Url } from "@gram/protocol";
 import type { AccountKey } from "@gram/ledger";
+
+export const MAX_SIGNATURE_PAIRS = 16;
+export const MAX_SIGNATURE_LENGTH = 4096;
+
+/** A 32-byte Ed25519 point that decodes and is not in the small-order torsion subgroup. */
+export function isUsableEd25519Key(key: Uint8Array): boolean {
+  if (key.length !== 32) return false;
+  try {
+    if (ed25519.Point.fromBytes(key, true).isSmallOrder()) return false;
+    // Reject non-canonical encodings as well.
+    return !ed25519.Point.fromBytes(key).isSmallOrder();
+  } catch {
+    return false;
+  }
+}
+
+export function verifyStrictEd25519(key: Uint8Array, message: Uint8Array, signature: Uint8Array): boolean {
+  if (signature.length !== 64 || !isUsableEd25519Key(key)) return false;
+  try {
+    return ed25519.verify(signature, message, key, { zip215: false });
+  } catch {
+    return false;
+  }
+}
 
 interface SigPair {
   prefix: Uint8Array;
@@ -41,6 +66,7 @@ export function signaturePairsFromMap(bytes: Uint8Array): SigPair[] | null {
     if (!len) return null;
     const end = len.next + len.value;
     if (end > bytes.length) return null;
+    if (pairs.length >= MAX_SIGNATURE_PAIRS) return null;
     const pair = parsePair(bytes.subarray(len.next, end));
     if (!pair) return null;
     pairs.push(pair);
@@ -78,11 +104,11 @@ function parsePair(bytes: Uint8Array): SigPair | null {
     }
     return null;
   }
-  return signature ? { prefix, signature } : null;
+  return signature && prefix.length > 0 ? { prefix, signature } : null;
 }
 
 function startsWith(bytes: Uint8Array, prefix: Uint8Array): boolean {
-  if (prefix.length > bytes.length) return false;
+  if (prefix.length === 0 || prefix.length > bytes.length) return false;
   for (let i = 0; i < prefix.length; i++) if (bytes[i] !== prefix[i]) return false;
   return true;
 }
@@ -99,9 +125,11 @@ export function verifyWalletSigninSignature(input: {
   key: AccountKey;
 }): boolean {
   if (input.key.type === "UNSUPPORTED") return false;
+  if (input.signatureB64url.length > MAX_SIGNATURE_LENGTH) return false;
   const raw = decodeSignatureBase64Url(input.signatureB64url);
   if (!raw || raw.length === 0) return false;
   const keyBytes = Uint8Array.from(Buffer.from(input.key.keyHex, "hex"));
+  if (input.key.type === "ED25519" && !isUsableEd25519Key(keyBytes)) return false;
   // A bare signature is exactly 64 bytes (or 65 with a recovery byte). A SignatureMap
   // carrying a 64-byte signature is always longer, so length alone tells them apart.
   // A raw signature can start with any byte, including 0x0a, so never sniff the first byte.
@@ -116,13 +144,18 @@ export function verifyWalletSigninSignature(input: {
     }
   }
   if (candidates.length === 0) return false;
-  const publicKey =
-    input.key.type === "ED25519"
-      ? PublicKey.fromStringED25519(input.key.keyHex)
-      : PublicKey.fromStringECDSA(input.key.keyHex);
   // Pass the prefixed bytes for both key types. The SDK hashes internally for ECDSA
-  // secp256k1 (keccak256 of its input) and verifies Ed25519 over the bytes directly.
+  // secp256k1 (keccak256 of its input); Ed25519 verifies over the bytes directly.
   const message = hederaPrefixed(input.text);
+  if (input.key.type === "ED25519") {
+    return candidates.some((signature) => verifyStrictEd25519(keyBytes, message, signature));
+  }
+  let publicKey: PublicKey;
+  try {
+    publicKey = PublicKey.fromStringECDSA(input.key.keyHex);
+  } catch {
+    return false;
+  }
   for (const signature of candidates) {
     try {
       if (publicKey.verify(message, signature)) return true;

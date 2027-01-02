@@ -10,7 +10,6 @@ import {
 import type { Database } from "../db/client.js";
 import type { ApiConfig } from "../config.js";
 import type { ApiRuntime } from "../runtime.js";
-import { HttpError } from "../errors.js";
 import { rateLimiter } from "../rate-limit.js";
 import {
   createWalletSigninChallenge,
@@ -26,12 +25,6 @@ export const walletSigninRoutes: FastifyPluginAsync<{
 }> = async (app, opts) => {
   const typed = app.withTypeProvider<ZodTypeProvider>();
 
-  function requireEnabled() {
-    if (!opts.config.walletSigninV2Enabled) {
-      throw new HttpError(404, "NOT_FOUND", "wallet sign-in v2 is not enabled");
-    }
-  }
-
   typed.post(
     "/v1/auth/wallet/challenge",
     {
@@ -41,10 +34,10 @@ export const walletSigninRoutes: FastifyPluginAsync<{
       },
     },
     async (request) => {
-      requireEnabled();
-      // Same budget as /v1/devices/prepare, which creates inbox topics, plus a per-account budget.
-      rateLimiter.hit("wallet-signin-challenge-ip:" + request.ip, 5, 60 * 60 * 1000);
-      rateLimiter.hit("wallet-signin-challenge-account:" + request.body.account, 20, 60 * 60 * 1000);
+      // Shared topic-creation budget with /v1/devices/prepare. The account budget is per source,
+      // so one caller cannot lock the account out for other sources.
+      rateLimiter.hit(`prepare:${request.ip}`, 5, 60 * 60 * 1000);
+      rateLimiter.hit("wallet-signin-challenge-account:" + request.ip + ":" + request.body.account, 20, 60 * 60 * 1000);
       return createWalletSigninChallenge(opts.db, opts.runtime, opts.config.walletSigninDomain, request.body);
     },
   );
@@ -54,13 +47,12 @@ export const walletSigninRoutes: FastifyPluginAsync<{
     {
       schema: {
         body: WalletSigninVerifyRequestSchema,
-        response: { 200: WalletSigninVerifyResponseSchema, 400: ErrorBodySchema, 401: ErrorBodySchema },
+        response: { 200: WalletSigninVerifyResponseSchema, 401: ErrorBodySchema },
       },
     },
     async (request) => {
-      requireEnabled();
       rateLimiter.hit("wallet-signin-verify-ip:" + request.ip, 20, 60_000);
-      rateLimiter.hit("wallet-signin-verify-account:" + request.body.account, 20, 60_000);
+      rateLimiter.hit("wallet-signin-verify-account:" + request.ip + ":" + request.body.account, 20, 60_000);
       try {
         return await verifyWalletSignin(
           opts.db,

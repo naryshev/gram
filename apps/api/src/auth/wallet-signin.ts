@@ -8,8 +8,6 @@ import {
   encodeBase64Url,
   encodeEnvelope,
 } from "@gram/protocol";
-import { ed25519 } from "@noble/curves/ed25519.js";
-import { sha256 } from "@noble/hashes/sha2.js";
 import type { Database } from "../db/client.js";
 import {
   accounts,
@@ -23,7 +21,7 @@ import { HttpError } from "../errors.js";
 import type { ApiRuntime } from "../runtime.js";
 import { persistSubmit } from "../relay/cache.js";
 import { keyTypeFromMirror } from "../crypto/wallet.js";
-import { verifyWalletSigninSignature } from "../crypto/wallet-signin.js";
+import { isUsableEd25519Key, verifyStrictEd25519, verifyWalletSigninSignature } from "../crypto/wallet-signin.js";
 import { hashToken, randomBytes } from "./crypto.js";
 import { issueTokens, revokeDeviceTokens } from "./service.js";
 import {
@@ -65,10 +63,6 @@ export function walletSigninFailureReason(error: unknown): string | null {
   return error instanceof WalletSigninFailure ? error.reason : null;
 }
 
-function nonceHash(nonce: string): string {
-  return encodeBase64Url(sha256(new TextEncoder().encode(nonce)));
-}
-
 type DeviceRow = typeof devices.$inferSelect;
 
 async function activeDevices(db: Database, account: string): Promise<DeviceRow[]> {
@@ -83,7 +77,6 @@ async function activeDevices(db: Database, account: string): Promise<DeviceRow[]
 function deviceListItem(row: DeviceRow) {
   return {
     deviceId: row.deviceId,
-    ...(row.label ? { label: row.label } : {}),
     inboxTopic: row.inboxTopic ?? "0.0.0",
     linkedAt: (row.linkedAt ?? new Date()).toISOString(),
   };
@@ -92,7 +85,7 @@ function deviceListItem(row: DeviceRow) {
 async function accountKeyOrThrow(runtime: ApiRuntime, account: string) {
   const key = await runtime.relay.getAccountKey(account);
   const keyType = keyTypeFromMirror(key);
-  if (!keyType) {
+  if (!keyType || (key.type === "ED25519" && !isUsableEd25519Key(Uint8Array.from(Buffer.from(key.keyHex, "hex"))))) {
     throw new HttpError(
       400,
       "UNSUPPORTED_KEY_TYPE",
@@ -125,7 +118,7 @@ export async function createWalletSigninChallenge(
   const deviceId = deviceIdForPubKey(input.devicePubKey);
   const keyHex = signingKeyHex(input.devicePubKey);
   if (!deviceId || !keyHex) {
-    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "devicePubKey must decode to 32 bytes");
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "devicePubKey must decode to a valid 32-byte Ed25519 key");
   }
   await accountKeyOrThrow(runtime, input.account);
 
@@ -204,7 +197,6 @@ export async function createWalletSigninChallenge(
     nonce,
   });
   await db.insert(walletSigninChallenges).values({
-    nonceHash: nonceHash(nonce),
     nonce,
     account: input.account,
     devicePk: input.devicePubKey,
@@ -259,11 +251,7 @@ function verifyDeviceProof(devicePubKey: string, message: string, signature: str
   const pk = decodeBase64Url(devicePubKey);
   const sig = decodeBase64Url(signature);
   if (!pk || pk.length !== 32 || !sig || sig.length !== 64) return false;
-  try {
-    return ed25519.verify(sig, new TextEncoder().encode(DEVICE_LOGIN_PROOF_PREFIX + message), pk);
-  } catch {
-    return false;
-  }
+  return verifyStrictEd25519(pk, new TextEncoder().encode(DEVICE_LOGIN_PROOF_PREFIX + message), sig);
 }
 
 export async function verifyWalletSignin(
@@ -277,7 +265,7 @@ export async function verifyWalletSignin(
   const rows = await db
     .select()
     .from(walletSigninChallenges)
-    .where(eq(walletSigninChallenges.nonceHash, nonceHash(input.nonce)))
+    .where(eq(walletSigninChallenges.nonce, input.nonce))
     .limit(1);
   const challenge = rows[0];
   if (!challenge || challenge.nonce !== input.nonce) throw failed("unknown_nonce");
@@ -302,7 +290,12 @@ export async function verifyWalletSignin(
     throw failed("invalid_stored_message");
   }
 
-  const { key, keyType } = await accountKeyOrThrow(runtime, challenge.account);
+  const key = await runtime.relay.getAccountKey(challenge.account);
+  const keyType = keyTypeFromMirror(key);
+  if (!keyType || key.type === "UNSUPPORTED") throw failed("unsupported_key_type");
+  if (key.type === "ED25519" && !isUsableEd25519Key(Uint8Array.from(Buffer.from(key.keyHex, "hex")))) {
+    throw failed("invalid_account_key");
+  }
   if (input.signatureType !== undefined) {
     const mapped = input.signatureType === "ecdsa_secp256k1" ? "ecdsa" : "ed25519";
     if (mapped !== keyType) throw failed("signature_type_mismatch");
@@ -319,7 +312,7 @@ export async function verifyWalletSignin(
     await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${"gram:device-cap:" + challenge.account}))`);
     const locked = await tx.execute(
       sql`SELECT consumed_at, signature_hash, result_device_id, result_replaced, session_jti, expires_at
-          FROM wallet_signin_challenges WHERE nonce_hash = ${challenge.nonceHash} FOR UPDATE`,
+          FROM wallet_signin_challenges WHERE nonce = ${challenge.nonce} FOR UPDATE`,
     );
     const state = (locked as unknown as Array<{
       consumed_at: Date | string | null;
@@ -350,7 +343,7 @@ export async function verifyWalletSignin(
       await txDb
         .update(walletSigninChallenges)
         .set({ sessionJti: tokens.jti })
-        .where(eq(walletSigninChallenges.nonceHash, challenge.nonceHash));
+        .where(eq(walletSigninChallenges.nonce, challenge.nonce));
       return { tokens, deviceId: device[0].deviceId, replaced: state.result_replaced ?? false, revokedDeviceId: null };
     }
 
@@ -503,7 +496,7 @@ export async function verifyWalletSignin(
         resultReplaced: replaced,
         sessionJti: tokens.jti,
       })
-      .where(eq(walletSigninChallenges.nonceHash, challenge.nonceHash));
+      .where(eq(walletSigninChallenges.nonce, challenge.nonce));
     return { tokens, deviceId: challenge.deviceId, replaced, revokedDeviceId: target?.deviceId ?? null };
   });
 

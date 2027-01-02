@@ -472,8 +472,7 @@ export const accountClientSettings = pgTable("account_client_settings", {
 });
 
 export const walletSigninChallenges = pgTable("wallet_signin_challenges", {
-  nonceHash: text("nonce_hash").primaryKey(),
-  nonce: text("nonce").notNull(),
+  nonce: text("nonce").primaryKey(),
   account: text("account").notNull(),
   devicePk: text("device_pk").notNull(),
   deviceId: text("device_id").notNull(),

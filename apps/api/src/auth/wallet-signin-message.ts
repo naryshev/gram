@@ -1,3 +1,4 @@
+import { isUsableEd25519Key } from "../crypto/wallet-signin.js";
 import { decodeBase64Url, deriveDeviceId } from "@gram/protocol";
 
 export const WALLET_SIGNIN_HEADER = "gram: sign in and link device";
@@ -55,7 +56,7 @@ function timestampMs(value: string): number | null {
 
 export function deviceIdForPubKey(devicePubKey: string): string | null {
   const raw = decodeBase64Url(devicePubKey);
-  if (!raw || raw.length !== 32) return null;
+  if (!raw || raw.length !== 32 || !isUsableEd25519Key(raw)) return null;
   return deriveDeviceId(raw);
 }
 
@@ -67,6 +68,7 @@ export function signingKeyHex(devicePubKey: string): string | null {
 
 function derivedIdMatches(deviceId: string, keyHex: string): boolean {
   if (!DEVICE_ID.test(deviceId) || !SIGNING_KEY.test(keyHex)) return false;
+  if (!isUsableEd25519Key(Uint8Array.from(Buffer.from(keyHex, "hex")))) return false;
   try {
     return deriveDeviceId(Uint8Array.from(Buffer.from(keyHex, "hex"))) === deviceId;
   } catch {

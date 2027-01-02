@@ -531,64 +531,69 @@ export async function revokeDevice(
   if (parsed.network !== "mainnet" || parsed.dirTopic !== runtime.directoryTopic) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "revocation network or dir-topic is invalid");
   }
-  const target = await db
-    .select()
-    .from(devices)
-    .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, parsed.deviceId)))
-    .limit(1);
-  if (!target[0] || target[0].status !== "active") {
-    throw new HttpError(404, ErrorCode.NOT_FOUND, "device is not active");
-  }
-  if (caller && caller.account !== parsed.account) {
-    throw new HttpError(403, ErrorCode.FORBIDDEN, "device revoke must come from the same account");
-  }
-  if (body.by === "wallet") {
-    const accountKey = await runtime.relay.getAccountKey(parsed.account);
-    if (!verifyWalletSignature({ text: body.text, signatureMapB64url: body.sig, key: accountKey })) {
-      throw new HttpError(401, ErrorCode.UNAUTHORIZED, "wallet signature verification failed");
-    }
-  } else {
-    const signer = await db
+  const sequence = await db.transaction(async (tx) => {
+    const txDb = tx as unknown as Database;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${"gram:device-cap:" + parsed.account}))`);
+    const target = await txDb
       .select()
       .from(devices)
-      .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, body.signerDeviceId)))
+      .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, parsed.deviceId)))
       .limit(1);
-    if (!signer[0] || signer[0].status !== "active") {
-      throw new HttpError(401, ErrorCode.DEVICE_NOT_ACTIVE, "signer device is not active");
+    if (!target[0] || target[0].status !== "active") {
+      throw new HttpError(404, ErrorCode.NOT_FOUND, "device is not active");
     }
-    const pk = decodeBase64Url(signer[0].devicePk);
-    const sig = decodeBase64Url(body.sig);
-    if (!pk || !sig || sig.length !== 64) {
-      throw new HttpError(401, ErrorCode.UNAUTHORIZED, "device revoke signature is invalid");
+    if (caller && caller.account !== parsed.account) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, "device revoke must come from the same account");
     }
-    const ok = ed25519.verify(sig, deviceRevokeSigningBytes(body.text), pk);
-    if (!ok) throw new HttpError(401, ErrorCode.UNAUTHORIZED, "device revoke signature is invalid");
-  }
-  const submitted = await runtime.relay.submit(runtime.directoryTopic, bytes, { maxChunks: 6 });
-  await persistSubmit(
-    db,
-    runtime.relay,
-    runtime.directoryTopic,
-    submitted.firstSeq,
-    submitted.lastSeq,
-  );
-  await db
-    .update(devices)
-    .set({
-      status: "revoked",
-      revokedSeq: submitted.lastSeq,
-      revokedAt: new Date(),
-      revokeEnvelope: envelopeB64,
-      revokedConsensusTs: submitted.consensusTimestamp,
-    })
-    .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, parsed.deviceId)));
-  await revokeDeviceTokens(db, parsed.account, parsed.deviceId);
-  await db
-    .delete(keyPackages)
-    .where(and(eq(keyPackages.account, parsed.account), eq(keyPackages.deviceId, parsed.deviceId)));
+    if (body.by === "wallet") {
+      const accountKey = await runtime.relay.getAccountKey(parsed.account);
+      if (!verifyWalletSignature({ text: body.text, signatureMapB64url: body.sig, key: accountKey })) {
+        throw new HttpError(401, ErrorCode.UNAUTHORIZED, "wallet signature verification failed");
+      }
+    } else {
+      const signer = await txDb
+        .select()
+        .from(devices)
+        .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, body.signerDeviceId)))
+        .limit(1);
+      if (!signer[0] || signer[0].status !== "active") {
+        throw new HttpError(401, ErrorCode.DEVICE_NOT_ACTIVE, "signer device is not active");
+      }
+      const pk = decodeBase64Url(signer[0].devicePk);
+      const sig = decodeBase64Url(body.sig);
+      if (!pk || !sig || sig.length !== 64) {
+        throw new HttpError(401, ErrorCode.UNAUTHORIZED, "device revoke signature is invalid");
+      }
+      const ok = ed25519.verify(sig, deviceRevokeSigningBytes(body.text), pk);
+      if (!ok) throw new HttpError(401, ErrorCode.UNAUTHORIZED, "device revoke signature is invalid");
+    }
+    const submitted = await runtime.relay.submit(runtime.directoryTopic, bytes, { maxChunks: 6 });
+    await persistSubmit(
+      txDb,
+      runtime.relay,
+      runtime.directoryTopic,
+      submitted.firstSeq,
+      submitted.lastSeq,
+    );
+    await txDb
+      .update(devices)
+      .set({
+        status: "revoked",
+        revokedSeq: submitted.lastSeq,
+        revokedAt: new Date(),
+        revokeEnvelope: envelopeB64,
+        revokedConsensusTs: submitted.consensusTimestamp,
+      })
+      .where(and(eq(devices.account, parsed.account), eq(devices.deviceId, parsed.deviceId)));
+    await revokeDeviceTokens(txDb, parsed.account, parsed.deviceId);
+    await txDb
+      .delete(keyPackages)
+      .where(and(eq(keyPackages.account, parsed.account), eq(keyPackages.deviceId, parsed.deviceId)));
+    return submitted.lastSeq;
+  });
   runtime.hub.disconnectDevice(parsed.account, parsed.deviceId);
   runtime.hub.publishDir({ type: "dir", account: parsed.account });
-  return { sequence: submitted.lastSeq };
+  return { sequence };
 }
 
 export async function directoryForAccount(
