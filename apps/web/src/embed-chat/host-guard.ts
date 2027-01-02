@@ -8,7 +8,7 @@ import {
   type WidgetEvent,
 } from "@gram/protocol";
 
-/** Empty until §6 locks verified HashPack origins. Unknown nested wrappers stay inert. */
+/** v1 allows no wallet-browser origins. Every ancestor must equal the pinned host. */
 export const EMBED_NESTED_ORIGINS: readonly string[] = [];
 
 export type HostGuard = {
@@ -18,6 +18,7 @@ export type HostGuard = {
   handle(event: MessageEvent): HostMessage | null;
   post(event: WidgetEvent): void;
   setConsented(value: boolean): void;
+  refreshOrigins(next: string[] | null): void;
 };
 
 function ancestorEntries(win: Window): string[] | null {
@@ -28,19 +29,15 @@ function ancestorEntries(win: Window): string[] | null {
   return entries;
 }
 
-export function ancestorChainAllows(
-  win: Window,
-  pinnedHost: string,
-  nestedOrigins: readonly string[] = EMBED_NESTED_ORIGINS,
-): boolean {
+export function ancestorChainAllows(win: Window, pinnedHost: string): boolean {
   const ancestors = ancestorEntries(win);
   if (ancestors) {
     if (ancestors.length === 0) return false;
+    if (ancestors[0] !== pinnedHost) return false;
     for (const entry of ancestors) {
-      if (!entry || entry === "null") return false;
-      if (entry !== pinnedHost && !nestedOrigins.includes(entry)) return false;
+      if (!entry || entry === "null" || entry !== pinnedHost) return false;
     }
-    return ancestors[0] === pinnedHost;
+    return true;
   }
   try {
     if (!win.document.referrer) return false;
@@ -67,7 +64,12 @@ export async function fetchEmbedOrigins(
   try {
     const response = await fetchImpl(
       `${apiBase.replace(/\/+$/, "")}/v1/apps/${encodeURIComponent(dappId)}/embed-origins`,
-      { method: "GET", headers: { accept: "application/json" } },
+      {
+        method: "GET",
+        headers: { accept: "application/json" },
+        cache: "no-store",
+        signal: AbortSignal.timeout(2_000),
+      },
     );
     if (response.status !== 200) return null;
     const body = (await response.json()) as {
@@ -79,7 +81,7 @@ export async function fetchEmbedOrigins(
     if (body.dappId !== dappId || body.status !== "approved" || typeof body.updatedAt !== "string") {
       return null;
     }
-    if (!Array.isArray(body.origins) || body.origins.length === 0) return null;
+    if (!Array.isArray(body.origins) || body.origins.length === 0 || body.origins.length > 10) return null;
     const origins: string[] = [];
     for (const origin of body.origins) {
       if (typeof origin !== "string") return null;
@@ -108,12 +110,11 @@ export function openEmbedPopup(url: string, win: Window = window): Window | null
 export function createHostGuard(input: {
   win: Window;
   origins: string[];
-  nestedOrigins?: readonly string[];
   log?: (code: "APP_NOT_APPROVED" | "ORIGIN_NOT_ALLOWED" | "BAD_MESSAGE") => void;
 }): HostGuard {
   const log = input.log ?? ((code) => console.info(code));
-  const nested = input.nestedOrigins ?? EMBED_NESTED_ORIGINS;
-  let inert = input.origins.length === 0;
+  let origins = input.origins;
+  let inert = origins.length === 0;
   let consented = false;
   let hostOrigin: string | null = null;
   if (inert) log("APP_NOT_APPROVED");
@@ -150,11 +151,11 @@ export function createHostGuard(input: {
         return null;
       }
       if (!hostOrigin) {
-        if (!input.origins.includes(event.origin)) {
+        if (!origins.includes(event.origin)) {
           goInert("ORIGIN_NOT_ALLOWED");
           return null;
         }
-        if (!ancestorChainAllows(input.win, event.origin, nested)) {
+        if (!ancestorChainAllows(input.win, event.origin)) {
           goInert("ORIGIN_NOT_ALLOWED");
           return null;
         }
@@ -165,11 +166,18 @@ export function createHostGuard(input: {
         goInert("ORIGIN_NOT_ALLOWED");
         return null;
       }
-      if (!ancestorChainAllows(input.win, hostOrigin, nested)) {
+      if (!ancestorChainAllows(input.win, hostOrigin)) {
         goInert("ORIGIN_NOT_ALLOWED");
         return null;
       }
       return parsed;
+    },
+    refreshOrigins(next: string[] | null) {
+      if (!next || next.length === 0 || (hostOrigin && !next.includes(hostOrigin))) {
+        goInert(next && next.length > 0 ? "ORIGIN_NOT_ALLOWED" : "APP_NOT_APPROVED");
+        return;
+      }
+      origins = next;
     },
     post(event: WidgetEvent) {
       if (inert || !hostOrigin) return;

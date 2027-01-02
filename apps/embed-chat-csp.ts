@@ -7,32 +7,68 @@ export const EMBED_CHAT_PATHS = new Set([
 
 export const FRAME_ANCESTORS_NONE = "frame-ancestors 'none'";
 export const DEFAULT_EMBED_ORIGINS_API = "https://gram-api-production.up.railway.app";
+export const EMBED_ORIGINS_TIMEOUT_MS = 2_000;
+export const EMBED_ORIGINS_MAX = 10;
 
 const DAPP_ID = /^dapp_[0-9a-f]{32}$/;
-
-export type EmbedOriginsResponse = {
-  dappId: string;
-  status: "approved";
-  origins: string[];
-  updatedAt: string;
-};
+const REGISTRY_ORIGIN =
+  /^https:\/\/[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*(?::([1-9][0-9]{0,4}))?$/;
+const DEV_ORIGIN = /^http:\/\/(127\.0\.0\.1|localhost):[1-9][0-9]{0,4}$/;
+const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 export function isEmbedChatPath(pathname: string): boolean {
   return EMBED_CHAT_PATHS.has(pathname);
 }
 
-export function embedChatEnabled(flag: string | undefined): boolean {
+export function messagingAppsEnabled(flag: string | undefined): boolean {
   return flag === "1" || flag === "true";
+}
+
+export function isProductionDeploy(env: {
+  VERCEL_ENV?: string;
+  NODE_ENV?: string;
+}): boolean {
+  return env.VERCEL_ENV === "production" || env.NODE_ENV === "production";
 }
 
 export function isExactHttpsOrigin(value: string): boolean {
   if (!value || value.includes("*") || value.includes("'") || /\s/.test(value)) return false;
+  const match = REGISTRY_ORIGIN.exec(value);
+  if (!match) return false;
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && url.origin === value;
+    if (url.protocol !== "https:" || url.origin !== value) return false;
+    if (IPV4.test(url.hostname) || url.hostname.includes(":")) return false;
+    if (match[1] === "443") return false;
+    if (match[1] && Number(match[1]) > 65535) return false;
+    return url.hostname === url.hostname.toLowerCase();
   } catch {
     return false;
   }
+}
+
+export function isDevHttpOrigin(value: string): boolean {
+  if (!DEV_ORIGIN.test(value)) return false;
+  try {
+    return new URL(value).origin === value;
+  } catch {
+    return false;
+  }
+}
+
+export function parseDevOrigins(
+  raw: string | undefined,
+  env: { VERCEL_ENV?: string; NODE_ENV?: string },
+): string[] {
+  if (!raw || isProductionDeploy(env)) return [];
+  const origins: string[] = [];
+  for (const part of raw.split(",")) {
+    const origin = part.trim();
+    if (!origin) continue;
+    if (!isDevHttpOrigin(origin)) return [];
+    origins.push(origin);
+  }
+  return origins;
 }
 
 export function parseEmbedOriginsBody(value: unknown, dappId: string): string[] | null {
@@ -42,7 +78,9 @@ export function parseEmbedOriginsBody(value: unknown, dappId: string): string[] 
   if (keys.length !== 4) return null;
   if (body.dappId !== dappId || body.status !== "approved") return null;
   if (typeof body.updatedAt !== "string" || body.updatedAt.length === 0) return null;
-  if (!Array.isArray(body.origins) || body.origins.length === 0) return null;
+  if (!Array.isArray(body.origins) || body.origins.length === 0 || body.origins.length > EMBED_ORIGINS_MAX) {
+    return null;
+  }
   const origins: string[] = [];
   for (const origin of body.origins) {
     if (typeof origin !== "string" || !isExactHttpsOrigin(origin)) return null;
@@ -53,7 +91,9 @@ export function parseEmbedOriginsBody(value: unknown, dappId: string): string[] 
 
 export function frameAncestorsDirective(origins: string[] | null): string {
   if (!origins || origins.length === 0) return FRAME_ANCESTORS_NONE;
-  if (origins.some((origin) => !isExactHttpsOrigin(origin))) return FRAME_ANCESTORS_NONE;
+  if (origins.some((origin) => !isExactHttpsOrigin(origin) && !isDevHttpOrigin(origin))) {
+    return FRAME_ANCESTORS_NONE;
+  }
   return `frame-ancestors ${origins.join(" ")}`;
 }
 
@@ -72,20 +112,28 @@ export async function resolveEmbedFrameAncestors(input: {
   enabled: boolean;
   apiBase: string;
   fetchImpl?: typeof fetch;
+  devOrigins?: string[];
+  timeoutMs?: number;
 }): Promise<string> {
   if (!input.enabled) return FRAME_ANCESTORS_NONE;
   const dappId = dappIdFromRequest(input.url);
   if (!dappId) return FRAME_ANCESTORS_NONE;
   const fetchImpl = input.fetchImpl ?? fetch;
+  const timeoutMs = input.timeoutMs ?? EMBED_ORIGINS_TIMEOUT_MS;
   try {
     const endpoint = `${input.apiBase.replace(/\/+$/, "")}/v1/apps/${encodeURIComponent(dappId)}/embed-origins`;
     const response = await fetchImpl(endpoint, {
       method: "GET",
       headers: { accept: "application/json" },
+      cache: "no-store",
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (response.status !== 200) return FRAME_ANCESTORS_NONE;
     const body: unknown = await response.json();
-    return frameAncestorsDirective(parseEmbedOriginsBody(body, dappId));
+    const origins = parseEmbedOriginsBody(body, dappId);
+    if (!origins) return FRAME_ANCESTORS_NONE;
+    const merged = [...origins, ...(input.devOrigins ?? [])];
+    return frameAncestorsDirective(merged);
   } catch {
     return FRAME_ANCESTORS_NONE;
   }

@@ -2,8 +2,9 @@ import { next } from "@vercel/functions";
 import {
   DEFAULT_EMBED_ORIGINS_API,
   embedChatCsp,
-  embedChatEnabled,
   isEmbedChatPath,
+  messagingAppsEnabled,
+  parseDevOrigins,
   resolveEmbedFrameAncestors,
 } from "./embed-chat-csp.js";
 
@@ -20,8 +21,9 @@ export default async function middleware(request: Request): Promise<Response> {
 
   const frameAncestors = await resolveEmbedFrameAncestors({
     url,
-    enabled: embedChatEnabled(process.env.EMBED_CHAT_ENABLED),
+    enabled: messagingAppsEnabled(process.env.MESSAGING_APPS_ENABLED),
     apiBase: process.env.GRAM_EMBED_ORIGINS_API ?? DEFAULT_EMBED_ORIGINS_API,
+    devOrigins: parseDevOrigins(process.env.GRAM_EMBED_DEV_ORIGINS, process.env),
   });
   const allow = frameAncestors !== "frame-ancestors 'none'";
   const headers = new Headers({

@@ -3,6 +3,7 @@ import {
   FRAME_ANCESTORS_NONE,
   dappIdFromRequest,
   frameAncestorsDirective,
+  parseDevOrigins,
   parseEmbedOriginsBody,
   resolveEmbedFrameAncestors,
 } from "../../embed-chat-csp.js";
@@ -60,20 +61,31 @@ describe("embed chat frame-ancestors", () => {
     if (!enabled) expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it("fails closed on fetch errors, empty lists, and wildcards", async () => {
+  it("fetches with no-store and fails closed on timeout, empty lists, IPs, and wildcards", async () => {
+    const fetchImpl = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(init?.cache).toBe("no-store");
+      throw new Error("offline");
+    });
     await expect(
       resolveEmbedFrameAncestors({
         url: new URL(`https://app.usegram.app/embed/chat?app=${APP}&v=1`),
         enabled: true,
         apiBase: "https://api.example",
-        fetchImpl: async () => {
-          throw new Error("offline");
-        },
+        fetchImpl: fetchImpl as unknown as typeof fetch,
       }),
     ).resolves.toBe(FRAME_ANCESTORS_NONE);
     expect(parseEmbedOriginsBody({ ...approved, origins: [] }, APP)).toBeNull();
+    expect(parseEmbedOriginsBody({ ...approved, origins: ["https://127.0.0.1"] }, APP)).toBeNull();
     expect(frameAncestorsDirective([])).toBe(FRAME_ANCESTORS_NONE);
     expect(frameAncestorsDirective(["*"])).toBe(FRAME_ANCESTORS_NONE);
+  });
+
+  it("ignores GRAM_EMBED_DEV_ORIGINS on production deploys", () => {
+    expect(parseDevOrigins("http://127.0.0.1:5199", { VERCEL_ENV: "production" })).toEqual([]);
+    expect(parseDevOrigins("http://127.0.0.1:5199", { NODE_ENV: "production" })).toEqual([]);
+    expect(parseDevOrigins("http://127.0.0.1:5199", { VERCEL_ENV: "preview" })).toEqual([
+      "http://127.0.0.1:5199",
+    ]);
   });
 
   it("allows only exact https origins from an approved registry body", () => {

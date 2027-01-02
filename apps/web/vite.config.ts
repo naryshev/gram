@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -99,6 +100,35 @@ export default defineConfig({
         // this document an opaque origin, and Vite's default crossorigin
         // attribute would then require ACAO on every asset.
         return html.replace(/\s+crossorigin(?:="[^"]*")?/g, "");
+      },
+    },
+    {
+      name: "embed-chat-local",
+      configureServer(server) {
+        server.middlewares.use((req, res, next) => {
+          const url = req.url ?? "";
+          if (url === "/embed/loader.js" || url === "/embed.js") {
+            res.setHeader("Content-Type", "text/javascript; charset=utf-8");
+            res.setHeader("Cache-Control", "no-store");
+            try {
+              res.end(readFileSync(resolve(webRoot, "../../packages/embed/dist/embed.iife.js")));
+            } catch {
+              res.statusCode = 404;
+              res.end("loader missing");
+            }
+            return;
+          }
+          if (url.startsWith("/embed/chat")) {
+            res.setHeader("Cache-Control", "no-store");
+            res.setHeader("X-Frame-Options", "DENY");
+            res.setHeader(
+              "Content-Security-Policy",
+              "default-src 'self'; script-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'",
+            );
+            req.url = "/embed-chat.html" + (url.includes("?") ? url.slice(url.indexOf("?")) : "");
+          }
+          next();
+        });
       },
     },
     {

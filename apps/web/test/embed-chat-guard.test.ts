@@ -95,6 +95,33 @@ describe("embed chat host guard", () => {
     expect(ancestorChainAllows(window, HOST)).toBe(false);
   });
 
+  it("posts a recoverable error after pinning when the host sends a bad message", () => {
+    const parent = { postMessage: vi.fn() };
+    setParent(parent);
+    setAncestors([HOST]);
+    const guard = createHostGuard({ win: window, origins: [HOST], log: () => undefined });
+    guard.handle(hostMessage(parent, HOST, { gram: "embed", v: 1, type: "close" }));
+    guard.handle(hostMessage(parent, HOST, { gram: "embed", v: 1, type: "nope" }));
+    expect(guard.inert).toBe(false);
+    expect(parent.postMessage).toHaveBeenCalledWith(
+      { gram: "embed", v: 1, type: "error", code: "BAD_MESSAGE" },
+      HOST,
+    );
+  });
+
+  it("goes inert with no further posts when a registry refresh drops the host origin", () => {
+    const parent = { postMessage: vi.fn() };
+    setParent(parent);
+    setAncestors([HOST]);
+    const guard = createHostGuard({ win: window, origins: [HOST], log: () => undefined });
+    guard.handle(hostMessage(parent, HOST, { gram: "embed", v: 1, type: "close" }));
+    guard.post({ gram: "embed", v: 1, type: "ready" });
+    guard.refreshOrigins(["https://other.example"]);
+    expect(guard.inert).toBe(true);
+    guard.post({ gram: "embed", v: 1, type: "resize", h: 200 });
+    expect(parent.postMessage).toHaveBeenCalledTimes(1);
+  });
+
   it("does not post state before consent", () => {
     const parent = { postMessage: vi.fn() };
     setParent(parent);
