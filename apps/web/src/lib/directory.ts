@@ -404,11 +404,29 @@ function checkRevocationEnvelope(
   };
 }
 
+function rememberHistoricalBinding(input: DirectoryBindingInput, checked: CheckedBinding): void {
+  try {
+    const seq = input.directory.bind({
+      network: "mainnet",
+      account: checked.binding.account,
+      deviceId: checked.binding.deviceId,
+      signaturePublicKey: checked.raw,
+    });
+    input.directory.note(seq, input.consensusTimestamp);
+  } catch {
+    // Already bound, already revoked, or the key cannot be rebound.
+  }
+}
+
 function applyVerifiedRevocation(
   input: DirectoryBindingInput,
   checked: CheckedBinding,
   revocation: CheckedRevocation,
 ): void {
+  // Keep the verified bind as a historical-only record so commits from before
+  // this revocation still authenticate after a reload. Do not add it to the
+  // active set.
+  rememberHistoricalBinding(input, checked);
   try {
     const seq = input.directory.revoke({
       network: "mainnet",

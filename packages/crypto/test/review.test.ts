@@ -132,7 +132,7 @@ describe("device-id and network (P1, P2)", () => {
 });
 
 describe("inbound rules (P6, P7, P8, P9, P10)", () => {
-  it("rejects public and private standalone proposals, public commits, and trailing bytes", async () => {
+  it("rejects public standalone proposals, public commits, and trailing bytes", async () => {
     const suite = await loadSuite();
     const ctx = createSpikeContext(suite);
     const alice = await generateDevice(ctx, "testnet", "0.0.1");
@@ -169,7 +169,7 @@ describe("inbound rules (P6, P7, P8, P9, P10)", () => {
         },
       });
       const bytes = encode(mlsMessageEncoder, proposal.message);
-      expect(envelopeKindMatchesMls(EnvelopeKind.MLS_COMMIT, bytes)).toBe(false);
+      expect(envelopeKindMatchesMls(EnvelopeKind.MLS_COMMIT, bytes)).toBe(!pub);
       expect(envelopeKindMatchesMls(EnvelopeKind.MLS_APP, bytes)).toBe(false);
     }
     const publicCommit = await createCommit({

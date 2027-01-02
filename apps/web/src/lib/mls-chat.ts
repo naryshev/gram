@@ -27,7 +27,9 @@ import {
 import {
   createCommit,
   createGroup,
+  createProposal,
   decode,
+  defaultProposalTypes,
   encode,
   joinGroup,
   mlsMessageDecoder,
@@ -41,7 +43,12 @@ import {
   nodeTypes,
 } from "ts-mls";
 import { ratchetTreeDecoder } from "ts-mls-ratchet";
-import { decodeKeyPackageBytes, signingKeyHex, type StoredDevice } from "./device-keys.js";
+import {
+  decodeKeyPackageBytes,
+  keyPackagesForJoin,
+  signingKeyHex,
+  type StoredDevice,
+} from "./device-keys.js";
 import { LiveDirectory } from "./live-directory.js";
 
 export interface OpenDirectResult {
@@ -77,6 +84,7 @@ export interface MlsEngine {
   device: DeviceMaterial;
   signingKeyHex(): string;
   encodeOwnKeyPackage(): Uint8Array;
+  adoptStoredDevice(stored: StoredDevice): void;
   importPeer(input: {
     account: string;
     deviceId: string;
@@ -90,6 +98,15 @@ export interface MlsEngine {
     state: ClientState,
     accounts: string[],
   ): Promise<{ state: ClientState; commitEnvelope: Uint8Array }>;
+  proposeSelfLeave(state: ClientState): Promise<{ state: ClientState; envelopes: Uint8Array[] }>;
+  commitPendingSelfLeaves(
+    state: ClientState,
+  ): Promise<{ state: ClientState; commitEnvelope: Uint8Array } | null>;
+  transferOwnership(
+    state: ClientState,
+    newOwner: string,
+  ): Promise<{ state: ClientState; commitEnvelope: Uint8Array }>;
+  pendingSelfLeaveAccounts(state: ClientState): string[];
   listAccounts(state: ClientState): string[];
   joinWelcome(welcomeBody: Uint8Array, asOf: number): Promise<ClientState>;
   encryptBytes(state: ClientState, plaintext: Uint8Array): Promise<{ state: ClientState; envelope: Uint8Array }>;
@@ -133,18 +150,26 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
   const directory = new LiveDirectory();
   const ctx = createSpikeContext(stored.suite);
   ctx.directory = directory;
-  const device = stored.material;
-  const privatePackage: PrivateKeyPackage = stored.privatePackage;
+  let current = stored;
+  let device = stored.material;
+  let privatePackage: PrivateKeyPackage = stored.privatePackage;
 
   return {
     ctx,
     directory,
-    device,
+    get device() {
+      return device;
+    },
     signingKeyHex() {
       return signingKeyHex(device);
     },
     encodeOwnKeyPackage() {
       return encodeKeyPackageBytes(device.publicPackage);
+    },
+    adoptStoredDevice(next) {
+      current = next;
+      device = next.material;
+      privatePackage = next.privatePackage;
     },
     importPeer(input) {
       const publicPackage = decodeKeyPackageBytes(input.keyPackage);
@@ -328,6 +353,87 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
         }),
       };
     },
+    async proposeSelfLeave(state) {
+      const asOf = directory.head();
+      const indices = leafIndicesForAccount(state, device.network, device.account);
+      if (indices.length === 0) throw new Error("This device is not in the group.");
+      const envelopes: Uint8Array[] = [];
+      let next = state;
+      for (const removed of indices) {
+        const proposed = await createProposal({
+          context: mlsContext(ctx, next, asOf),
+          state: next,
+          proposal: { proposalType: defaultProposalTypes.remove, remove: { removed } },
+        });
+        next = proposed.newState;
+        envelopes.push(
+          encodeEnvelope({
+            ver: 1,
+            kind: EnvelopeKind.MLS_COMMIT,
+            offchain: false,
+            body: encode(mlsMessageEncoder, proposed.message),
+          }),
+        );
+      }
+      return { state: next, envelopes };
+    },
+    pendingSelfLeaveAccounts(state) {
+      return [...selfLeaveAccounts(state)];
+    },
+    async commitPendingSelfLeaves(state) {
+      const pending = selfLeaveAccounts(state);
+      if (pending.size === 0) return null;
+      const owner = policyOwnerFromState(state);
+      if (owner && pending.has(owner)) {
+        throw new MlsPolicyError("Transfer ownership before leaving this group.");
+      }
+      const asOf = directory.head();
+      const committed = await createCommit({
+        context: mlsContext(ctx, state, asOf),
+        state,
+        extraProposals: [],
+        ratchetTreeExtension: false,
+      });
+      return {
+        state: committed.newState,
+        commitEnvelope: encodeEnvelope({
+          ver: 1,
+          kind: EnvelopeKind.MLS_COMMIT,
+          offchain: false,
+          body: encode(mlsMessageEncoder, committed.commit),
+        }),
+      };
+    },
+    async transferOwnership(state, newOwner) {
+      const owner = policyOwnerFromState(state);
+      if (owner !== device.account) throw new MlsPolicyError("Only the group owner can transfer ownership.");
+      if (!accountsFromState(state).includes(newOwner) || newOwner === device.account) {
+        throw new Error("Choose another current member as the new owner.");
+      }
+      const asOf = directory.head();
+      const committed = await createCommit({
+        context: mlsContext(ctx, state, asOf),
+        state,
+        extraProposals: [
+          {
+            proposalType: defaultProposalTypes.group_context_extensions,
+            groupContextExtensions: {
+              extensions: [policyExtension(device.network, newOwner)],
+            },
+          },
+        ],
+        ratchetTreeExtension: false,
+      });
+      return {
+        state: committed.newState,
+        commitEnvelope: encodeEnvelope({
+          ver: 1,
+          kind: EnvelopeKind.MLS_COMMIT,
+          offchain: false,
+          body: encode(mlsMessageEncoder, committed.commit),
+        }),
+      };
+    },
     listAccounts(state) {
       const accounts = new Set<string>();
       for (let i = 0; i < state.ratchetTree.length; i += 2) {
@@ -353,16 +459,24 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
       if (welcomeMessage.wireformat !== wireformats.mls_welcome) {
         throw new Error("bytes are not a Welcome");
       }
-      return joinGroup({
-        context: {
-          cipherSuite: ctx.cipherSuite,
-          authService: authServiceFor(ctx, asOf, { network: device.network, allowRevoked: true }),
-        },
-        welcome: welcomeMessage.welcome,
-        keyPackage: device.publicPackage,
-        privateKeys: privatePackage,
-        ratchetTree: tree,
-      });
+      let lastError: unknown;
+      for (const pack of keyPackagesForJoin(current)) {
+        try {
+          return await joinGroup({
+            context: {
+              cipherSuite: ctx.cipherSuite,
+              authService: authServiceFor(ctx, asOf, { network: device.network, allowRevoked: true }),
+            },
+            welcome: welcomeMessage.welcome,
+            keyPackage: pack.publicPackage,
+            privateKeys: pack.privatePackage,
+            ratchetTree: tree,
+          });
+        } catch (cause) {
+          lastError = cause;
+        }
+      }
+      throw lastError instanceof Error ? lastError : new Error("Welcome did not match this device");
     },
     async encryptBytes(state, plaintext) {
       const sent = await encryptApplication(ctx, state, plaintext, directory.head());
@@ -383,11 +497,15 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
         return { state, plaintext: null, sender: null };
       }
       const before = state;
+      const selfLeft = selfLeaveAccounts(before);
       const result = await process({ ctx, state, topicId, message });
       const next = "newState" in result && result.newState ? result.newState : state;
       const sender = senderAccount(before, result.senderLeafIndex);
+      if (envelope.kind === EnvelopeKind.MLS_COMMIT && next !== before && !allowedProposal(next)) {
+        throw new MlsPolicyError("Proposal is not a signed self-leave or owner policy update.");
+      }
       if (envelope.kind === EnvelopeKind.MLS_COMMIT && policy && next !== before) {
-        assertCommitPolicy(before, next, sender, policy);
+        assertCommitPolicy(before, next, sender, policy, selfLeft);
       }
       if (result.kind !== "applicationMessage") return { state: next, plaintext: null, sender };
       return { state: next, plaintext: result.message, sender };
@@ -413,6 +531,8 @@ export function accountsFromWelcomeBody(welcomeBody: Uint8Array): string[] {
   }
   return [...accounts];
 }
+
+export { policyOwnerFromState };
 
 export function accountsFromState(state: ClientState): string[] {
   const accounts = new Set<string>();
@@ -459,6 +579,52 @@ export function leafIndicesForDevices(state: ClientState, targets: Set<string>):
   return indices;
 }
 
+function policyOwnerFromState(state: ClientState): string | null {
+  for (const ext of state.groupContext.extensions) {
+    if (ext.extensionType !== POLICY_EXTENSION_TYPE) continue;
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(ext.extensionData)) as { owner?: unknown };
+      if (typeof parsed.owner === "string") return parsed.owner;
+    } catch {
+      // Ignore malformed policy extension.
+    }
+  }
+  return null;
+}
+
+function selfLeaveAccounts(state: ClientState): Set<string> {
+  const found = new Set<string>();
+  for (const item of Object.values(state.unappliedProposals)) {
+    if (item.proposal.proposalType !== defaultProposalTypes.remove || !("remove" in item.proposal)) {
+      continue;
+    }
+    if (item.senderLeafIndex === undefined) continue;
+    const sender = senderAccount(state, item.senderLeafIndex);
+    const removed = senderAccount(state, item.proposal.remove.removed);
+    if (sender && removed && sender === removed) found.add(sender);
+  }
+  return found;
+}
+
+function allowedProposal(state: ClientState): boolean {
+  for (const item of Object.values(state.unappliedProposals)) {
+    if (item.senderLeafIndex === undefined) return false;
+    const sender = senderAccount(state, item.senderLeafIndex);
+    if (!sender) return false;
+    if (item.proposal.proposalType === defaultProposalTypes.remove && "remove" in item.proposal) {
+      const removed = senderAccount(state, item.proposal.remove.removed);
+      if (removed !== sender) return false;
+      continue;
+    }
+    if (item.proposal.proposalType === defaultProposalTypes.group_context_extensions) {
+      if (policyOwnerFromState(state) !== sender) return false;
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 function policyAdminsFromState(state: ClientState): Set<string> {
   const admins = new Set<string>();
   for (const ext of state.groupContext.extensions) {
@@ -486,14 +652,20 @@ function assertCommitPolicy(
   next: ClientState,
   sender: string | null,
   policy: CommitPolicy,
+  selfLeft: Set<string> = new Set(),
 ): void {
   const beforeDevices = devicesInState(before);
   const nextDevices = devicesInState(next);
   const beforeAccounts = new Set(accountsFromState(before));
+  const owner = policyOwnerFromState(before);
+  const nextOwner = policyOwnerFromState(next);
   const admins = new Set<string>([
     ...policyAdminsFromState(before),
     ...(policy.admins ?? []),
   ]);
+  if (owner && nextOwner && owner !== nextOwner && sender !== owner) {
+    throw new MlsPolicyError("Only the group owner can transfer ownership.");
+  }
 
   // 1. Check added leaves: same-account device adds are allowed for any existing member;
   //    adding a new account is only allowed in a group by a group admin.
@@ -513,7 +685,15 @@ function assertCommitPolicy(
     if (nextDevices.has(key)) continue;
     const account = key.split("/")[0] ?? "";
     const allowedByRevocation = policy.revoked.has(key);
-    const allowedBySelfLeave = sender !== null && sender === account;
+    const allowedBySelfLeave =
+      (sender !== null && sender === account) || selfLeft.has(account);
+    const ownerOrAdmin = (owner !== null && account === owner) || admins.has(account);
+    if (ownerOrAdmin && !allowedByRevocation && !allowedBySelfLeave) {
+      throw new MlsPolicyError(`Commit tried to remove active device ${key} without a verified revocation.`);
+    }
+    if (owner && account === owner && allowedBySelfLeave && nextOwner === owner) {
+      throw new MlsPolicyError("Transfer ownership before leaving this group.");
+    }
     const allowedByGroupAdmin = !policy.isDm && sender !== null && admins.has(sender);
     if (!allowedByRevocation && !allowedBySelfLeave && !allowedByGroupAdmin) {
       throw new MlsPolicyError(`Commit tried to remove active device ${key} without a verified revocation.`);

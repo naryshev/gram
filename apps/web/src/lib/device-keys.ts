@@ -10,6 +10,7 @@ import {
   decode,
   defaultCapabilities,
   defaultCredentialTypes,
+  defaultLifetime,
   encode,
   generateKeyPackageWithKey,
   generateSignatureKeyPair,
@@ -49,12 +50,22 @@ export function decodeKeyPackageBytes(bytes: Uint8Array): KeyPackage {
 const DEVICE_KEY = "device-secret";
 const WRAP_KEY = "mls-wrap-key";
 const VERSION = 0x01;
+const VERSION_WITH_PREVIOUS = 0x02;
 const AAD = new TextEncoder().encode("gram/device-key/v1");
+const PREVIOUS_PACKAGE_LIMIT = 3;
+/** Rotate this long before `notAfter` so claimed packages stay inside their lifetime. */
+export const KEYPACKAGE_ROTATE_BEFORE_SEC = 2 * 24 * 60 * 60;
+
+export interface StoredKeyPackage {
+  publicPackage: KeyPackage;
+  privatePackage: PrivateKeyPackage;
+}
 
 export interface StoredDevice {
   material: DeviceMaterial;
   privatePackage: PrivateKeyPackage;
   suite: CiphersuiteImpl;
+  previousPackages?: StoredKeyPackage[];
 }
 
 function bytesToHex(bytes: Uint8Array): string {
@@ -94,12 +105,94 @@ function encodePublicPackage(material: DeviceMaterial): Uint8Array {
 function encodeDeviceSecret(device: StoredDevice): Uint8Array {
   const publicPackage = encodePublicPackage(device.material);
   const privatePackage = encode(privateKeyPackageEncoder, device.privatePackage);
-  const out = new Uint8Array(5 + publicPackage.length + privatePackage.length);
-  out[0] = VERSION;
-  new DataView(out.buffer).setUint32(1, publicPackage.length);
+  const previous = device.previousPackages ?? [];
+  if (previous.length === 0) {
+    const out = new Uint8Array(5 + publicPackage.length + privatePackage.length);
+    out[0] = VERSION;
+    new DataView(out.buffer).setUint32(1, publicPackage.length);
+    out.set(publicPackage, 5);
+    out.set(privatePackage, 5 + publicPackage.length);
+    return out;
+  }
+  const previousBytes = previous.map((item) => ({
+    publicPackage: encode(mlsMessageEncoder, {
+      wireformat: wireformats.mls_key_package,
+      version: protocolVersions.mls10,
+      keyPackage: item.publicPackage,
+    }),
+    privatePackage: encode(privateKeyPackageEncoder, item.privatePackage),
+  }));
+  let size = 10 + publicPackage.length + privatePackage.length;
+  for (const item of previousBytes) size += 8 + item.publicPackage.length + item.privatePackage.length;
+  const out = new Uint8Array(size);
+  out[0] = VERSION_WITH_PREVIOUS;
+  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  view.setUint32(1, publicPackage.length);
   out.set(publicPackage, 5);
-  out.set(privatePackage, 5 + publicPackage.length);
+  let offset = 5 + publicPackage.length;
+  view.setUint32(offset, privatePackage.length);
+  offset += 4;
+  out.set(privatePackage, offset);
+  offset += privatePackage.length;
+  out[offset] = previousBytes.length;
+  offset += 1;
+  for (const item of previousBytes) {
+    view.setUint32(offset, item.publicPackage.length);
+    offset += 4;
+    out.set(item.publicPackage, offset);
+    offset += item.publicPackage.length;
+    view.setUint32(offset, item.privatePackage.length);
+    offset += 4;
+    out.set(item.privatePackage, offset);
+    offset += item.privatePackage.length;
+  }
   return out;
+}
+
+export function keyPackageNeedsRotation(device: StoredDevice, nowMs = Date.now()): boolean {
+  const notAfter = Number(device.material.publicPackage.leafNode.lifetime.notAfter);
+  if (!Number.isFinite(notAfter)) return true;
+  return notAfter - Math.floor(nowMs / 1000) <= KEYPACKAGE_ROTATE_BEFORE_SEC;
+}
+
+export async function rotateKeyPackage(device: StoredDevice): Promise<StoredDevice> {
+  const capabilities = defaultCapabilities();
+  const generated = await generateKeyPackageWithKey({
+    credential: {
+      credentialType: defaultCredentialTypes.basic,
+      identity: new TextEncoder().encode(device.material.identity),
+    },
+    cipherSuite: device.suite,
+    capabilities: {
+      ...capabilities,
+      extensions: [...capabilities.extensions, POLICY_EXTENSION_TYPE],
+    },
+    lifetime: defaultLifetime(),
+    signatureKeyPair: {
+      signKey: device.privatePackage.signaturePrivateKey,
+      publicKey: device.material.publicPackage.leafNode.signaturePublicKey,
+    },
+  });
+  const previous = [
+    { publicPackage: device.material.publicPackage, privatePackage: device.privatePackage },
+    ...(device.previousPackages ?? []),
+  ].slice(0, PREVIOUS_PACKAGE_LIMIT);
+  return {
+    suite: device.suite,
+    privatePackage: generated.privatePackage,
+    previousPackages: previous,
+    material: {
+      ...device.material,
+      publicPackage: generated.publicPackage,
+    },
+  };
+}
+
+export function keyPackagesForJoin(device: StoredDevice): StoredKeyPackage[] {
+  return [
+    { publicPackage: device.material.publicPackage, privatePackage: device.privatePackage },
+    ...(device.previousPackages ?? []),
+  ];
 }
 
 export async function createDevice(accountId: string): Promise<StoredDevice> {
@@ -305,12 +398,41 @@ export async function loadDevice(store: DeviceKeyStore, accountId: string): Prom
     decrypted.fill(0);
     const publicLen = new DataView(plain.buffer, plain.byteOffset, plain.byteLength).getUint32(1);
     const publicPackage = decodeKeyPackageBytes(plain.subarray(5, 5 + publicLen));
-    const privatePackage = decode(privateKeyPackageDecoder, plain.subarray(5 + publicLen));
+    let privatePackage: PrivateKeyPackage | undefined;
+    let previousPackages: StoredKeyPackage[] | undefined;
+    if (plain[0] === VERSION) {
+      privatePackage = decode(privateKeyPackageDecoder, plain.subarray(5 + publicLen));
+    } else if (plain[0] === VERSION_WITH_PREVIOUS) {
+      const view = new DataView(plain.buffer, plain.byteOffset, plain.byteLength);
+      let offset = 5 + publicLen;
+      const privateLen = view.getUint32(offset);
+      offset += 4;
+      privatePackage = decode(privateKeyPackageDecoder, plain.subarray(offset, offset + privateLen));
+      offset += privateLen;
+      const count = plain[offset] ?? 0;
+      offset += 1;
+      previousPackages = [];
+      for (let i = 0; i < count; i += 1) {
+        const prevPublicLen = view.getUint32(offset);
+        offset += 4;
+        const prevPublic = decodeKeyPackageBytes(plain.subarray(offset, offset + prevPublicLen));
+        offset += prevPublicLen;
+        const prevPrivateLen = view.getUint32(offset);
+        offset += 4;
+        const prevPrivate = decode(privateKeyPackageDecoder, plain.subarray(offset, offset + prevPrivateLen));
+        offset += prevPrivateLen;
+        if (!prevPrivate) throw new Error("stored device key did not decode");
+        previousPackages.push({ publicPackage: prevPublic, privatePackage: prevPrivate });
+      }
+    } else {
+      throw new Error("stored device key cannot be read");
+    }
     if (!privatePackage) throw new Error("stored device key did not decode");
     const deviceId = deriveDeviceId(publicPackage.leafNode.signaturePublicKey);
     return {
       suite: await loadDeviceSuite(),
       privatePackage,
+      previousPackages,
       material: {
         network: "mainnet",
         account: accountId,
