@@ -248,7 +248,9 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
     reply.header("Referrer-Policy", "no-referrer");
     reply.header("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'");
     if (request.url.startsWith("/v1/")) {
-      reply.header("Cache-Control", "private, no-store");
+      if (!reply.getHeader("cache-control")) {
+        reply.header("Cache-Control", "private, no-store");
+      }
       reply.header("Vary", appendVaryHeader(reply.getHeader("vary"), "Authorization"));
     }
     return payload;
