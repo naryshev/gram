@@ -37,6 +37,7 @@ import { setClientSettingsPusher } from "./hooks/useGramSettings.js";
 import { readThreadPrefs } from "./lib/thread-prefs.js";
 import { gateSessionUntilSplashRelease, isSplashReleased, waitForSplashRelease } from "./state/splash-release.js";
 import { markStartupEnd, markStartupStart } from "./lib/startup-timing.js";
+import { PUSH_WAKE_MESSAGE, syncPushRegistrations, webPushCapability } from "./lib/web-push.js";
 
 export function App({ runtime }: { runtime: AppRuntime }) {
   useEffect(() => {
@@ -48,6 +49,37 @@ export function App({ runtime }: { runtime: AppRuntime }) {
   const setCommunities = useSession((state) => state.setCommunities);
   const setThreadActivity = useSession((state) => state.setThreadActivity);
   const setFriendRequests = useSession((state) => state.setFriendRequests);
+
+  const activeAccountId = useSession((state) => state.session?.accountId ?? null);
+
+  useEffect(() => {
+    if (!activeAccountId) return;
+    void syncPushRegistrations().catch(() => {});
+  }, [activeAccountId]);
+
+  useEffect(() => {
+    if (!("serviceWorker" in navigator)) return;
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: unknown } | null;
+      if (!data || data.type !== PUSH_WAKE_MESSAGE) return;
+      const current = useSession.getState().session;
+      if (!current) return;
+      void runtime.chat
+        .ensureReady(current, { interactiveDeviceLink: false })
+        .then(() => runtime.chat.pollInbox({ interactiveDeviceLink: false }))
+        .catch(() => {});
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void syncPushRegistrations().catch(() => {});
+    };
+    navigator.serviceWorker.addEventListener("message", onMessage);
+    document.addEventListener("visibilitychange", onVisible);
+    void webPushCapability();
+    return () => {
+      navigator.serviceWorker.removeEventListener("message", onMessage);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [runtime]);
 
   useEffect(() => {
     return runtime.chat.onFriendRequests((next) => {
