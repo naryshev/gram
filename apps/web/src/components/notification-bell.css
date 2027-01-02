@@ -216,3 +216,8 @@
     min-height: 44px;
   }
 }
+
+/* UI-35a: sheet title and "Mark all read" line up with the notification icons. */
+.notif-sheet .notif-head {
+  padding-inline: 8px;
+}
