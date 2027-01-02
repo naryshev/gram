@@ -98,6 +98,74 @@ export async function authorizeTopicAccess(
  * Batched topic authorization for WebSocket subscriptions (1-2 DB queries total
  * instead of 3N sequential queries). Throws 404/403 if any topic is unauthorized.
  */
+/**
+ * Batched topic authorization returning authorized and denied topic lists in 1-2 DB queries.
+ * Prevents a single stale or removed topic in a reconnect batch from dropping all other subscriptions.
+ */
+export async function authorizeTopicsPartial(
+  db: Database,
+  runtime: ApiRuntime,
+  topicIds: readonly string[],
+  account: string,
+): Promise<{ authorized: string[]; denied: string[] }> {
+  const unique = [...new Set(topicIds)];
+  if (unique.length === 0) return { authorized: [], denied: [] };
+  const authorized: string[] = [];
+  const denied: string[] = [];
+  const checkable: string[] = [];
+  for (const topicId of unique) {
+    if (topicId === runtime.directoryTopic) {
+      denied.push(topicId);
+    } else {
+      checkable.push(topicId);
+    }
+  }
+  if (checkable.length === 0) return { authorized, denied };
+
+  const convRows = await db
+    .select({
+      topicId: conversations.topicId,
+      aclRole: acl.role,
+    })
+    .from(conversations)
+    .leftJoin(acl, and(eq(acl.conversationId, conversations.id), eq(acl.account, account)))
+    .where(inArray(conversations.topicId, checkable));
+
+  const convByTopic = new Map(convRows.map((row) => [row.topicId, row.aclRole]));
+  const remaining: string[] = [];
+  for (const topicId of checkable) {
+    if (convByTopic.has(topicId)) {
+      if (convByTopic.get(topicId)) {
+        authorized.push(topicId);
+      } else {
+        denied.push(topicId);
+      }
+    } else {
+      remaining.push(topicId);
+    }
+  }
+  if (remaining.length === 0) return { authorized, denied };
+
+  const inboxRows = await db
+    .select({ inboxTopic: devices.inboxTopic, account: devices.account })
+    .from(devices)
+    .where(inArray(devices.inboxTopic, remaining));
+  const inboxByTopic = new Map(
+    inboxRows
+      .filter((row): row is { inboxTopic: string; account: string } => row.inboxTopic !== null)
+      .map((row) => [row.inboxTopic, row.account]),
+  );
+  for (const topicId of remaining) {
+    const owner = inboxByTopic.get(topicId);
+    if (owner && owner === account) {
+      authorized.push(topicId);
+    } else {
+      denied.push(topicId);
+    }
+  }
+  return { authorized, denied };
+}
+
 export async function authorizeTopicsBatch(
   db: Database,
   runtime: ApiRuntime,
@@ -529,7 +597,10 @@ async function waitForIdempotentResponse(
       )
       .limit(1);
     const row = rows[0];
-    if (row?.status === "done") return row.response as SubmitResponse;
+    if (!row) {
+      throw new HttpError(409, ErrorCode.CONFLICT, "idempotent submit failed; retry");
+    }
+    if (row.status === "done") return row.response as SubmitResponse;
     await new Promise((resolve) => setTimeout(resolve, 20));
   }
   throw new HttpError(409, ErrorCode.CONFLICT, "idempotent submit is still in flight");
@@ -685,6 +756,8 @@ export async function submitTopicMessage(
     }
   }
 
+  const tAfterIdempotency = performance.now();
+
   const submitAndPersist = async (executor: DbExecutor, relay: HcsRelay = runtime.relay) => {
     const tBeforeSubmit = performance.now();
     const submitted = await relay.submit(topicId, bytes, { maxChunks: 6 });
@@ -699,8 +772,30 @@ export async function submitTopicMessage(
       topicId,
       delivered: true,
     };
-    // Fan out immediately after durable store so subscribed recipients receive the WS frame
-    // without waiting on the idempotency-row update.
+    return { response, submitted, tBeforeSubmit, tAfterSubmit };
+  };
+
+  const markDone = async (executor: DbExecutor, response: SubmitResponse) => {
+    if (!idempotencyKey) return;
+    await executor
+      .update(idempotency)
+      .set({ status: "done", response })
+      .where(
+        and(
+          eq(idempotency.account, caller.account),
+          eq(idempotency.topicId, topicId),
+          eq(idempotency.key, idempotencyKey),
+        ),
+      );
+  };
+
+  const fanoutAndFinalize = async (
+    result: Awaited<ReturnType<typeof submitAndPersist>>,
+    finalized = false,
+  ) => {
+    const { response, submitted, tBeforeSubmit, tAfterSubmit } = result;
+    // Fan out only after durable commit so subscribers never observe uncommitted/rolled-back rows.
+    const tBeforeFanout = performance.now();
     const recipients = runtime.hub.publishMsg({
       type: "msg",
       topicId,
@@ -710,24 +805,14 @@ export async function submitTopicMessage(
       payload: envelopeB64,
     });
     const tAfterFanout = performance.now();
-    if (idempotencyKey) {
-      await executor
-        .update(idempotency)
-        .set({ status: "done", response })
-        .where(
-          and(
-            eq(idempotency.account, caller.account),
-            eq(idempotency.topicId, topicId),
-            eq(idempotency.key, idempotencyKey),
-          ),
-        );
-    }
+    if (!finalized) await markDone(db, response);
     log?.info(
       {
         event: "msg_fanout",
         authMs: Math.round((tAuth - t0) * 10) / 10,
+        idempotencyMs: Math.round((tAfterIdempotency - tAuth) * 10) / 10,
         submitMs: Math.round((tAfterSubmit - tBeforeSubmit) * 10) / 10,
-        fanoutMs: Math.round((tAfterFanout - tAfterSubmit) * 10) / 10,
+        fanoutMs: Math.round((tAfterFanout - tBeforeFanout) * 10) / 10,
         totalMs: Math.round((tAfterFanout - t0) * 10) / 10,
         recipients,
       },
@@ -736,19 +821,24 @@ export async function submitTopicMessage(
     return response;
   };
 
+  let committed: Awaited<ReturnType<typeof submitAndPersist>>;
   try {
     if (info.kind === "conversation" && info.conversation.isAnnouncement && info.conversation.serverId) {
       // C9: hold a share lock on the community row across the submit so a concurrent
       // demotion/removal (which takes FOR UPDATE on the same row) cannot slip a post through.
       const conversation = info.conversation;
       const serverId = info.conversation.serverId;
-      return await db.transaction(async (tx) => {
+      committed = await db.transaction(async (tx) => {
         await tx.execute(sql`SELECT id FROM servers WHERE id = ${serverId} FOR SHARE`);
         await assertAnnouncementPoster(tx, conversation, caller.account);
-        return submitAndPersist(tx, runtime.relay.withDb?.(tx) ?? runtime.relay);
+        const result = await submitAndPersist(tx, runtime.relay.withDb?.(tx) ?? runtime.relay);
+        await markDone(tx, result.response);
+        return result;
       });
+    } else {
+      const persisted = await submitAndPersist(db);
+      return await fanoutAndFinalize(persisted);
     }
-    return await submitAndPersist(db);
   } catch (error) {
     if (idempotencyKey) {
       await db
@@ -764,6 +854,10 @@ export async function submitTopicMessage(
     }
     throw error;
   }
+
+  // The announcement and its idempotency result are committed together.
+  // A post-commit fan-out or logging error must not remove that result.
+  return fanoutAndFinalize(committed, true);
 }
 
 export async function getTopicMessages(

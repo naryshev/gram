@@ -129,16 +129,24 @@ export class WsHub {
     if (subs.size === 0) this.topicSubscribers.delete(topicId);
   }
 
+  private safeSend(client: Client, payload: string): boolean {
+    if (client.socket.readyState !== 1) return false;
+    try {
+      client.socket.send(payload);
+      return true;
+    } catch {
+      this.removeClient(client);
+      return false;
+    }
+  }
+
   publishMsg(event: WsMsgEvent): number {
     const subs = this.topicSubscribers.get(event.topicId);
     if (!subs || subs.size === 0) return 0;
     const payload = JSON.stringify(event);
     let sent = 0;
-    for (const client of subs) {
-      if (client.socket.readyState === 1) {
-        client.socket.send(payload);
-        sent += 1;
-      }
+    for (const client of [...subs]) {
+      if (this.safeSend(client, payload)) sent += 1;
     }
     return sent;
   }
@@ -175,11 +183,8 @@ export class WsHub {
           updatedAt,
         });
     let sent = 0;
-    for (const client of subs) {
-      if (client.socket.readyState === 1) {
-        client.socket.send(client.readReceipts === true ? visible : hidden);
-        sent += 1;
-      }
+    for (const client of [...subs]) {
+      if (this.safeSend(client, client.readReceipts === true ? visible : hidden)) sent += 1;
     }
     return sent;
   }
@@ -204,10 +209,7 @@ export class WsHub {
     const redacted = JSON.stringify({ ...event, topicId: null });
     let sent = 0;
     for (const [client, isGroupMember] of recipients) {
-      if (client.socket.readyState === 1) {
-        client.socket.send(isGroupMember ? full : redacted);
-        sent += 1;
-      }
+      if (this.safeSend(client, isGroupMember ? full : redacted)) sent += 1;
     }
     return sent;
   }
@@ -222,11 +224,8 @@ export class WsHub {
   publishAccountEvent(account: string, event: WsChatStateEvent): number {
     const payload = JSON.stringify(event);
     let sent = 0;
-    for (const client of this.clients) {
-      if (client.account === account && client.socket.readyState === 1) {
-        client.socket.send(payload);
-        sent += 1;
-      }
+    for (const client of [...this.clients]) {
+      if (client.account === account && this.safeSend(client, payload)) sent += 1;
     }
     return sent;
   }
@@ -234,8 +233,8 @@ export class WsHub {
   publishDir(event: WsDirEvent): void {
     if (this.clients.size === 0) return;
     const payload = JSON.stringify(event);
-    for (const client of this.clients) {
-      if (client.socket.readyState === 1) client.socket.send(payload);
+    for (const client of [...this.clients]) {
+      this.safeSend(client, payload);
     }
   }
 }
