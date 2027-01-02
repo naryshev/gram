@@ -4,8 +4,12 @@ import {
   embedParentOriginChanged,
   grantEmbedConsent,
   installEmbedIframeGuard,
+  pinnedEmbedParentOrigin,
+  revokeEmbedConsent,
   waitForEmbedParentAnswer,
 } from "./iframe-guard.js";
+import { embeddingOriginLabel } from "./parent-origin.js";
+import { clearEmbedWalletConnectStorage, useEmbedWalletConnectStorage } from "./wc-storage.js";
 
 export const GRAM_TOP_LEVEL_APP = "https://app.usegram.app/";
 export const EMBED_PARENT_TIMEOUT_MS = 4_000;
@@ -16,11 +20,12 @@ type ConnectorLike = {
   checkIframeConnect?: () => Promise<void>;
   extensions?: Array<{ id: string; available?: boolean; availableInIframe?: boolean }>;
   connectExtension?(extensionId: string): Promise<unknown>;
+  disconnectAll?(): Promise<void>;
   signers: Array<{ getAccountId(): { toString(): string } }>;
   walletConnectClient?: unknown;
 };
 
-export type EmbedPairResult = { accountId: string };
+export type EmbedPairResult = { accountId: string; parentOrigin: string | null };
 
 function parseSignerAccountId(raw: string): string {
   const value = raw.trim();
@@ -42,12 +47,10 @@ function currentAccount(connector: ConnectorLike): string | null {
 
 async function loadConnector(projectId: string): Promise<ConnectorLike> {
   await import("../polyfills.js");
+  useEmbedWalletConnectStorage();
   installEmbedIframeGuard();
   const [{ DAppConnector, HederaChainId, HederaJsonRpcMethod, HederaSessionEvent }, { LedgerId }] =
-    await Promise.all([
-      import("@hashgraph/hedera-wallet-connect"),
-      import("@hiero-ledger/sdk"),
-    ]);
+    await Promise.all([import("@hashgraph/hedera-wallet-connect"), import("@hiero-ledger/sdk")]);
   const origin =
     typeof window !== "undefined" && /^https?:\/\/[^/]+/.test(window.location.origin)
       ? window.location.origin
@@ -77,76 +80,95 @@ async function loadConnector(projectId: string): Promise<ConnectorLike> {
 
 async function waitForIframeExtension(connector: ConnectorLike): Promise<string> {
   const deadline = Date.now() + EMBED_PARENT_TIMEOUT_MS;
-  let extension = connector.extensions?.find((item) => item.availableInIframe && item.available !== false);
+  let extension = connector.extensions?.find(
+    (item) => item.availableInIframe && item.available !== false,
+  );
   while (!extension && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 100));
-    extension = connector.extensions?.find((item) => item.availableInIframe && item.available !== false);
+    extension = connector.extensions?.find(
+      (item) => item.availableInIframe && item.available !== false,
+    );
   }
   if (!extension) {
-    throw new Error("The embedding app did not answer as a HashPack wallet. Close this page and try again.");
+    throw new Error("The embedding app did not answer. Close this page and try again.");
   }
   return extension.id;
 }
 
 /**
- * Pair HashPack from the embed page. Call only after the user clicks Connect.
- * Does not load Gram's signed-in session, chats, or account state.
+ * Pair from the embed page. Call only after the user confirms.
+ * Uses a WalletConnect storage prefix the full app never reads.
  */
 export async function pairEmbedWallet(
-  options: { projectId?: string | null; timeoutMs?: number } = {},
+  options: {
+    projectId?: string | null;
+    timeoutMs?: number;
+    expectedOriginLabel?: string;
+    onParentPinned?: (origin: string) => void;
+  } = {},
 ): Promise<EmbedPairResult> {
   grantEmbedConsent();
   installEmbedIframeGuard();
+  useEmbedWalletConnectStorage();
   const projectId = options.projectId === undefined ? reownProjectId() : options.projectId;
-  if (!projectId) throw new Error(MISSING_PROJECT_ID_NOTICE);
-
-  const answered = await waitForEmbedParentAnswer(EMBED_PARENT_TIMEOUT_MS);
-  if (embedParentOriginChanged()) {
-    throw new Error("The embedding app changed during pairing. Reload and try again.");
-  }
-  if (!answered) {
-    throw new Error("The embedding app did not answer as a HashPack wallet. Close this page and try again.");
+  if (!projectId) {
+    revokeEmbedConsent();
+    throw new Error(MISSING_PROJECT_ID_NOTICE);
   }
 
-  const connector = await loadConnector(projectId);
-  if (embedParentOriginChanged()) {
-    throw new Error("The embedding app changed during pairing. Reload and try again.");
-  }
-  const existing = currentAccount(connector);
-  if (existing) return { accountId: existing };
-
-  if (!connector.connectExtension) {
-    throw new Error("This wallet library cannot connect inside the HashPack browser.");
-  }
-  const extensionId = await waitForIframeExtension(connector);
-  const timeoutMs = options.timeoutMs ?? EMBED_PAIR_TIMEOUT_MS;
-  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    await Promise.race([
-      connector.connectExtension(extensionId),
-      new Promise((_, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error("Wallet connection timed out. Approve the request in HashPack and try again."));
-        }, timeoutMs);
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
+    const answered = await waitForEmbedParentAnswer(EMBED_PARENT_TIMEOUT_MS);
+    if (embedParentOriginChanged()) {
+      throw new Error("The embedding app changed during pairing. Reload and try again.");
+    }
+    if (!answered) {
+      throw new Error("The embedding app did not answer. Close this page and try again.");
+    }
+    const parentOrigin = pinnedEmbedParentOrigin();
+    if (parentOrigin) options.onParentPinned?.(parentOrigin);
+    const pinnedLabel = embeddingOriginLabel(parentOrigin);
+    if (options.expectedOriginLabel && pinnedLabel !== options.expectedOriginLabel) {
+      throw new Error(`The connecting app is ${pinnedLabel}. Confirm that origin before pairing.`);
+    }
+
+    const connector = await loadConnector(projectId);
+    if (embedParentOriginChanged()) {
+      throw new Error("The embedding app changed during pairing. Reload and try again.");
+    }
+    // Never adopt a session the full app created. The embed namespace starts empty
+    // unless this page already paired; still require a fresh iframe approval.
+    if (!connector.connectExtension) {
+      throw new Error("This wallet library cannot connect inside this browser.");
+    }
+    const extensionId = await waitForIframeExtension(connector);
+    const timeoutMs = options.timeoutMs ?? EMBED_PAIR_TIMEOUT_MS;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        connector.connectExtension(extensionId),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            reject(new Error("Wallet connection timed out. Approve the request and try again."));
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (embedParentOriginChanged()) {
+      throw new Error("The embedding app changed during pairing. Reload and try again.");
+    }
+    const accountId = currentAccount(connector);
+    if (!accountId) throw new Error("WalletConnect did not return a Hedera account");
+    return { accountId, parentOrigin: pinnedEmbedParentOrigin() };
+  } catch (cause) {
+    revokeEmbedConsent();
+    throw cause;
   }
-  if (embedParentOriginChanged()) {
-    throw new Error("The embedding app changed during pairing. Reload and try again.");
-  }
-  const accountId = currentAccount(connector);
-  if (!accountId) throw new Error("WalletConnect did not return a Hedera account");
-  return { accountId };
 }
 
-/** Open the top-level Gram app. HashPack's iframe protocol has no handoff message. */
-export function openGramTopLevel(win: Window = window): boolean {
-  try {
-    const opened = win.open(GRAM_TOP_LEVEL_APP, "_blank", "noopener,noreferrer");
-    return Boolean(opened);
-  } catch {
-    return false;
-  }
+/** Drop the embed-only WalletConnect session so a later top-level visit cannot see it. */
+export async function clearEmbedPairingState(): Promise<void> {
+  revokeEmbedConsent();
+  await clearEmbedWalletConnectStorage();
 }

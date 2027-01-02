@@ -25,7 +25,10 @@ body,
 body {
   background: var(--backdrop);
   color: var(--ink);
-  font: 400 17px/1.55 Figtree, system-ui, sans-serif;
+  font:
+    400 17px/1.55 Figtree,
+    system-ui,
+    sans-serif;
 }
 
 .embed-shell {
@@ -98,4 +101,14 @@ h1 {
 
 .embed-hint a {
   color: inherit;
+}
+
+.embed-chain {
+  font-weight: 400;
+}
+
+.embed-confirm-slot {
+  margin-top: 48px;
+  display: flex;
+  justify-content: flex-end;
 }

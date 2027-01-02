@@ -25,39 +25,38 @@ function nobleCurvesDir(): string {
   return packageRoot("@noble/curves", [webRoot]);
 }
 
-function manualChunks(id: string): string | undefined {
-  if (!id.includes("node_modules") && !id.includes("/packages/crypto/")) {
-    return undefined;
-  }
-  if (
-    id.includes("/node_modules/react/") ||
-    id.includes("/node_modules/react-dom/") ||
-    id.includes("/node_modules/react-router/") ||
-    id.includes("/node_modules/zustand/") ||
-    id.includes("/node_modules/@tanstack/")
-  ) {
-    return "react-vendor";
-  }
-  if (
-    id.includes("/node_modules/@reown/") ||
-    id.includes("/node_modules/@walletconnect/") ||
-    id.includes("/node_modules/@hashgraph/hedera-wallet-connect/") ||
-    id.includes("/node_modules/ethers/")
-  ) {
-    return "walletconnect";
-  }
-  if (id.includes("/node_modules/@hiero-ledger/")) {
-    return "hedera-sdk";
-  }
-  if (
-    id.includes("/node_modules/@noble/") ||
-    id.includes("/node_modules/ts-mls/") ||
-    id.includes("/packages/crypto/")
-  ) {
-    return "crypto";
-  }
-  return undefined;
-}
+const codeSplitting = {
+  groups: [
+    {
+      // Keep the bundler preload helper out of the MLS/keystore chunk so /embed
+      // does not download crypto code just to load its own modules.
+      name: "preload-helper",
+      test: /preload-helper/,
+      priority: 3,
+      minSize: 0,
+    },
+    {
+      name: "react-vendor",
+      test: /node_modules[\\/](react|react-dom|react-router|zustand|@tanstack)[\\/]/,
+      priority: 2,
+    },
+    {
+      name: "walletconnect",
+      test: /node_modules[\\/](@reown|@walletconnect|@hashgraph[\\/]hedera-wallet-connect|ethers)[\\/]/,
+      priority: 2,
+    },
+    {
+      name: "hedera-sdk",
+      test: /node_modules[\\/]@hiero-ledger[\\/]/,
+      priority: 3,
+    },
+    {
+      name: "crypto",
+      test: /node_modules[\\/](@noble|ts-mls)[\\/]|[\\/]packages[\\/]crypto[\\/]/,
+      priority: 1,
+    },
+  ],
+};
 
 export default defineConfig({
   resolve: {
@@ -81,7 +80,7 @@ export default defineConfig({
         embed: resolve(webRoot, "embed.html"),
       },
       output: {
-        manualChunks,
+        codeSplitting,
       },
     },
   },

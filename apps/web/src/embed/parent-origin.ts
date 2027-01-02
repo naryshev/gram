@@ -11,35 +11,62 @@ function usableOrigin(value: string | null | undefined): string | null {
   return trimmed;
 }
 
+/** http(s) origins can be used as a postMessage targetOrigin. */
+export function isHttpOrigin(origin: string | null | undefined): boolean {
+  return Boolean(origin && /^https?:\/\/[^/\s]+$/i.test(origin));
+}
+
+export function ancestorOriginChain(win: Window = window): string[] {
+  const ancestors = (win.location as AncestorLocation).ancestorOrigins;
+  if (!ancestors || ancestors.length === 0) return [];
+  const chain: string[] = [];
+  for (let i = 0; i < ancestors.length; i++) {
+    const value = ancestors[i];
+    if (typeof value === "string" && value.length > 0) chain.push(value);
+  }
+  return chain;
+}
+
+function referrerOrigin(win: Window): string | null {
+  try {
+    if (!win.document.referrer) return null;
+    const referrer = new URL(win.document.referrer);
+    if (referrer.protocol === "about:" || referrer.protocol === "data:") return null;
+    if (referrer.origin && referrer.origin !== "null") return usableOrigin(referrer.origin);
+    // Custom schemes can report origin "null". Only rebuild an origin when a host exists.
+    if (!referrer.host) return null;
+    return usableOrigin(`${referrer.protocol}//${referrer.host}`);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Best-effort parent label before the HashPack handshake.
- * Opaque and custom-scheme parents cannot be named from ancestorOrigins or
- * referrer, so the consent screen says "unknown app".
+ * Best-effort embedding label before the HashPack handshake.
+ * Walks the whole ancestorOrigins chain so an opaque data: wrapper cannot hide
+ * a real http(s) ancestor behind "unknown app".
  */
 export function detectEmbeddingOrigin(win: Window = window): string | null {
   if (!isFramedWindow(win)) return null;
-  const ancestors = (win.location as AncestorLocation).ancestorOrigins;
-  const fromAncestor = usableOrigin(ancestors && ancestors.length > 0 ? ancestors[0] : null);
-  if (fromAncestor) return fromAncestor;
-  try {
-    if (win.document.referrer) {
-      const referrer = new URL(win.document.referrer);
-      const origin = usableOrigin(referrer.origin === "null" ? `${referrer.protocol}//${referrer.host}` : referrer.origin);
-      if (origin) return origin;
-    }
-  } catch {
-    // Referrer may be missing or unparsable in a framed WebView.
+  const chain = ancestorOriginChain(win);
+  for (let i = chain.length - 1; i >= 0; i--) {
+    const origin = chain[i];
+    if (isHttpOrigin(origin)) return origin ?? null;
   }
-  return null;
+  const immediate = usableOrigin(chain[0] ?? null);
+  if (immediate && immediate !== "about://" && !immediate.startsWith("about:")) return immediate;
+  return referrerOrigin(win);
 }
 
 export function embeddingOriginLabel(origin: string | null): string {
-  return origin && origin !== "null" ? origin : UNKNOWN_APP_LABEL;
+  if (!origin || origin === "null" || origin === "about://" || origin.startsWith("about:")) {
+    return UNKNOWN_APP_LABEL;
+  }
+  return origin;
 }
 
-/** http(s) origins can be used as a postMessage targetOrigin. */
-export function isHttpOrigin(origin: string | null | undefined): boolean {
-  return Boolean(origin && /^https?:\/\/[^/]+$/i.test(origin));
+export function unidentifiedParent(origin: string | null): boolean {
+  return embeddingOriginLabel(origin) === UNKNOWN_APP_LABEL;
 }
 
 /**

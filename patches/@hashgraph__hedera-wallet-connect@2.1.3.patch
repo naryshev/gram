@@ -1,8 +1,21 @@
+diff --git a/dist/lib/dapp/index.js b/dist/lib/dapp/index.js
+index c5e201f6ae6ffb227e1fabc84ce1fffbcb1faa68..2186e19df4242b94fe00b9d90bbb79477c43c960 100644
+--- a/dist/lib/dapp/index.js
++++ b/dist/lib/dapp/index.js
+@@ -104,6 +104,8 @@ export class DAppConnector {
+                 relayUrl: 'wss://relay.walletconnect.com',
+                 projectId: this.projectId,
+                 metadata: this.dAppMetadata,
++                // /embed sets this so its sessions never land in the full app's default store.
++                customStoragePrefix: globalThis.__gramWalletConnectStoragePrefix,
+             });
+             const existingSessions = this.walletConnectClient.session.getAll();
+             if (existingSessions.length > 0)
 diff --git a/dist/lib/shared/extensionController.js b/dist/lib/shared/extensionController.js
-index 835ed03ff9f48e74f60c20a154089c1ddaa40897..96b8843df52657314c86be3bb952095a29d8af06 100644
+index 835ed03ff9f48e74f60c20a154089c1ddaa40897..87cd09031a99488bae9f630d3c4fb3f29c79a4e2 100644
 --- a/dist/lib/shared/extensionController.js
 +++ b/dist/lib/shared/extensionController.js
-@@ -8,6 +8,46 @@ export var EVENTS;
+@@ -8,6 +8,55 @@ export var EVENTS;
      EVENTS["iframeQueryResponse"] = "hedera-iframe-response";
      EVENTS["iframeConnect"] = "hedera-iframe-connect";
  })(EVENTS || (EVENTS = {}));
@@ -22,22 +35,31 @@ index 835ed03ff9f48e74f60c20a154089c1ddaa40897..96b8843df52657314c86be3bb952095a
 +const rememberIframeParent = (event) => {
 +    if (!event || event.source !== window.parent)
 +        return false;
-+    if (answeredIframeParent) {
-+        if (answeredIframeParent.source !== event.source || answeredIframeParent.origin !== event.origin) {
++    const pinned = globalThis.__gramIframePin || answeredIframeParent;
++    if (pinned) {
++        if (pinned.source !== event.source || pinned.origin !== event.origin) {
 +            iframeParentOriginChanged = true;
++            globalThis.__gramIframeOriginChanged = true;
 +            return false;
 +        }
++        answeredIframeParent = pinned;
 +        return true;
 +    }
 +    answeredIframeParent = { origin: event.origin, source: event.source };
 +    iframeParentOriginChanged = false;
++    globalThis.__gramIframePin = answeredIframeParent;
++    globalThis.__gramIframeOriginChanged = false;
 +    return true;
 +};
-+const iframeParentStillCurrent = () => answeredIframeParent && !iframeParentOriginChanged && answeredIframeParent.source === window.parent;
++const iframeParentStillCurrent = () => {
++    const pinned = globalThis.__gramIframePin || answeredIframeParent;
++    const changed = iframeParentOriginChanged || globalThis.__gramIframeOriginChanged === true;
++    return pinned && !changed && pinned.source === window.parent;
++};
 +const iframePairingTarget = () => {
 +    if (!iframeParentStillCurrent())
 +        return null;
-+    const origin = answeredIframeParent.origin;
++    const origin = (globalThis.__gramIframePin || answeredIframeParent).origin;
 +    // Opaque parents report origin "null". Custom schemes such as capacitor://
 +    // or app:// are not usable postMessage target origins everywhere. Use "*"
 +    // only for the parent that answered, which was checked with
@@ -49,7 +71,7 @@ index 835ed03ff9f48e74f60c20a154089c1ddaa40897..96b8843df52657314c86be3bb952095a
  export const findExtensions = (onFound) => {
      if (typeof window === 'undefined')
          return;
-@@ -17,6 +57,10 @@ export const findExtensions = (onFound) => {
+@@ -17,6 +66,10 @@ export const findExtensions = (onFound) => {
              onFound(event.data.metadata, false);
          }
          if (((_b = event === null || event === void 0 ? void 0 : event.data) === null || _b === void 0 ? void 0 : _b.type) == EVENTS.iframeQueryResponse && event.data.metadata) {
@@ -60,14 +82,16 @@ index 835ed03ff9f48e74f60c20a154089c1ddaa40897..96b8843df52657314c86be3bb952095a
              onFound(event.data.metadata, true);
          }
      });
-@@ -26,13 +70,20 @@ export const findExtensions = (onFound) => {
+@@ -26,13 +79,22 @@ export const findExtensions = (onFound) => {
  };
  export const extensionQuery = () => {
      window.postMessage({ type: EVENTS.extensionQuery }, '*');
 -    if (window.parent) {
 +    if (window.parent && isFramedWindow() && globalThis.__gramAllowIframeWallet === true) {
-+        // Discovery has no pairing string. The parent origin is not known yet.
-+        // The embed page sets this flag only after the user consents.
++        // Discovery has no pairing string. The embed page already sends one query.
++        if (globalThis.__gramIframeQuerySent)
++            return;
++        globalThis.__gramIframeQuerySent = true;
          window.parent.postMessage({ type: EVENTS.iframeQuery }, '*');
      }
  };

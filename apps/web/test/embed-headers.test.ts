@@ -57,36 +57,40 @@ function frameAncestors(csp: string): string | undefined {
 }
 
 describe("embed and app framing headers", () => {
-  it.each(appHosts)("denies framing on app routes and permits only the embed entry on %s", (host) => {
-    for (const path of [
-      "/",
-      "/index.html",
-      "/chats",
-      "/chats/0.0.99",
-      "/connect",
-      "/settings",
-      "/devices",
-      "/groups/1",
-      "/embed/extra",
-      "/embedded",
-      "/assets/app.js",
-    ]) {
-      const headers = effective(host, path);
-      expect(headers.get("x-frame-options"), path).toBe("DENY");
-      expect(frameAncestors(headers.get("content-security-policy") ?? ""), path).toBe(
-        "frame-ancestors 'none'",
-      );
-    }
+  it.each(appHosts)(
+    "denies framing on app routes and permits only the embed entry on %s",
+    (host) => {
+      for (const path of [
+        "/",
+        "/index.html",
+        "/chats",
+        "/chats/0.0.99",
+        "/connect",
+        "/settings",
+        "/devices",
+        "/groups/1",
+        "/embed/extra",
+        "/embedded",
+        "/assets/app.js",
+      ]) {
+        const headers = effective(host, path);
+        expect(headers.get("x-frame-options"), path).toBe("DENY");
+        expect(frameAncestors(headers.get("content-security-policy") ?? ""), path).toBe(
+          "frame-ancestors 'none'",
+        );
+      }
 
-    for (const path of ["/embed", "/embed/", "/embed.html", "/embed.html/"]) {
-      const headers = effective(host, path);
-      expect(headers.has("x-frame-options"), path).toBe(false);
-      expect(frameAncestors(headers.get("content-security-policy") ?? ""), path).toBeUndefined();
-      expect(headers.get("content-security-policy"), path).toContain("script-src 'self'");
-      const rewrite = config.rewrites.find((rule) => matches(rule, host, path));
-      expect(rewrite?.destination, path).toBe("/web/dist/embed.html");
-    }
-  });
+      for (const path of ["/embed", "/embed/", "/embed.html", "/embed.html/"]) {
+        const headers = effective(host, path);
+        expect(headers.has("x-frame-options"), path).toBe(false);
+        expect(frameAncestors(headers.get("content-security-policy") ?? ""), path).toBeUndefined();
+        expect(headers.get("content-security-policy"), path).toContain("script-src 'self'");
+        const rewrite = config.rewrites.find((rule) => matches(rule, host, path));
+        expect(rewrite?.destination, path).toBe("/web/dist/embed.html");
+        expect(rewrite?.destination, path).not.toBe("/web/dist/index.html");
+      }
+    },
+  );
 
   it.each(["usegram.app", "www.usegram.app", "gram-preview.vercel.app"])(
     "keeps landing and preview hosts on DENY for %s",

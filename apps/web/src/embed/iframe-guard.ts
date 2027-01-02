@@ -7,16 +7,32 @@ const IFRAME_RESPONSE = "hedera-iframe-response";
 
 type PinnedParent = { origin: string; source: MessageEventSource };
 
+type GramIframeGlobal = typeof globalThis & {
+  __gramAllowIframeWallet?: boolean;
+  __gramIframeQuerySent?: boolean;
+  __gramIframePin?: PinnedParent | null;
+  __gramIframeOriginChanged?: boolean;
+};
+
 let installed = false;
 let consentGranted = false;
-let pinnedParent: PinnedParent | null = null;
-let originChanged = false;
 const answerWaiters = new Set<() => void>();
+const pinListeners = new Set<(origin: string) => void>();
+
+function gramGlobal(): GramIframeGlobal {
+  return globalThis as GramIframeGlobal;
+}
 
 function messageType(data: unknown): string | null {
   if (!data || typeof data !== "object") return null;
   const type = (data as { type?: unknown }).type;
   return typeof type === "string" ? type : null;
+}
+
+function hasMetadata(data: unknown): boolean {
+  if (!data || typeof data !== "object") return false;
+  const metadata = (data as { metadata?: unknown }).metadata;
+  return Boolean(metadata && typeof metadata === "object");
 }
 
 function currentParent(win: Window): Window | null {
@@ -25,6 +41,14 @@ function currentParent(win: Window): Window | null {
   } catch {
     return null;
   }
+}
+
+function pinnedParent(): PinnedParent | null {
+  return gramGlobal().__gramIframePin ?? null;
+}
+
+function originChanged(): boolean {
+  return gramGlobal().__gramIframeOriginChanged === true;
 }
 
 export function embedConsentGranted(): boolean {
@@ -36,39 +60,69 @@ export function grantEmbedConsent(): void {
   // The wallet library posts to window.parent directly. Cross-origin parents
   // cannot be patched, so the library patch reads this flag before querying
   // or sending a pairing URI.
-  (globalThis as typeof globalThis & { __gramAllowIframeWallet?: boolean }).__gramAllowIframeWallet = true;
+  gramGlobal().__gramAllowIframeWallet = true;
+}
+
+export function revokeEmbedConsent(): void {
+  consentGranted = false;
+  gramGlobal().__gramAllowIframeWallet = false;
 }
 
 export function pinnedEmbedParentOrigin(): string | null {
-  return pinnedParent?.origin ?? null;
+  return pinnedParent()?.origin ?? null;
 }
 
 export function embedParentOriginChanged(): boolean {
-  return originChanged;
+  return originChanged();
+}
+
+export function onEmbedParentPinned(listener: (origin: string) => void): () => void {
+  pinListeners.add(listener);
+  const current = pinnedEmbedParentOrigin();
+  if (current) listener(current);
+  return () => pinListeners.delete(listener);
 }
 
 export function embedParentAnswered(win: Window = window): boolean {
-  if (!pinnedParent || originChanged || !isFramedWindow(win)) return false;
+  const pinned = pinnedParent();
+  if (!pinned || originChanged() || !isFramedWindow(win)) return false;
   const parent = currentParent(win);
-  return parent !== null && pinnedParent.source === parent;
+  return parent !== null && pinned.source === parent;
 }
 
 function noteParentAnswer(win: Window, event: MessageEvent): boolean {
-  if (messageType(event.data) !== IFRAME_RESPONSE) return false;
+  if (messageType(event.data) !== IFRAME_RESPONSE || !hasMetadata(event.data)) return false;
   const parent = currentParent(win);
   if (!parent || event.source !== parent) return false;
-  if (pinnedParent) {
-    if (pinnedParent.source !== event.source || pinnedParent.origin !== event.origin) {
-      originChanged = true;
+  const pinned = pinnedParent();
+  if (pinned) {
+    if (pinned.source !== event.source || pinned.origin !== event.origin) {
+      gramGlobal().__gramIframeOriginChanged = true;
       return false;
     }
     return true;
   }
-  pinnedParent = { origin: event.origin, source: event.source };
-  originChanged = false;
+  gramGlobal().__gramIframePin = { origin: event.origin, source: event.source };
+  gramGlobal().__gramIframeOriginChanged = false;
+  for (const listener of pinListeners) listener(event.origin);
   for (const waiter of answerWaiters) waiter();
   answerWaiters.clear();
   return true;
+}
+
+function sendEmbedParentQuery(win: Window): void {
+  if (gramGlobal().__gramIframeQuerySent) return;
+  const parent = currentParent(win);
+  if (!parent || parent === win) return;
+  gramGlobal().__gramIframeQuerySent = true;
+  try {
+    // Discovery carries no pairing URI. "*" is required because the parent
+    // origin is unknown until it answers, and HashPack parents may be opaque
+    // or a custom scheme such as app://, file://, or capacitor://.
+    parent.postMessage({ type: IFRAME_QUERY }, "*");
+  } catch {
+    gramGlobal().__gramIframeQuerySent = false;
+  }
 }
 
 export function waitForEmbedParentAnswer(
@@ -76,18 +130,8 @@ export function waitForEmbedParentAnswer(
   win: Window & typeof globalThis = window,
 ): Promise<boolean> {
   if (embedParentAnswered(win)) return Promise.resolve(true);
-  if (!consentGranted || !isFramedWindow(win) || originChanged) return Promise.resolve(false);
-  const parent = currentParent(win);
-  if (parent && parent !== win) {
-    try {
-      // Discovery carries no pairing URI. "*" is required because the parent
-      // origin is unknown until it answers, and HashPack parents may be opaque
-      // or a custom scheme such as app://, file://, or capacitor://.
-      parent.postMessage({ type: IFRAME_QUERY }, "*");
-    } catch {
-      // The timeout still resolves the wait.
-    }
-  }
+  if (!consentGranted || !isFramedWindow(win) || originChanged()) return Promise.resolve(false);
+  sendEmbedParentQuery(win);
   return new Promise((resolve) => {
     const timer = win.setTimeout(() => {
       answerWaiters.delete(done);
@@ -105,12 +149,10 @@ export function waitForEmbedParentAnswer(
  * Guard iframe pairing for the dedicated embed page.
  *
  * - Pairing starts only after grantEmbedConsent().
- * - A hedera-iframe-response is accepted only from window.parent.
+ * - A hedera-iframe-response is accepted only from window.parent and only with metadata.
  * - The first valid response pins event.origin and event.source.
  * - Later responses that change origin or source are rejected.
- * - The pairing URI is posted to the pinned http(s) origin. "*" is used only
- *   after consent, and only when the pinned origin is opaque or not http(s),
- *   because those values are not valid postMessage targetOrigin values.
+ * - Only one hedera-iframe-query is sent; the wallet library shares that pin.
  */
 export function installEmbedIframeGuard(win: Window & typeof globalThis = window): void {
   if (installed || typeof win === "undefined") return;
@@ -141,10 +183,12 @@ export function installEmbedIframeGuard(win: Window & typeof globalThis = window
       if (!parent || this !== parent) return;
       if (type === IFRAME_QUERY) {
         if (!consentGranted) return;
+        if (gramGlobal().__gramIframeQuerySent) return;
+        gramGlobal().__gramIframeQuerySent = true;
         return post.call(this, message, "*", transfer);
       }
       if (!consentGranted || !embedParentAnswered(win)) return;
-      const target = pairingTargetOrigin(pinnedParent?.origin ?? null);
+      const target = pairingTargetOrigin(pinnedParent()?.origin ?? null);
       if (!target) return;
       return post.call(this, message, target, transfer);
     }
@@ -170,8 +214,11 @@ export function installEmbedIframeGuard(win: Window & typeof globalThis = window
 export function resetEmbedIframeGuardForTests(): void {
   installed = false;
   consentGranted = false;
-  pinnedParent = null;
-  originChanged = false;
   answerWaiters.clear();
-  (globalThis as typeof globalThis & { __gramAllowIframeWallet?: boolean }).__gramAllowIframeWallet = false;
+  pinListeners.clear();
+  const g = gramGlobal();
+  g.__gramAllowIframeWallet = false;
+  g.__gramIframeQuerySent = false;
+  g.__gramIframePin = null;
+  g.__gramIframeOriginChanged = false;
 }
