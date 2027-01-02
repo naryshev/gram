@@ -8,7 +8,7 @@ import { createAuthGuards } from "../auth/middleware.js";
 import { consumeWsTicket, issueWsTicket } from "../auth/tickets.js";
 import { HttpError } from "../errors.js";
 import { rateLimiter } from "../rate-limit.js";
-import { authorizeTopicsBatch } from "../relay/service.js";
+import { authorizeTopicsPartial } from "../relay/service.js";
 import { getReadReceiptsSettings } from "../conversations/receipts.js";
 import { typingService } from "../ws/typing.js";
 
@@ -104,25 +104,53 @@ export const wsRoutes: FastifyPluginAsync<{
           const parsed = WsSubscribeMessageSchema.parse(JSON.parse(raw));
           const hub = opts.runtime.hub;
           const revision = hub.revocationVersion;
-          await authorizeTopicsBatch(opts.db, opts.runtime, parsed.sub, client!.account);
-          hub.subscribe(client!, parsed.sub);
-          // A removal between authorization and subscription must not leave the socket subscribed.
-          if (hub.revocationVersion !== revision) {
-            try {
-              await authorizeTopicsBatch(opts.db, opts.runtime, parsed.sub, client!.account);
-            } catch (err) {
-              for (const topicId of parsed.sub) {
-                try {
-                  await authorizeTopicsBatch(opts.db, opts.runtime, [topicId], client!.account);
-                } catch {
-                  hub.removeClientSubscription(client!, topicId);
-                }
-              }
-              throw err;
-            }
+          const { authorized, denied } = await authorizeTopicsPartial(
+            opts.db,
+            opts.runtime,
+            parsed.sub,
+            client!.account,
+          );
+          if (closed || socket.readyState !== 1) return;
+          if (authorized.length === 0) {
+            socket.send(
+              JSON.stringify({ error: { code: "FORBIDDEN", message: "unauthorized topic" } }),
+            );
+            return;
           }
-          socket.send(JSON.stringify({ type: "sub", topics: parsed.sub }));
+          hub.subscribe(client!, authorized);
+          // A removal between authorization and subscription must not leave the socket subscribed.
+          let finalAuthorized = authorized;
+          const finalDenied = [...denied];
+          if (hub.revocationVersion !== revision) {
+            const recheck = await authorizeTopicsPartial(
+              opts.db,
+              opts.runtime,
+              authorized,
+              client!.account,
+            );
+            if (closed || socket.readyState !== 1) return;
+            for (const topicId of recheck.denied) {
+              hub.removeClientSubscription(client!, topicId);
+              finalDenied.push(topicId);
+            }
+            finalAuthorized = recheck.authorized;
+          }
+          if (closed || socket.readyState !== 1) return;
+          if (finalAuthorized.length === 0) {
+            socket.send(
+              JSON.stringify({ error: { code: "FORBIDDEN", message: "unauthorized topic" } }),
+            );
+            return;
+          }
+          socket.send(
+            JSON.stringify({
+              type: "sub",
+              topics: finalAuthorized,
+              ...(finalDenied.length > 0 ? { denied: finalDenied } : {}),
+            }),
+          );
         } catch (err) {
+          if (closed || socket.readyState !== 1) return;
           if (err instanceof HttpError && err.code === "RATE_LIMITED") {
             socket.send(JSON.stringify({ error: { code: "RATE_LIMITED", message: err.message } }));
             return;
@@ -150,20 +178,21 @@ export const wsRoutes: FastifyPluginAsync<{
         if (!query.ticket) throw new Error("missing ticket");
         const claims = await consumeWsTicket(opts.db, query.ticket);
         if (closed) return;
-        client = opts.runtime.hub.add(socket, claims.account, claims.deviceId);
+        const added = opts.runtime.hub.add(socket, claims.account, claims.deviceId);
         // Load privacy before processing subscriptions, retrying if a toggle raced the read.
         for (;;) {
           const version = opts.runtime.hub.privacyVersion;
           const settings = await getReadReceiptsSettings(opts.db, claims.account);
+          if (closed) return;
           if (version === opts.runtime.hub.privacyVersion) {
-            client.readReceipts = settings.readReceipts;
+            added.readReceipts = settings.readReceipts;
             break;
           }
-          if (closed) return;
         }
         if (closed) return;
-        for (const raw of pending) handle(raw);
-        pending.length = 0;
+        client = added;
+        const queued = pending.splice(0, pending.length);
+        for (const raw of queued) handle(raw);
       } catch (err) {
         closed = true;
         aliveSockets.delete(socket);
