@@ -271,6 +271,7 @@ import { withPaymentSendLock } from "./payment-lock.js";
 import { indexedDbKeyStore, type DeviceKeyStore } from "./keystore-idb.js";
 import { createMirrorClient, paymentRedemptionKey, type MirrorClient } from "./mirror.js";
 import {
+  MlsKeyPackageBindingError,
   MlsPolicyError,
   accountsFromState,
   accountsFromWelcomeBody,
@@ -866,6 +867,14 @@ function defaultBlobStore(): BlobStore {
 
 function utcStamp(date: Date): string {
   return date.toISOString().replace(/\.\d{3}Z$/, "Z");
+}
+
+function skipRejectedKeyPackage(
+  binding: { account: string; deviceId: string },
+  cause: unknown,
+): void {
+  if (!(cause instanceof MlsKeyPackageBindingError)) throw cause;
+  console.warn(`[gram] skipped KeyPackage for account ${binding.account} device ${binding.deviceId}`);
 }
 
 function nonceHex(): string {
@@ -5412,8 +5421,8 @@ export function createChatService(
             }),
           );
           inboxes.push(binding.inboxTopic);
-        } catch {
-          // Skip a KeyPackage that does not match this verified device.
+        } catch (cause) {
+          skipRejectedKeyPackage(binding, cause);
         }
       }
       if (peerDevices.length === 0) {
@@ -10033,8 +10042,8 @@ export function createChatService(
           });
           accountInboxes.push(binding.inboxTopic);
           accountDevices.push(imported);
-        } catch {
-          // Skip a KeyPackage that does not match this verified device.
+        } catch (cause) {
+          skipRejectedKeyPackage(binding, cause);
         }
       }
       if (accountDevices.length === 0) {
