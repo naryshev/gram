@@ -184,23 +184,131 @@ describe("app headers", () => {
 });
 
 describe("backend golden vectors", () => {
-  it("reproduces every app-signed-texts vector when the fixture is present", () => {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const candidates = [
-      join(here, "fixtures/app-signed-texts.json"),
-      join(here, "../../../apps/api/test/fixtures/app-signed-texts.json"),
-    ];
-    const fixturePath = candidates.find((path) => existsSync(path));
-    if (!fixturePath) {
-      // feat/msg-1-app-registry was not on origin when this suite was written.
-      expect(fixturePath).toBeUndefined();
-      return;
-    }
-    const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as {
-      sourceSha?: string;
-      vectors?: Array<{ name: string; fields: Record<string, unknown>; text: string }>;
+  const fixturePath = join(dirname(fileURLToPath(import.meta.url)), "fixtures/app-signed-texts.json");
+  const fixture = JSON.parse(readFileSync(fixturePath, "utf8")) as {
+    domain: string;
+    registration: {
+      input: {
+        appId: string;
+        account: string;
+        name: string;
+        domains: string[];
+        nonce: string;
+        expiresAt: string;
+      };
+      text: string;
     };
-    expect(fixture.sourceSha ?? fixture).toBeTruthy();
-    expect(fixture.vectors?.length ?? 0).toBeGreaterThan(0);
+    admin: Array<{
+      input: {
+        action: "approve" | "reject" | "suspend";
+        appId: string;
+        revision: number;
+        capabilities: string[];
+        nonce: string;
+        expiresAt: string;
+      };
+      text: string;
+    }>;
+    manage: {
+      input: {
+        appId: string;
+        action: "issue_key";
+        revision: number;
+        scopes: string[];
+        nonce: string;
+        expiresAt: string;
+      };
+      requestHashInput: string;
+      requestHash: string;
+      text: string;
+    };
+    revokeAll: {
+      input: { appId: string; ownerAccount: string; nonce: string; expiresAt: string };
+      text: string;
+    };
+  };
+
+  it("records the Backend source SHA next to the copied fixture", () => {
+    const readme = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "fixtures/README.md"), "utf8");
+    expect(readme).toContain("f9019500ab9b86013a44bfd10ef789b8c0288b75");
+    expect(existsSync(fixturePath)).toBe(true);
+  });
+
+  it("byte-compares registration and revoke-all builders and round-trips the parsers", () => {
+    const registration = buildAppRegistrationText({ server: fixture.domain, ...fixture.registration.input });
+    expect(registration).toBe(fixture.registration.text);
+    const parsedRegistration = parseAppRegistrationText(fixture.registration.text);
+    expect(parsedRegistration).not.toBeNull();
+    expect(buildAppRegistrationText(parsedRegistration!)).toBe(fixture.registration.text);
+
+    const revoke = buildAppKeysRevokeAllText({ server: fixture.domain, ...fixture.revokeAll.input });
+    expect(revoke).toBe(fixture.revokeAll.text);
+    const parsedRevoke = parseAppKeysRevokeAllText(fixture.revokeAll.text);
+    expect(parsedRevoke).not.toBeNull();
+    expect(buildAppKeysRevokeAllText(parsedRevoke!)).toBe(fixture.revokeAll.text);
+  });
+
+  it("byte-compares each admin vector from the fixture input and round-trips the parser", () => {
+    const mismatches: string[] = [];
+    for (const row of fixture.admin) {
+      try {
+        const text = buildAppAdminText({
+          server: fixture.domain,
+          action: row.input.action,
+          appId: row.input.appId,
+          revision: row.input.revision,
+          capabilities: row.input.capabilities as never,
+          nonce: row.input.nonce,
+          expiresAt: row.input.expiresAt,
+        });
+        if (text !== row.text) {
+          mismatches.push(`${row.input.action} text: expected ${row.text} got ${text}`);
+        }
+      } catch (error) {
+        mismatches.push(
+          `${row.input.action} builder input capabilities=${JSON.stringify(row.input.capabilities)}: expected text ${row.text} got ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      const parsed = parseAppAdminText(row.text);
+      expect(parsed, row.input.action).not.toBeNull();
+      expect(
+        buildAppAdminText({
+          server: parsed!.server,
+          action: parsed!.action,
+          appId: parsed!.appId,
+          revision: parsed!.revision,
+          capabilities: parsed!.capabilities,
+          nonce: parsed!.nonce,
+          expiresAt: parsed!.expiresAt,
+        }),
+      ).toBe(row.text);
+    }
+    expect(mismatches).toEqual([]);
+  });
+
+  it("byte-compares the manage vector, including the issue_key request hash", () => {
+    expect(JSON.stringify(["scopes", [...fixture.manage.input.scopes].sort()])).toBe(fixture.manage.requestHashInput);
+    let requestHash: string;
+    try {
+      requestHash = appManageRequestHash({ action: "issue_key", scopes: fixture.manage.input.scopes });
+    } catch (error) {
+      expect.fail(
+        `issue_key scopes=${JSON.stringify(fixture.manage.input.scopes)}: expected requestHash ${fixture.manage.requestHash} got ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    expect(requestHash).toBe(fixture.manage.requestHash);
+    const text = buildAppManageText({
+      server: fixture.domain,
+      appId: fixture.manage.input.appId,
+      action: fixture.manage.input.action,
+      revision: fixture.manage.input.revision,
+      requestHash: fixture.manage.requestHash,
+      nonce: fixture.manage.input.nonce,
+      expiresAt: fixture.manage.input.expiresAt,
+    });
+    expect(text).toBe(fixture.manage.text);
+    const parsed = parseAppManageText(fixture.manage.text);
+    expect(parsed).not.toBeNull();
+    expect(buildAppManageText(parsed!)).toBe(fixture.manage.text);
   });
 });
