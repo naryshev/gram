@@ -14,7 +14,9 @@ import {
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { verifyDeviceSignature } from "../src/auth/crypto.js";
-import { isUsableEd25519Key } from "../src/crypto/ed25519.js";
+import { isUsableEd25519Key, verifyStrictEd25519 } from "../src/crypto/ed25519.js";
+import { issueTokens } from "../src/auth/service.js";
+import { consumeWsTicket, issueWsTicket } from "../src/auth/tickets.js";
 import { verifyWalletSignature } from "../src/crypto/wallet.js";
 import { devicePrepares, devices, refreshTokens } from "../src/db/schema.js";
 import {
@@ -426,6 +428,151 @@ describe("legacy Ed25519 small-order hardening", () => {
         key: { type: "ED25519", keyHex: wallet.keyHex },
       }),
     ).toBe(false);
+  });
+
+  it.each(WEAK_KEYS)("rejects pre-existing sessions of stored weak device %s", async (hex) => {
+    const { account } = fixture();
+    const weak = weakDevice(hex);
+    await insertActiveDevice(ctx.db, account, weak as ReturnType<typeof generateDevice>);
+    try {
+      // Simulate tokens issued before the hardening.
+      const tokens = await issueTokens(
+        ctx.db,
+        ctx.config.jwtSecret,
+        account,
+        weak.devicePk,
+        weak.deviceId,
+      );
+      const before = await ctx.db
+        .select()
+        .from(refreshTokens)
+        .where(eq(refreshTokens.account, account));
+      const expected = {
+        error: {
+          code: "DEVICE_NOT_ACTIVE",
+          message: "device is not an active device of this account",
+        },
+      };
+
+      const access = await ctx.app.inject({
+        method: "GET",
+        url: "/__test/session",
+        headers: { authorization: "Bearer " + tokens.access },
+      });
+      expect(access.statusCode, access.body).toBe(401);
+      expect(access.json()).toMatchObject(expected);
+
+      seq += 1;
+      const refresh = await ctx.app.inject({
+        method: "POST",
+        url: "/v1/auth/refresh",
+        remoteAddress: "10.40.0." + ((seq % 250) + 1),
+        headers: { authorization: "Bearer " + tokens.refresh },
+      });
+      expect(refresh.statusCode, refresh.body).toBe(401);
+      expect(refresh.json()).toMatchObject(expected);
+      expect(refresh.json().access).toBeUndefined();
+      expect(refresh.json().refresh).toBeUndefined();
+      expect(
+        await ctx.db.select().from(refreshTokens).where(eq(refreshTokens.account, account)),
+      ).toEqual(before);
+
+      const ticket = await issueWsTicket(ctx.db, {
+        account,
+        deviceId: weak.deviceId,
+        devicePk: weak.devicePk,
+      });
+      await expect(consumeWsTicket(ctx.db, ticket.ticket)).rejects.toMatchObject({
+        status: 401,
+      });
+    } finally {
+      await ctx.db.delete(refreshTokens).where(eq(refreshTokens.account, account));
+      await removeDevice(weak);
+    }
+  });
+
+  it("allows access and refresh for a device with a valid key", async () => {
+    const { account } = fixture();
+    const device = generateDevice();
+    await insertActiveDevice(ctx.db, account, device);
+    const tokens = await issueTokens(
+      ctx.db,
+      ctx.config.jwtSecret,
+      account,
+      device.devicePk,
+      device.deviceId,
+    );
+    const access = await ctx.app.inject({
+      method: "GET",
+      url: "/__test/session",
+      headers: { authorization: "Bearer " + tokens.access },
+    });
+    expect(access.statusCode, access.body).toBe(200);
+    const refresh = await ctx.app.inject({
+      method: "POST",
+      url: "/v1/auth/refresh",
+      remoteAddress: "10.41.0.1",
+      headers: { authorization: "Bearer " + tokens.refresh },
+    });
+    expect(refresh.statusCode, refresh.body).toBe(200);
+    expect((refresh.json() as { access: string }).access).toBeTruthy();
+  });
+
+  it.each(WEAK_KEYS)(
+    "prepare rejects weak mirror account key %s without side effects",
+    async (hex) => {
+      const { account } = fixture();
+      const createTopic = vi.spyOn(ctx.runtime.relay, "createTopic");
+      try {
+        for (const keyHex of [hex, "302a300506032b6570032100" + hex, "0x" + hex]) {
+          ctx.fakeRelay.setAccountKey(account, { type: "ED25519", keyHex });
+          const res = await post("/v1/devices/prepare", {
+            account,
+            devicePk: generateDevice().devicePk,
+          });
+          expect(res.statusCode, res.body).toBe(400);
+          expect(res.json()).toMatchObject({
+            error: { code: "INVALID_REQUEST", message: "account key is missing or unsupported" },
+          });
+        }
+        expect(createTopic).not.toHaveBeenCalled();
+        expect(
+          await ctx.db.select().from(devicePrepares).where(eq(devicePrepares.account, account)),
+        ).toHaveLength(0);
+      } finally {
+        createTopic.mockRestore();
+      }
+    },
+  );
+
+  it("prepare accepts an ECDSA mirror account key", async () => {
+    const { account } = fixture();
+    const publicKey = secp256k1.getPublicKey(secp256k1.utils.randomSecretKey(), true);
+    ctx.fakeRelay.setAccountKey(account, {
+      type: "ECDSA_SECP256K1",
+      keyHex: Buffer.from(publicKey).toString("hex"),
+    });
+    const res = await post("/v1/devices/prepare", { account, devicePk: generateDevice().devicePk });
+    expect(res.statusCode, res.body).toBe(200);
+  });
+
+  it("rejects a non-canonical R that ZIP215 verification accepts", () => {
+    // R is encoded non-canonically (y = p, with the sign bit set).
+    // The public key itself is a valid, canonical Ed25519 key.
+    const key = Uint8Array.from(
+      Buffer.from("ef4f62f8479733ad879cfaced3c89a9c39dd4fc795ef2efa1c3eafe4d729a081", "hex"),
+    );
+    const signature = Uint8Array.from(
+      Buffer.from(
+        "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff" +
+          "2bf26a03f5958fa28332d76516d85f2f25dd2d95223aa8481d5191a9ad1c1e09",
+        "hex",
+      ),
+    );
+    const message = new TextEncoder().encode("zip215 regression 0");
+    expect(isUsableEd25519Key(key)).toBe(true);
+    expect(ed25519.verify(signature, message, key, { zip215: true })).toBe(true);
+    expect(verifyStrictEd25519(key, message, signature)).toBe(false);
   });
 
   it("keeps legacy ECDSA wallet verification", () => {

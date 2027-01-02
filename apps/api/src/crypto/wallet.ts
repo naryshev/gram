@@ -84,6 +84,15 @@ export function verifyWalletSignature(input: {
   return false;
 }
 
+/** Checks the same raw mirror key that legacy wallet signature verification uses. */
+export function isUsableWalletEd25519Key(keyHex: string): boolean {
+  try {
+    return isUsableEd25519Key(Uint8Array.from(PublicKey.fromStringED25519(keyHex).toBytesRaw()));
+  } catch {
+    return false;
+  }
+}
+
 export function keyTypeFromMirror(key: AccountKey): "ed25519" | "ecdsa" | null {
   if (key.type === "ED25519") return "ed25519";
   if (key.type === "ECDSA_SECP256K1") return "ecdsa";

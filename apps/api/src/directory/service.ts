@@ -25,7 +25,7 @@ import { deviceIdFromPk } from "../auth/crypto.js";
 import { revokeDeviceTokens } from "../auth/service.js";
 import { persistSubmit } from "../relay/cache.js";
 import type { ApiRuntime } from "../runtime.js";
-import { keyTypeFromMirror, verifyWalletSignature } from "../crypto/wallet.js";
+import { isUsableWalletEd25519Key, keyTypeFromMirror, verifyWalletSignature } from "../crypto/wallet.js";
 import type { WsHub } from "../ws/hub.js";
 import {
   resolveDeviceLabel,
@@ -104,7 +104,10 @@ export async function prepareDevice(
   // Reject unusable device keys before any relay lookup or topic creation.
   hexFromPk(devicePk);
   const key = await runtime.relay.getAccountKey(account);
-  if (key.type === "UNSUPPORTED") {
+  if (
+    key.type === "UNSUPPORTED" ||
+    (key.type === "ED25519" && !isUsableWalletEd25519Key(key.keyHex))
+  ) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "account key is missing or unsupported");
   }
   const existingPk = await db.select().from(devices).where(eq(devices.devicePk, devicePk)).limit(1);
