@@ -8,4 +8,4 @@
    `VITE_REOWN_PROJECT_ID=... pnpm --filter @gram/web build`
 4. Run `VITE_REOWN_PROJECT_ID=... pnpm --filter @gram/web test:e2e`.
 
-CI does the same in `.github/workflows/embed-e2e.yml` on `ubuntu-24.04`, because Playwright 1.57 cannot install Chromium on `ubuntu-26.04`. The workflow reads `VITE_REOWN_PROJECT_ID` from the repository secret of that name.
+CI does the same in `.github/workflows/embed-e2e.yml` on `ubuntu-24.04`, because Playwright 1.57 cannot install Chromium on `ubuntu-26.04`. The workflow uses the `VITE_REOWN_PROJECT_ID` repository secret when it is set. Otherwise it uses the public Reown project ID that `app.usegram.app` already ships.
