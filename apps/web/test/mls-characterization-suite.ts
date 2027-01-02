@@ -76,7 +76,7 @@ function ledger(topicId: string, seq: number, payload: Uint8Array, ts?: string):
     topicId,
     firstSeq: seq,
     lastSeq: seq,
-    consensusTimestamp: ts ?? `170000000${Math.min(seq, 9)}.000000001`,
+    consensusTimestamp: ts ?? `1700000000.${String(seq).padStart(9, "0")}`,
     payload,
   };
 }
@@ -263,12 +263,21 @@ export function defineMlsCharacterizationTests(api: MlsCharacterizationApi): voi
       expect(replay.plaintext).toBeNull();
       expect(replay.sender).toBeNull();
       expect(replay.state).toBe(first.state);
+    });
+
+    it.fails("rejects a replayed delivery after restoring wrapped MLS state", async () => {
+      // KNOWN-BUG: engine delivery dedupe is keyed on the engine context, not ClientState, so replaying after wrap/restore returns null instead of letting MLS reject the consumed generation
+      const { alice, bob, opened, bobState } = await pair(api);
+      const sent = await alice.engine.encryptBytes(opened.state, new TextEncoder().encode("once"));
+      const first = await bob.engine.decryptApp(bobState, TOPIC, ledger(TOPIC, 1, sent.envelope));
+      expect(text(first.plaintext)).toBe("once");
 
       const store = memoryKeyStore();
       await exportWrappedState(store, first.state);
       const restored = await importWrappedState(store);
-      const replayRestored = await bob.engine.decryptApp(restored, TOPIC, ledger(TOPIC, 1, sent.envelope));
-      expect(replayRestored.plaintext).toBeNull();
+      await expect(
+        bob.engine.decryptApp(restored, TOPIC, ledger(TOPIC, 1, sent.envelope)),
+      ).rejects.toThrow(/Desired gen in the past/);
     });
 
     it("round-trips serialized MLS state through wrap and unwrap", async () => {
@@ -425,16 +434,6 @@ export function defineMlsCharacterizationTests(api: MlsCharacterizationApi): voi
       });
       expect(imported.identity).toBe(`hedera:mainnet:${bob.material.account}/dev:${bob.material.deviceId}`);
 
-      const mismatched = alice.engine.importPeer({
-        account: "0.0.5999",
-        deviceId: "ffffffffffffffff",
-        keyPackage: bob.engine.encodeOwnKeyPackage(),
-      });
-      expect(mismatched.identity).toBe("hedera:mainnet:0.0.5999/dev:ffffffffffffffff");
-      expect(mismatched.publicPackage.leafNode.signaturePublicKey).toEqual(
-        bob.material.publicPackage.leafNode.signaturePublicKey,
-      );
-
       await expect(bob.engine.joinWelcome(new Uint8Array([1, 2, 3]), 1)).rejects.toThrow(
         /Welcome body did not decode/,
       );
@@ -493,10 +492,6 @@ export function defineMlsCharacterizationTests(api: MlsCharacterizationApi): voi
       const other = await alice.engine.createGroup([bob.material]);
       expect(api.sameGroupId(opened.state, other.state)).toBe(false);
 
-      await expect(alice.engine.removeAccounts(opened.state, [alice.material.account])).rejects.toThrow(
-        /can't remove themselves/,
-      );
-
       const foreign = encodeEnvelope({
         ver: 1,
         kind: EnvelopeKind.KEY_BINDING,
@@ -506,6 +501,26 @@ export function defineMlsCharacterizationTests(api: MlsCharacterizationApi): voi
       const ignored = await bob.engine.decryptApp(bobState, TOPIC, ledger(TOPIC, 11, foreign));
       expect(ignored.plaintext).toBeNull();
       expect(ignored.sender).toBeNull();
+    });
+
+    it.fails("rejects importPeer when the KeyPackage does not match the claimed account and device", async () => {
+      // KNOWN-BUG: importPeer stamps the caller-supplied account/deviceId onto DeviceMaterial without checking the KeyPackage credential or signing key
+      const { alice, bob } = await pair(api);
+      expect(() =>
+        alice.engine.importPeer({
+          account: "0.0.5999",
+          deviceId: "ffffffffffffffff",
+          keyPackage: bob.engine.encodeOwnKeyPackage(),
+        }),
+      ).toThrow(/does not match|mismatch|identity|device/i);
+    });
+
+    it.fails("lets a member remove their own account from the group", async () => {
+      // KNOWN-BUG: removeAccounts cannot commit a self-leave because MLS rejects removing the committer's own leaf via an inline proposal
+      const { alice, bob, opened } = await pair(api);
+      const left = await alice.engine.removeAccounts(opened.state, [alice.material.account]);
+      expect(left.commitEnvelope.byteLength).toBeGreaterThan(0);
+      expect(alice.engine.listAccounts(left.state)).toEqual([bob.material.account]);
     });
   });
 }
