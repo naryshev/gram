@@ -1,4 +1,11 @@
-import type { AccountId, BindingInput, DeviceResetFields, Network, RevocationInput } from "@gram/protocol";
+import type {
+  AccountId,
+  AppManageMutation,
+  BindingInput,
+  DeviceResetFields,
+  Network,
+  RevocationInput,
+} from "@gram/protocol";
 import type { WalletSession } from "./interfaces.js";
 
 export interface HederaWalletSession extends WalletSession {
@@ -52,6 +59,36 @@ export interface WalletConnectLifecycle {
     input: DeviceResetFields,
     options?: { signal?: AbortSignal },
   ): Promise<{ signatureMapB64url: string; text: string }>;
+  signAppAdmin(
+    accountId: string,
+    text: string,
+    options: { gesture: { readonly createdAt: number }; signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  signAppRegistration(
+    accountId: string,
+    text: string,
+    options: { gesture: { readonly createdAt: number }; signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  signAppManage(
+    accountId: string,
+    text: string,
+    options: { gesture: { readonly createdAt: number }; signal?: AbortSignal; mutation?: AppManageMutation },
+  ): Promise<{ signatureMapB64url: string }>;
+  signAppKeysRevokeAll(
+    accountId: string,
+    text: string,
+    options: { gesture: { readonly createdAt: number }; signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  signBusinessDeviceRegistration(
+    accountId: string,
+    text: string,
+    options: { gesture: { readonly createdAt: number }; signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
+  signBusinessDevicesRevokeAll(
+    accountId: string,
+    text: string,
+    options: { gesture: { readonly createdAt: number }; signal?: AbortSignal },
+  ): Promise<{ signatureMapB64url: string }>;
 }
 
 export function isHederaWalletSession(session: WalletSession): session is HederaWalletSession {

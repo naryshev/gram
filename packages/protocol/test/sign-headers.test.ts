@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   HISTORY_BACKUP_HEADER,
   HISTORY_BACKUP_PREFIX,
+  WALLET_SIGN_KNOWN_HEADERS,
   WALLET_SIGN_MAX_BYTES,
   isWalletSignText,
   parseDeviceResetText,
@@ -14,6 +15,13 @@ describe("wallet sign text rules", () => {
   it("exports one history-backup header", () => {
     expect(HISTORY_BACKUP_HEADER).toBe("gram: history-backup v1");
     expect(HISTORY_BACKUP_PREFIX).toBe("gram: history-backup v1\n");
+    expect(WALLET_SIGN_KNOWN_HEADERS).toContain("gram/app/admin/v1");
+    expect(WALLET_SIGN_KNOWN_HEADERS).toContain("gram: register app v1");
+    expect(WALLET_SIGN_KNOWN_HEADERS).toContain("gram/app/manage/v1");
+    expect(WALLET_SIGN_KNOWN_HEADERS).toContain("gram/app/keys/revoke-all/v1");
+    expect(WALLET_SIGN_KNOWN_HEADERS).toContain("gram: register business server device v1");
+    expect(WALLET_SIGN_KNOWN_HEADERS).toContain("gram/business-devices/revoke-all/v1");
+    expect(WALLET_SIGN_KNOWN_HEADERS).not.toContain("gram/notify/admin/v1");
   });
 
   it("accepts printable ASCII plus LF and rejects controls and oversized text", () => {

@@ -1,16 +1,32 @@
 import {
   HISTORY_BACKUP_HEADER,
   HISTORY_BACKUP_PREFIX,
+  APP_ADMIN_HEADER,
+  APP_KEYS_REVOKE_ALL_HEADER,
+  APP_MANAGE_HEADER,
+  APP_REGISTRATION_HEADER,
+  BUSINESS_DEVICES_REVOKE_ALL_HEADER,
+  BUSINESS_DEVICE_REGISTRATION_HEADER,
+  appManageRequestHash,
   buildBindingText,
   buildDeviceResetText,
   buildRevocationText,
   decodeSignatureBase64Url,
+  isAppWalletSignText,
   isWalletSignText,
+  parseAppAdminText,
+  parseAppKeysRevokeAllText,
+  parseAppManageText,
+  parseAppRegistrationText,
   parseBindingText,
+  parseBusinessDeviceRegistrationText,
+  parseBusinessDevicesRevokeAllText,
   parseDeviceResetText,
   parseManageDevicesListText,
   parseRevocationText,
   parseWalletSigninMessage,
+  walletSignHeaderOf,
+  type AppManageMutation,
   type BindingInput,
   type DeviceResetFields,
   type RevocationInput,
@@ -124,7 +140,22 @@ export type WalletGesturePurpose =
   | "revocation"
   | "login"
   | "manage-devices"
-  | "device-reset";
+  | "device-reset"
+  | "app-admin"
+  | "app-registration"
+  | "app-manage"
+  | "app-keys-revoke-all"
+  | "business-device-registration"
+  | "business-devices-revoke-all";
+
+export interface AppWalletSignOptions {
+  gesture: { readonly createdAt: number };
+  signal?: AbortSignal;
+}
+
+export interface AppManageSignOptions extends AppWalletSignOptions {
+  mutation?: AppManageMutation;
+}
 
 type GestureRecord = {
   accountId: string;
@@ -1180,6 +1211,7 @@ function assertWalletSignText(text: string): void {
 
 function assertHistoryBackupText(text: string): void {
   if (!isWalletSignText(text)) throw new HistoryBackupSignError();
+  if (isAppWalletSignText(text)) throw new HistoryBackupSignError();
   if (!text.startsWith(HISTORY_BACKUP_PREFIX)) throw new HistoryBackupSignError();
   const lines = text.split("\n");
   for (let i = 1; i < lines.length; i++) {
@@ -1369,6 +1401,9 @@ export async function signLoginMessage(
 ): Promise<{ signatureMapB64url: string }> {
   const parsed = parseAccountId(accountId);
   if (!parsed.ok) throw new Error(parsed.message);
+  if (isAppWalletSignText(messageString) || walletSignHeaderOf(messageString) !== "gram: sign in and link device") {
+    throw new Error("Wallet sign-in requires the canonical v2 challenge message.");
+  }
   const fields = parseWalletSigninMessage(messageString);
   if (!fields) throw new Error("Wallet sign-in requires the canonical v2 challenge message.");
   requireAccountMatch(parsed.accountId, fields.account);
@@ -1412,6 +1447,9 @@ export async function signManageDevices(
 ): Promise<{ signatureMapB64url: string }> {
   const parsed = parseAccountId(accountId);
   if (!parsed.ok) throw new Error(parsed.message);
+  if (isAppWalletSignText(messageString)) {
+    throw new Error("Device management requires a canonical challenge message.");
+  }
   const list = parseManageDevicesListText(messageString);
   const revoke = parseRevocationText(messageString);
   if (!list && !revoke) throw new Error("Device management requires a canonical challenge message.");
@@ -1456,6 +1494,137 @@ export async function signHistoryBackupMessage(
   const bytes = new TextEncoder().encode(text);
   const signed = await signMessageInternal(parsed.accountId, bytes, options);
   return signed.raw;
+}
+
+function requireAppGesture(
+  gesture: { readonly createdAt: number } | undefined,
+  accountId: string,
+  purpose: WalletGesturePurpose,
+): void {
+  consumeWalletGesture(gesture, accountId, purpose);
+}
+
+async function signParsedAppText(
+  accountId: string,
+  text: string,
+  options: AppWalletSignOptions,
+  purpose: WalletGesturePurpose,
+): Promise<{ signatureMapB64url: string }> {
+  requireAppGesture(options.gesture, accountId, purpose);
+  const signed = await signMessageInternal(accountId, new TextEncoder().encode(text), {
+    signal: options.signal,
+  });
+  return { signatureMapB64url: signed.signatureMapB64url };
+}
+
+/** Sign an app admin approve, reject, or suspend challenge. */
+export async function signAppAdmin(
+  accountId: string,
+  text: string,
+  options: AppWalletSignOptions,
+): Promise<{ signatureMapB64url: string }> {
+  const parsed = parseAccountId(accountId);
+  if (!parsed.ok) throw new Error(parsed.message);
+  if (walletSignHeaderOf(text) !== APP_ADMIN_HEADER) {
+    throw new Error("App admin signing requires the canonical gram/app/admin/v1 challenge.");
+  }
+  const fields = parseAppAdminText(text);
+  if (!fields) throw new Error("App admin signing requires the canonical gram/app/admin/v1 challenge.");
+  return signParsedAppText(parsed.accountId, text, options, "app-admin");
+}
+
+/** Sign a new-app registration challenge. The account line must match `accountId`. */
+export async function signAppRegistration(
+  accountId: string,
+  text: string,
+  options: AppWalletSignOptions,
+): Promise<{ signatureMapB64url: string }> {
+  const parsed = parseAccountId(accountId);
+  if (!parsed.ok) throw new Error(parsed.message);
+  if (walletSignHeaderOf(text) !== APP_REGISTRATION_HEADER) {
+    throw new Error("App registration signing requires the canonical 10-line registration text.");
+  }
+  const fields = parseAppRegistrationText(text);
+  if (!fields) throw new Error("App registration signing requires the canonical 10-line registration text.");
+  requireAccountMatch(parsed.accountId, fields.account);
+  return signParsedAppText(parsed.accountId, text, options, "app-registration");
+}
+
+/**
+ * Sign an owner manage challenge. When `mutation` is passed, requestHash is
+ * recomputed locally and must match the challenge.
+ */
+export async function signAppManage(
+  accountId: string,
+  text: string,
+  options: AppManageSignOptions,
+): Promise<{ signatureMapB64url: string }> {
+  const parsed = parseAccountId(accountId);
+  if (!parsed.ok) throw new Error(parsed.message);
+  if (walletSignHeaderOf(text) !== APP_MANAGE_HEADER) {
+    throw new Error("App manage signing requires the canonical gram/app/manage/v1 challenge.");
+  }
+  const fields = parseAppManageText(text);
+  if (!fields) throw new Error("App manage signing requires the canonical gram/app/manage/v1 challenge.");
+  if (options.mutation) {
+    if (options.mutation.action !== fields.action || appManageRequestHash(options.mutation) !== fields.requestHash) {
+      throw new Error("App manage requestHash does not match the mutation.");
+    }
+  }
+  return signParsedAppText(parsed.accountId, text, options, "app-manage");
+}
+
+/** Sign an owner key revoke-all challenge. The owner account must match `accountId`. */
+export async function signAppKeysRevokeAll(
+  accountId: string,
+  text: string,
+  options: AppWalletSignOptions,
+): Promise<{ signatureMapB64url: string }> {
+  const parsed = parseAccountId(accountId);
+  if (!parsed.ok) throw new Error(parsed.message);
+  if (walletSignHeaderOf(text) !== APP_KEYS_REVOKE_ALL_HEADER) {
+    throw new Error("App key revoke-all signing requires the canonical gram/app/keys/revoke-all/v1 challenge.");
+  }
+  const fields = parseAppKeysRevokeAllText(text);
+  if (!fields) throw new Error("App key revoke-all signing requires the canonical gram/app/keys/revoke-all/v1 challenge.");
+  requireAccountMatch(parsed.accountId, fields.ownerAccount);
+  return signParsedAppText(parsed.accountId, text, options, "app-keys-revoke-all");
+}
+
+/** Sign a business server device registration challenge. */
+export async function signBusinessDeviceRegistration(
+  accountId: string,
+  text: string,
+  options: AppWalletSignOptions,
+): Promise<{ signatureMapB64url: string }> {
+  const parsed = parseAccountId(accountId);
+  if (!parsed.ok) throw new Error(parsed.message);
+  if (walletSignHeaderOf(text) !== BUSINESS_DEVICE_REGISTRATION_HEADER) {
+    throw new Error("Business device registration requires the canonical business binding text.");
+  }
+  const fields = parseBusinessDeviceRegistrationText(text);
+  if (!fields) throw new Error("Business device registration requires the canonical business binding text.");
+  requireAccountMatch(parsed.accountId, fields.account);
+  return signParsedAppText(parsed.accountId, text, options, "business-device-registration");
+}
+
+/** Sign a business-devices revoke-all challenge. The owner account must match `accountId`. */
+export async function signBusinessDevicesRevokeAll(
+  accountId: string,
+  text: string,
+  options: AppWalletSignOptions,
+): Promise<{ signatureMapB64url: string }> {
+  const parsed = parseAccountId(accountId);
+  if (!parsed.ok) throw new Error(parsed.message);
+  if (walletSignHeaderOf(text) !== BUSINESS_DEVICES_REVOKE_ALL_HEADER) {
+    throw new Error("Business device revoke-all requires the canonical gram/business-devices/revoke-all/v1 challenge.");
+  }
+  const fields = parseBusinessDevicesRevokeAllText(text);
+  if (!fields) {
+    throw new Error("Business device revoke-all requires the canonical gram/business-devices/revoke-all/v1 challenge.");
+  }
+  requireAccountMatch(parsed.accountId, fields.ownerAccount);
+  return signParsedAppText(parsed.accountId, text, options, "business-devices-revoke-all");
 }
 
 async function signMessageInternal(
@@ -2170,6 +2339,12 @@ export function createWalletConnectConnector(
     },
     signLoginMessage,
     signHistoryBackupMessage,
+    signAppAdmin,
+    signAppRegistration,
+    signAppManage,
+    signAppKeysRevokeAll,
+    signBusinessDeviceRegistration,
+    signBusinessDevicesRevokeAll,
   };
 }
 
