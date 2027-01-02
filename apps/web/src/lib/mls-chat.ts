@@ -61,14 +61,29 @@ export interface SyncMembersResult {
 export interface CommitPolicy {
   isDm: boolean;
   revoked: Set<string>;
-  admins?: Set<string>;
 }
 
+export type MlsPolicyErrorCode = "UNAUTHORIZED_ADD" | "MISSING_REVOCATION";
+
 export class MlsPolicyError extends Error {
-  constructor(message: string) {
+  readonly code: MlsPolicyErrorCode;
+  readonly missingDevices: string[];
+
+  constructor(
+    message: string,
+    code: MlsPolicyErrorCode = "UNAUTHORIZED_ADD",
+    missingDevices: string[] = [],
+  ) {
     super(message);
     this.name = "MlsPolicyError";
+    this.code = code;
+    this.missingDevices = missingDevices;
   }
+}
+
+export interface MlsMembershipChange {
+  addedAccounts: string[];
+  removedAccounts: string[];
 }
 
 export interface MlsEngine {
@@ -98,7 +113,12 @@ export interface MlsEngine {
     topicId: string,
     message: LedgerMessage,
     policy?: CommitPolicy,
-  ): Promise<{ state: ClientState; plaintext: Uint8Array | null; sender: string | null }>;
+  ): Promise<{
+    state: ClientState;
+    plaintext: Uint8Array | null;
+    sender: string | null;
+    membershipChange?: MlsMembershipChange;
+  }>;
 }
 
 function encodeKeyPackageBytes(keyPackage: KeyPackage): Uint8Array {
@@ -386,10 +406,20 @@ export async function createMlsEngine(stored: StoredDevice): Promise<MlsEngine> 
       const result = await process({ ctx, state, topicId, message });
       const next = "newState" in result && result.newState ? result.newState : state;
       const sender = senderAccount(before, result.senderLeafIndex);
-      if (envelope.kind === EnvelopeKind.MLS_COMMIT && policy && next !== before) {
-        assertCommitPolicy(before, next, sender, policy);
+      let membershipChange: MlsMembershipChange | undefined;
+      if (envelope.kind === EnvelopeKind.MLS_COMMIT && next !== before) {
+        if (policy) assertCommitPolicy(before, next, sender, policy);
+        const beforeAccts = new Set(accountsFromState(before));
+        const nextAccts = new Set(accountsFromState(next));
+        const addedAccounts = [...nextAccts].filter((a) => !beforeAccts.has(a));
+        const removedAccounts = [...beforeAccts].filter((a) => !nextAccts.has(a));
+        if (addedAccounts.length > 0 || removedAccounts.length > 0) {
+          membershipChange = { addedAccounts, removedAccounts };
+        }
       }
-      if (result.kind !== "applicationMessage") return { state: next, plaintext: null, sender };
+      if (result.kind !== "applicationMessage") {
+        return { state: next, plaintext: null, sender, ...(membershipChange ? { membershipChange } : {}) };
+      }
       return { state: next, plaintext: result.message, sender };
     },
   };
@@ -459,7 +489,7 @@ export function leafIndicesForDevices(state: ClientState, targets: Set<string>):
   return indices;
 }
 
-function policyAdminsFromState(state: ClientState): Set<string> {
+export function policyAdminsFromState(state: ClientState): Set<string> {
   const admins = new Set<string>();
   for (const ext of state.groupContext.extensions) {
     if (ext.extensionType !== POLICY_EXTENSION_TYPE) continue;
@@ -490,34 +520,47 @@ function assertCommitPolicy(
   const beforeDevices = devicesInState(before);
   const nextDevices = devicesInState(next);
   const beforeAccounts = new Set(accountsFromState(before));
-  const admins = new Set<string>([
-    ...policyAdminsFromState(before),
-    ...(policy.admins ?? []),
-  ]);
+  // Derive admins/owner SOLELY from shared MLS groupContext POLICY_EXTENSION (0xff01).
+  const admins = policyAdminsFromState(before);
 
   // 1. Check added leaves: same-account device adds are allowed for any existing member;
-  //    adding a new account is only allowed in a group by a group admin.
+  //    adding a new account is only allowed in a non-DM group by an MLS policy admin/owner.
   for (const key of nextDevices) {
     if (beforeDevices.has(key)) continue;
     const account = key.split("/")[0] ?? "";
     if (!beforeAccounts.has(account)) {
       if (policy.isDm || !sender || !admins.has(sender)) {
-        throw new MlsPolicyError(`Commit tried to add unauthorized account ${account}.`);
+        throw new MlsPolicyError(
+          `Commit tried to add unauthorized account ${account}.`,
+          "UNAUTHORIZED_ADD",
+        );
       }
     }
   }
 
-  // 2. Check removed leaves: allowed if the leaf has a verified signed revocation,
-  //    or the sender is removing their own account (self-leave), or a group admin is removing a member.
+  // 2. Check removed leaves:
+  //    - Verified signed revocation of that device is always allowed.
+  //    - Self-leave (sender === account) is always allowed.
+  //    - Group admin/owner may remove a non-admin member in a non-DM group,
+  //      NEVER an owner or admin leaf.
+  const missingRevocations: string[] = [];
   for (const key of beforeDevices) {
     if (nextDevices.has(key)) continue;
     const account = key.split("/")[0] ?? "";
     const allowedByRevocation = policy.revoked.has(key);
     const allowedBySelfLeave = sender !== null && sender === account;
-    const allowedByGroupAdmin = !policy.isDm && sender !== null && admins.has(sender);
+    const allowedByGroupAdmin =
+      !policy.isDm && sender !== null && admins.has(sender) && !admins.has(account);
     if (!allowedByRevocation && !allowedBySelfLeave && !allowedByGroupAdmin) {
-      throw new MlsPolicyError(`Commit tried to remove active device ${key} without a verified revocation.`);
+      missingRevocations.push(key);
     }
+  }
+  if (missingRevocations.length > 0) {
+    throw new MlsPolicyError(
+      `Commit tried to remove active device ${missingRevocations[0]} without a verified revocation.`,
+      "MISSING_REVOCATION",
+      missingRevocations,
+    );
   }
 }
 

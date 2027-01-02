@@ -273,11 +273,12 @@ import {
   devicesInState,
   frameWelcomeForTopic,
   leafIndicesForDevices,
-  peekPrivateMessageEpoch,
   peerAccountFromState,
+  policyAdminsFromState,
   sameGroupId,
   type CommitPolicy,
   type MlsEngine,
+  type MlsMembershipChange,
 } from "./mls-chat.js";
 import type { ConversationAvatarResponse, ConversationSummary } from "@gram/api-client";
 import {
@@ -2818,6 +2819,7 @@ export function createChatService(
     activeDevices.clear();
     deviceLabels.clear();
     keyPackageMissUntil.clear();
+    deferredPolicyMisses.clear();
   }
 
   function hasUndecryptableFor(accountId: string, threadKey: string): boolean {
@@ -2834,22 +2836,12 @@ export function createChatService(
 
   const KEYPACKAGE_MISS_COOLDOWN_MS = 30_000;
   const keyPackageMissUntil = new Map<string, number>();
-
-  function sameGroupIdBytes(a: Uint8Array, b: Uint8Array): boolean {
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i += 1) {
-      if (a[i] !== b[i]) return false;
-    }
-    return true;
-  }
+  const deferredPolicyMisses = new Map<string, number>();
+  const RELAY_ORDER_BACKOFF_MS = [0, 30, 80, 160, 300] as const;
 
   function commitPolicyFor(threadKey: string): CommitPolicy {
-    const isDm = !threadKey.startsWith("group:");
-    if (isDm) return { isDm: true, revoked };
-    const groupId = threadKey.slice("group:".length);
-    const group = groups.get(groupId);
-    const admins = group?.owner ? new Set<string>([group.owner]) : undefined;
-    return { isDm: false, revoked, ...(admins ? { admins } : {}) };
+    // Admins/owner are derived solely from shared MLS groupContext POLICY_EXTENSION (0xff01).
+    return { isDm: !threadKey.startsWith("group:"), revoked };
   }
 
   function hasActivePeerLeaf(state: ClientState, peer: string): boolean {
@@ -2857,6 +2849,107 @@ export function createChatService(
       if (key.startsWith(`${peer}/`) && !revoked.has(key)) return true;
     }
     return false;
+  }
+
+  function membershipChangeBubbles(
+    topicId: string,
+    message: LedgerMessage,
+    sender: string | null,
+    change: MlsMembershipChange,
+  ): ChatBubble[] {
+    const bubbles: ChatBubble[] = [];
+    if (change.addedAccounts.length > 0) {
+      const actor = sender ?? change.addedAccounts[0]!;
+      const text = `${actor} added ${change.addedAccounts.join(", ")} to the group`;
+      bubbles.push({
+        id: `sys-member-add-${topicId}-${message.lastSeq}`,
+        from: actor,
+        text,
+        consensusTimestamp: message.consensusTimestamp,
+        sequence: message.lastSeq,
+        topicId,
+        systemEvent: { kind: "group-member-added", actor, text },
+      });
+    }
+    if (change.removedAccounts.length > 0) {
+      const selfLeave =
+        change.removedAccounts.length === 1 &&
+        sender !== null &&
+        change.removedAccounts[0] === sender;
+      const actor = sender ?? change.removedAccounts[0]!;
+      const kind = selfLeave ? "group-member-left" : "group-member-removed";
+      const text = selfLeave
+        ? `${actor} left the group`
+        : `${actor} removed ${change.removedAccounts.join(", ")} from the group`;
+      bubbles.push({
+        id: `sys-member-remove-${topicId}-${message.lastSeq}`,
+        from: actor,
+        text,
+        consensusTimestamp: message.consensusTimestamp,
+        sequence: message.lastSeq,
+        topicId,
+        systemEvent: { kind, actor, text },
+      });
+    }
+    return bubbles;
+  }
+
+  /**
+   * Decrypts/processes one envelope with policy enforcement.
+   * On MISSING_REVOCATION, forces a fresh directory sync and retries once; if still missing,
+   * bounds deferral to 1 reload so momentarily stale API snapshots converge without wedging.
+   */
+  async function decryptWithRevocationRefresh(
+    mls: MlsEngine,
+    threadKey: string,
+    thread: ThreadState,
+    message: LedgerMessage,
+    stale: () => boolean,
+  ): Promise<
+    | { status: "ok"; decoded: Awaited<ReturnType<MlsEngine["decryptApp"]>> }
+    | { status: "defer" }
+    | { status: "reject" }
+  > {
+    if (!thread.mls) return { status: "reject" };
+    const missKey = `${threadKey}:${message.lastSeq}`;
+    try {
+      const decoded = await mls.decryptApp(thread.mls, thread.topicId, message, commitPolicyFor(threadKey));
+      deferredPolicyMisses.delete(missKey);
+      return { status: "ok", decoded };
+    } catch (cause) {
+      if (!(cause instanceof MlsPolicyError)) throw cause;
+      if (cause.code !== "MISSING_REVOCATION") {
+        deferredPolicyMisses.delete(missKey);
+        return { status: "reject" };
+      }
+      for (const devKey of cause.missingDevices) {
+        const acct = devKey.split("/")[0];
+        if (acct) watchedAccounts.add(acct);
+      }
+      try {
+        await syncDirectory(true);
+      } catch {
+        // Transient directory fetch failure: defer cursor advancement without skipping permanently.
+        return { status: "defer" };
+      }
+      if (stale() || !thread.mls) return { status: "defer" };
+      try {
+        const decoded = await mls.decryptApp(thread.mls, thread.topicId, message, commitPolicyFor(threadKey));
+        deferredPolicyMisses.delete(missKey);
+        return { status: "ok", decoded };
+      } catch (retryCause) {
+        if (!(retryCause instanceof MlsPolicyError)) throw retryCause;
+        if (retryCause.code === "MISSING_REVOCATION") {
+          const misses = (deferredPolicyMisses.get(missKey) ?? 0) + 1;
+          if (misses < 2) {
+            deferredPolicyMisses.set(missKey, misses);
+            return { status: "defer" };
+          }
+        }
+        deferredPolicyMisses.delete(missKey);
+        return { status: "reject" };
+      }
+    }
   }
 
   async function readTopicPaginated(
@@ -2886,37 +2979,46 @@ export function createChatService(
   }
 
   /**
-   * Apply any already-ordered envelopes on `threadKey`'s topic (up to `upToSeq` if given),
-   * caching any decrypted text bubbles so concurrent peer sends are never dropped.
+   * Apply a sequence of already-fetched envelopes in HCS order, caching any decrypted
+   * text/membership bubbles so concurrent peer sends are never dropped.
    */
-  async function catchUpThreadEnvelopes(
+  async function applyThreadEnvelopes(
     threadKey: string,
-    interactive: boolean,
-    upToSeq?: number,
+    messages: LedgerMessage[],
   ): Promise<void> {
     const current = session;
     const mls = engine;
-    if (!current || !mls || !apiSession) return;
+    if (!current || !mls || messages.length === 0) return;
     const thread = threads.get(threadKey);
     if (!thread?.mls || !isRemoteTopicId(thread.topicId)) return;
     const epoch = lifecycle;
     const accountId = current.accountId;
     const stale = () => isStale(epoch, accountId);
 
-    const messages = await readTopicPaginated(thread.topicId, thread.cursor, interactive, upToSeq);
-    if (stale() || messages.length === 0) return;
-
-    const policy = commitPolicyFor(threadKey);
     const decryptedBubbles: ChatBubble[] = [];
     let mutated = false;
 
     for (const message of messages) {
-      if (!thread.mls) break;
+      if (!thread.mls || stale()) break;
+      if (message.lastSeq <= thread.cursor) continue;
       try {
-        const decoded = await mls.decryptApp(thread.mls, thread.topicId, message, policy);
+        const outcome = await decryptWithRevocationRefresh(mls, threadKey, thread, message, stale);
+        if (stale()) return;
+        if (outcome.status === "defer") break;
+        if (outcome.status === "reject") {
+          thread.cursor = Math.max(thread.cursor, message.lastSeq);
+          mutated = true;
+          continue;
+        }
+        const { decoded } = outcome;
         thread.mls = decoded.state;
         thread.cursor = Math.max(thread.cursor, message.lastSeq);
         mutated = true;
+        if (decoded.membershipChange) {
+          decryptedBubbles.push(
+            ...membershipChangeBubbles(thread.topicId, message, decoded.sender, decoded.membershipChange),
+          );
+        }
         if (decoded.plaintext && decoded.sender) {
           const app = decodeAppMessage(decoded.plaintext);
           if (app && "body" in app && !isGroupPhotoBody(app.body)) {
@@ -2930,23 +3032,11 @@ export function createChatService(
             });
           }
         }
-      } catch (cause) {
-        if (cause instanceof MlsPolicyError) {
-          thread.cursor = Math.max(thread.cursor, message.lastSeq);
-          mutated = true;
-          continue;
-        }
+      } catch {
+        // HCS topics are totally ordered: never wedge the cursor on an undecryptable
+        // or forged future-epoch MLS_COMMIT. Advance past it.
         const env = decodeEnvelope(message.payload);
-        if (env?.kind === EnvelopeKind.MLS_COMMIT) {
-          const peek = peekPrivateMessageEpoch(message.payload);
-          if (
-            peek &&
-            sameGroupIdBytes(peek.groupId, thread.mls.groupContext.groupId) &&
-            peek.epoch > thread.mls.groupContext.epoch
-          ) {
-            break;
-          }
-        } else if (env?.kind === EnvelopeKind.MLS_APP) {
+        if (env?.kind === EnvelopeKind.MLS_APP) {
           markThreadUndecryptable(accountId, threadKey);
         }
         thread.cursor = Math.max(thread.cursor, message.lastSeq);
@@ -2964,14 +3054,34 @@ export function createChatService(
   }
 
   /**
+   * Fetch and apply any already-ordered envelopes on `threadKey`'s topic (up to `upToSeq` if given).
+   */
+  async function catchUpThreadEnvelopes(
+    threadKey: string,
+    interactive: boolean,
+    upToSeq?: number,
+  ): Promise<void> {
+    const current = session;
+    const mls = engine;
+    if (!current || !mls || !apiSession) return;
+    const thread = threads.get(threadKey);
+    if (!thread?.mls || !isRemoteTopicId(thread.topicId)) return;
+    const epoch = lifecycle;
+    const accountId = current.accountId;
+    const messages = await readTopicPaginated(thread.topicId, thread.cursor, interactive, upToSeq);
+    if (isStale(epoch, accountId) || messages.length === 0) return;
+    await applyThreadEnvelopes(threadKey, messages);
+  }
+
+  /**
    * Ensure every active verified device belonging to accounts ALREADY in `thread.mls`
    * is included in the MLS group, and every verified-revoked leaf is removed, before
    * encrypting a new envelope.
    *
-   * Uses relay-ordered commit acceptance: a commit is adopted locally only after confirming
-   * no competing commit was ordered ahead of it on the topic. If we lost the race, our
-   * pending state is discarded, the winning commit is applied, and we retry cleanly.
-   * Fails closed if a verified-revoked leaf cannot be removed; missed adds stay fail-open.
+   * Uses relay-ordered commit acceptance: we confirm that relay reads actually observed
+   * `posted.lastSeq` (retrying with short backoff on read-after-write lag), apply any
+   * earlier messages first, and only adopt `synced.state` if our epoch did not already
+   * advance from an earlier winning commit. Fails closed on verified-revoked leaves.
    */
   async function syncThreadDevices(threadKey: string, explicit: boolean): Promise<void> {
     const current = session;
@@ -3077,52 +3187,60 @@ export function createChatService(
         return;
       }
 
-      // Relay-ordered commit acceptance: confirm no competing commit was ordered ahead of ours.
-      let between: LedgerMessage[];
-      try {
-        between = await readTopicPaginated(
-          postClaimThread.topicId,
-          cursorBefore,
-          explicit,
-          posted.lastSeq,
-        );
-      } catch (cause) {
+      // Relay-ordered commit acceptance: we MUST observe posted.lastSeq in relay read order
+      // before adopting synced.state; never treat a lagging empty read as a win.
+      let between: LedgerMessage[] = [];
+      let observedPosted = false;
+      for (const delayMs of RELAY_ORDER_BACKOFF_MS) {
+        if (delayMs > 0) {
+          await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
+        }
+        if (stale()) return;
+        try {
+          between = await readTopicPaginated(
+            postClaimThread.topicId,
+            cursorBefore,
+            explicit,
+            posted.lastSeq,
+          );
+        } catch {
+          between = [];
+        }
+        if (stale()) return;
+        if (between.some((m) => m.lastSeq === posted.lastSeq)) {
+          observedPosted = true;
+          break;
+        }
+      }
+
+      if (!observedPosted) {
+        // Relay read endpoint has not caught up to posted.lastSeq: do NOT adopt synced.state,
+        // do NOT send Welcomes, and do NOT advance cursor past posted.lastSeq.
         postClaimThread.mls = previous;
         if (mustFailClosed) {
-          throw new Error("Could not verify commit ordering before sending.");
+          throw new Error("Could not confirm commit ordering on the relay before sending.");
         }
-        void cause;
         return;
       }
-      if (stale()) return;
 
+      // Apply all earlier envelopes FIRST, then check whether an earlier winning commit
+      // actually advanced the MLS epoch.
       const earlier = between.filter((m) => m.lastSeq < posted.lastSeq);
-      const competingCommit = earlier.some((m) => {
-        const env = decodeEnvelope(m.payload);
-        if (env?.kind !== EnvelopeKind.MLS_COMMIT) return false;
-        const peek = peekPrivateMessageEpoch(m.payload);
-        if (!peek) return true;
-        return (
-          sameGroupIdBytes(peek.groupId, previous.groupContext.groupId) &&
-          peek.epoch >= previous.groupContext.epoch
-        );
-      });
-
-      if (competingCommit) {
-        // Our commit lost the race: discard pending state, apply winning commit(s), skip our losing seq, retry.
-        postClaimThread.mls = previous;
-        await catchUpThreadEnvelopes(threadKey, explicit, posted.lastSeq - 1);
+      if (earlier.length > 0) {
+        await applyThreadEnvelopes(threadKey, earlier);
         if (stale()) return;
+      }
+
+      const currentEpoch = postClaimThread.mls?.groupContext.epoch ?? previous.groupContext.epoch;
+      if (currentEpoch > previous.groupContext.epoch) {
+        // Our commit lost the race: keep the winning state already applied from `earlier`,
+        // skip our losing seq, do not send Welcomes, and retry cleanly.
         postClaimThread.cursor = Math.max(postClaimThread.cursor, posted.lastSeq);
         await persistThread(threadKey, postClaimThread);
         continue;
       }
 
-      // Our commit won! Apply any earlier non-commit app messages on `previous` first so none are lost.
-      if (earlier.length > 0) {
-        await catchUpThreadEnvelopes(threadKey, explicit, posted.lastSeq - 1);
-        if (stale()) return;
-      }
+      // Our commit won! Adopt synced.state, advance cursor, persist, and deliver Welcomes.
       postClaimThread.mls = synced.state;
       postClaimThread.cursor = Math.max(postClaimThread.cursor, posted.lastSeq);
       await persistThread(threadKey, postClaimThread);
@@ -3201,9 +3319,9 @@ export function createChatService(
     return [...accounts].sort().join(",");
   }
 
-  async function syncDirectory(): Promise<void> {
+  async function syncDirectory(force = false): Promise<void> {
     const key = directorySyncAccountKey();
-    if (directorySyncInFlight && directorySyncInFlight.key === key) {
+    if (!force && directorySyncInFlight && directorySyncInFlight.key === key) {
       return directorySyncInFlight.promise;
     }
     const promise = syncDirectoryInternal().finally(() => {
@@ -7293,7 +7411,8 @@ export function createChatService(
         }
       };
 
-      const policy = commitPolicyFor(peer);
+      const loadEpoch = lifecycle;
+      const loadStale = () => isStale(loadEpoch, current.accountId);
       for (const message of messages) {
         if (!thread.mls) {
           const env = decodeEnvelope(message.payload);
@@ -7303,9 +7422,28 @@ export function createChatService(
           continue;
         }
         try {
-          const decoded = await mls.decryptApp(thread.mls, thread.topicId, message, policy);
+          const outcome = await decryptWithRevocationRefresh(mls, peer, thread, message, loadStale);
+          if (loadStale()) return working;
+          if (outcome.status === "defer") break;
+          if (outcome.status === "reject") {
+            thread.cursor = Math.max(thread.cursor, message.lastSeq);
+            continue;
+          }
+          const { decoded } = outcome;
           thread.mls = decoded.state;
           thread.cursor = Math.max(thread.cursor, message.lastSeq);
+          if (decoded.membershipChange) {
+            const notices = membershipChangeBubbles(
+              thread.topicId,
+              message,
+              decoded.sender,
+              decoded.membershipChange,
+            );
+            for (const notice of notices) {
+              newBubbles.push(notice);
+              working = [...working, notice];
+            }
+          }
           if (!decoded.plaintext || !decoded.sender) continue;
           const app = decodeAppMessage(decoded.plaintext);
           if (!app) continue;
@@ -7502,23 +7640,11 @@ export function createChatService(
             newBubbles.push(textBubble);
             working = [...working, textBubble];
           }
-        } catch (cause) {
-          if (cause instanceof MlsPolicyError) {
-            thread.cursor = Math.max(thread.cursor, message.lastSeq);
-            continue;
-          }
+        } catch {
+          // HCS topics are totally ordered: never wedge the cursor on an undecryptable
+          // or forged future-epoch MLS_COMMIT. Advance past it.
           const env = decodeEnvelope(message.payload);
-          if (env?.kind === EnvelopeKind.MLS_COMMIT && thread.mls) {
-            const peek = peekPrivateMessageEpoch(message.payload);
-            if (
-              peek &&
-              sameGroupIdBytes(peek.groupId, thread.mls.groupContext.groupId) &&
-              peek.epoch > thread.mls.groupContext.epoch
-            ) {
-              // Future-epoch commit: stop before advancing cursor so missing earlier commit can apply first.
-              break;
-            }
-          } else if (env?.kind === EnvelopeKind.MLS_APP) {
+          if (env?.kind === EnvelopeKind.MLS_APP) {
             // Record undecryptable application messages (e.g. from before this device was linked)
             // so the UI shows a clear placeholder instead of a blank thread.
             markThreadUndecryptable(current.accountId, peer);
@@ -8676,13 +8802,22 @@ export function createChatService(
       if (!parsed.ok) throw new Error(parsed.message);
       const group = groups.get(groupId);
       if (!group) throw new Error("That group was not found on this device.");
-      if (group.owner !== current.accountId)
-        throw new Error("Only the group owner can remove members.");
       if (parsed.accountId === current.accountId) {
         throw new Error("Leave the group instead of removing yourself.");
       }
       const thread = threads.get(`group:${groupId}`);
       if (!thread?.mls) throw new Error("Open the group after messaging is ready.");
+      const mlsAdmins = policyAdminsFromState(thread.mls);
+      if (mlsAdmins.size > 0) {
+        if (!mlsAdmins.has(current.accountId)) {
+          throw new Error("Only the group owner or an admin can remove members.");
+        }
+        if (mlsAdmins.has(parsed.accountId)) {
+          throw new Error("Group owners and admins cannot be removed.");
+        }
+      } else if (group.owner !== current.accountId) {
+        throw new Error("Only the group owner can remove members.");
+      }
       const mls = requireEngine();
       const removed = await mls.removeAccounts(thread.mls, [parsed.accountId]);
       await submitEnvelope(thread.topicId, removed.commitEnvelope, true);
