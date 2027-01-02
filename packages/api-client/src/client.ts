@@ -476,12 +476,12 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       }),
     directoryGet: (account) =>
       request("GET", `/v1/directory/${encodeURIComponent(account)}`, {
-        auth: "none",
+        auth: "access",
         schema: DirectoryResponseSchema,
       }),
     directoryBatch: (accounts) =>
       request("GET", `/v1/directory?accounts=${encodeURIComponent(accounts.join(","))}`, {
-        auth: "none",
+        auth: "access",
         schema: DirectoryBatchResponseSchema,
       }),
     directorySubmit: (body) =>
