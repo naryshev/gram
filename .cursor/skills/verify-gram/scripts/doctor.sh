@@ -54,11 +54,24 @@ fi
 curl -fsS "$API_URL/healthz" | grep -q '"ok":true' || fail "API /healthz is not ready"
 curl -fsS "$API_URL/v1/verify/status" | grep -q '"ok":true' || fail "verify fixture is not enabled"
 curl -fsS "$WEB_URL/" | grep -q "Gram" || fail "web app did not return the Gram document"
+if [[ -n "${HOST_URL:-}" ]]; then
+  pid_alive "${HOST_PID:-}" || fail "demo host pid ${HOST_PID:-} is not running"
+  curl -fsS "$HOST_URL/" | grep -q "Oak desk lamp" || fail "demo host did not return the listing page"
+fi
+if [[ -n "${UNREG_URL:-}" ]]; then
+  pid_alive "${UNREG_PID:-}" || fail "unregistered host pid ${UNREG_PID:-} is not running"
+  curl -fsS "$UNREG_URL/" | grep -q "Oak desk lamp" || fail "unregistered host did not return the listing page"
+fi
+if [[ -n "${GRAM_EMBED_DEV_ORIGINS:-}" ]]; then
+  [[ "$GRAM_EMBED_DEV_ORIGINS" == "$HOST_URL" ]] || fail "GRAM_EMBED_DEV_ORIGINS must be the demo host origin only"
+  [[ "$GRAM_EMBED_DEV_ORIGINS" != *"$UNREG_URL"* ]] || fail "GRAM_EMBED_DEV_ORIGINS must not include the unregistered host"
+fi
 
 migrated="$("$PG_BIN/psql" "$DATABASE_URL" -tAc "SELECT count(*) FROM schema_migrations")"
 [[ "$migrated" -ge 20 ]] || fail "database is not migrated (schema_migrations=$migrated)"
 latest="$("$PG_BIN/psql" "$DATABASE_URL" -tAc "SELECT id FROM schema_migrations ORDER BY id DESC LIMIT 1")"
-[[ "$latest" == "0022_invite_target_conversation.sql" ]] || fail "latest migration is $latest"
+expected_latest="$(ls "$REPO_ROOT/apps/api/migrations/"*.sql | xargs -n1 basename | sort | tail -n1)"
+[[ "$latest" == "$expected_latest" ]] || fail "latest migration is $latest (expected $expected_latest)"
 
 if [[ -f "$RUN_ROOT/seed.json" ]]; then
   alice="$(node -e "console.log(JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')).alice.accountId)" "$RUN_ROOT/seed.json")"
@@ -72,4 +85,9 @@ echo "DOCTOR OK"
 echo "  commit $COMMIT"
 echo "  api $API_URL pid $API_PID port-owner ${api_owner:-unknown}"
 echo "  web $WEB_URL pid $WEB_PID port-owner ${web_owner:-unknown}"
+if [[ -n "${HOST_URL:-}" ]]; then
+  echo "  host $HOST_URL pid ${HOST_PID:-unknown}"
+  echo "  unreg $UNREG_URL pid ${UNREG_PID:-unknown}"
+  echo "  GRAM_EMBED_DEV_ORIGINS ${GRAM_EMBED_DEV_ORIGINS:-unset}"
+fi
 echo "  db  $DATABASE_URL migrated=$migrated latest=$latest"

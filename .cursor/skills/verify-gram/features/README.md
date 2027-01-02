@@ -9,5 +9,8 @@ Primary surface: `apps/web`. Drive with headless Chrome against a launched verif
 | Settings | [settings.md](settings.md) | `/settings`, `/settings/chats` |
 | Communities | [communities.md](communities.md) | `/servers`, `/servers/:serverId` |
 | Payments UI | [payments-ui.md](payments-ui.md) | DM composer → Send payment |
+| Embed messaging | [embed-messaging.md](embed-messaging.md) | demo host `:5190` → Gram `/embed/chat` |
 
 Payments UI is present (`MessageComposer` → `HbarPaymentStepper`). Completing an HBAR transfer still needs HashPack `executeTransaction`, which the verify wallet does not implement.
+
+Embed messaging journeys stay `BLOCKED` until `/embed/chat`, `@gram/embed/dev`, `GET /v1/apps/:dappId/embed-origins`, and consent routes under `MESSAGING_APPS_ENABLED` land. Current `/embed` is HashPack pairing from #111. Journey 8 skips the HashPack popup path (embed §6 v1).

@@ -45,6 +45,8 @@ stop_tree() {
 
 stop_tree "${WEB_PID:-}" "web"
 stop_tree "${API_PID:-}" "api"
+stop_tree "${HOST_PID:-}" "demo-host"
+stop_tree "${UNREG_PID:-}" "unreg-host"
 
 if [[ -n "${PGDATA:-}" ]] && "$PG_BIN/pg_ctl" -D "$PGDATA" status >/dev/null 2>&1; then
   "$PG_BIN/pg_ctl" -D "$PGDATA" stop -m fast
