@@ -28,12 +28,21 @@ import {
   directoryForAccount,
   listOwnDevices,
   prepareDevice,
+  normalizeInstallationId,
   registerDevice,
   revokeDevice,
   setDeviceLabel,
   submitDirectoryEnvelope,
 } from "../directory/service.js";
 import { z } from "zod";
+import {
+  createManageChallenge,
+  listDevicesWithWallet,
+  replacedDeviceForInstallation,
+  replaceCandidateForInstallation,
+  revokeDeviceWithWalletChallenge,
+} from "../directory/manage.js";
+import { decodeBase64Url, decodeEnvelope, decodeKeyRevokeBody, EnvelopeKind, parseRevocationText } from "@gram/protocol";
 
 const DirectorySubmitRequestSchema = z
   .object({
@@ -69,10 +78,18 @@ export const deviceRoutes: FastifyPluginAsync<{
     },
     async (request) => {
       rateLimiter.hit(`prepare:${request.ip}`, 5, 60 * 60 * 1000);
-      return prepareDevice(opts.db, opts.runtime, request.body.account, request.body.devicePk, {
-        deviceLabel: request.body.deviceLabel,
-        headers: request.headers,
-      });
+      return prepareDevice(
+        opts.db,
+        opts.runtime,
+        request.body.account,
+        request.body.devicePk,
+        {
+          deviceLabel: request.body.deviceLabel,
+          headers: request.headers,
+        },
+        normalizeInstallationId(request.headers["x-gram-installation-id"]),
+        request.headers["x-gram-replace-device"] === "1",
+      );
     },
   );
 
@@ -83,7 +100,7 @@ export const deviceRoutes: FastifyPluginAsync<{
         rateLimiter.hit(`register:${request.ip}`, 10, 60_000);
       },
       schema: {
-        body: DevicesRegisterRequestSchema,
+        body: DevicesRegisterRequestSchema.extend({ replaceRevokeEnvelope: z.string().min(1).optional() }),
         response: { 200: DevicesRegisterResponseSchema, 400: ErrorBodySchema },
       },
     },
@@ -142,6 +159,97 @@ export const deviceRoutes: FastifyPluginAsync<{
       return revokeDevice(opts.db, opts.runtime, request.body.envelope, request.device ?? null);
     },
   );
+
+
+  const ManageChallengeSchema = z
+    .object({
+      account: z.string().regex(/^0\.0\.(0|[1-9][0-9]*)$/),
+      action: z.enum(["list", "revoke"]),
+      deviceId: z.string().min(1).max(64).optional(),
+    })
+    .strict();
+  const ManageListSchema = z
+    .object({
+      account: z.string().regex(/^0\.0\.(0|[1-9][0-9]*)$/),
+      nonce: z.string().min(8).max(64),
+      sig: z.string().min(1),
+      keyType: z.enum(["ed25519", "ecdsa"]),
+    })
+    .strict();
+
+  typed.post("/v1/devices/manage/challenge", { schema: { body: ManageChallengeSchema } }, async (request) => {
+    rateLimiter.hit(`manage-challenge:${request.ip}`, 20, 60_000);
+    return createManageChallenge(opts.db, opts.runtime, request.body.account, request.body.action, request.body.deviceId ?? null);
+  });
+
+  typed.post("/v1/devices/manage/list", { schema: { body: ManageListSchema } }, async (request) => {
+    rateLimiter.hit(`manage-list:${request.ip}`, 20, 60_000);
+    return listDevicesWithWallet(opts.db, opts.runtime, request.body);
+  });
+
+  typed.get(
+    "/v1/devices/replace-candidate",
+    {
+      schema: {
+        querystring: z.object({ account: z.string().regex(/^0\.0\.(0|[1-9][0-9]*)$/) }).strict(),
+      },
+    },
+    async (request) => {
+      // Unauthenticated like prepare. The installation id is a random 128-bit value that
+      // only the browser holding it knows; the returned device id and signing key are
+      // already public directory data. Lets a wiped browser sign the replacement revoke
+      // before it has a device token.
+      rateLimiter.hit(`replace-candidate:${request.ip}`, 20, 60_000);
+      return replaceCandidateForInstallation(
+        opts.db,
+        request.query.account,
+        normalizeInstallationId(request.headers["x-gram-installation-id"]),
+      );
+    },
+  );
+
+  typed.get(
+    "/v1/devices/replaced",
+    { preHandler: guards.requireAccess },
+    async (request) =>
+      replacedDeviceForInstallation(
+        opts.db,
+        request.device!.account,
+        request.device!.deviceId,
+      ),
+  );
+
+  typed.post(
+    "/v1/devices/revoke-self",
+    { preHandler: guards.requireAccess },
+    async (request) => {
+      const body = z.object({ envelope: z.string().min(1) }).strict().parse(request.body);
+      const bytes = decodeBase64Url(body.envelope);
+      const envelope = bytes ? decodeEnvelope(bytes) : null;
+      const revokeBody = envelope && envelope.kind === EnvelopeKind.KEY_REVOKE ? decodeKeyRevokeBody(envelope.body) : null;
+      const parsed = revokeBody ? parseRevocationText(revokeBody.text) : null;
+      if (!parsed || parsed.account !== request.device!.account || parsed.deviceId !== request.device!.deviceId) {
+        throw new HttpError(403, ErrorCode.FORBIDDEN, "revoke-self can only revoke this device");
+      }
+      return revokeDevice(opts.db, opts.runtime, body.envelope, request.device!);
+    },
+  );
+
+  const RevokeWalletSchema = z
+    .object({
+      account: z.string().regex(/^0\.0\.(0|[1-9][0-9]*)$/),
+      deviceId: z.string().min(1).max(64),
+      nonce: z.string().min(8).max(64),
+      sig: z.string().min(1),
+      keyType: z.enum(["ed25519", "ecdsa"]),
+      envelope: z.string().min(1),
+    })
+    .strict();
+
+  typed.post("/v1/devices/revoke-wallet", { schema: { body: RevokeWalletSchema } }, async (request) => {
+    rateLimiter.hit(`revoke-wallet:${request.ip}`, 10, 60_000);
+    return revokeDeviceWithWalletChallenge(opts.db, opts.runtime, request.body);
+  });
 
   typed.get(
     "/v1/devices",

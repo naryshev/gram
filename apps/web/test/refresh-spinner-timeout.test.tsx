@@ -2,7 +2,15 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryKeyStore, type KeyStore } from "@gram/crypto";
-import { encodeBase64Url } from "@gram/protocol";
+import {
+  EnvelopeKind,
+  buildRevocationText,
+  encodeBase64Url,
+  encodeEnvelope,
+  encodeKeyRevokeBody,
+  parseBindingText,
+} from "@gram/protocol";
+import { getUnverifiedDeviceRevocation } from "../src/lib/device-load-status.js";
 import { createMemorySession } from "../src/adapters/hedera-session.js";
 import { setRefreshTimeoutMsForTests } from "../src/components/AppShell.js";
 import {
@@ -382,7 +390,9 @@ describe("transient Load failed retry", () => {
 
 
 describe("hung passive refreshAll does not block interactive re-linking", () => {
-  it("lets a concurrent interactive action prompt signMessage while passive refreshAll hangs", async () => {
+  it.each(["signed", "legacy"] as const)(
+  "lets a concurrent interactive action prompt signMessage while passive refreshAll hangs (%s revocation)",
+  async (revocation) => {
     const fake = createFakeV1();
     let signCalls = 0;
     const base = await walletSession("0.0.8888");
@@ -396,6 +406,7 @@ describe("hung passive refreshAll does not block interactive re-linking", () => 
     let holdRefresh = false;
     let refreshHeld = false;
     let deviceInactive = false;
+    let signedRevocation: unknown = null;
     const fetchImpl: typeof fetch = async (input, init) => {
       const request = new Request(input, init);
       const path = new URL(request.url).pathname;
@@ -405,9 +416,59 @@ describe("hung passive refreshAll does not block interactive re-linking", () => 
       }
       if (deviceInactive && path.startsWith("/v1/directory/")) {
         const response = await fake.fetch(request);
-        const body = (await response.json()) as { devices?: { status: string }[] };
+        const body = (await response.json()) as {
+          devices?: {
+            deviceId: string;
+            status: string;
+            binding: { text: string };
+            hcs: { topicId: string; sequence: number; consensusTimestamp: string };
+            revocation?: unknown;
+          }[];
+        };
         if (Array.isArray(body.devices)) {
-          body.devices = body.devices.map((d) => ({ ...d, status: "revoked" }));
+          for (const d of body.devices) {
+            d.status = "revoked";
+            if (revocation === "signed") {
+              if (!signedRevocation) {
+                const binding = parseBindingText(d.binding.text)!;
+                const text = buildRevocationText({
+                  network: "mainnet",
+                  account: binding.account,
+                  deviceId: d.deviceId,
+                  deviceSigningKeyHex: binding.deviceSigningKeyHex,
+                  dirTopic: binding.dirTopic,
+                  issuedAt: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+                  nonce: "44".repeat(16),
+                });
+                // Use the underlying wallet so this doesn't count as an interactive prompt.
+                const signed = await base.signMessage(text);
+                signedRevocation = {
+                  envelope: encodeBase64Url(
+                    encodeEnvelope({
+                      ver: 1,
+                      kind: EnvelopeKind.KEY_REVOKE,
+                      offchain: false,
+                      body: new Uint8Array(
+                        encodeKeyRevokeBody({
+                          v: 1,
+                          by: "wallet",
+                          kt: "ed25519",
+                          text,
+                          sig: signed.signatureMapB64url,
+                        }),
+                      ),
+                    }),
+                  ),
+                  hcs: {
+                    topicId: d.hcs.topicId,
+                    sequence: d.hcs.sequence + 1000,
+                    consensusTimestamp: String(Number(d.hcs.consensusTimestamp.split(".")[0]) + 1) + ".000000000",
+                  },
+                };
+              }
+              d.revocation = signedRevocation;
+            }
+          }
         }
         return new Response(JSON.stringify(body), {
           status: response.status,
@@ -448,10 +509,30 @@ describe("hung passive refreshAll does not block interactive re-linking", () => 
     void chat.refreshAll();
     await vi.waitFor(() => expect(refreshHeld).toBe(true));
 
-    const before = signCalls;
-    await chat.refreshFriendRequests();
-    expect(signCalls).toBeGreaterThan(before);
-  });
+    const previousDevice = chat.currentDeviceId();
+    if (revocation === "legacy") {
+      await expect(chat.refreshFriendRequests()).rejects.toThrow();
+      expect(getUnverifiedDeviceRevocation("0.0.8888")).toBe(previousDevice);
+      expect(chat.currentDeviceId()).toBe(previousDevice);
+      expect(signCalls).toBe(1);
+
+      // Without a signed revocation, replacement requires the user's wallet-signed reset.
+      void chat.resetDevice!(session, { confirmed: true }).catch(() => undefined);
+      await vi.waitFor(() => {
+        expect(signCalls).toBe(3);
+        expect(deviceInactive).toBe(false);
+      });
+      expect(getUnverifiedDeviceRevocation("0.0.8888")).toBeNull();
+      expect(refreshHeld).toBe(true);
+    } else {
+      const listed = await chat.refreshFriendRequests();
+      expect(listed).toBeTruthy();
+      expect(refreshHeld).toBe(true);
+      expect(chat.currentDeviceId()).toBeTruthy();
+      expect(signCalls).toBe(2);
+    }
+  },
+  );
 });
 
 describe("transient retry is limited to safe calls", () => {

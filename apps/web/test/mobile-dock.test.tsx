@@ -79,7 +79,7 @@ describe("mobile header navigation, FAB, and swipe parallax", () => {
     expect(you).toBeInTheDocument();
   });
 
-  it("removes the bottom-right + FAB and hides the tab bar inside threads", async () => {
+  it("removes the bottom-right + FAB and keeps the tab bar mounted under threads", async () => {
     const user = userEvent.setup();
     const chats = renderApp("/chats", composerRuntime());
     await screen.findByTestId("mobile-tabbar");
@@ -103,8 +103,11 @@ describe("mobile header navigation, FAB, and swipe parallax", () => {
     ).toBeInTheDocument();
     expect(screen.queryByRole("link", { name: "New chat" })).not.toBeInTheDocument();
     expect(document.querySelector(".mobile-fab")).toBeNull();
-    expect(document.querySelector(".mobile-tabbar")).toBeNull();
-    expect(screen.queryByTestId("mobile-swipe-track")).not.toBeInTheDocument();
+    const underTabbar = document.querySelector(".mobile-tabbar");
+    expect(underTabbar).not.toBeNull();
+    expect(underTabbar).toHaveClass("mobile-tabbar-under-thread");
+    expect(underTabbar).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByTestId("mobile-swipe-track")).toBeInTheDocument();
     dm.unmount();
 
     const self = renderApp("/chats/0.0.1234", composerRuntime());
@@ -114,7 +117,9 @@ describe("mobile header navigation, FAB, and swipe parallax", () => {
       ),
     ).toBeInTheDocument();
     expect(document.querySelector(".mobile-fab")).toBeNull();
-    expect(document.querySelector(".mobile-tabbar")).toBeNull();
+    const selfTabbar = document.querySelector(".mobile-tabbar");
+    expect(selfTabbar).not.toBeNull();
+    expect(selfTabbar).toHaveClass("mobile-tabbar-under-thread");
     self.unmount();
 
     const group = renderApp("/groups/group-1", composerRuntime({ kind: "group" }));

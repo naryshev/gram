@@ -130,7 +130,7 @@ describe("default self-chat", () => {
     });
     await remote.ensureReady(session);
     await remote.openSelf();
-    await expect(remote.sendText("0.0.100", "kept locally")).resolves.toBeUndefined();
+    await expect(remote.sendText("0.0.100", "kept locally")).resolves.toMatchObject({ from: "0.0.100", text: "kept locally" });
     expect(
       (await remote.loadThread("0.0.100")).some((bubble) => bubble.text === "kept locally"),
     ).toBe(true);

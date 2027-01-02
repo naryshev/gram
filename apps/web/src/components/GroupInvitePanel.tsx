@@ -1,3 +1,4 @@
+import { confirmIfFramed, isEmbeddedWindow } from "./FramedConfirm.js";
 import {
   useEffect,
   useId,
@@ -18,6 +19,7 @@ import {
   type InviteFriend,
 } from "../lib/group-invite-input.js";
 import { formatInviteExpiryLocal, GROUP_INVITE_EXPIRY_COPY } from "../lib/group-invites.js";
+import { PENDING_INVITE_STATUS } from "../lib/group-pending.js";
 import type { GroupRecord } from "../lib/groups.js";
 import { formatHandle } from "../lib/handles.js";
 import type { InviteRecord } from "../lib/servers.js";
@@ -68,6 +70,7 @@ function GroupInvitePanelInner({ group, accountId, compact = false }: GroupInvit
   const listId = useId();
   const [draft, setDraft] = useState<SmartSearchState>(EMPTY_SMART_SEARCH);
   const [textMode, setTextMode] = useState(false);
+  const [pendingInvites, setPendingInvites] = useState<string[]>([]);
   const [status, setStatus] = useState("");
   const [error, setError] = useState(false);
   const [linkError, setLinkError] = useState("");
@@ -85,6 +88,32 @@ function GroupInvitePanelInner({ group, accountId, compact = false }: GroupInvit
   const skipFocus = useRef(false);
   const initialSession = useRef(sessionAccount);
   const isOwner = group.owner === accountId;
+  const groupMembersKey = group.members.join(",");
+
+  const refreshPending = () => {
+    const list = runtime.chat.listPendingGroupMembers?.(group.id) ?? [];
+    setPendingInvites((previous) =>
+      previous.length === list.length && previous.every((item, index) => item === list[index])
+        ? previous
+        : [...list],
+    );
+  };
+  const refreshPendingRef = useRef(refreshPending);
+  refreshPendingRef.current = refreshPending;
+
+  useEffect(() => {
+    refreshPendingRef.current();
+  }, [group.id, groupMembersKey]);
+
+  useEffect(() => {
+    const chat = runtime.chat;
+    const offGroups = chat.onGroups?.(() => refreshPendingRef.current());
+    const offRealtime = chat.onRealtime?.(() => refreshPendingRef.current());
+    return () => {
+      offGroups?.();
+      offRealtime?.();
+    };
+  }, [runtime]);
 
   useEffect(() => {
     mounted.current = true;
@@ -216,15 +245,26 @@ function GroupInvitePanelInner({ group, accountId, compact = false }: GroupInvit
         return;
       }
       // The chat service checks the verified directory binding before adding anyone.
-      await runtime.chat.addGroupMembers(group.id, [parsed.accountId]);
+      // A member with no KeyPackage yet becomes a pending invite instead of an error.
+      const updated = await runtime.chat.addGroupMembers(group.id, [parsed.accountId], {
+        allowPending: true,
+      });
       if (isStale()) return;
+      refreshPending();
+      const invited =
+        !updated.members.includes(parsed.accountId) &&
+        (runtime.chat.listPendingGroupMembers?.(group.id) ?? []).includes(parsed.accountId);
       if (editVersion.current === submittedVersion) {
         if (fromInput || normalizeGroupInviteInput(draft.value) === parsed.accountId) {
           setDraft(EMPTY_SMART_SEARCH);
           completed.current = fromInput;
         }
         setError(false);
-        setStatus(`Added ${parsed.accountId}.`);
+        setStatus(
+          invited
+            ? `${parsed.accountId}: ${PENDING_INVITE_STATUS}`
+            : `Added ${parsed.accountId}.`,
+        );
       }
     } catch (cause) {
       if (!isStale() && editVersion.current === submittedVersion) {
@@ -244,6 +284,12 @@ function GroupInvitePanelInner({ group, accountId, compact = false }: GroupInvit
 
   async function createLink() {
     if (busyRef.current) return;
+    if (isEmbeddedWindow()) {
+      const isStale = beginOperation();
+      if (isStale()) return;
+      if (!(await confirmIfFramed(`Create an invite link for ${group.name}?`))) return;
+      if (isStale() || busyRef.current) return;
+    }
     const isStale = beginOperation();
     if (isStale()) return;
     setSuggestionsOpen(false);
@@ -367,9 +413,12 @@ function GroupInvitePanelInner({ group, accountId, compact = false }: GroupInvit
       </p>
 
       <form className="stack" onSubmit={(event) => void onSubmit(event)} noValidate>
-        <label className="group-field">
+        <label className="group-field" htmlFor={listId + "-input"}>
           <span>In-app invite</span>
+        </label>
+        <div className="group-invite-input-row">
           <input
+            id={listId + "-input"}
             ref={inputRef}
             type="text"
             role="combobox"
@@ -417,7 +466,18 @@ function GroupInvitePanelInner({ group, accountId, compact = false }: GroupInvit
             autoCapitalize="off"
             spellCheck={false}
           />
-        </label>
+          <button
+            className="group-invite-keyboard-toggle"
+            type="button"
+            aria-pressed={textMode}
+            aria-label={textMode ? "Use number keyboard" : "Use letter keyboard for names"}
+            title={textMode ? "Use number keyboard" : "Use letter keyboard for names"}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={toggleKeyboard}
+          >
+            {textMode ? "123" : "ABC"}
+          </button>
+        </div>
 
         {suggestions.length > 0 ? (
           <ul
@@ -458,13 +518,6 @@ function GroupInvitePanelInner({ group, accountId, compact = false }: GroupInvit
           </ul>
         ) : null}
 
-        <button
-          className="ghost compact group-invite-keyboard"
-          type="button"
-          onClick={toggleKeyboard}
-        >
-          {textMode ? "Use number keyboard" : "Enter name or friend"}
-        </button>
         <button className="btn compact" type="submit" disabled={busy}>
           Add member
         </button>
@@ -479,7 +532,18 @@ function GroupInvitePanelInner({ group, accountId, compact = false }: GroupInvit
               className="ghost"
               type="button"
               disabled={busy}
-              onClick={() => void addMember(friend.accountId, false)}
+              onClick={() => {
+                if (!isEmbeddedWindow()) {
+                  void addMember(friend.accountId, false);
+                  return;
+                }
+                const isStale = beginOperation();
+                void confirmIfFramed(
+                  `Add ${friend.nickname || friend.accountId} to this group?`,
+                ).then((ok) => {
+                  if (ok && !isStale()) void addMember(friend.accountId, false);
+                });
+              }}
             >
               Add {friend.nickname || friend.accountId}
             </button>
@@ -522,6 +586,28 @@ function GroupInvitePanelInner({ group, accountId, compact = false }: GroupInvit
         <p className={error ? "hint err" : "hint"} role={error ? "alert" : "status"}>
           {status}
         </p>
+      ) : null}
+      {pendingInvites.length > 0 ? (
+        <ul className="group-invite-pending" aria-label="Pending invites">
+          {pendingInvites.map((account) => (
+            <li key={account} className="group-invite-pending-row">
+              <span>
+                <b>{account}</b> · {PENDING_INVITE_STATUS}
+              </span>
+              <button
+                className="ghost compact"
+                type="button"
+                aria-label={`Cancel invite for ${account}`}
+                onClick={() => {
+                  runtime.chat.cancelPendingGroupMember?.(group.id, account);
+                  refreshPending();
+                }}
+              >
+                Cancel
+              </button>
+            </li>
+          ))}
+        </ul>
       ) : null}
       {linkError ? (
         <p className="hint err" role="alert">

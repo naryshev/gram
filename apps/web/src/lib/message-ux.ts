@@ -1,20 +1,30 @@
 import type { AccountId } from "@gram/protocol";
-import type { ChatBubble, MessageReaction } from "./chat-service.js";
+import type { ChatBubble, MessageEditRevision, MessageReaction } from "./chat-service.js";
 
 export const QUICK_REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"] as const;
 
-const MESSAGE_UX_KEY = "gram-message-ux";
+const LEGACY_MESSAGE_UX_KEY = "gram-message-ux";
+const MESSAGE_UX_PREFIX = "gram-message-ux:";
 
 export interface MessageUxRecord {
   deleted?: boolean;
   deletedAt?: string;
   deletedBy?: AccountId;
+  deletedScope?: "everyone" | "me";
+  text?: string;
+  editedAt?: string;
+  editRev?: number;
+  editHistory?: MessageEditRevision[];
   reactions?: MessageReaction[];
 }
 
 export type MessageUxThread = Record<string, MessageUxRecord>;
 export type MessageUxStore = Record<string, MessageUxThread>;
-type AccountMessageUxStore = Record<string, MessageUxStore>;
+type LegacyAccountMessageUxStore = Record<string, MessageUxStore>;
+
+export function messageUxStorageKey(accountId: string): string {
+  return `${MESSAGE_UX_PREFIX}${accountId}`;
+}
 
 export function messageKey(message: ChatBubble): string {
   if (message.id) return message.id;
@@ -56,15 +66,42 @@ export function formatMessageClock(isoOrStamp: string | undefined): string {
   return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-export function tombstoneCopy(accountId: string): string {
-  return `${accountId} deleted a message`;
+/**
+ * In-place placeholder copy for a deleted message.
+ * Keeps own/delete-for-me as "🚫 You deleted this message" and others' as
+ * "This message was deleted".
+ */
+export function deletedPlaceholderCopy(
+  message: Pick<ChatBubble, "from" | "deletedBy" | "deletedScope">,
+  currentAccountId?: string | null,
+): string {
+  if (
+    message.deletedScope === "me" ||
+    (currentAccountId &&
+      (message.from === currentAccountId || message.deletedBy === currentAccountId))
+  ) {
+    return "🚫 You deleted this message";
+  }
+  return "This message was deleted";
+}
+
+export function tombstoneCopy(accountId: string, currentAccountId?: string | null): string {
+  if (currentAccountId && accountId === currentAccountId) {
+    return "🚫 You deleted this message";
+  }
+  return "This message was deleted";
 }
 
 export function readMessageUx(accountId: string): MessageUxStore {
   try {
-    const raw = localStorage.getItem(MESSAGE_UX_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as AccountMessageUxStore;
+    const perAccount = localStorage.getItem(messageUxStorageKey(accountId));
+    if (perAccount) {
+      const parsed = JSON.parse(perAccount) as MessageUxStore;
+      return parsed && typeof parsed === "object" ? parsed : {};
+    }
+    const legacyRaw = localStorage.getItem(LEGACY_MESSAGE_UX_KEY);
+    if (!legacyRaw) return {};
+    const parsed = JSON.parse(legacyRaw) as LegacyAccountMessageUxStore;
     return parsed[accountId] ?? {};
   } catch {
     return {};
@@ -72,15 +109,43 @@ export function readMessageUx(accountId: string): MessageUxStore {
 }
 
 export function writeMessageUx(accountId: string, store: MessageUxStore): void {
-  let all: AccountMessageUxStore = {};
+  localStorage.setItem(messageUxStorageKey(accountId), JSON.stringify(store));
+}
+
+export function clearMessageUx(accountId: string): void {
+  localStorage.removeItem(messageUxStorageKey(accountId));
   try {
-    const raw = localStorage.getItem(MESSAGE_UX_KEY);
-    if (raw) all = JSON.parse(raw) as AccountMessageUxStore;
+    const legacyRaw = localStorage.getItem(LEGACY_MESSAGE_UX_KEY);
+    if (!legacyRaw) return;
+    const parsed = JSON.parse(legacyRaw) as LegacyAccountMessageUxStore;
+    if (accountId in parsed) {
+      delete parsed[accountId];
+      if (Object.keys(parsed).length === 0) {
+        localStorage.removeItem(LEGACY_MESSAGE_UX_KEY);
+      } else {
+        localStorage.setItem(LEGACY_MESSAGE_UX_KEY, JSON.stringify(parsed));
+      }
+    }
   } catch {
-    all = {};
+    // Ignore malformed legacy storage.
   }
-  all[accountId] = store;
-  localStorage.setItem(MESSAGE_UX_KEY, JSON.stringify(all));
+}
+
+export function purgeDeletedBubble(
+  bubble: ChatBubble,
+  meta: { deletedAt: string; deletedBy: AccountId; deletedScope: "everyone" | "me" },
+): ChatBubble {
+  const clean: ChatBubble = {
+    from: bubble.from,
+    ...(bubble.id ? { id: bubble.id } : {}),
+    ...(bubble.sentAt ? { sentAt: bubble.sentAt } : {}),
+    ...(bubble.consensusTimestamp ? { consensusTimestamp: bubble.consensusTimestamp } : {}),
+    deleted: true,
+    deletedAt: meta.deletedAt,
+    deletedBy: meta.deletedBy,
+    deletedScope: meta.deletedScope,
+  };
+  return clean;
 }
 
 export function applyMessageUx(
@@ -92,13 +157,35 @@ export function applyMessageUx(
   const thread = store[threadKey] ?? {};
   return bubbles.map((bubble) => {
     const stamped = stampChatBubble(bubble);
-    const record = thread[messageKey(stamped)] ?? thread[messageKey(bubble)];
+    const record =
+      thread[messageKey(stamped)] ??
+      thread[messageKey(bubble)] ??
+      (stamped.consensusTimestamp ? thread[`ts:${stamped.consensusTimestamp}`] : undefined);
+    if (stamped.deleted || record?.deleted) {
+      return purgeDeletedBubble(stamped, {
+        deletedAt: record?.deletedAt ?? stamped.deletedAt ?? new Date().toISOString(),
+        deletedBy: record?.deletedBy ?? stamped.deletedBy ?? stamped.from,
+        deletedScope: record?.deletedScope ?? stamped.deletedScope ?? "everyone",
+      });
+    }
     if (!record) return stamped;
+    const recordRev = record.editRev ?? 0;
+    const bubbleRev = stamped.editRev ?? 0;
+    const useRecordEdit = recordRev > bubbleRev && typeof record.text === "string";
+    const mergedHistory =
+      (record.editHistory?.length ?? 0) >= (stamped.editHistory?.length ?? 0)
+        ? record.editHistory
+        : stamped.editHistory;
     return {
       ...stamped,
-      deleted: record.deleted ?? stamped.deleted,
-      deletedAt: record.deletedAt ?? stamped.deletedAt,
-      deletedBy: record.deletedBy ?? stamped.deletedBy,
+      ...(useRecordEdit
+        ? {
+            text: record.text,
+            editedAt: record.editedAt ?? stamped.editedAt,
+            editRev: recordRev,
+          }
+        : {}),
+      ...(mergedHistory ? { editHistory: mergedHistory } : {}),
       reactions: record.reactions ?? stamped.reactions,
     };
   });
@@ -112,7 +199,19 @@ export function persistMessageUx(
 ): void {
   const store = readMessageUx(accountId);
   const thread = { ...(store[threadKey] ?? {}) };
-  thread[messageKey(message)] = record;
+  const sanitized: MessageUxRecord = record.deleted
+    ? {
+        deleted: true,
+        deletedAt: record.deletedAt,
+        deletedBy: record.deletedBy,
+        deletedScope: record.deletedScope,
+      }
+    : record;
+  thread[messageKey(message)] = sanitized;
+  if (message.consensusTimestamp && message.id && message.id !== `ts:${message.consensusTimestamp}`) {
+    // Also remove any stale ts: entry when deleting so old edit history cannot linger.
+    if (record.deleted) delete thread[`ts:${message.consensusTimestamp}`];
+  }
   writeMessageUx(accountId, { ...store, [threadKey]: thread });
 }
 
@@ -144,7 +243,10 @@ export function toggleReactionList(
 }
 
 function createMessageId(): string {
-  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.randomUUID === "function") {
+  if (
+    typeof globalThis.crypto !== "undefined" &&
+    typeof globalThis.crypto.randomUUID === "function"
+  ) {
     return globalThis.crypto.randomUUID();
   }
   return `msg-${Date.now()}-${Math.random().toString(16).slice(2)}`;

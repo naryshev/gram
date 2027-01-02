@@ -12,10 +12,24 @@ export interface GroupRecord {
   kind: "group" | "channel";
   serverId?: string;
   channelId?: string;
+  /** True when this conversation is a community Announcements channel (admin-only posting). */
+  isAnnouncement?: boolean;
   /** Name last observed in GET /v1/conversations. */
   lastServerName?: string | null;
+  /** Caller's role in this conversation from GET /v1/conversations. */
+  role?: "owner" | "admin" | "member";
   /** Rename made on this device that the server list has not reflected yet. */
   pendingName?: string;
+  /** Avatar data URL last observed in GET /v1/conversations. */
+  lastServerAvatar?: string | null;
+  /** Avatar change made on this device that the server list has not reflected yet. */
+  pendingAvatar?: string | null;
+  /**
+   * Accounts this device knows were removed from the group, mapped to the invitedAt
+   * timestamps of pending invites that predate the removal. Automatic retries ignore
+   * those invites. A later, newly created invite has a different timestamp.
+   */
+  removedMembers?: Record<string, string[]>;
 }
 
 export function parseMemberAccounts(
@@ -64,4 +78,21 @@ export function fallbackGroupName(members: readonly string[], selfId?: string): 
 
 export function newConversationId(): string {
   return crypto.randomUUID();
+}
+
+/**
+ * Legacy phantom self-group: an unnamed standalone group whose only member is the
+ * caller. Older self-chat (Saved Notes) flows created these as kind "group" topics.
+ * They are hidden from chat lists on the client; nothing is deleted on the server.
+ * Named solo groups and community groups (serverId) are not phantoms.
+ */
+export function isPhantomSelfGroup(
+  group: Pick<GroupRecord, "kind" | "name" | "topicId" | "members" | "serverId">,
+  selfId: string | null | undefined,
+): boolean {
+  if (!selfId) return false;
+  if (group.kind !== "group") return false;
+  if (group.serverId) return false;
+  if (group.members.length !== 1 || group.members[0] !== selfId) return false;
+  return isPlaceholderGroupName(group.name, group.topicId);
 }

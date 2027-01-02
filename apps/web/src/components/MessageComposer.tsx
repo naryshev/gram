@@ -1,14 +1,22 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { useRuntime } from "./RuntimeProvider.js";
+import { useTypingIndicators } from "./TypingIndicator.js";
 import { HbarPaymentStepper } from "./HbarPaymentStepper.js";
+import { WalletNotRespondingPanel } from "./WalletNotRespondingPanel.js";
+import { isWalletNotResponding } from "../adapters/wallet-connect.js";
 import { assertAttachmentPlaintextSize } from "../lib/attachments.js";
 import { MISSING_BLOB_STORE_NOTICE } from "../lib/config.js";
 import { useShell } from "../state/shell.js";
+import { useSession } from "../state/session.js";
+import { readGramSettings } from "../lib/gram-settings.js";
+import { prepareAttachmentForUpload } from "../lib/chat-storage.js";
+import { formatPaymentUiError } from "../lib/payment-errors.js";
 
 type ComposerMode = "text" | "pay";
 
 export function MessageComposer({
   conversationId,
+  typingThreadKey,
   inputAriaLabel,
   disabled,
   allowPayment,
@@ -19,6 +27,7 @@ export function MessageComposer({
   onSendPayment,
 }: {
   conversationId: string;
+  typingThreadKey?: string;
   placeholder: string;
   inputAriaLabel: string;
   disabled?: boolean;
@@ -30,6 +39,13 @@ export function MessageComposer({
   onSendPayment?: (raw: string) => Promise<void>;
 }) {
   const runtime = useRuntime();
+  const typing = useTypingIndicators();
+  const typingKey = typingThreadKey ?? conversationId;
+  useEffect(() => {
+    return () => {
+      typing?.stop(typingKey);
+    };
+  }, [typing, typingKey]);
   const paymentPeer = useShell((state) => state.paymentPeer);
   const clearPayment = useShell((state) => state.clearPayment);
   const [draft, setDraft] = useState("");
@@ -38,6 +54,8 @@ export function MessageComposer({
   const [status, setStatus] = useState("");
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [walletDead, setWalletDead] = useState(false);
+  const lastPayRaw = useRef("");
   const [progress, setProgress] = useState<number | null>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -107,6 +125,7 @@ export function MessageComposer({
     event.preventDefault();
     const text = draft.trim();
     if (!text || disabled || busy || sendLockRef.current) return;
+    typing?.stop(typingKey);
     const startedFor = conversationRef.current;
     sendLockRef.current = true;
     setBusy(true);
@@ -130,6 +149,7 @@ export function MessageComposer({
     const startedFor = conversationRef.current;
     setError(false);
     try {
+      file = await prepareAttachmentForUpload(file, useSession.getState().session?.accountId);
       assertAttachmentPlaintextSize(file.size);
       if (!runtime.chat.blobStoreConfigured()) {
         setError(true);
@@ -158,6 +178,25 @@ export function MessageComposer({
 
   return (
     <div className="composer" ref={wrapRef}>
+      {walletDead ? (
+        <WalletNotRespondingPanel
+          onRetry={async () => {
+            setWalletDead(false);
+            setBusy(true);
+            try {
+              await runtime.chat.resumePendingPayments?.();
+              setMode("text");
+              setStatus("Still confirming this payment. Gram will keep checking the same transaction.");
+            } catch (cause) {
+              setError(true);
+              setStatus(cause instanceof Error ? cause.message : "HBAR transfer was not completed.");
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+      ) : null}
+
       {mode === "pay" && allowPayment && onSendPayment ? (
         <HbarPaymentStepper
           busy={busy || Boolean(disabled)}
@@ -165,17 +204,20 @@ export function MessageComposer({
           onCancel={() => setMode("text")}
           onSend={async (raw) => {
             const startedFor = conversationRef.current;
+            lastPayRaw.current = raw;
             setBusy(true);
+            setWalletDead(false);
             try {
               await onSendPayment(raw);
               if (!stillOnConversation(startedFor)) return;
               setMode("text");
             } catch (cause) {
               if (!stillOnConversation(startedFor)) return;
+              if (isWalletNotResponding(cause) || /Wallet not responding/i.test(cause instanceof Error ? cause.message : "")) {
+                setWalletDead(true);
+              }
               setError(true);
-              setStatus(
-                cause instanceof Error ? cause.message : "HBAR transfer was not completed.",
-              );
+              setStatus(formatPaymentUiError(cause, "HBAR transfer was not completed."));
             } finally {
               if (mountedRef.current) setBusy(false);
             }
@@ -262,8 +304,17 @@ export function MessageComposer({
           />
           <input
             className="composer-input"
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+              if (!window.matchMedia("(min-width: 768px)").matches) return;
+              if (!readGramSettings(useSession.getState().session?.accountId).enterToSend) event.preventDefault();
+            }}
             value={draft}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              typing?.input(typingKey, event.target.value);
+            }}
+            onBlur={() => typing?.stop(typingKey)}
             maxLength={280}
             autoComplete="off"
             aria-label={inputAriaLabel}

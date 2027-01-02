@@ -1,0 +1,10 @@
+{
+  "feature": "send-dm",
+  "message": "verify-dm-1798849955070",
+  "alice": "0.0.910001",
+  "bob": "0.0.910002",
+  "conversationId": "QyY-8kEqfqdcVnc_A-F3Tg",
+  "webUrl": "http://127.0.0.1:5180",
+  "apiUrl": "http://127.0.0.1:3010",
+  "commit": "0d19c43a9a72c53e4b214e6ce47e1d6a5856305e"
+}

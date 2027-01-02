@@ -154,8 +154,8 @@ describe("header refresh button", () => {
     expect(poll).not.toHaveBeenCalled();
   });
 
-  it("styles a 44px tap target, GPU spin, and reduced-motion fallback", () => {
-    expect(css).toMatch(/\.icon-btn \{[^}]*width:\s*44px;[^}]*height:\s*44px;/);
+  it("styles a compact icon button, GPU spin, and reduced-motion fallback", () => {
+    expect(css).toMatch(/\.icon-btn:not\(\.new-chat-search-close\),[\s\S]*?width:\s*var\(--button-icon-size\);[\s\S]*?height:\s*var\(--button-icon-size\);/);
     expect(css).toMatch(/@keyframes refresh-spin \{\s*to \{\s*transform: rotate\(360deg\);/);
     expect(css).toMatch(
       /@media \(prefers-reduced-motion: reduce\) \{\s*\.refresh-btn\.is-refreshing \.refresh-btn-icon \{\s*animation: none !important;/,

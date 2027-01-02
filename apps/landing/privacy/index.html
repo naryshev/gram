@@ -26,7 +26,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Gabarito:wght@600;800&family=Figtree:wght@400;600&display=swap">
 <style>
-:root{color-scheme:light dark;--sky:light-dark(#fff4cc,#190820);--ink:light-dark(#2b1238,#fff3e6);--muted:light-dark(#5f436e,#d6c2de);--panel:light-dark(#ffffff,#2b1238);--coral:#ff6a5c;--deep:#2b1238;--h3:light-dark(#2b1238,#190820);--cream-logo:#fff1b0;--cream-logo-hover:#f0e2a0;--btn:light-dark(#2b1238,var(--cream-logo));--btn-hover:light-dark(#431f57,var(--cream-logo-hover));--btnt:light-dark(#fff3e6,#2b1238);--line:light-dark(#2b123826,rgba(255,243,230,.18))}
+:root{color-scheme:light dark;--sky:light-dark(#fff4cc,#190820);--ink:light-dark(#2b1238,#fff3e6);--muted:light-dark(#5f436e,#d6c2de);--panel:light-dark(#ffffff,#2b1238);--coral:#ff6a5c;--deep:#2b1238;--h3:light-dark(#2b1238,#190820);--btn:#fff1b0;--btn-hover:#f0e2a0;--btnt:#2b1238;--line:light-dark(#2b123826,rgba(255,243,230,.18))}
 *{box-sizing:border-box;min-width:0}
 body{margin:0;min-height:100dvh;display:flex;flex-direction:column;background:var(--sky);color:var(--ink);font:400 17px/1.6 Figtree,system-ui,sans-serif}
 a{color:inherit}
@@ -45,12 +45,16 @@ ul{margin:0 0 16px;padding-left:22px}
 li{margin-bottom:8px}
 .meta{color:var(--muted);font-size:15px;margin-bottom:24px}
 .actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:24px}
-.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 24px;border-radius:999px;background:var(--btn);color:var(--btnt);font:800 16px/1 Gabarito,sans-serif;text-decoration:none}.btn:not(.ghost):hover,.btn:not(.ghost):active{background:var(--btn-hover);color:var(--btnt)}.end .btn:hover,.end .btn:active{background:var(--cream-logo-hover);color:#2b1238}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:0 24px;border-radius:999px;background:var(--btn);color:var(--btnt);font:800 16px/1 Gabarito,sans-serif;text-decoration:none}
 .btn.ghost{background:transparent;color:var(--ink);border:2px solid var(--line)}
 footer{display:flex;flex-wrap:wrap;align-items:center;gap:4px 24px;padding:16px max(5vw,20px);background:var(--h3);color:#fff3e6;font-size:15px}
 footer a:not(.logo){display:inline-flex;align-items:center;min-height:44px;text-decoration:none}
 footer a:hover{text-decoration:underline}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
+.btn{border:1px solid #2b1238}
+.btn:hover{background:var(--btn-hover)}
+.btn.ghost{border:2px solid var(--line);background:transparent}
+.btn.ghost:hover{background:transparent}
 </style>
 </head>
 <body>

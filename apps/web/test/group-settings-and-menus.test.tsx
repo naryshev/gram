@@ -63,7 +63,7 @@ describe("sidebar chat row three-dots menu", () => {
     );
   });
 
-  it("supports Mute/Unmute, Mark as unread/read with Unread filter, and Delete", async () => {
+  it("supports Mute/Unmute, Mark as unread/read, and Delete", async () => {
     const user = userEvent.setup();
     useSession.getState().openThread("0.0.5678");
     useSession.getState().appendMessage("0.0.5678", {
@@ -96,7 +96,7 @@ describe("sidebar chat row three-dots menu", () => {
     expect(readThreadPrefs("0.0.1234")["0.0.5678"]?.muted).toBe(false);
     expect(notificationsEnabled("0.0.1234", "0.0.5678")).toBe(true);
 
-    // Mark as unread + verify Unread filter pill shows it
+    // Mark as unread + verify the chat still shows its unread badge
     await user.click(peerOptions);
     await user.click(
       within(screen.getByRole("menu", { name: "Chat options for 0.0.5678" })).getByRole(
@@ -105,12 +105,10 @@ describe("sidebar chat row three-dots menu", () => {
       ),
     );
     expect(readThreadPrefs("0.0.1234")["0.0.5678"]?.markedUnread).toBe(true);
-    const unreadPill = screen.getByRole("button", { name: "Unread" });
-    await user.click(unreadPill);
     expect(within(nav).getByRole("link", { name: "0.0.5678" })).toBeInTheDocument();
-    expect(within(nav).queryByRole("link", { name: "You" })).not.toBeInTheDocument();
+    expect(within(nav).getByRole("link", { name: "You" })).toBeInTheDocument();
 
-    // Mark as read removes it from Unread filter
+    // Mark as read keeps the chat in the list
     await user.click(within(nav).getByRole("button", { name: "Chat options for 0.0.5678" }));
     await user.click(
       within(screen.getByRole("menu", { name: "Chat options for 0.0.5678" })).getByRole(
@@ -118,7 +116,8 @@ describe("sidebar chat row three-dots menu", () => {
         { name: "Mark as read" },
       ),
     );
-    expect(within(nav).queryByRole("link", { name: "0.0.5678" })).not.toBeInTheDocument();
+    expect(readThreadPrefs("0.0.1234")["0.0.5678"]?.markedUnread).toBeFalsy();
+    expect(within(nav).queryByRole("link", { name: "You" })).toBeInTheDocument();
 
     // Switch back to All and Delete the active chat
     await user.click(screen.getByRole("button", { name: "All" }));
@@ -198,6 +197,8 @@ describe("group settings, admin customization, Media tab, and centered system no
     const fileInput = within(inspector).getByLabelText("Upload group photo") as HTMLInputElement;
     const pngFile = new File(["fake-png-bytes"], "avatar.png", { type: "image/png" });
     fireEvent.change(fileInput, { target: { files: [pngFile] } });
+    await within(inspector).findByText("Photo ready. Save changes to apply it.");
+    await user.click(within(inspector).getByRole("button", { name: "Save changes" }));
 
     await waitFor(() => {
       expect(within(log).getByText("0.0.1234 updated the group photo")).toBeInTheDocument();
@@ -211,6 +212,7 @@ describe("group settings, admin customization, Media tab, and centered system no
 
     // Remove photo
     await user.click(within(inspector).getByRole("button", { name: "Remove photo" }));
+    await user.click(within(inspector).getByRole("button", { name: "Save changes" }));
     expect(within(log).getByText("0.0.1234 removed the group photo")).toBeInTheDocument();
     expect(readGroupSettings("0.0.1234")["group-1"]?.avatarDataUrl).toBeNull();
   });

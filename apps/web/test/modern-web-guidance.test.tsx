@@ -23,7 +23,7 @@ describe("Modern Web Guidance 1.0 refresh", () => {
   });
 
   it("declares color-scheme metadata and syncs it on theme changes", () => {
-    expect(indexHtml).toMatch(/<meta\s+name="color-scheme"\s+content="light dark"\s*\/>/);
+    expect(indexHtml).toMatch(/<meta\s+name="color-scheme"\s+content="light"\s*\/>/);
     expect(themeBoot).toMatch(/meta\[name="color-scheme"\]/);
 
     const meta = document.createElement("meta");

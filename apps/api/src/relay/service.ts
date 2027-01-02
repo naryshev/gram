@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { CONVERSATION_NAME_MAX, ErrorCode, isAccountId } from "@gram/api-client";
 import {
   EnvelopeKind,
@@ -6,8 +6,10 @@ import {
   decodeBase64Url,
   decodeEnvelope,
 } from "@gram/protocol";
-import type { Database } from "../db/client.js";
-import { acl, conversations, devices, idempotency } from "../db/schema.js";
+import type { Database, DbExecutor } from "../db/client.js";
+import type { HcsRelay } from "./types.js";
+import { acl, conversationPendingMembers, conversationReceipts, conversationRemovals, conversations, devices, idempotency, serverMembers } from "../db/schema.js";
+import { validateConversationAvatar } from "../conversations/avatar.js";
 import { HttpError } from "../errors.js";
 import { randomNonce } from "../auth/crypto.js";
 import {
@@ -28,7 +30,7 @@ export type TopicInfo =
   | { kind: "conversation"; conversation: typeof conversations.$inferSelect }
   | { kind: "unknown" };
 
-function decodeEnvelopeBytes(envelopeB64: string): Uint8Array {
+function decodeEnvelopeWithMeta(envelopeB64: string) {
   const bytes = decodeBase64Url(envelopeB64);
   if (!bytes) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "envelope must be unpadded base64url");
   if (bytes.length > MAX_ENVELOPE_BYTES) {
@@ -36,15 +38,20 @@ function decodeEnvelopeBytes(envelopeB64: string): Uint8Array {
   }
   const decoded = decodeEnvelope(bytes);
   if (!decoded) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "envelope header is invalid");
-  return bytes;
+  return { bytes, decoded };
 }
 
 export async function topicKind(db: Database, runtime: ApiRuntime, topicId: string): Promise<TopicInfo> {
   if (topicId === runtime.directoryTopic) return { kind: "directory" };
-  const inbox = await db.select().from(devices).where(eq(devices.inboxTopic, topicId)).limit(1);
-  if (inbox[0]) return { kind: "inbox", account: inbox[0].account };
+  // Check conversations first (unique index on topic_id); >99% of traffic is conversation topics.
   const conv = await db.select().from(conversations).where(eq(conversations.topicId, topicId)).limit(1);
   if (conv[0]) return { kind: "conversation", conversation: conv[0] };
+  const inbox = await db
+    .select({ account: devices.account })
+    .from(devices)
+    .where(eq(devices.inboxTopic, topicId))
+    .limit(1);
+  if (inbox[0]) return { kind: "inbox", account: inbox[0].account };
   return { kind: "unknown" };
 }
 
@@ -54,23 +61,94 @@ export async function authorizeTopicAccess(
   topicId: string,
   account: string,
 ): Promise<TopicInfo> {
-  const info = await topicKind(db, runtime, topicId);
-  if (info.kind === "unknown" || info.kind === "directory") {
+  if (topicId === runtime.directoryTopic) {
     throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown topic");
   }
-  if (info.kind === "inbox") {
-    if (info.account !== account) {
+  // Single indexed LEFT JOIN covers conversation lookup + ACL check in one round-trip.
+  const convRows = await db
+    .select({
+      conversation: conversations,
+      aclRole: acl.role,
+    })
+    .from(conversations)
+    .leftJoin(acl, and(eq(acl.conversationId, conversations.id), eq(acl.account, account)))
+    .where(eq(conversations.topicId, topicId))
+    .limit(1);
+  if (convRows[0]) {
+    if (!convRows[0].aclRole) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
+    }
+    return { kind: "conversation", conversation: convRows[0].conversation };
+  }
+  const inbox = await db
+    .select({ account: devices.account })
+    .from(devices)
+    .where(eq(devices.inboxTopic, topicId))
+    .limit(1);
+  if (inbox[0]) {
+    if (inbox[0].account !== account) {
       throw new HttpError(403, ErrorCode.FORBIDDEN, "inbox topic is not owned by this account");
     }
-    return info;
+    return { kind: "inbox", account: inbox[0].account };
   }
-  const allowed = await db
-    .select()
-    .from(acl)
-    .where(and(eq(acl.conversationId, info.conversation.id), eq(acl.account, account)))
-    .limit(1);
-  if (!allowed[0]) throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
-  return info;
+  throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown topic");
+}
+
+/**
+ * Batched topic authorization for WebSocket subscriptions (1-2 DB queries total
+ * instead of 3N sequential queries). Throws 404/403 if any topic is unauthorized.
+ */
+export async function authorizeTopicsBatch(
+  db: Database,
+  runtime: ApiRuntime,
+  topicIds: readonly string[],
+  account: string,
+): Promise<void> {
+  const unique = [...new Set(topicIds)];
+  if (unique.length === 0) return;
+  if (unique.includes(runtime.directoryTopic)) {
+    throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown topic");
+  }
+  const convRows = await db
+    .select({
+      topicId: conversations.topicId,
+      aclRole: acl.role,
+    })
+    .from(conversations)
+    .leftJoin(acl, and(eq(acl.conversationId, conversations.id), eq(acl.account, account)))
+    .where(inArray(conversations.topicId, unique));
+
+  const convByTopic = new Map(convRows.map((row) => [row.topicId, row.aclRole]));
+  const remaining: string[] = [];
+  for (const topicId of unique) {
+    if (convByTopic.has(topicId)) {
+      if (!convByTopic.get(topicId)) {
+        throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
+      }
+    } else {
+      remaining.push(topicId);
+    }
+  }
+  if (remaining.length === 0) return;
+
+  const inboxRows = await db
+    .select({ inboxTopic: devices.inboxTopic, account: devices.account })
+    .from(devices)
+    .where(inArray(devices.inboxTopic, remaining));
+  const inboxByTopic = new Map(
+    inboxRows
+      .filter((row): row is { inboxTopic: string; account: string } => row.inboxTopic !== null)
+      .map((row) => [row.inboxTopic, row.account]),
+  );
+  for (const topicId of remaining) {
+    const owner = inboxByTopic.get(topicId);
+    if (!owner) {
+      throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown topic");
+    }
+    if (owner !== account) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, "inbox topic is not owned by this account");
+    }
+  }
 }
 
 export const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
@@ -374,55 +452,59 @@ export async function createGroup(
   return { conversationId, topicId };
 }
 
-export async function updateConversationName(
+export async function updateConversation(
   db: Database,
   conversationId: string,
   caller: string,
-  rawName: string,
-): Promise<{ conversationId: string; name: string }> {
+  patch: { name?: string; avatar?: string | null },
+): Promise<{ conversationId: string; name: string | null; avatar: string | null }> {
+  const deniedMessage = "only owners or admins may update a conversation";
   const membership = await db
     .select({ role: acl.role })
     .from(acl)
     .where(and(eq(acl.conversationId, conversationId), eq(acl.account, caller)))
     .limit(1);
   if (!membership[0] || (membership[0].role !== "owner" && membership[0].role !== "admin")) {
-    throw new HttpError(403, ErrorCode.FORBIDDEN, "only owners or admins may rename a conversation");
+    throw new HttpError(403, ErrorCode.FORBIDDEN, deniedMessage);
   }
   const existing = await db
     .select({ id: conversations.id, kind: conversations.kind, hiddenAt: conversations.hiddenAt })
     .from(conversations)
     .where(eq(conversations.id, conversationId))
     .limit(1);
-  if (!existing[0]) {
-    throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown conversation");
-  }
-  if (existing[0].hiddenAt) {
-    throw new HttpError(
-      403,
-      ErrorCode.FORBIDDEN,
-      "only owners or admins may rename a conversation",
-    );
+  if (!existing[0] || existing[0].hiddenAt) {
+    throw new HttpError(403, ErrorCode.FORBIDDEN, deniedMessage);
   }
   if (existing[0].kind === "dm") {
-    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "cannot rename a DM");
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "cannot update a DM");
   }
-  const sanitized = sanitizeConversationName(rawName);
-  if (!sanitized) {
-    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "conversation name cannot be empty");
+  const setValues: { name?: string; avatar?: string | null } = {};
+  if (patch.name !== undefined) {
+    const sanitized = sanitizeConversationName(patch.name);
+    if (!sanitized) {
+      throw new HttpError(400, ErrorCode.INVALID_REQUEST, "conversation name cannot be empty");
+    }
+    setValues.name = sanitized;
+  }
+  if (patch.avatar !== undefined) {
+    setValues.avatar = validateConversationAvatar(patch.avatar);
+  }
+  if (Object.keys(setValues).length === 0) {
+    throw new HttpError(400, ErrorCode.INVALID_REQUEST, "must provide at least one of name or avatar");
   }
   const updated = await db
     .update(conversations)
-    .set({ name: sanitized })
+    .set(setValues)
     .where(and(eq(conversations.id, conversationId), isNull(conversations.hiddenAt)))
-    .returning({ id: conversations.id });
+    .returning({ id: conversations.id, name: conversations.name, avatar: conversations.avatar });
   if (updated.length === 0) {
-    throw new HttpError(
-      403,
-      ErrorCode.FORBIDDEN,
-      "only owners or admins may rename a conversation",
-    );
+    throw new HttpError(403, ErrorCode.FORBIDDEN, deniedMessage);
   }
-  return { conversationId, name: sanitized };
+  return {
+    conversationId,
+    name: updated[0]!.name ?? null,
+    avatar: updated[0]!.avatar ?? null,
+  };
 }
 
 type SubmitResponse = {
@@ -453,6 +535,46 @@ async function waitForIdempotentResponse(
   throw new HttpError(409, ErrorCode.CONFLICT, "idempotent submit is still in flight");
 }
 
+/** C9: re-check announcement posting rights (ACL role + community role) on the given executor. */
+async function assertAnnouncementPoster(
+  db: DbExecutor,
+  conversation: { id: string; serverId: string | null },
+  account: string,
+): Promise<void> {
+  const denied = () =>
+    new HttpError(
+      403,
+      ErrorCode.FORBIDDEN,
+      "only community owners or admins can post announcements",
+    );
+  const allowed = await db
+    .select({ role: acl.role })
+    .from(acl)
+    .where(and(eq(acl.conversationId, conversation.id), eq(acl.account, account)))
+    .limit(1);
+  if (!allowed[0] || (allowed[0].role !== "owner" && allowed[0].role !== "admin")) throw denied();
+  if (conversation.serverId) {
+    const srvMember = await db
+      .select({ role: serverMembers.role, status: serverMembers.status })
+      .from(serverMembers)
+      .where(
+        and(
+          eq(serverMembers.serverId, conversation.serverId),
+          eq(serverMembers.account, account),
+        ),
+      )
+      .limit(1);
+    const srvAdmin =
+      srvMember[0]?.status === "member" &&
+      (srvMember[0].role === "owner" || srvMember[0].role === "admin");
+    if (!srvAdmin) throw denied();
+  }
+}
+
+export interface SubmitLogSink {
+  info(obj: Record<string, unknown>, msg: string): void;
+}
+
 export async function submitTopicMessage(
   db: Database,
   runtime: ApiRuntime,
@@ -461,39 +583,90 @@ export async function submitTopicMessage(
   topicId: string,
   envelopeB64: string,
   idempotencyKey: string | undefined,
+  log?: SubmitLogSink,
 ) {
+  const t0 = performance.now();
   if (idempotencyKey !== undefined && !IDEMPOTENCY_KEY_PATTERN.test(idempotencyKey)) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "invalid Idempotency-Key header");
   }
   rateLimiter.hit(`relay:${caller.account}`, config.relayMsgsPerMin, 60_000);
   rateLimiter.hit(`relay-device:${caller.deviceId}`, config.relayMsgsPerMin, 60_000);
-  const bytes = decodeEnvelopeBytes(envelopeB64);
-  const decoded = decodeEnvelope(bytes);
-  if (!decoded) throw new HttpError(400, ErrorCode.INVALID_REQUEST, "envelope header is invalid");
+  const { bytes, decoded } = decodeEnvelopeWithMeta(envelopeB64);
   if (decoded.kind === EnvelopeKind.KEY_BINDING || decoded.kind === EnvelopeKind.KEY_REVOKE) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "directory envelopes use /v1/directory/submit");
   }
-  const info = await topicKind(db, runtime, topicId);
-  if (info.kind === "directory") {
+  if (topicId === runtime.directoryTopic) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "use directory endpoints for the directory topic");
   }
-  if (info.kind === "inbox") {
-    if (decoded.kind !== EnvelopeKind.MLS_WELCOME) {
-      throw new HttpError(400, ErrorCode.INVALID_REQUEST, "inbox topics accept MLS_WELCOME only");
+
+  // Single indexed LEFT JOIN covers conversation lookup + ACL role in 1 DB round-trip.
+  const convRows = await db
+    .select({
+      conversation: conversations,
+      aclRole: acl.role,
+    })
+    .from(conversations)
+    .leftJoin(acl, and(eq(acl.conversationId, conversations.id), eq(acl.account, caller.account)))
+    .where(eq(conversations.topicId, topicId))
+    .limit(1);
+
+  let info: TopicInfo;
+  if (convRows[0]) {
+    if (!convRows[0].aclRole) {
+      throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
     }
-  } else if (info.kind === "conversation") {
-    const allowed = await db
-      .select()
-      .from(acl)
-      .where(and(eq(acl.conversationId, info.conversation.id), eq(acl.account, caller.account)))
-      .limit(1);
-    if (!allowed[0]) throw new HttpError(403, ErrorCode.FORBIDDEN, "account is not on the conversation ACL");
+    const conversation = convRows[0].conversation;
+    if (conversation.isAnnouncement) {
+      const aclAdmin = convRows[0].aclRole === "owner" || convRows[0].aclRole === "admin";
+      if (!aclAdmin) {
+        throw new HttpError(
+          403,
+          ErrorCode.FORBIDDEN,
+          "only community owners or admins can post announcements",
+        );
+      }
+      if (conversation.serverId) {
+        const srvMember = await db
+          .select({ role: serverMembers.role, status: serverMembers.status })
+          .from(serverMembers)
+          .where(
+            and(
+              eq(serverMembers.serverId, conversation.serverId),
+              eq(serverMembers.account, caller.account),
+            ),
+          )
+          .limit(1);
+        const srvAdmin =
+          srvMember[0]?.status === "member" &&
+          (srvMember[0].role === "owner" || srvMember[0].role === "admin");
+        if (!srvAdmin) {
+          throw new HttpError(
+            403,
+            ErrorCode.FORBIDDEN,
+            "only community owners or admins can post announcements",
+          );
+        }
+      }
+    }
     if (decoded.kind !== EnvelopeKind.MLS_APP && decoded.kind !== EnvelopeKind.MLS_COMMIT) {
       throw new HttpError(400, ErrorCode.INVALID_REQUEST, "conversation topics accept MLS_APP or MLS_COMMIT");
     }
+    info = { kind: "conversation", conversation };
   } else {
-    throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown topic");
+    const inbox = await db
+      .select({ account: devices.account })
+      .from(devices)
+      .where(eq(devices.inboxTopic, topicId))
+      .limit(1);
+    if (!inbox[0]) {
+      throw new HttpError(404, ErrorCode.NOT_FOUND, "unknown topic");
+    }
+    if (decoded.kind !== EnvelopeKind.MLS_WELCOME) {
+      throw new HttpError(400, ErrorCode.INVALID_REQUEST, "inbox topics accept MLS_WELCOME only");
+    }
+    info = { kind: "inbox", account: inbox[0].account };
   }
+  const tAuth = performance.now();
 
   if (idempotencyKey) {
     const claimed = await db
@@ -512,17 +685,33 @@ export async function submitTopicMessage(
     }
   }
 
-  try {
-    const submitted = await runtime.relay.submit(topicId, bytes, { maxChunks: 6 });
-    await persistSubmit(db, runtime.relay, topicId, submitted.firstSeq, submitted.lastSeq);
-    const response: SubmitResponse = {
+  const submitAndPersist = async (executor: DbExecutor, relay: HcsRelay = runtime.relay) => {
+    const tBeforeSubmit = performance.now();
+    const submitted = await relay.submit(topicId, bytes, { maxChunks: 6 });
+    if (!relay.persistsToCache) {
+      await persistSubmit(executor, relay, topicId, submitted.firstSeq, submitted.lastSeq);
+    }
+    const tAfterSubmit = performance.now();
+    const response: SubmitResponse & { delivered: true } = {
       firstSeq: submitted.firstSeq,
       lastSeq: submitted.lastSeq,
       consensusTimestamp: submitted.consensusTimestamp,
       topicId,
+      delivered: true,
     };
+    // Fan out immediately after durable store so subscribed recipients receive the WS frame
+    // without waiting on the idempotency-row update.
+    const recipients = runtime.hub.publishMsg({
+      type: "msg",
+      topicId,
+      firstSeq: submitted.firstSeq,
+      lastSeq: submitted.lastSeq,
+      consensusTimestamp: submitted.consensusTimestamp,
+      payload: envelopeB64,
+    });
+    const tAfterFanout = performance.now();
     if (idempotencyKey) {
-      await db
+      await executor
         .update(idempotency)
         .set({ status: "done", response })
         .where(
@@ -533,15 +722,33 @@ export async function submitTopicMessage(
           ),
         );
     }
-    runtime.hub.publishMsg({
-      type: "msg",
-      topicId,
-      firstSeq: submitted.firstSeq,
-      lastSeq: submitted.lastSeq,
-      consensusTimestamp: submitted.consensusTimestamp,
-      payload: envelopeB64,
-    });
+    log?.info(
+      {
+        event: "msg_fanout",
+        authMs: Math.round((tAuth - t0) * 10) / 10,
+        submitMs: Math.round((tAfterSubmit - tBeforeSubmit) * 10) / 10,
+        fanoutMs: Math.round((tAfterFanout - tAfterSubmit) * 10) / 10,
+        totalMs: Math.round((tAfterFanout - t0) * 10) / 10,
+        recipients,
+      },
+      "message stored and fanned out",
+    );
     return response;
+  };
+
+  try {
+    if (info.kind === "conversation" && info.conversation.isAnnouncement && info.conversation.serverId) {
+      // C9: hold a share lock on the community row across the submit so a concurrent
+      // demotion/removal (which takes FOR UPDATE on the same row) cannot slip a post through.
+      const conversation = info.conversation;
+      const serverId = info.conversation.serverId;
+      return await db.transaction(async (tx) => {
+        await tx.execute(sql`SELECT id FROM servers WHERE id = ${serverId} FOR SHARE`);
+        await assertAnnouncementPoster(tx, conversation, caller.account);
+        return submitAndPersist(tx, runtime.relay.withDb?.(tx) ?? runtime.relay);
+      });
+    }
+    return await submitAndPersist(db);
   } catch (error) {
     if (idempotencyKey) {
       await db
@@ -559,8 +766,6 @@ export async function submitTopicMessage(
   }
 }
 
-
-
 export async function getTopicMessages(
   db: Database,
   runtime: ApiRuntime,
@@ -570,8 +775,11 @@ export async function getTopicMessages(
   limit: number,
 ) {
   await authorizeTopicAccess(db, runtime, topicId, account);
-  await backfillTopic(db, runtime.relay, topicId);
-  const chunks = await loadCachedChunks(db, topicId, after);
+  if (!runtime.relay.persistsToCache) {
+    await backfillTopic(db, runtime.relay, topicId);
+  }
+  const maxChunks = Math.min(Math.max(limit, 1) * 6 + 6, 600);
+  const chunks = await loadCachedChunks(db, topicId, after, maxChunks);
   const messages = reassembleAfter(chunks, after, limit);
   return { messages: encodeMessages(messages) };
 }
@@ -584,33 +792,37 @@ export async function updateAcl(
   add: string[],
   remove: string[],
 ) {
-  const membership = await db
-    .select()
+  const denied = () =>
+    new HttpError(403, ErrorCode.FORBIDDEN, "only owners or admins may update the ACL");
+  const isAdmin = (role: string | undefined) => role === "owner" || role === "admin";
+  const initial = await db
+    .select({ role: acl.role })
     .from(acl)
     .where(and(eq(acl.conversationId, conversationId), eq(acl.account, caller)))
     .limit(1);
-  if (!membership[0] || (membership[0].role !== "owner" && membership[0].role !== "admin")) {
-    throw new HttpError(403, ErrorCode.FORBIDDEN, "only owners or admins may update the ACL");
-  }
-  const conversation = await db
-    .select()
-    .from(conversations)
-    .where(eq(conversations.id, conversationId))
-    .limit(1);
-  for (const account of add) {
-    if (!isAccountId(account)) {
-      throw new HttpError(400, ErrorCode.INVALID_ACCOUNT, "account must be 0.0.<num>");
-    }
-    await db.insert(acl).values({ conversationId, account, role: "member" }).onConflictDoNothing();
-  }
-  if (remove.length > 0) {
-    for (const account of remove) {
+  if (!isAdmin(initial[0]?.role)) throw denied();
+
+  const topicId = await db.transaction(async (tx) => {
+    // Same lock as pending add/remove/complete: membership changes serialize per conversation.
+    await tx.execute(sql`SELECT id FROM conversations WHERE id = ${conversationId} FOR UPDATE`);
+    const membership = await tx
+      .select()
+      .from(acl)
+      .where(and(eq(acl.conversationId, conversationId), eq(acl.account, caller)))
+      .limit(1);
+    if (!membership[0] || !isAdmin(membership[0].role)) throw denied();
+    const conversation = await tx
+      .select({ id: conversations.id, topicId: conversations.topicId })
+      .from(conversations)
+      .where(eq(conversations.id, conversationId))
+      .limit(1);
+    for (const account of [...add, ...remove]) {
       if (!isAccountId(account)) {
         throw new HttpError(400, ErrorCode.INVALID_ACCOUNT, "account must be 0.0.<num>");
       }
     }
-    if (membership[0].role !== "owner") {
-      const targets = await db
+    if (remove.length > 0 && membership[0].role !== "owner") {
+      const targets = await tx
         .select({ account: acl.account, role: acl.role })
         .from(acl)
         .where(and(eq(acl.conversationId, conversationId), inArray(acl.account, remove)));
@@ -618,9 +830,70 @@ export async function updateAcl(
         throw new HttpError(403, ErrorCode.FORBIDDEN, "only an owner may remove an owner");
       }
     }
-  }
-  for (const account of remove) {
-    await db.delete(acl).where(and(eq(acl.conversationId, conversationId), eq(acl.account, account)));
-    if (conversation[0]) runtime.hub.unsubscribeAccount(account, conversation[0].topicId);
+    for (const account of add) {
+      await tx.insert(acl).values({ conversationId, account, role: "member" }).onConflictDoNothing();
+      // A direct re-add clears an earlier removal from this conversation.
+      await tx
+        .delete(conversationRemovals)
+        .where(
+          and(
+            eq(conversationRemovals.conversationId, conversationId),
+            eq(conversationRemovals.account, account),
+          ),
+        );
+    }
+    for (const account of remove) {
+      const removed = await tx
+        .delete(acl)
+        .where(and(eq(acl.conversationId, conversationId), eq(acl.account, account)))
+        .returning({ account: acl.account });
+      // A queued-only user being rejected is also a removal.
+      const rejected = await tx
+        .select({ account: conversationPendingMembers.account })
+        .from(conversationPendingMembers)
+        .where(
+          and(
+            eq(conversationPendingMembers.conversationId, conversationId),
+            eq(conversationPendingMembers.account, account),
+          ),
+        )
+        .limit(1);
+      if (removed.length > 0 || rejected.length > 0) {
+        await tx
+          .insert(conversationRemovals)
+          .values({ conversationId, account, removedAt: sql`now()` })
+          .onConflictDoUpdate({
+            target: [conversationRemovals.conversationId, conversationRemovals.account],
+            set: { removedAt: sql`now()` },
+          });
+      }
+    }
+    if (remove.length > 0) {
+      await tx
+        .delete(conversationReceipts)
+        .where(
+          and(
+            eq(conversationReceipts.conversationId, conversationId),
+            inArray(conversationReceipts.account, remove),
+          ),
+        );
+    }
+    // An explicit ACL change supersedes any pending invite for the same account, so a
+    // stale pending row can never bring back a removed member through complete.
+    const changed = [...new Set([...add, ...remove])];
+    if (changed.length > 0) {
+      await tx
+        .delete(conversationPendingMembers)
+        .where(
+          and(
+            eq(conversationPendingMembers.conversationId, conversationId),
+            inArray(conversationPendingMembers.account, changed),
+          ),
+        );
+    }
+    return conversation[0]?.topicId ?? null;
+  });
+  if (topicId) {
+    for (const account of remove) runtime.hub.unsubscribeAccount(account, topicId);
   }
 }

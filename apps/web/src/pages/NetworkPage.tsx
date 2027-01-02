@@ -1,8 +1,10 @@
+import { confirmIfFramed, isEmbeddedWindow, runAfterFramedConfirmation } from "../components/FramedConfirm.js";
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router";
 import { FriendRequestInlineForm } from "../components/FriendRequestInlineForm.js";
 import { NewGroupChatCard } from "../components/NewGroupChatCard.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
+import { useSplashRelease } from "../state/splash-release.js";
 import { VerifiedMark } from "../components/VerifiedMark.js";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { APP_ORIGIN } from "../lib/config.js";
@@ -23,6 +25,7 @@ import {
   type FriendBookmark,
 } from "../lib/friends.js";
 import { formatHandle } from "../lib/handles.js";
+import { openOrStartDm } from "../lib/pending-dms-store.js";
 import { viewProfile } from "../lib/profile.js";
 import { useSession } from "../state/session.js";
 import { useShell } from "../state/shell.js";
@@ -111,14 +114,12 @@ function WalletCard({
     onBusy(true);
     setStatus("");
     try {
-      const lookup = await runtime.chat.lookupWallet(wallet.account);
-      if (!lookup.gramDeviceActive) {
-        setStatus(lookup.status || `${wallet.account} has no verified Gram device binding.`);
+      const opened = await openOrStartDm(runtime.chat, ownerAccountId, wallet.account);
+      if (!opened.ok) {
+        setStatus(opened.message);
         return;
       }
-      const opened = await runtime.chat.openPeer(wallet.account);
-      setStatus(opened.status);
-      if (opened.topicId) navigate(`/chats/${wallet.account}`);
+      navigate(`/chats/${opened.accountId}`);
     } catch (cause) {
       setStatus(cause instanceof Error ? cause.message : "Could not open that chat.");
     } finally {
@@ -138,6 +139,11 @@ function WalletCard({
   }
 
   async function handleRemoveFriend() {
+    if (
+      isEmbeddedWindow() &&
+      !(await confirmIfFramed(`Remove ${wallet.account} from your friends?`))
+    )
+      return;
     onBusy(true);
     setStatus("");
     try {
@@ -160,12 +166,15 @@ function WalletCard({
       setComposingRequest(true);
       return;
     }
-    bookmarkFriend(ownerAccountId, wallet.account);
-    onFriendsChanged();
+    runAfterFramedConfirmation(`Bookmark ${wallet.account} as a friend?`, () => {
+      bookmarkFriend(ownerAccountId, wallet.account);
+      onFriendsChanged();
+    });
   }
 
   async function handleSendRequest(introMessage: string) {
     if (actionInFlight.current) return;
+    if (isEmbeddedWindow() && !(await confirmIfFramed(`Send a friend request to ${wallet.account}?`))) return;
     actionInFlight.current = true;
     onBusy(true);
     setStatus("");
@@ -281,20 +290,19 @@ function WalletCard({
             </>
           ) : (
             <>
-              {wallet.onGram ? (
-                <button
-                  className="btn compact"
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void messageWallet()}
-                >
-                  Message
-                </button>
-              ) : (
-                <button className="btn compact" type="button" onClick={() => void copyInvite()}>
+              <button
+                className="btn compact"
+                type="button"
+                disabled={busy}
+                onClick={() => void messageWallet()}
+              >
+                Message
+              </button>
+              {!wallet.onGram ? (
+                <button className="ghost compact" type="button" onClick={() => void copyInvite()}>
                   Invite
                 </button>
-              )}
+              ) : null}
               {relationship.kind === "friends" ? (
                 <button
                   className="ghost compact"
@@ -579,10 +587,11 @@ export function NetworkPage() {
     // runSearch closes over the latest runtime; re-run only when the query changes.
   }, [query, apiUrl, session]);
 
+  const splashReleased = useSplashRelease((state) => state.splashReleased);
   useEffect(() => {
-    if (!session || !runtime.chat.apiConfigured()) return;
+    if (!session || !splashReleased || !runtime.chat.apiConfigured()) return;
     void runtime.chat.refreshFriendRequests().catch(() => {});
-  }, [runtime.chat, session]);
+  }, [runtime.chat, session, splashReleased]);
 
   useEffect(() => {
     return () => {
@@ -610,17 +619,16 @@ export function NetworkPage() {
 
   async function messageFriend(accountId: string) {
     setBusy(true);
+    setError(false);
+    setMessage("");
     try {
-      const lookup = await runtime.chat.lookupWallet(accountId);
-      if (!lookup.gramDeviceActive) {
+      const opened = await openOrStartDm(runtime.chat, current.accountId, accountId);
+      if (!opened.ok) {
         setError(true);
-        setMessage(lookup.status);
+        setMessage(opened.message);
         return;
       }
-      const opened = await runtime.chat.openPeer(accountId);
-      setError(!opened.topicId);
-      setMessage(opened.status);
-      if (opened.topicId) navigate(`/chats/${accountId}`);
+      navigate(`/chats/${opened.accountId}`);
     } catch (cause) {
       setError(true);
       setMessage(cause instanceof Error ? cause.message : "Could not open that chat.");
@@ -643,6 +651,11 @@ export function NetworkPage() {
             friend={friend}
             onRemove={() => {
               void (async () => {
+                if (
+                  isEmbeddedWindow() &&
+                  !(await confirmIfFramed(`Remove ${friend.accountId} from your friends?`))
+                )
+                  return;
                 setBusy(true);
                 try {
                   if (runtime.chat.apiConfigured()) {

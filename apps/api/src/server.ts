@@ -1,5 +1,5 @@
 import Fastify, { type FastifyServerOptions } from "fastify";
-import cors from "@fastify/cors";
+import cors, { type FastifyCorsOptions } from "@fastify/cors";
 import swagger from "@fastify/swagger";
 import websocket from "@fastify/websocket";
 import {
@@ -13,15 +13,23 @@ import { ZodError } from "zod";
 import type { ApiConfig } from "./config.js";
 import type { Database } from "./db/client.js";
 import { EphemeralCleanupWorker } from "./db/cleanup.js";
-import { HttpError, sendError, zodToHttpError } from "./errors.js";
+import { HttpError, retryAfterSeconds, sendError, zodToHttpError } from "./errors.js";
 import { authRoutes } from "./routes/auth.js";
+import { walletSigninRoutes } from "./routes/wallet-signin.js";
+import { DeviceCapError } from "./auth/wallet-signin.js";
 import { blobRoutes } from "./routes/blobs.js";
 import { deviceRoutes } from "./routes/devices.js";
+import { diagnosticRoutes, enforceDiagnosticsSunset } from "./routes/diagnostics.js";
 import { exploreRoutes } from "./routes/explore.js";
 import { friendRequestRoutes } from "./routes/friend-requests.js";
+import { pendingDmRoutes } from "./routes/pending-dms.js";
+import { readReceiptsRoutes } from "./routes/read-receipts.js";
+import { typingIndicatorsRoutes } from "./routes/typing-indicators.js";
+import { chatStateRoutes } from "./routes/chat-state.js";
 import { inviteRoutes } from "./routes/invites.js";
 import { keyPackageRoutes } from "./routes/keypackages.js";
 import { topicRoutes } from "./routes/topics.js";
+import { verifyRoutes } from "./routes/verify.js";
 import { wsRoutes } from "./routes/ws.js";
 import { RelayTopicNotFoundError } from "./relay/postgres-relay.js";
 import { createRuntime, type ApiRuntime } from "./runtime.js";
@@ -135,6 +143,14 @@ const redactPaths = [
   "access",
   "refresh",
   "sig",
+  "signature",
+  "deviceSignature",
+  "devicePubKey",
+  "nonce",
+  "*.signature",
+  "*.deviceSignature",
+  "*.devicePubKey",
+  "*.nonce",
   "token",
   "ticket",
   "jwt",
@@ -147,6 +163,9 @@ const redactPaths = [
   "*.introMessage",
   "intro_message",
   "*.intro_message",
+  "opaqueMarker",
+  "*.opaqueMarker",
+  "opaque_marker",
   "keys",
   "password",
   "secret",
@@ -176,6 +195,7 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
       },
     },
     bodyLimit: config.bodyLimit,
+    keepAliveTimeout: 65_000,
   };
   const app = Fastify(fastifyOptions).withTypeProvider<ZodTypeProvider>();
 
@@ -183,18 +203,44 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   app.setSerializerCompiler(serializerCompiler);
 
   const allowedOrigins = new Set(config.corsOrigins);
-  await app.register(cors, {
-    origin: (origin, callback) => {
+  const defaultCors = {
+    origin: (
+      origin: string | null | undefined,
+      callback: (error: Error | null, allow: boolean) => void,
+    ) => {
       if (!origin || allowedOrigins.has(origin)) {
         callback(null, true);
         return;
       }
       callback(null, false);
     },
+    methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     credentials: true,
+    exposedHeaders: ["ETag", "Retry-After"],
+  };
+  app.addHook("onRequest", enforceDiagnosticsSunset);
+
+  await app.register(cors, {
+    delegator: async (request: { url: string }) => {
+      const path = request.url.split("?")[0];
+      if (path === "/v1/csp-report" || path === "/v1/frame-diag") {
+        // Public, write-only diagnostics. Reporting API delivery uses CORS and
+        // may come from the unknown or opaque origin that attempted to embed Gram.
+        return {
+          origin: "*",
+          methods: ["POST", "OPTIONS"],
+          allowedHeaders: ["Content-Type"],
+          credentials: false,
+        };
+      }
+      return defaultCors as unknown as FastifyCorsOptions;
+    },
   });
 
   app.addHook("onSend", async (request, reply, payload) => {
+    if (reply.statusCode === 429 && !reply.hasHeader("retry-after")) {
+      reply.header("Retry-After", "1");
+    }
     reply.header("Strict-Transport-Security", "max-age=63072000; includeSubDomains; preload");
     reply.header("X-Content-Type-Options", "nosniff");
     reply.header("X-Frame-Options", "DENY");
@@ -223,11 +269,38 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
   await app.register(websocket, {
     options: {
       maxPayload: WS_MAX_PAYLOAD_BYTES,
+      perMessageDeflate: false,
     },
   });
 
   app.setErrorHandler((error, request, reply) => {
+    if (
+      request.method === "POST" &&
+      request.routeOptions.url === "/v1/auth/wallet/verify" &&
+      !(error instanceof HttpError)
+    ) {
+      const e = error as { validation?: unknown; statusCode?: number; code?: string };
+      if (
+        e.statusCode !== 413 &&
+        e.code !== "FST_ERR_CTP_BODY_TOO_LARGE" &&
+        (error instanceof ZodError ||
+          Boolean(e.validation) ||
+          (typeof e.statusCode === "number" && e.statusCode >= 400 && e.statusCode < 500 && e.statusCode !== 429))
+      ) {
+        request.log.info({ reason: "invalid_request" }, "wallet sign-in failed");
+        return sendError(reply, 401, "UNAUTHORIZED", "wallet sign-in failed");
+      }
+    }
+    if (error instanceof DeviceCapError) {
+      return reply.status(409).send({
+        error: { code: error.code, message: error.message },
+        devices: error.devices,
+      });
+    }
     if (error instanceof HttpError) {
+      if (error.status === 429 && error.retryAt !== undefined) {
+        reply.header("Retry-After", String(retryAfterSeconds(error.retryAt)));
+      }
       return sendError(reply, error.status, error.code, error.message);
     }
     if (error instanceof RelayTopicNotFoundError) {
@@ -237,9 +310,22 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
       const mapped = zodToHttpError(error, requestErrorSource(request));
       return sendError(reply, mapped.status, mapped.code, mapped.message);
     }
-    const err = error as { validation?: unknown; message?: string; statusCode?: number; code?: string };
+    const err = error as {
+      validation?: unknown;
+      message?: string;
+      statusCode?: number;
+      code?: string;
+    };
     if (err.statusCode === 413 || err.code === "FST_ERR_CTP_BODY_TOO_LARGE") {
       return sendError(reply, 413, ErrorCode.PAYLOAD_TOO_LARGE, "request body is too large");
+    }
+    if (
+      err.code === "FST_ERR_CTP_INVALID_JSON_BODY" ||
+      err.code === "FST_ERR_CTP_EMPTY_JSON_BODY" ||
+      err.code === "FST_ERR_CTP_INVALID_BODY" ||
+      err.code === "FST_ERR_CTP_PROTO_VIOLATION"
+    ) {
+      return sendError(reply, 400, ErrorCode.INVALID_REQUEST, "invalid JSON body");
     }
     if (err.validation) {
       const mapped = zodToHttpError(new ZodError([]), requestErrorSource(request));
@@ -260,7 +346,16 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
 
   const resolved = runtime ?? (await createRuntime(config, db));
 
+  await app.register(diagnosticRoutes);
   await app.register(authRoutes, { db, jwtSecret: config.jwtSecret });
+  if (config.walletSigninV2Enabled) {
+    await app.register(walletSigninRoutes, {
+      db,
+      jwtSecret: config.jwtSecret,
+      runtime: resolved,
+      config,
+    });
+  }
   await app.register(deviceRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(keyPackageRoutes, { db, jwtSecret: config.jwtSecret });
   await app.register(topicRoutes, {
@@ -275,10 +370,20 @@ export async function buildServer(config: ApiConfig, db: Database, runtime?: Api
     runtime: resolved,
     config,
   });
-  await app.register(inviteRoutes, { db, jwtSecret: config.jwtSecret });
+  await app.register(inviteRoutes, { db, runtime: resolved, jwtSecret: config.jwtSecret });
   await app.register(wsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
   await app.register(exploreRoutes, { db, config, mirror: resolved.mirror });
   await app.register(friendRequestRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
+  await app.register(pendingDmRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
+  await app.register(readReceiptsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
+  await app.register(typingIndicatorsRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
+  await app.register(chatStateRoutes, { db, jwtSecret: config.jwtSecret, runtime: resolved });
+  if (config.verifyEnabled) {
+    if (!resolved.fakeRelay) {
+      throw new Error("GRAM_VERIFY requires the development fake HCS relay");
+    }
+    await app.register(verifyRoutes, { runtime: resolved });
+  }
 
   const cleanupWorker = new EphemeralCleanupWorker(db, config.cleanupIntervalMs);
   cleanupWorker.start();

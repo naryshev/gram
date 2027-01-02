@@ -2,7 +2,10 @@ import type { AccountId, Network } from "@gram/protocol";
 import type { WalletSession } from "./interfaces.js";
 
 export interface HederaWalletSession extends WalletSession {
-  executeTransaction(transactionBytes: Uint8Array): Promise<{ transactionId: string }>;
+  executeTransaction(
+    transactionBytes: Uint8Array,
+    options?: { beforeRequest?: () => void },
+  ): Promise<{ transactionId: string }>;
 }
 
 export function isHederaWalletSession(session: WalletSession): session is HederaWalletSession {
@@ -27,7 +30,8 @@ export function createMemorySession(options: {
       }),
     executeTransaction:
       options.executeTransaction ??
-      (async () => {
+      (async (_bytes, requestOptions) => {
+        requestOptions?.beforeRequest?.();
         throw new Error("executeTransaction is not available");
       }),
     async disconnect() {},

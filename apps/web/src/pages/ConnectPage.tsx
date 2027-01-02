@@ -1,8 +1,9 @@
+import { confirmIfFramed } from "../components/FramedConfirm.js";
 import { useEffect, useState } from "react";
 import { useNavigate } from "react-router";
 import { connectWallet } from "../adapters/chain-wallet.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
-import { MISSING_API_NOTICE, MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
+import { DEVICE_LIMIT_NOTICE, MISSING_API_NOTICE, MISSING_PROJECT_ID_NOTICE } from "../lib/config.js";
 import {
   CONNECTION_INTERRUPTED_MESSAGE,
   isTransientNetworkError,
@@ -94,13 +95,25 @@ export function ConnectPage() {
           Connect wallet
         </button>
         {session ? (
-          <button className="ghost" type="button" onClick={() => void disconnect()}>
+          <button className="ghost" type="button" onClick={() => {
+            void (async () => {
+              if (!(await confirmIfFramed("Disconnect this wallet?"))) return;
+              void disconnect();
+            })();
+          }}>
             Disconnect
           </button>
         ) : null}
       </div>
       {error ? (
-        <p className="hint err" role="alert">
+        <p
+          className={
+            error === DEVICE_LIMIT_NOTICE || /5 active devices|device limit/i.test(error)
+              ? "hint err connect-device-cap-error"
+              : "hint err"
+          }
+          role="alert"
+        >
           {error}
         </p>
       ) : (

@@ -1,4 +1,5 @@
 import { encodeBase64Url, type AccountId } from "@gram/protocol";
+import type { ServerGroupSummary } from "@gram/api-client";
 import { parseAccountId } from "./account.js";
 import { APP_ORIGIN } from "./config.js";
 import { newConversationId } from "./groups.js";
@@ -14,7 +15,17 @@ export interface ChannelRecord {
 export interface ServerRecord {
   id: string;
   name: string;
+  description?: string;
+  icon?: string | null;
+  avatarHash?: string | null;
+  avatarDataUrl?: string | null;
   owner: AccountId;
+  role?: "owner" | "admin" | "member" | null;
+  memberCount?: number;
+  announcementsConversationId?: string | null;
+  generalConversationId?: string | null;
+  createdAt?: string;
+  groups?: ServerGroupSummary[];
   admins: AccountId[];
   members: AccountId[];
   pending: AccountId[];
@@ -45,18 +56,18 @@ function resolveAccount(accountId?: string | null): string | null {
   return accountId ?? activeServerAccount;
 }
 
-function serverKey(accountId?: string | null): string {
+export function serversStorageKey(accountId?: string | null): string {
   const acct = resolveAccount(accountId);
   return acct ? `${SERVER_KEY}:${acct}` : SERVER_KEY;
 }
 
-function inviteKey(accountId?: string | null): string {
+export function invitesStorageKey(accountId?: string | null): string {
   const acct = resolveAccount(accountId);
   return acct ? `${INVITE_KEY}:${acct}` : INVITE_KEY;
 }
 
 export function migrateLegacyServersForAccount(accountId: string): void {
-  const namespacedServers = serverKey(accountId);
+  const namespacedServers = serversStorageKey(accountId);
   const rawLegacyServers = localStorage.getItem(SERVER_KEY);
   let migratedServerIds = new Set<string>();
   if (rawLegacyServers !== null) {
@@ -81,7 +92,7 @@ export function migrateLegacyServersForAccount(accountId: string): void {
     }
   }
 
-  const namespacedInvites = inviteKey(accountId);
+  const namespacedInvites = invitesStorageKey(accountId);
   const rawLegacyInvites = localStorage.getItem(INVITE_KEY);
   if (rawLegacyInvites !== null) {
     if (localStorage.getItem(namespacedInvites) === null) {
@@ -138,11 +149,11 @@ export function parseInviteCode(raw: string): string | null {
 }
 
 export function listServers(accountId?: string): ServerRecord[] {
-  return readJson<ServerRecord[]>(serverKey(accountId), []);
+  return readJson<ServerRecord[]>(serversStorageKey(accountId), []);
 }
 
 export function saveServers(servers: ServerRecord[], accountId?: string): void {
-  writeJson(serverKey(accountId), servers);
+  writeJson(serversStorageKey(accountId), servers);
 }
 
 export function getServer(serverId: string, accountId?: string): ServerRecord | null {
@@ -189,11 +200,11 @@ export function addChannelRecord(serverId: string, name: string, actor: AccountI
 }
 
 export function listInvites(accountId?: string): InviteRecord[] {
-  return readJson<InviteRecord[]>(inviteKey(accountId), []);
+  return readJson<InviteRecord[]>(invitesStorageKey(accountId), []);
 }
 
 export function saveInvites(invites: InviteRecord[], accountId?: string): void {
-  writeJson(inviteKey(accountId), invites);
+  writeJson(invitesStorageKey(accountId), invites);
 }
 
 export function createInviteRecord(serverId: string, createdBy: AccountId): InviteRecord {
@@ -275,4 +286,15 @@ export function approvePendingMember(
 
 export function isServerAdmin(server: ServerRecord, account: AccountId): boolean {
   return server.owner === account || server.admins.includes(account);
+}
+
+export function deleteServerRecord(serverId: string, accountId?: string | null): void {
+  const existing = listServers(accountId ?? undefined);
+  const next = existing.filter((item) => item.id !== serverId);
+  writeJson(serversStorageKey(accountId), next);
+}
+
+export function replaceServers(next: ServerRecord[], accountId?: string | null): ServerRecord[] {
+  writeJson(serversStorageKey(accountId), next);
+  return next;
 }

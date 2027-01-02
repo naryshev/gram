@@ -1,3 +1,14 @@
+import type {
+  ChatStateResponse,
+  ChatThreadState,
+  ChatThreadStatePatch,
+  ClientSettings,
+} from "./chat-state.js";
+import {
+  ChatStateResponseSchema,
+  ChatThreadStateSchema,
+  ClientSettingsSchema,
+} from "./chat-state.js";
 import type { ErrorBody } from "./errors.js";
 import { ErrorBodySchema } from "./errors.js";
 import type {
@@ -8,6 +19,16 @@ import type {
   AuthTokenRequest,
   AuthTokenResponse,
 } from "./auth.js";
+import type {
+  WalletSigninChallengeRequest,
+  WalletSigninChallengeResponse,
+  WalletSigninVerifyRequest,
+  WalletSigninVerifyResponse,
+} from "./wallet-signin.js";
+import {
+  WalletSigninChallengeResponseSchema,
+  WalletSigninVerifyResponseSchema,
+} from "./wallet-signin.js";
 import {
   AuthChallengeResponseSchema,
   AuthLogoutResponseSchema,
@@ -21,6 +42,12 @@ import type {
 } from "./blobs.js";
 import { BlobsCreateResponseSchema, BlobsPresignDownloadResponseSchema } from "./blobs.js";
 import type {
+  ConversationAvatarResponse,
+  ConversationPendingAddRequest,
+  ConversationPendingAddResponse,
+  ConversationPendingCompleteRequest,
+  ConversationPendingCompleteResponse,
+  ConversationPendingRemoveResponse,
   ConversationUpdateRequest,
   ConversationUpdateResponse,
   ConversationsAclRequest,
@@ -36,6 +63,19 @@ import type {
   TopicsMessagesPostResponse,
 } from "./conversations.js";
 import {
+  ConversationAvatarResponseSchema,
+  ConversationPendingAddResponseSchema,
+  ConversationPendingCompleteResponseSchema,
+  ConversationReceiptAckResponseSchema,
+  ConversationReceiptsListResponseSchema,
+  ReadReceiptsSettingsSchema,
+  type ReadReceiptsSettings,
+  TypingIndicatorsSettingsSchema,
+  type TypingIndicatorsSettings,
+  type ConversationReceiptAckRequest,
+  type ConversationReceiptAckResponse,
+  type ConversationReceiptsListResponse,
+  ConversationPendingRemoveResponseSchema,
   ConversationUpdateResponseSchema,
   ConversationsListResponseSchema,
   DmsCreateResponseSchema,
@@ -87,18 +127,31 @@ import type {
   InvitesCreateRequest,
   InvitesRedeemResponse,
   Server,
+  ServerAvatarResponse,
+  ServerGroupCreateRequest,
+  ServerGroupCreateResponse,
+  ServerGroupJoinResponse,
+  ServerInvitesListResponse,
   ServersChannelCreateRequest,
   ServersCreateRequest,
   ServersInviteResponse,
+  ServerInviteCreateRequest,
+  ServersListResponse,
   ServersPendingResponse,
   ServersRoleRequest,
+  ServersUpdateRequest,
 } from "./servers.js";
 import {
   InviteGetResponseSchema,
   InvitesRedeemResponseSchema,
+  ServerAvatarResponseSchema,
+  ServerGroupCreateResponseSchema,
+  ServerGroupJoinResponseSchema,
+  ServerInvitesListResponseSchema,
   ServerSchema,
   ServersChannelCreateResponseSchema,
   ServersInviteResponseSchema,
+  ServersListResponseSchema,
   ServersPendingResponseSchema,
 } from "./servers.js";
 import { WsTicketResponseSchema } from "./ws.js";
@@ -110,6 +163,17 @@ import type {
   FriendRequestsListResponse,
   FriendsRemoveResponse,
 } from "./friends.js";
+import {
+  PendingDmDismissResponseSchema,
+  PendingDmFlushedResponseSchema,
+  PendingDmUpsertResponseSchema,
+  PendingDmsListResponseSchema,
+  type PendingDmDismissResponse,
+  type PendingDmFlushedResponse,
+  type PendingDmUpsertRequest,
+  type PendingDmUpsertResponse,
+  type PendingDmsListResponse,
+} from "./pending-dms.js";
 import {
   FriendRequestsAcceptResponseSchema,
   FriendRequestsCreateResponseSchema,
@@ -150,6 +214,8 @@ export interface ApiClientOptions {
   getAccessToken?: () => string | undefined | Promise<string | undefined>;
   getRefreshToken?: () => string | undefined | Promise<string | undefined>;
   fetch?: typeof fetch;
+  /** Abort the request, including the response body, after this many milliseconds. */
+  timeoutMs?: number;
 }
 
 export interface ApiClient {
@@ -157,6 +223,8 @@ export interface ApiClient {
   authToken(body: AuthTokenRequest): Promise<AuthTokenResponse>;
   authRefresh(): Promise<AuthRefreshResponse>;
   authLogout(): Promise<AuthLogoutResponse>;
+  walletSigninChallenge(body: WalletSigninChallengeRequest): Promise<WalletSigninChallengeResponse>;
+  walletSigninVerify(body: WalletSigninVerifyRequest): Promise<WalletSigninVerifyResponse>;
   devicesPrepare(body: DevicesPrepareRequest): Promise<DevicesPrepareResponse>;
   devicesRegister(body: DevicesRegisterRequest): Promise<DevicesRegisterResponse>;
   devicesRevoke(body: DevicesRevokeRequest): Promise<DevicesRevokeResponse>;
@@ -177,7 +245,44 @@ export interface ApiClient {
     id: string,
     body: ConversationUpdateRequest,
   ): Promise<ConversationUpdateResponse>;
+  conversationsPendingAdd(
+    id: string,
+    body: ConversationPendingAddRequest,
+  ): Promise<ConversationPendingAddResponse>;
+  conversationsPendingRemove(
+    id: string,
+    account: string,
+  ): Promise<ConversationPendingRemoveResponse>;
+  conversationsPendingComplete(
+    id: string,
+    body: ConversationPendingCompleteRequest,
+  ): Promise<ConversationPendingCompleteResponse>;
   conversationsList(): Promise<ConversationsListResponse>;
+  conversationsReceiptsGet(id: string): Promise<ConversationReceiptsListResponse>;
+  readReceiptsSettingsGet(): Promise<ReadReceiptsSettings>;
+  readReceiptsSettingsUpdate(body: ReadReceiptsSettings): Promise<ReadReceiptsSettings>;
+  typingIndicatorsSettingsGet(): Promise<TypingIndicatorsSettings>;
+  typingIndicatorsSettingsUpdate(
+    body: TypingIndicatorsSettings,
+  ): Promise<TypingIndicatorsSettings>;
+  chatStateGet(): Promise<ChatStateResponse>;
+  chatStateThreadUpdate(threadKey: string, body: ChatThreadStatePatch): Promise<ChatThreadState>;
+  clientSettingsUpdate(body: ClientSettings): Promise<ClientSettings>;
+  conversationsReceiptsAck(
+    id: string,
+    body: ConversationReceiptAckRequest,
+  ): Promise<ConversationReceiptAckResponse>;
+  /**
+   * Fetch a conversation avatar. With an ETag in options.ifNoneMatch, resolves to
+   * null when the server answers 304 Not Modified.
+   */
+  conversationsAvatar(
+    id: string,
+  ): Promise<ConversationAvatarResponse>;
+  conversationsAvatar(
+    id: string,
+    options: { ifNoneMatch?: string },
+  ): Promise<ConversationAvatarResponse | null>;
   topicsMessagesPost(
     topicId: string,
     body: TopicsMessagesPostRequest,
@@ -193,13 +298,32 @@ export interface ApiClient {
   blobsGetUrl(blobId: string): string;
   pushSubscribe(body: PushSubscribeRequest): Promise<PushSubscribeResponse>;
   pushUnsubscribe(id: string): Promise<void>;
+  serversList(): Promise<ServersListResponse>;
   serversCreate(body: ServersCreateRequest): Promise<Server>;
   serversGet(id: string): Promise<Server>;
+  serversUpdate(id: string, body: ServersUpdateRequest): Promise<Server>;
+  serversDelete(id: string): Promise<void>;
+  serversLeave(id: string): Promise<void>;
+  serversRemoveMember(id: string, account: string): Promise<void>;
+  serversAvatar(id: string): Promise<ServerAvatarResponse>;
+  serversAvatar(
+    id: string,
+    options: { ifNoneMatch?: string },
+  ): Promise<ServerAvatarResponse | null>;
+  serversGroupCreate(
+    id: string,
+    body: ServerGroupCreateRequest,
+  ): Promise<ServerGroupCreateResponse>;
+  serversGroupAttach(id: string, conversationId: string): Promise<void>;
+  serversGroupDetach(id: string, conversationId: string): Promise<void>;
+  serversGroupJoin(id: string, conversationId: string): Promise<ServerGroupJoinResponse>;
+  serversInvitesList(id: string): Promise<ServerInvitesListResponse>;
   serversChannelCreate(
     id: string,
     body: ServersChannelCreateRequest,
   ): Promise<z.infer<typeof ServersChannelCreateResponseSchema>>;
-  serversInvite(id: string): Promise<ServersInviteResponse>;
+  serversInvite(id: string, body?: ServerInviteCreateRequest): Promise<ServersInviteResponse>;
+  serversInviteRevoke(id: string, code: string): Promise<void>;
   invitesCreate(body: InvitesCreateRequest): Promise<ServersInviteResponse>;
   invitesGet(code: string): Promise<InviteGetResponse>;
   invitesJoin(code: string): Promise<InvitesRedeemResponse>;
@@ -216,6 +340,10 @@ export interface ApiClient {
   friendRequestsAccept(id: string): Promise<FriendRequestsAcceptResponse>;
   friendRequestsDecline(id: string): Promise<FriendRequestsDeclineResponse>;
   friendsRemove(account: string): Promise<FriendsRemoveResponse>;
+  pendingDmsUpsert(body: PendingDmUpsertRequest): Promise<PendingDmUpsertResponse>;
+  pendingDmsList(): Promise<PendingDmsListResponse>;
+  pendingDmsFlushed(id: string): Promise<PendingDmFlushedResponse>;
+  pendingDmsDismissIncoming(sender: string): Promise<PendingDmDismissResponse>;
 }
 
 function joinUrl(baseUrl: string, path: string): string {
@@ -248,6 +376,7 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       headers?: Record<string, string>;
       schema?: z.ZodType<T>;
       expectEmpty?: boolean;
+      notModifiedValue?: T;
     } = {},
   ): Promise<T> {
     const headers: Record<string, string> = { accept: "application/json", ...init.headers };
@@ -260,16 +389,42 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       const token = await options.getRefreshToken?.();
       if (token) headers.authorization = `Bearer ${token}`;
     }
-    const response = await fetchImpl(joinUrl(options.baseUrl, path), {
-      method,
-      headers,
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
-    });
-    if (!response.ok) throw await readError(response);
+    const timeoutMs = options.timeoutMs ?? 15_000;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let response: Response;
+    try {
+      response = await fetchImpl(joinUrl(options.baseUrl, path), {
+        method,
+        headers,
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        signal: controller.signal,
+      });
+    } catch (cause) {
+      clearTimeout(timer);
+      throw cause;
+    }
+    if (response.status === 304 && init.notModifiedValue !== undefined) {
+      clearTimeout(timer);
+      return init.notModifiedValue;
+    }
+    if (!response.ok) {
+      try {
+        throw await readError(response);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     if (init.expectEmpty || response.status === 204 || response.status === 302) {
+      clearTimeout(timer);
       return undefined as T;
     }
-    const json: unknown = await response.json();
+    let json: unknown;
+    try {
+      json = await response.json();
+    } finally {
+      clearTimeout(timer);
+    }
     if (!init.schema) return json as T;
     return init.schema.parse(json);
   }
@@ -283,6 +438,18 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       }),
     authToken: (body) =>
       request("POST", "/v1/auth/token", { body, auth: "none", schema: AuthTokenResponseSchema }),
+    walletSigninChallenge: (body) =>
+      request("POST", "/v1/auth/wallet/challenge", {
+        body,
+        auth: "none",
+        schema: WalletSigninChallengeResponseSchema,
+      }),
+    walletSigninVerify: (body) =>
+      request("POST", "/v1/auth/wallet/verify", {
+        body,
+        auth: "none",
+        schema: WalletSigninVerifyResponseSchema,
+      }),
     authRefresh: () =>
       request("POST", "/v1/auth/refresh", { auth: "refresh", schema: AuthRefreshResponseSchema }),
     authLogout: () =>
@@ -340,6 +507,49 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       request("POST", "/v1/groups", { body, schema: GroupsCreateResponseSchema }),
     conversationsList: () =>
       request("GET", "/v1/conversations", { schema: ConversationsListResponseSchema }),
+    typingIndicatorsSettingsGet: () =>
+      request("GET", "/v1/me/settings/typing-indicators", {
+        schema: TypingIndicatorsSettingsSchema,
+      }),
+    typingIndicatorsSettingsUpdate: (body) =>
+      request("PATCH", "/v1/me/settings/typing-indicators", {
+        body,
+        schema: TypingIndicatorsSettingsSchema,
+      }),
+    readReceiptsSettingsGet: () =>
+      request("GET", "/v1/me/settings/read-receipts", { schema: ReadReceiptsSettingsSchema }),
+    readReceiptsSettingsUpdate: (body) =>
+      request("PATCH", "/v1/me/settings/read-receipts", {
+        body,
+        schema: ReadReceiptsSettingsSchema,
+      }),
+    chatStateGet: () => request("GET", "/v1/me/chat-state", { schema: ChatStateResponseSchema }),
+    chatStateThreadUpdate: (threadKey, body) =>
+      request("PATCH", "/v1/me/chat-state/threads/" + encodeURIComponent(threadKey), {
+        body,
+        schema: ChatThreadStateSchema,
+      }),
+    clientSettingsUpdate: (body) =>
+      request("PATCH", "/v1/me/settings", { body, schema: ClientSettingsSchema }),
+    conversationsReceiptsGet: (id) =>
+      request("GET", `/v1/conversations/${encodeURIComponent(id)}/receipts`, {
+        schema: ConversationReceiptsListResponseSchema,
+      }),
+    conversationsReceiptsAck: (id, body) =>
+      request("POST", `/v1/conversations/${encodeURIComponent(id)}/receipts`, {
+        body,
+        schema: ConversationReceiptAckResponseSchema,
+      }),
+    conversationsAvatar: ((id: string, options?: { ifNoneMatch?: string }) =>
+      request<ConversationAvatarResponse | null>(
+        "GET",
+        `/v1/conversations/${encodeURIComponent(id)}/avatar`,
+        {
+          ...(options?.ifNoneMatch ? { headers: { "if-none-match": options.ifNoneMatch } } : {}),
+          schema: ConversationAvatarResponseSchema,
+          notModifiedValue: null,
+        },
+      )) as ApiClient["conversationsAvatar"],
     conversationsAcl: (id, body) =>
       request("PUT", `/v1/conversations/${encodeURIComponent(id)}/acl`, {
         body,
@@ -349,6 +559,24 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       request("PATCH", `/v1/conversations/${encodeURIComponent(id)}`, {
         body,
         schema: ConversationUpdateResponseSchema,
+      }),
+    conversationsPendingAdd: (id, body) =>
+      request("POST", `/v1/conversations/${encodeURIComponent(id)}/pending`, {
+        body,
+        schema: ConversationPendingAddResponseSchema,
+      }),
+    conversationsPendingRemove: (id, account) =>
+      request(
+        "DELETE",
+        `/v1/conversations/${encodeURIComponent(id)}/pending/${encodeURIComponent(account)}`,
+        {
+          schema: ConversationPendingRemoveResponseSchema,
+        },
+      ),
+    conversationsPendingComplete: (id, body) =>
+      request("POST", `/v1/conversations/${encodeURIComponent(id)}/pending/complete`, {
+        body,
+        schema: ConversationPendingCompleteResponseSchema,
       }),
     topicsMessagesPost: (topicId, body, idempotencyKey) =>
       request("POST", `/v1/topics/${encodeURIComponent(topicId)}/messages`, {
@@ -378,18 +606,79 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
       request("POST", "/v1/push/subscriptions", { body, schema: PushSubscribeResponseSchema }),
     pushUnsubscribe: (id) =>
       request("DELETE", `/v1/push/subscriptions/${encodeURIComponent(id)}`, { expectEmpty: true }),
+    serversList: () =>
+      request("GET", "/v1/servers", { schema: ServersListResponseSchema }),
     serversCreate: (body) => request("POST", "/v1/servers", { body, schema: ServerSchema }),
     serversGet: (id) =>
       request("GET", `/v1/servers/${encodeURIComponent(id)}`, { schema: ServerSchema }),
+    serversUpdate: (id, body) =>
+      request("PATCH", `/v1/servers/${encodeURIComponent(id)}`, {
+        body,
+        schema: ServerSchema,
+      }),
+    serversDelete: (id) =>
+      request("DELETE", `/v1/servers/${encodeURIComponent(id)}`, { expectEmpty: true }),
+    serversLeave: (id) =>
+      request("POST", `/v1/servers/${encodeURIComponent(id)}/leave`, { expectEmpty: true }),
+    serversRemoveMember: (id, account) =>
+      request(
+        "DELETE",
+        `/v1/servers/${encodeURIComponent(id)}/members/${encodeURIComponent(account)}`,
+        { expectEmpty: true },
+      ),
+    serversAvatar: ((id: string, options?: { ifNoneMatch?: string }) =>
+      request<ServerAvatarResponse | null>(
+        "GET",
+        `/v1/servers/${encodeURIComponent(id)}/avatar`,
+        {
+          ...(options?.ifNoneMatch ? { headers: { "if-none-match": options.ifNoneMatch } } : {}),
+          schema: ServerAvatarResponseSchema,
+          notModifiedValue: null,
+        },
+      )) as ApiClient["serversAvatar"],
+    serversGroupCreate: (id, body) =>
+      request("POST", `/v1/servers/${encodeURIComponent(id)}/groups`, {
+        body,
+        schema: ServerGroupCreateResponseSchema,
+      }),
+    serversGroupAttach: (id, conversationId) =>
+      request(
+        "POST",
+        `/v1/servers/${encodeURIComponent(id)}/groups/${encodeURIComponent(conversationId)}`,
+        { expectEmpty: true },
+      ),
+    serversGroupDetach: (id, conversationId) =>
+      request(
+        "DELETE",
+        `/v1/servers/${encodeURIComponent(id)}/groups/${encodeURIComponent(conversationId)}`,
+        { expectEmpty: true },
+      ),
+    serversGroupJoin: (id, conversationId) =>
+      request(
+        "POST",
+        `/v1/servers/${encodeURIComponent(id)}/groups/${encodeURIComponent(conversationId)}/join`,
+        { schema: ServerGroupJoinResponseSchema },
+      ),
+    serversInvitesList: (id) =>
+      request("GET", `/v1/servers/${encodeURIComponent(id)}/invites`, {
+        schema: ServerInvitesListResponseSchema,
+      }),
     serversChannelCreate: (id, body) =>
       request("POST", `/v1/servers/${encodeURIComponent(id)}/channels`, {
         body,
         schema: ServersChannelCreateResponseSchema,
       }),
-    serversInvite: (id) =>
+    serversInvite: (id, body) =>
       request("POST", `/v1/servers/${encodeURIComponent(id)}/invites`, {
+        ...(body ? { body } : {}),
         schema: ServersInviteResponseSchema,
       }),
+    serversInviteRevoke: (id, code) =>
+      request(
+        "DELETE",
+        `/v1/servers/${encodeURIComponent(id)}/invites/${encodeURIComponent(code)}`,
+        { expectEmpty: true },
+      ),
     invitesCreate: (body) =>
       request("POST", "/v1/invites", { body, schema: ServersInviteResponseSchema }),
     invitesGet: (code) =>
@@ -461,6 +750,23 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     friendsRemove: (account) =>
       request("DELETE", `/v1/friends/${encodeURIComponent(account)}`, {
         schema: FriendsRemoveResponseSchema,
+      }),
+    pendingDmsUpsert: (body) =>
+      request("POST", "/v1/pending-dms", {
+        body,
+        schema: PendingDmUpsertResponseSchema,
+      }),
+    pendingDmsList: () =>
+      request("GET", "/v1/pending-dms", {
+        schema: PendingDmsListResponseSchema,
+      }),
+    pendingDmsFlushed: (id) =>
+      request("POST", `/v1/pending-dms/${encodeURIComponent(id)}/flushed`, {
+        schema: PendingDmFlushedResponseSchema,
+      }),
+    pendingDmsDismissIncoming: (sender) =>
+      request("POST", `/v1/pending-dms/incoming/${encodeURIComponent(sender)}/dismiss`, {
+        schema: PendingDmDismissResponseSchema,
       }),
     exploreServers: (query) => {
       const params = new URLSearchParams();

@@ -116,6 +116,10 @@ export async function issueTokens(
   const resolvedFamilyId = familyId ?? jti;
   const access = await signAccessToken(jwtSecret, { account, deviceId, devicePk });
   const refresh = await signRefreshToken(jwtSecret, { account, deviceId, devicePk, jti });
+  await db
+    .update(devices)
+    .set({ lastSeenAt: new Date() })
+    .where(and(eq(devices.account, account), eq(devices.deviceId, deviceId)));
   await db.insert(refreshTokens).values({
     id: jti,
     account,

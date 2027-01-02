@@ -299,11 +299,11 @@ describe("solo group invite UI and device labels", () => {
 
   it("renders generic device labels, a short id badge, and a readable linked date", async () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
-    renderApp("/settings", soloGroupRuntime());
-    expect(await screen.findByText("This device")).toBeInTheDocument();
+    renderApp("/settings/devices", soloGroupRuntime());
+    expect(await screen.findByText(/This device/)).toBeInTheDocument();
     expect(screen.getByText("Linked device")).toBeInTheDocument();
-    expect(screen.getByText("aaaa…aaaa")).toBeInTheDocument();
-    expect(screen.getAllByText(/^Linked [A-Z][a-z]{2} \d{1,2}, 2026$/).length).toBeGreaterThan(0);
+    expect(screen.queryByText("aaaa…aaaa")).not.toBeInTheDocument();
+    expect(screen.getAllByText(/Linked [A-Z][a-z]{2} \d{1,2}, 2026$/).length).toBeGreaterThan(0);
     expect(screen.queryByText("1798394899.460000000")).not.toBeInTheDocument();
     expect(screen.queryByText("Other bound device")).not.toBeInTheDocument();
   });

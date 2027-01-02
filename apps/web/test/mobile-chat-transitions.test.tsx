@@ -82,7 +82,7 @@ describe("mobile iOS-style chat thread transitions and swipe-back", () => {
     expect(shell).toHaveAttribute("data-thread-phase", "entering");
 
     // Underlying Chats list stays mounted, aria-hidden, and inert beneath the scrim & overlay.
-    const underlay = document.querySelector(".chat-list-pane.mobile-thread-underlay");
+    const underlay = document.querySelector(".mobile-swipe-stage.mobile-thread-underlay");
     expect(underlay).not.toBeNull();
     expect(underlay).toHaveAttribute("aria-hidden", "true");
     expect(underlay).toHaveAttribute("inert");
@@ -114,7 +114,8 @@ describe("mobile iOS-style chat thread transitions and swipe-back", () => {
     // Still on the thread while sliding out; no instant hard cut.
     expect(shell).toHaveClass("thread-phase-exiting");
     expect(shell).toHaveAttribute("data-thread-phase", "exiting");
-    expect(screen.queryByTestId("mobile-swipe-track")).not.toBeInTheDocument();
+    // The list stays mounted underneath while the thread slides out.
+    expect(screen.getByTestId("mobile-swipe-track")).toBeInTheDocument();
 
     // Firing transitionend for transform completes the route pop to /chats.
     const endEvent = new Event("transitionend", { bubbles: true });
@@ -150,7 +151,7 @@ describe("mobile iOS-style chat thread transitions and swipe-back", () => {
 
     const shell = document.querySelector(".split-shell")!;
     const overlay = document.querySelector(".center-stage.mobile-thread-overlay") as HTMLElement;
-    const underlay = document.querySelector(".chat-list-pane.mobile-thread-underlay") as HTMLElement;
+    const underlay = document.querySelector(".mobile-swipe-stage.mobile-thread-underlay") as HTMLElement;
     const scrim = document.querySelector(".mobile-thread-scrim") as HTMLElement;
     Object.defineProperty(overlay, "clientWidth", { configurable: true, value: 400 });
 
@@ -161,7 +162,7 @@ describe("mobile iOS-style chat thread transitions and swipe-back", () => {
 
     expect(shell).toHaveClass("thread-phase-dragging");
     expect(overlay.style.transform).toMatch(/^translate3d\(160px,\s*0(px)?,\s*0(px)?\)$/);
-    expect(underlay.style.transform).toMatch(/^translate3d\(-14\.40*%,\s*0(px)?,\s*0(px)?\)$/);
+    expect(underlay.style.transform).toMatch(/^translate3d\(-18(?:\.0*)?%,\s*0(px)?,\s*0(px)?\)$/);
     expect(Number(scrim.style.opacity)).toBeCloseTo(0.6, 2);
 
     // Release at 160px / 400px = 40% (> 32% threshold) -> commit slide-out.
@@ -209,7 +210,7 @@ describe("mobile iOS-style chat thread transitions and swipe-back", () => {
 
     const shell = document.querySelector(".split-shell")!;
     const overlay = document.querySelector(".center-stage.mobile-thread-overlay") as HTMLElement;
-    const underlay = document.querySelector(".chat-list-pane.mobile-thread-underlay") as HTMLElement;
+    const underlay = document.querySelector(".mobile-swipe-stage.mobile-thread-underlay") as HTMLElement;
     Object.defineProperty(overlay, "clientWidth", { configurable: true, value: 400 });
 
     let now = 1000;
@@ -226,7 +227,7 @@ describe("mobile iOS-style chat thread transitions and swipe-back", () => {
     expect(shell).toHaveClass("thread-phase-open");
     expect(overlay.style.transform).toBe("");
     expect(underlay.style.transform).toBe("");
-    expect(screen.queryByTestId("mobile-swipe-track")).not.toBeInTheDocument();
+    expect(screen.getByTestId("mobile-swipe-track")).toBeInTheDocument();
   });
 
   it("ignores vertical scroll gestures and drags starting inside the message composer", async () => {
@@ -289,7 +290,7 @@ describe("mobile iOS-style chat thread transitions and swipe-back", () => {
     await screen.findByRole("link", { name: "Back to chats" });
 
     const overlay = document.querySelector(".center-stage.mobile-thread-overlay") as HTMLElement;
-    const underlay = document.querySelector(".chat-list-pane.mobile-thread-underlay") as HTMLElement;
+    const underlay = document.querySelector(".mobile-swipe-stage.mobile-thread-underlay") as HTMLElement;
     const scrim = document.querySelector(".mobile-thread-scrim") as HTMLElement;
     expect(overlay.style.willChange).toBe("auto");
     expect(underlay.style.willChange).toBe("auto");
@@ -319,7 +320,7 @@ describe("mobile iOS-style chat thread transitions and swipe-back", () => {
 
   it("uses GPU-composited transforms, crisp easing, pan-y touch-action, and reduced-motion CSS guards", () => {
     expect(css).toMatch(
-      /\.split-shell\.mobile-detail\.thread-open \.chat-list-pane\.mobile-thread-underlay\s*\{[^}]*transform:\s*translate3d\(-24%,\s*0,\s*0\)/,
+      /\.split-shell\.mobile-detail\.thread-open \.mobile-swipe-stage\.mobile-thread-underlay\s*\{[^}]*transform:\s*translate3d\(-30%,\s*0,\s*0\)/,
     );
     expect(css).toMatch(
       /\.split-shell\.thread-open \.center-stage\.mobile-thread-overlay\s*\{[^}]*touch-action:\s*pan-y/,
@@ -337,5 +338,36 @@ describe("mobile iOS-style chat thread transitions and swipe-back", () => {
     expect(css).toMatch(
       /@media \(max-width: 767px\) and \(prefers-reduced-motion: reduce\)/,
     );
+  });
+
+  it("keeps the list header, search, filters and tab bar rendered while a thread is open", async () => {
+    renderApp("/chats", composerRuntime());
+    const listTitle = await screen.findByRole("heading", { level: 1, name: "Chats" });
+    expect(listTitle).toHaveClass("mobile-chats-title");
+    const listPane = listTitle.closest(".mobile-swipe-pane-inner");
+    expect(listPane).not.toBeNull();
+
+    const track = await screen.findByTestId("mobile-swipe-track");
+    fireEvent.click(within(track).getByRole("link", { name: "0.0.5678" }));
+
+    const shell = document.querySelector(".split-shell")!;
+    expect(shell).toHaveClass("thread-open");
+
+    const underlay = document.querySelector(".mobile-swipe-stage.mobile-thread-underlay");
+    expect(underlay).not.toBeNull();
+    const title = underlay!.querySelector(".mobile-chats-title");
+    expect(title).not.toBeNull();
+    expect(title).toHaveTextContent("Chats");
+    expect(underlay!.querySelector(".mobile-chats-topbar")).not.toBeNull();
+    expect(underlay!.querySelector(".mobile-more-btn, [aria-label='More'], [aria-label='More options']")).not.toBeNull();
+    expect(underlay!.querySelector(".mobile-new-chat-btn")).not.toBeNull();
+    expect(underlay!.querySelector(".sidebar-search")).not.toBeNull();
+    expect(underlay!.querySelector(".filter-pills")).not.toBeNull();
+    // Same list node stays mounted rather than being swapped for a thread-open layout.
+    expect(title!.closest(".mobile-swipe-pane-inner")).toBe(listPane);
+
+    const tabbar = document.querySelector(".mobile-tabbar");
+    expect(tabbar).not.toBeNull();
+    expect(tabbar).toHaveClass("mobile-tabbar-under-thread");
   });
 });

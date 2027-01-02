@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Gram frame diagnostic</title>
+    <script src="/frame-diag.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <h1>Gram frame diagnostic</h1>
+      <p id="status" role="status">Collecting diagnostic…</p>
+      <dl>
+        <dt>Ancestor origins</dt>
+        <dd><ul id="ancestors"></ul></dd>
+        <dt>Framed</dt>
+        <dd id="framed"></dd>
+        <dt>Parent differs from window</dt>
+        <dd id="parent-differs"></dd>
+        <dt>Referrer origin</dt>
+        <dd id="referrer"></dd>
+        <dt>Hedera iframe response origin</dt>
+        <dd id="response"></dd>
+        <dt>User agent</dt>
+        <dd id="user-agent"></dd>
+      </dl>
+    </main>
+  </body>
+</html>

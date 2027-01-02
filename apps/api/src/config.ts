@@ -21,6 +21,10 @@ export interface ApiConfig {
   directoryTopic: string | null;
   blobDailyQuotaBytes: number;
   relayMsgsPerMin: number;
+  /** Wallet sign-in v2 issuance. Off until v1+v2 verifiers ship in web and protocol. */
+  walletSigninV2Enabled: boolean;
+  /** Domain pinned in the v2 sign-in message. Never taken from Origin. */
+  walletSigninDomain: string;
   hcs: {
     live: boolean;
     backend: "hedera" | "postgres" | "fake";
@@ -40,6 +44,8 @@ export interface ApiConfig {
   exploreIndexerEnabled: boolean;
   exploreIndexerIntervalMs: number;
   exploreCacheTtlMs: number;
+  /** Local verification fixture. Never enabled outside development/test. */
+  verifyEnabled: boolean;
 }
 
 function isDevLike(env: NodeJS.ProcessEnv): boolean {
@@ -130,6 +136,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     allowDevFallbacks ? DEV_DATABASE_URL : undefined,
   );
   const jwtSecret = required(env, "JWT_SECRET", allowDevFallbacks ? DEV_JWT_SECRET : undefined);
+  const verifyRequested = parseBooleanFlag(env.GRAM_VERIFY) === true;
+
+  if (verifyRequested && !allowDevFallbacks) {
+    throw new Error("GRAM_VERIFY is only allowed when NODE_ENV is development or test");
+  }
 
   if (!allowDevFallbacks) {
     if (jwtSecret === DEV_JWT_SECRET) {
@@ -199,6 +210,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
     directoryTopic: env.GRAM_DIRECTORY_TOPIC?.trim() || null,
     blobDailyQuotaBytes: Number(env.BLOB_DAILY_QUOTA_BYTES ?? String(DEFAULT_BLOB_QUOTA)),
     relayMsgsPerMin: Number(env.RELAY_MSGS_PER_MIN ?? "30"),
+    walletSigninV2Enabled: parseBooleanFlag(env.WALLET_SIGNIN_V2_ENABLED) ?? false,
+    walletSigninDomain: env.WALLET_SIGNIN_DOMAIN?.trim() || "app.usegram.app",
     hcs: {
       live,
       backend,
@@ -212,5 +225,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ApiConfig {
       parseBooleanFlag(env.EXPLORE_INDEXER_ENABLED) ?? !allowDevFallbacks,
     exploreIndexerIntervalMs: parsePositiveInt(env, "EXPLORE_INDEXER_INTERVAL_MS", "30000"),
     exploreCacheTtlMs: parsePositiveInt(env, "EXPLORE_CACHE_TTL_MS", String(15 * 60 * 1000)),
+    verifyEnabled: verifyRequested && allowDevFallbacks,
   };
 }

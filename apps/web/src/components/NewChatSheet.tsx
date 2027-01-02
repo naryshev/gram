@@ -1,3 +1,4 @@
+import { confirmIfFramed, isEmbeddedWindow, runAfterFramedConfirmation } from "./FramedConfirm.js";
 import {
   useCallback,
   useEffect,
@@ -23,6 +24,7 @@ import {
 } from "../lib/explore.js";
 import { bookmarkFriend, mergedFriendsList, relationshipForAccount } from "../lib/friends.js";
 import { formatHandle } from "../lib/handles.js";
+import { openOrStartDm } from "../lib/pending-dms-store.js";
 import { viewProfile } from "../lib/profile.js";
 import { SEARCH_DEBOUNCE_MS } from "../lib/sidebar-search.js";
 import {
@@ -216,7 +218,26 @@ function ContactRow({
   );
 }
 
-export function NewChatSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+function CommunityIcon() {
+  return (
+    <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false">
+      <path
+        fill="currentColor"
+        d="M12 11a3 3 0 1 1 0-6 3 3 0 0 1 0 6Zm-6.5 1a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5Zm13 0a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5ZM7.5 19v-.7c0-2 2-3.5 4.5-3.5s4.5 1.5 4.5 3.5V19h-9ZM2 19v-.5c0-1.6 1.5-2.8 3.5-2.8.8 0 1.5.2 2.1.5-.8.8-1.3 1.7-1.3 2.8H2Zm15.7 0c0-1.1-.5-2-1.3-2.8.6-.3 1.3-.5 2.1-.5 2 0 3.5 1.2 3.5 2.8V19h-4.3Z"
+      />
+    </svg>
+  );
+}
+
+export function NewChatSheet({
+  open,
+  onClose,
+  onOpenNewCommunity,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onOpenNewCommunity?: () => void;
+}) {
   const runtime = useRuntime();
   const navigate = useNavigate();
   const session = useSession((state) => state.session);
@@ -394,24 +415,13 @@ export function NewChatSheet({ open, onClose }: { open: boolean; onClose: () => 
     setBusy(true);
     setStatus("");
     try {
-      if (accountId === session.accountId) {
-        await runtime.chat.openSelf();
-        onClose();
-        navigate(`/chats/${accountId}`);
+      const opened = await openOrStartDm(runtime.chat, session.accountId, accountId);
+      if (!opened.ok) {
+        setStatus(opened.message);
         return;
       }
-      const lookup = await runtime.chat.lookupWallet(accountId);
-      if (!lookup.gramDeviceActive) {
-        setStatus(lookup.status || `${accountId} has no verified Gram device binding.`);
-        return;
-      }
-      const opened = await runtime.chat.openPeer(accountId);
-      if (opened.topicId) {
-        onClose();
-        navigate(`/chats/${accountId}`);
-      } else {
-        setStatus(opened.status);
-      }
+      onClose();
+      navigate(`/chats/${opened.accountId}`);
     } catch (cause) {
       setStatus(cause instanceof Error ? cause.message : "Could not open that chat.");
     } finally {
@@ -436,15 +446,18 @@ export function NewChatSheet({ open, onClose }: { open: boolean; onClose: () => 
       setComposing(accountId);
       return;
     }
-    try {
-      bookmarkFriend(session.accountId, accountId);
-      setStatus("Added to friends.");
-    } catch (cause) {
-      setStatus(cause instanceof Error ? cause.message : "Could not add that friend.");
-    }
+    runAfterFramedConfirmation(`Bookmark ${accountId} as a friend?`, () => {
+      try {
+        bookmarkFriend(session.accountId, accountId);
+        setStatus("Added to friends.");
+      } catch (cause) {
+        setStatus(cause instanceof Error ? cause.message : "Could not add that friend.");
+      }
+    });
   }
 
   async function sendRequest(accountId: string, intro: string) {
+    if (isEmbeddedWindow() && !(await confirmIfFramed(`Send a friend request to ${accountId}?`))) return;
     setBusy(true);
     try {
       await runtime.chat.sendFriendRequest(accountId, intro);
@@ -525,6 +538,22 @@ export function NewChatSheet({ open, onClose }: { open: boolean; onClose: () => 
         <span className="new-chat-option-icon"><AddFriendIcon /></span>
         <span>Add friend</span>
       </button>
+      {onOpenNewCommunity ? (
+        <button
+          type="button"
+          className="new-chat-option new-chat-option-multiline"
+          onClick={() => {
+            onClose();
+            onOpenNewCommunity();
+          }}
+        >
+          <span className="new-chat-option-icon"><CommunityIcon /></span>
+          <span className="new-chat-option-copy">
+            <span>New community</span>
+            <small>Bring together topic-based groups</small>
+          </span>
+        </button>
+      ) : null}
       <button type="button" className="new-chat-option" onClick={() => void copyInvite()}>
         <span className="new-chat-option-icon"><LinkIcon /></span>
         <span>{inviteCopied ? "Invite link copied" : "Share invite link"}</span>
@@ -759,27 +788,15 @@ export function NewChatSheet({ open, onClose }: { open: boolean; onClose: () => 
                 <h3 className="new-chat-section-label">More</h3>
                 <div className="new-chat-card" role="group" aria-label="More options">
                   {resolved && !resolvedListed ? (
-                    resolved.onGram || resolvedRelationship?.kind === "friends" ? (
-                      <button
-                        type="button"
-                        className="new-chat-option"
-                        disabled={busy}
-                        onClick={() => void openDm(resolved.account)}
-                      >
-                        <span className="new-chat-option-icon"><MessageIcon /></span>
-                        <span>Message {resolvedLabel}</span>
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="new-chat-option"
-                        disabled={busy}
-                        onClick={() => startAddFriend(resolved.account)}
-                      >
-                        <span className="new-chat-option-icon"><AddFriendIcon /></span>
-                        <span>Add {resolvedLabel}</span>
-                      </button>
-                    )
+                    <button
+                      type="button"
+                      className="new-chat-option"
+                      disabled={busy}
+                      onClick={() => void openDm(resolved.account)}
+                    >
+                      <span className="new-chat-option-icon"><MessageIcon /></span>
+                      <span>Message {resolvedLabel}</span>
+                    </button>
                   ) : null}
                   {resolved && composing === resolved.account ? (
                     <FriendRequestInlineForm

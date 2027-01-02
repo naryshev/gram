@@ -1,4 +1,5 @@
 import { memoryKeyStore, type KeyStore } from "@gram/crypto";
+import { sameDeviceBytes } from "./device-sync.js";
 
 const DB_NAME = "gram-keystore";
 const BYTE_STORE = "bytes";
@@ -106,8 +107,28 @@ async function clearObjectStores(): Promise<void> {
   await done;
 }
 
+/** Extra IndexedDB operations used to preserve an existing device identity. */
+export interface DeviceKeyStore extends KeyStore {
+  hasBytes?(key: string): Promise<boolean>;
+  addBytes?(key: string, value: Uint8Array): Promise<boolean>;
+  readRawBytes?(key: string): Promise<unknown>;
+  compareAndSwapBytes?(
+    key: string,
+    expected: unknown,
+    value: Uint8Array,
+    wrapping?: { key: string; value: CryptoKey },
+    clearConversations?: { accountId: string; generation: Uint8Array },
+  ): Promise<boolean>;
+  readConversationReset?(): Promise<unknown>;
+  putConversationBytes?(key: string, value: Uint8Array, generation: unknown): Promise<boolean>;
+  putConversationKey?(key: string, value: CryptoKey, generation: unknown): Promise<boolean>;
+}
+
+const conversationResetKey = (namespace: string) =>
+  namespace.split(":")[0] + ":device:reset-generation";
+
 /** IndexedDB KeyStore. CryptoKeys stay non-extractable structured clones. */
-export function indexedDbKeyStore(namespace: string): KeyStore {
+export function indexedDbKeyStore(namespace: string): DeviceKeyStore {
   if (typeof indexedDB === "undefined") return memoryKeyStore();
   const prefix = `${namespace}:`;
   return {
@@ -121,6 +142,123 @@ export function indexedDbKeyStore(namespace: string): KeyStore {
       await requestOf(
         db.transaction(BYTE_STORE, "readwrite").objectStore(BYTE_STORE).put(new Uint8Array(value), prefix + key),
       );
+    },
+    async hasBytes(key) {
+      const db = await openDb();
+      const count = await requestOf(db.transaction(BYTE_STORE).objectStore(BYTE_STORE).count(prefix + key));
+      return count > 0;
+    },
+    async addBytes(key, value) {
+      const db = await openDb();
+      return new Promise<boolean>((resolve, reject) => {
+        const tx = db.transaction(BYTE_STORE, "readwrite");
+        const store = tx.objectStore(BYTE_STORE);
+        let inserted = false;
+        const existing = store.count(prefix + key);
+        existing.onsuccess = () => {
+          if (existing.result === 0) {
+            store.add(new Uint8Array(value), prefix + key);
+            inserted = true;
+          }
+        };
+        tx.oncomplete = () => resolve(inserted);
+        tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
+        tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+      });
+    },
+    async readRawBytes(key) {
+      const db = await openDb();
+      return requestOf(db.transaction(BYTE_STORE).objectStore(BYTE_STORE).get(prefix + key));
+    },
+    async compareAndSwapBytes(key, expected, value, wrapping, clearConversations) {
+      const db = await openDb();
+      return new Promise<boolean>((resolve, reject) => {
+        const tx = db.transaction(
+          wrapping || clearConversations ? [BYTE_STORE, KEY_STORE] : BYTE_STORE,
+          "readwrite",
+        );
+        const store = tx.objectStore(BYTE_STORE);
+        let swapped = false;
+        const current = store.get(prefix + key);
+        current.onsuccess = () => {
+          if (sameDeviceBytes(current.result, expected)) {
+            store.put(new Uint8Array(value), prefix + key);
+            if (wrapping) tx.objectStore(KEY_STORE).put(wrapping.value, prefix + wrapping.key);
+            if (clearConversations) {
+              const accountPrefix = clearConversations.accountId + ":";
+              const devicePrefix = accountPrefix + "device:";
+              store.put(new Uint8Array(clearConversations.generation), devicePrefix + "reset-generation");
+              // Delete the old conversations in the same transaction as the device replacement.
+              for (const name of [BYTE_STORE, KEY_STORE]) {
+                const objectStore = tx.objectStore(name);
+                const keys = objectStore.getAllKeys();
+                keys.onsuccess = () => {
+                  for (const item of keys.result) {
+                    if (
+                      typeof item === "string" &&
+                      item.startsWith(accountPrefix) &&
+                      !item.startsWith(devicePrefix) &&
+                      (item.endsWith(":mls-state") || item.endsWith(":mls-wrap-key"))
+                    ) {
+                      objectStore.delete(item);
+                    }
+                  }
+                };
+              }
+            }
+            swapped = true;
+          }
+        };
+        tx.oncomplete = () => resolve(swapped);
+        tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
+        tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+      });
+    },
+    async readConversationReset() {
+      const db = await openDb();
+      return requestOf(
+        db.transaction(BYTE_STORE).objectStore(BYTE_STORE).get(conversationResetKey(namespace)),
+      );
+    },
+    async putConversationBytes(key, value, generation) {
+      const db = await openDb();
+      return new Promise<boolean>((resolve, reject) => {
+        const tx = db.transaction(BYTE_STORE, "readwrite");
+        const bytes = tx.objectStore(BYTE_STORE);
+        let written = false;
+        const current = bytes.get(conversationResetKey(namespace));
+        current.onsuccess = () => {
+          if (sameDeviceBytes(current.result, generation)) {
+            bytes.put(new Uint8Array(value), prefix + key);
+            written = true;
+          }
+        };
+        tx.oncomplete = () => resolve(written);
+        tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
+        tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+      });
+    },
+    async putConversationKey(key, value, generation) {
+      const db = await openDb();
+      return new Promise<boolean>((resolve, reject) => {
+        const tx = db.transaction([BYTE_STORE, KEY_STORE], "readwrite");
+        const keys = tx.objectStore(KEY_STORE);
+        let written = false;
+        const current = tx.objectStore(BYTE_STORE).get(conversationResetKey(namespace));
+        current.onsuccess = () => {
+          if (!sameDeviceBytes(current.result, generation)) return;
+          const existing = keys.get(prefix + key);
+          existing.onsuccess = () => {
+            if (!existing.result) {
+              keys.add(value, prefix + key);
+              written = true;
+            }
+          };
+        };
+        tx.oncomplete = () => resolve(written);
+        tx.onerror = () => reject(tx.error ?? new Error("IndexedDB transaction failed"));
+        tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
+      });
     },
     async del(key) {
       const db = await openDb();
@@ -148,6 +286,32 @@ export function indexedDbKeyStore(namespace: string): KeyStore {
       }
     },
   };
+}
+
+/**
+ * Delete every keystore entry (device secret, wrapping key, MLS state) belonging to
+ * one account. Keystore namespaces are `<accountId>:device` and `<accountId>:<topicId>`,
+ * stored as `<namespace>:<key>`, so entries for `accountId` start with `<accountId>:`.
+ * Other accounts' entries are left untouched.
+ */
+export async function deleteKeystoreEntriesForAccount(accountId: string): Promise<number> {
+  if (typeof indexedDB === "undefined" || !accountId) return 0;
+  const prefix = `${accountId}:`;
+  const db = await openDb();
+  const stores = [BYTE_STORE, KEY_STORE].filter((name) => db.objectStoreNames.contains(name));
+  if (stores.length === 0) return 0;
+  let removed = 0;
+  for (const name of stores) {
+    const keys = await requestOf(db.transaction(name).objectStore(name).getAllKeys());
+    const mine = keys.filter((key) => typeof key === "string" && key.startsWith(prefix));
+    if (mine.length === 0) continue;
+    const tx = db.transaction(name, "readwrite");
+    const done = transactionDone(tx);
+    await Promise.all(mine.map((key) => requestOf(tx.objectStore(name).delete(key))));
+    await done;
+    removed += mine.length;
+  }
+  return removed;
 }
 
 export function clearGramApiTokens(): void {

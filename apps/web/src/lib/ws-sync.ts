@@ -1,14 +1,21 @@
-import { WsServerEventSchema, type ApiClient } from "@gram/api-client";
+import {
+  WsServerEventSchema,
+  type ApiClient,
+  type WsServerEvent,
+  type WsTypingClientMessage,
+} from "@gram/api-client";
 
 export interface TopicSync {
   start(topics: string[]): void;
   update(topics: string[]): void;
   stop(): void;
+  send?(message: WsTypingClientMessage): boolean;
 }
 
 export function createTopicSync(options: {
   client: ApiClient;
-  onEvent: () => void;
+  onEvent: (event?: WsServerEvent) => void;
+  onOpen?: () => void;
   WebSocketImpl?: typeof WebSocket;
 }): TopicSync {
   const Socket = options.WebSocketImpl ?? (typeof WebSocket === "undefined" ? null : WebSocket);
@@ -48,11 +55,12 @@ export function createTopicSync(options: {
         if (stopped || socket !== next) return;
         attempt = 0;
         if (topics.length > 0) next.send(JSON.stringify({ sub: topics }));
+        options.onOpen?.();
       });
       next.addEventListener("message", (event) => {
         try {
           const parsed = WsServerEventSchema.safeParse(JSON.parse(String(event.data)));
-          if (parsed.success) options.onEvent();
+          if (parsed.success) options.onEvent(parsed.data);
         } catch {
           // Ignore malformed fanout frames and keep the poll fallback.
         }
@@ -82,6 +90,11 @@ export function createTopicSync(options: {
       if (socket && socket.readyState === Socket?.OPEN && topics.length > 0) {
         socket.send(JSON.stringify({ sub: topics }));
       }
+    },
+    send(message) {
+      if (stopped || !socket || !Socket || socket.readyState !== Socket.OPEN) return false;
+      socket.send(JSON.stringify(message));
+      return true;
     },
     stop() {
       stopped = true;

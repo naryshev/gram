@@ -9,7 +9,7 @@ import {
 
 export function ThemeToggle() {
   const [preference, setPreference] = useState<ThemePreference>(() =>
-    typeof window === "undefined" ? "system" : readStoredTheme(),
+    typeof window === "undefined" ? "light" : readStoredTheme(),
   );
   const [systemDark, setSystemDark] = useState<boolean>(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -37,7 +37,6 @@ export function ThemeToggle() {
 
   useEffect(() => {
     applyTheme(preference);
-    persistTheme(preference);
   }, [preference]);
 
   const next = resolved === "dark" ? "light" : "dark";
@@ -48,7 +47,10 @@ export function ThemeToggle() {
       type="button"
       aria-pressed={resolved === "dark"}
       aria-label={resolved === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-      onClick={() => setPreference(next)}
+      onClick={() => {
+        persistTheme(next);
+        setPreference(next);
+      }}
     >
       {resolved === "dark" ? "Light" : "Dark"}
     </button>

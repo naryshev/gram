@@ -1,9 +1,12 @@
+import { deletedPlaceholderCopy } from "../lib/message-ux.js";
 import { NavLink, useLocation, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import type { FriendRequest, FriendRequestsListResponse } from "@gram/api-client";
 import { isFriendWithState } from "../lib/friends.js";
-import { resolveGroupDisplay } from "../lib/group-settings.js";
+import { isValidGroupAvatarDataUrl, resolveGroupDisplay } from "../lib/group-settings.js";
 import { formatHandle } from "../lib/handles.js";
+import { usePendingDms } from "../lib/pending-dms-store.js";
+import { isPhantomSelfGroup } from "../lib/groups.js";
 import { viewProfile } from "../lib/profile.js";
 import {
   isThreadDeleted,
@@ -11,13 +14,18 @@ import {
   type ThreadPrefsStore,
 } from "../lib/thread-prefs.js";
 import { groupThreadKey, useSession } from "../state/session.js";
+import { unreadMessages } from "../lib/read-state.js";
 import { useShell, type ChatListFilter } from "../state/shell.js";
 import { useRuntime } from "./RuntimeProvider.js";
+import { TypingIndicator } from "./TypingIndicator.js";
+import { badgeNotificationsEnabled } from "../lib/gram-settings.js";
+import { useGramSettings } from "../hooks/useGramSettings.js";
 import { SidebarSearchResults } from "./SidebarSearchResults.js";
 import { resolveSearchQuery } from "../lib/smart-search.js";
 import { VerifiedMark } from "./VerifiedMark.js";
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import type { ChatBubble, ThreadActivity } from "../lib/chat-service.js";
+import { confirmIfFramed } from "./FramedConfirm.js";
 
 function matchesQuery(query: string, ...parts: Array<string | null | undefined>): boolean {
   const needle = query.trim().toLowerCase();
@@ -38,7 +46,13 @@ export function ThreadAvatar({
 }) {
   const profile = useWalletProfile(accountId);
   const view = accountId ? viewProfile(accountId, profile.data ?? null) : null;
-  const resolvedUrl = imageUrl ?? view?.avatarUrl ?? null;
+  const rawUrl = imageUrl ?? view?.avatarUrl ?? null;
+  const resolvedUrl =
+    rawUrl && rawUrl.startsWith("data:")
+      ? isValidGroupAvatarDataUrl(rawUrl)
+        ? rawUrl
+        : null
+      : rawUrl;
   const [imageFailed, setImageFailed] = useState(false);
   useEffect(() => {
     setImageFailed(false);
@@ -82,11 +96,18 @@ function previewFor(
   selfId: string,
   threads: Record<string, ChatBubble[]> = useSession.getState().threads,
   threadActivity: Record<string, ThreadActivity> = useSession.getState().threadActivity,
+  hasUndecryptable = false,
 ): { preview: string; stamp: string } {
   const messages = threads[threadId] ?? [];
   const last = messages[messages.length - 1];
   if (!last) {
     const activity = threadActivity[threadId];
+    if (hasUndecryptable) {
+      return {
+        preview: "Earlier messages can't be shown",
+        stamp: activity?.lastMessageAt ?? "",
+      };
+    }
     if (activity && activity.messageCount > 0) {
       return {
         preview:
@@ -107,12 +128,21 @@ function previewFor(
   }
   if (last.deleted)
     return {
-      preview: `${last.deletedBy ?? last.from} deleted a message`,
+      preview: deletedPlaceholderCopy(last, selfId),
       stamp: last.deletedAt ?? stamp,
     };
   if (last.amount)
     return {
-      preview: `${last.amount} ℏ ${last.from === selfId ? "sent" : "received"} · Confirmed`,
+      preview:
+        last.paymentStatus === "sending"
+          ? "Sending payment…"
+          : last.paymentStatus === "confirming" || last.paymentStatus === "pending"
+            ? `${last.amount} ℏ · Still confirming`
+            : last.paymentStatus === "failed" || last.paymentStatus === "rejected"
+              ? `${last.amount} ℏ · Failed`
+              : last.paymentStatus === "confirmed"
+                ? `${last.amount} ℏ ${last.from === selfId ? "sent" : "received"} · Confirmed`
+                : `${last.amount} ℏ · Unverified`,
       stamp,
     };
   if (last.attachment) return { preview: last.attachment.name, stamp };
@@ -133,8 +163,7 @@ export function unreadCount(
   ).length;
   if (pref?.markedUnread) return Math.max(1, natural);
   if (active) return 0;
-  if (typeof pref?.readUpTo === "number") return Math.max(0, natural - pref.readUpTo);
-  return natural;
+  return unreadMessages(threads[threadId] ?? [], selfId, pref);
 }
 
 export function formatThreadStamp(stamp: string): string {
@@ -147,6 +176,17 @@ export function formatThreadStamp(stamp: string): string {
   const seconds = Number(stamp.split(".")[0]);
   if (!Number.isFinite(seconds) || seconds <= 0) return "";
   return new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function countBadge(
+  threadId: string,
+  selfId: string,
+  active: boolean,
+  threads: Record<string, ChatBubble[]>,
+  prefs: ThreadPrefsStore,
+): number {
+  if (!badgeNotificationsEnabled(selfId, threadId)) return 0;
+  return unreadCount(threadId, selfId, active, threads, prefs);
 }
 
 export function totalUnreadCount(
@@ -164,20 +204,20 @@ export function totalUnreadCount(
       ? pathname === `/groups/${threadId.slice("group:".length)}`
       : pathname === `/chats/${threadId}`;
     if (threadId === selfId && !prefs[threadId]?.markedUnread) continue;
-    total += unreadCount(threadId, selfId, active, threads, prefs);
+    total += countBadge(threadId, selfId, active, threads, prefs);
   }
   for (const groupId of groupIds) {
     const key = groupThreadKey(groupId);
     if (counted.has(key)) continue;
     counted.add(key);
-    total += unreadCount(key, selfId, pathname === `/groups/${groupId}`, threads, prefs);
+    total += countBadge(key, selfId, pathname === `/groups/${groupId}`, threads, prefs);
   }
   for (const [threadId, pref] of Object.entries(prefs)) {
     if (counted.has(threadId) || pref.deleted || !pref.markedUnread) continue;
     const active = threadId.startsWith("group:")
       ? pathname === `/groups/${threadId.slice("group:".length)}`
       : pathname === `/chats/${threadId}`;
-    total += unreadCount(threadId, selfId, active, threads, prefs);
+    total += countBadge(threadId, selfId, active, threads, prefs);
   }
   return total;
 }
@@ -185,13 +225,11 @@ export function totalUnreadCount(
 function filterAllows(
   filter: ChatListFilter,
   kind: "saved" | "dm" | "group",
-  unread: number,
   friend: boolean,
 ): boolean {
   if (filter === "all") return true;
-  if (filter === "unread") return unread > 0;
   if (filter === "friends") return kind === "dm" && friend;
-  if (filter === "requests") return false;
+  if (filter === "requests" || filter === "communities") return false;
   return kind === "group";
 }
 
@@ -330,9 +368,12 @@ function SidebarRowMenu({
             type="button"
             role="menuitem"
             onClick={() => {
-              deleteThread(threadKey);
-              setOpen(false);
-              if (active) navigate("/chats");
+              void (async () => {
+                if (!(await confirmIfFramed("Delete this chat?"))) return;
+                deleteThread(threadKey);
+                setOpen(false);
+                if (active) navigate("/chats");
+              })();
             }}
           >
             Delete
@@ -405,17 +446,17 @@ function DmRow({
   friendRequests: FriendRequestsListResponse;
 }) {
   const profile = useWalletProfile(accountId);
-  const setThreadMarkedUnread = useSession((state) => state.setThreadMarkedUnread);
   const view = viewProfile(accountId, profile.data ?? null);
   const handle = formatHandle(view.displayName);
+  const runtime = useRuntime();
   const location = useLocation();
   const active = location.pathname === `/chats/${accountId}`;
-  const { preview, stamp } = previewFor(accountId, selfId, threads, threadActivity);
+  const { preview, stamp } = previewFor(accountId, selfId, threads, threadActivity, Boolean(runtime.chat.hasUndecryptableMessages?.(accountId)));
   const unread = unreadCount(accountId, selfId, active, threads, threadPrefs);
   const muted = isThreadMuted(selfId, accountId, threadPrefs);
   const friend = isFriendWithState(selfId, accountId, friendRequests);
   if (isThreadDeleted(selfId, accountId, threadPrefs)) return null;
-  if (!filterAllows(filter, "dm", unread, friend)) return null;
+  if (!filterAllows(filter, "dm", friend)) return null;
   if (!matchesQuery(query, handle, accountId, preview)) return null;
   return (
     <div className={`thread-row-item${active ? " is-active" : ""}`}>
@@ -424,7 +465,7 @@ function DmRow({
         to={`/chats/${accountId}`}
         aria-label={handle}
         onClick={() => {
-          if (threadPrefs[accountId]?.markedUnread) setThreadMarkedUnread(accountId, false);
+          useSession.getState().markThreadRead(accountId);
         }}
       >
         <ThreadAvatar accountId={accountId} label={handle} />
@@ -438,8 +479,10 @@ function DmRow({
             {stamp ? <time className="thread-row-stamp">{formatThreadStamp(stamp)}</time> : null}
           </span>
           <span className="thread-row-bottom">
-            <small>{preview}</small>
-            {unread > 0 ? <span className="unread-badge">{unread}</span> : null}
+            <small>
+              <TypingIndicator threadKey={accountId} fallback={preview} />
+            </small>
+            {unread > 0 && badgeNotificationsEnabled(selfId, accountId) ? <span className="unread-badge">{unread}</span> : null}
           </span>
         </span>
       </NavLink>
@@ -458,88 +501,81 @@ export function ConversationSidebar() {
   const runtime = useRuntime();
   const session = useSession((state) => state.session);
   const threads = useSession((state) => state.threads);
+  // Re-render unread badges when the per-account notification settings change.
+  useGramSettings(session?.accountId ?? null);
   const threadActivity = useSession((state) => state.threadActivity);
   const profiles = useSession((state) => state.profiles);
   const threadPrefs = useSession((state) => state.threadPrefs);
   const groupSettings = useSession((state) => state.groupSettings);
   const sessionGroups = useSession((state) => state.groups);
+  const sessionCommunities = useSession((state) => state.communities);
   const friendRequests = useSession((state) => state.friendRequests);
+  const pendingDms = usePendingDms(session?.accountId);
   const [requestsExpanded, setRequestsExpanded] = useState(true);
-  const setThreadMarkedUnread = useSession((state) => state.setThreadMarkedUnread);
   const searchRaw = useShell((state) => state.search);
   const searchAutoPrefix = useShell((state) => state.searchAutoPrefix);
   // An untouched auto-inserted "0.0." is not a query, so the normal list stays visible.
   const search = resolveSearchQuery({ value: searchRaw, autoPrefix: searchAutoPrefix });
   const filter = useShell((state) => state.listFilter);
   const location = useLocation();
+  const setCommunities = useSession((state) => state.setCommunities);
+
+  useEffect(() => {
+    if (!session) return;
+    let cancelled = false;
+    void runtime.chat.refreshCommunities?.().then((list) => {
+      if (!cancelled && list && useSession.getState().session?.accountId === session.accountId) {
+        setCommunities(list);
+      }
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [runtime, session, setCommunities]);
   if (!session) {
     return (
       <div className="sidebar-scroll">
-        <p className="note">Connect a wallet to open Saved Notes, DMs, and groups.</p>
+        <p className="note chats-card">Connect a wallet to open Saved Notes, DMs, and groups.</p>
       </div>
     );
   }
 
-  const serversActive =
-    location.pathname.startsWith("/servers") || location.pathname.startsWith("/i/");
+  const communities =
+    sessionCommunities.length > 0 ? sessionCommunities : runtime.chat.listServers();
+  const communityGroupIds = new Set(communities.flatMap((community) => (community.groups ?? []).map((g) => g.id)));
   const rawGroups = sessionGroups.length > 0 ? sessionGroups : runtime.chat.listGroups();
-  const groups = rawGroups.filter((group) => group.kind === "group");
-  const servers = runtime.chat.listServers();
-  const dmIds = Object.keys(threads).filter(
-    (id) => !id.startsWith("group:") && id !== session.accountId,
+  const groups = rawGroups.filter(
+    (group) =>
+      group.kind === "group" &&
+      !group.serverId &&
+      !communityGroupIds.has(group.id) &&
+      !isPhantomSelfGroup(group, session.accountId),
   );
-
-  if (serversActive) {
-    return (
-      <div className="sidebar-scroll">
-        <nav className="stack" aria-label="Joined servers">
-          <strong>Your servers</strong>
-          {servers.length === 0 ? <p className="note">No servers yet.</p> : null}
-          {servers.map((server) => {
-            if (
-              !matchesQuery(search, server.name, ...server.channels.map((channel) => channel.name))
-            ) {
-              return null;
-            }
-            return (
-              <div key={server.id} className="stack">
-                <NavLink
-                  className="thread-row"
-                  to={`/servers/${server.id}`}
-                  aria-label={server.name}
-                >
-                  <ThreadAvatar label={server.name} />
-                  <span className="thread-row-copy">
-                    <b>{server.name}</b>
-                    <small>{server.channels.length} channels</small>
-                  </span>
-                </NavLink>
-                {server.channels.map((channel) => (
-                  <NavLink
-                    key={channel.id}
-                    className="thread-row channel"
-                    to={`/servers/${server.id}/${channel.id}`}
-                    aria-label={`#${channel.name}`}
-                  >
-                    <span className="thread-row-copy">
-                      <b>#{channel.name}</b>
-                    </span>
-                  </NavLink>
-                ))}
-              </div>
-            );
-          })}
-        </nav>
-      </div>
-    );
+  const dmIdSet = new Set(
+    Object.keys(threads).filter((id) => !id.startsWith("group:") && id !== session.accountId),
+  );
+  for (const peer of Object.keys(pendingDms.outgoing)) {
+    if (peer !== session.accountId) dmIdSet.add(peer);
   }
+  const dmIds = [...dmIdSet];
+  const waitingIncoming = pendingDms.incoming.filter((item) => {
+    const existing = threads[item.sender] ?? [];
+    return existing.filter((m) => !m.pending).length === 0;
+  });
+
+  const visibleCommunities =
+    filter === "all" || filter === "communities"
+      ? communities.filter((community) =>
+          matchesQuery(search, community.name, community.description, "Community"),
+        )
+      : [];
 
   if (search.trim()) {
     return <SidebarSearchResults query={search} />;
   }
 
   const savedActive = location.pathname === `/chats/${session.accountId}`;
-  const savedPreview = previewFor(session.accountId, session.accountId, threads, threadActivity);
+  const savedPreview = previewFor(session.accountId, session.accountId, threads, threadActivity, Boolean(runtime.chat.hasUndecryptableMessages?.(session.accountId)));
   const savedUnread = unreadCount(
     session.accountId,
     session.accountId,
@@ -550,39 +586,25 @@ export function ConversationSidebar() {
   const savedMuted = isThreadMuted(session.accountId, session.accountId, threadPrefs);
   const savedVisible =
     !isThreadDeleted(session.accountId, session.accountId, threadPrefs) &&
-    filterAllows(filter, "saved", savedUnread, false) &&
+    filterAllows(filter, "saved", false) &&
     matchesQuery(search, "Saved Notes", "You", session.accountId, savedPreview.preview);
 
   const visibleGroups = groups.filter((group) => {
     const key = groupThreadKey(group.id);
     if (isThreadDeleted(session.accountId, key, threadPrefs)) return false;
     const display = resolveGroupDisplay(group, groupSettings[group.id]);
-    const { preview } = previewFor(key, session.accountId, threads, threadActivity);
-    const unread = unreadCount(
-      key,
-      session.accountId,
-      location.pathname === `/groups/${group.id}`,
-      threads,
-      threadPrefs,
-    );
+    const { preview } = previewFor(key, session.accountId, threads, threadActivity, Boolean(runtime.chat.hasUndecryptableMessages?.(key)));
     return (
-      filterAllows(filter, "group", unread, false) && matchesQuery(search, display.name, preview)
+      filterAllows(filter, "group", false) && matchesQuery(search, display.name, preview)
     );
   });
 
   const visibleDms = dmIds.filter((id) => {
     if (isThreadDeleted(session.accountId, id, threadPrefs)) return false;
-    const unread = unreadCount(
-      id,
-      session.accountId,
-      location.pathname === `/chats/${id}`,
-      threads,
-      threadPrefs,
-    );
-    const { preview } = previewFor(id, session.accountId, threads, threadActivity);
+    const { preview } = previewFor(id, session.accountId, threads, threadActivity, Boolean(runtime.chat.hasUndecryptableMessages?.(id)));
     const handle = formatHandle(viewProfile(id, profiles[id] ?? null).displayName);
     return (
-      filterAllows(filter, "dm", unread, isFriendWithState(session.accountId, id, friendRequests)) &&
+      filterAllows(filter, "dm", isFriendWithState(session.accountId, id, friendRequests)) &&
       matchesQuery(search, handle, id, preview)
     );
   });
@@ -592,7 +614,7 @@ export function ConversationSidebar() {
   if (filter === "requests") {
     return (
       <div className="sidebar-scroll">
-        <nav className="conversation-list" aria-label="Message requests">
+        <nav className="conversation-list chats-card" aria-label="Message requests">
           {incomingRequests.length === 0 ? (
             <p className="note">No pending message requests.</p>
           ) : (
@@ -607,7 +629,7 @@ export function ConversationSidebar() {
 
   return (
     <div className="sidebar-scroll">
-      <nav className="conversation-list" aria-label="Conversations">
+      <nav className="conversation-list chats-card" aria-label="Conversations">
         {filter === "all" && incomingRequests.length > 0 ? (
           <section className="pending-requests-section" aria-label="Message requests">
             <button
@@ -630,6 +652,57 @@ export function ConversationSidebar() {
             ) : null}
           </section>
         ) : null}
+        {filter === "all" && waitingIncoming.length > 0 ? (
+          <section
+            className="pending-incoming-section"
+            aria-label="Waiting messages"
+            data-testid="pending-incoming-section"
+          >
+            {waitingIncoming.map((item) => {
+              const handle = formatHandle(viewProfile(item.sender, profiles[item.sender] ?? null).displayName);
+              const waitingCopy = `${item.count} ${item.count === 1 ? "message" : "messages"} waiting from ${item.sender}`;
+              return (
+                <div
+                  key={`incoming-${item.sender}`}
+                  className={`thread-row-item${location.pathname === `/chats/${item.sender}` ? " is-active" : ""}`}
+                >
+                  <NavLink
+                    className="thread-row"
+                    to={`/chats/${item.sender}`}
+                    aria-label={waitingCopy}
+                  >
+                    <ThreadAvatar accountId={item.sender} label={handle} />
+                    <span className="thread-row-copy">
+                      <span className="thread-row-top">
+                        <span className="thread-row-title">
+                          <b>{handle}</b>
+                        </span>
+                        <span className="pending-incoming-pill">Waiting</span>
+                      </span>
+                      <span className="thread-row-bottom">
+                        <small>{waitingCopy}</small>
+                        <span className="unread-badge">{item.count}</span>
+                      </span>
+                    </span>
+                  </NavLink>
+                  <button
+                    type="button"
+                    className="pending-incoming-dismiss"
+                    data-testid="pending-incoming-dismiss"
+                    aria-label={"Dismiss waiting messages from " + item.sender}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      void runtime.chat.dismissIncomingPendingDm?.(item.sender);
+                    }}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              );
+            })}
+          </section>
+        ) : null}
         {savedVisible ? (
           <div className={`thread-row-item${savedActive ? " is-active" : ""}`}>
             <NavLink
@@ -637,9 +710,7 @@ export function ConversationSidebar() {
               to={`/chats/${session.accountId}`}
               aria-label="You"
               onClick={() => {
-                if (threadPrefs[session.accountId]?.markedUnread) {
-                  setThreadMarkedUnread(session.accountId, false);
-                }
+                useSession.getState().markThreadRead(session.accountId);
               }}
             >
               <ThreadAvatar accountId={session.accountId} label="You" />
@@ -662,7 +733,7 @@ export function ConversationSidebar() {
                       ? session.accountId
                       : savedPreview.preview}
                   </small>
-                  {savedUnread > 0 ? <span className="unread-badge">{savedUnread}</span> : null}
+                  {savedUnread > 0 && badgeNotificationsEnabled(session.accountId, session.accountId) ? <span className="unread-badge">{savedUnread}</span> : null}
                 </span>
               </span>
             </NavLink>
@@ -675,11 +746,61 @@ export function ConversationSidebar() {
             />
           </div>
         ) : null}
+        {visibleCommunities.map((community) => {
+          const commActive =
+            location.pathname === `/servers/${community.id}` ||
+            location.pathname.startsWith(`/servers/${community.id}/`);
+          const groupCount = (community.groups ?? []).filter((g) => !g.isAnnouncement).length;
+          const validAvatar =
+            community.avatarDataUrl && isValidGroupAvatarDataUrl(community.avatarDataUrl)
+              ? community.avatarDataUrl
+              : null;
+          return (
+            <div
+              key={community.id}
+              className={`thread-row-item community-sidebar-row${commActive ? " is-active" : ""}`}
+            >
+              <NavLink
+                className="thread-row"
+                to={`/servers/${community.id}`}
+                aria-label={`${community.name} community`}
+              >
+                {validAvatar ? (
+                  <img
+                    className="avatar thread-avatar community-row-avatar"
+                    src={validAvatar}
+                    alt=""
+                  />
+                ) : community.icon ? (
+                  <div className="avatar thread-avatar community-row-avatar" aria-hidden="true">
+                    {community.icon}
+                  </div>
+                ) : (
+                  <div className="avatar thread-avatar community-row-avatar" aria-hidden="true">
+                    {community.name.slice(0, 1).toUpperCase()}
+                  </div>
+                )}
+                <span className="thread-row-copy">
+                  <span className="thread-row-top">
+                    <span className="thread-row-title">
+                      <b>{community.name}</b>
+                    </span>
+                  </span>
+                  <span className="thread-row-bottom">
+                    <small>
+                      Community{groupCount > 0 ? ` · ${groupCount} ${groupCount === 1 ? "group" : "groups"}` : ""}
+                    </small>
+                  </span>
+                </span>
+              </NavLink>
+            </div>
+          );
+        })}
         {visibleGroups.map((group) => {
           const key = groupThreadKey(group.id);
           const groupActive = location.pathname === `/groups/${group.id}`;
           const display = resolveGroupDisplay(group, groupSettings[group.id]);
-          const { preview, stamp } = previewFor(key, session.accountId, threads, threadActivity);
+          const { preview, stamp } = previewFor(key, session.accountId, threads, threadActivity, Boolean(runtime.chat.hasUndecryptableMessages?.(key)));
           const unread = unreadCount(key, session.accountId, groupActive, threads, threadPrefs);
           const muted = isThreadMuted(session.accountId, key, threadPrefs);
           return (
@@ -689,7 +810,7 @@ export function ConversationSidebar() {
                 to={`/groups/${group.id}`}
                 aria-label={display.name}
                 onClick={() => {
-                  if (threadPrefs[key]?.markedUnread) setThreadMarkedUnread(key, false);
+                  useSession.getState().markThreadRead(key);
                 }}
               >
                 <ThreadAvatar imageUrl={display.avatarDataUrl} label={display.name} />
@@ -705,9 +826,10 @@ export function ConversationSidebar() {
                   </span>
                   <span className="thread-row-bottom">
                     <small>
-                      {group.members.length} members · {preview}
+                      {group.members.length} members ·{" "}
+                      <TypingIndicator threadKey={key} fallback={preview} />
                     </small>
-                    {unread > 0 ? <span className="unread-badge">{unread}</span> : null}
+                    {unread > 0 && badgeNotificationsEnabled(session.accountId, key) ? <span className="unread-badge">{unread}</span> : null}
                   </span>
                 </span>
               </NavLink>
@@ -734,7 +856,7 @@ export function ConversationSidebar() {
             friendRequests={friendRequests}
           />
         ))}
-        {!savedVisible && visibleGroups.length === 0 && visibleDms.length === 0 && !(filter === "all" && incomingRequests.length > 0) ? (
+        {!savedVisible && visibleCommunities.length === 0 && visibleGroups.length === 0 && visibleDms.length === 0 && !(filter === "all" && incomingRequests.length > 0) ? (
           <p className="note">No conversations match this filter.</p>
         ) : null}
       </nav>

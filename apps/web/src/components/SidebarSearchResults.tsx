@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { NavLink } from "react-router";
+import { NavLink, useNavigate } from "react-router";
 import { useWalletProfile } from "../hooks/useWalletProfile.js";
 import { EVM_ACCOUNT_MESSAGE } from "../lib/account.js";
 import {
@@ -10,6 +10,8 @@ import {
   type ExploreWalletView,
 } from "../lib/explore.js";
 import { formatHandle } from "../lib/handles.js";
+import { isPhantomSelfGroup } from "../lib/groups.js";
+import { openOrStartDm } from "../lib/pending-dms-store.js";
 import { viewProfile } from "../lib/profile.js";
 import {
   SEARCH_DEBOUNCE_MS,
@@ -55,8 +57,12 @@ function SearchWalletAvatar({
 }
 
 export function SearchWalletRow({ wallet }: { wallet: ExploreWalletView }) {
+  const runtime = useRuntime();
+  const navigate = useNavigate();
+  const session = useSession((state) => state.session);
   const profile = useWalletProfile(wallet.account);
   const openProfileCard = useShell((state) => state.openProfileCard);
+  const [opening, setOpening] = useState(false);
   const view = viewProfile(
     wallet.account,
     profile.data ??
@@ -90,6 +96,27 @@ export function SearchWalletRow({ wallet }: { wallet: ExploreWalletView }) {
           <small>{wallet.account}</small>
         </span>
       </button>
+      {session && wallet.account !== session.accountId ? (
+        <button
+          className="ghost compact search-wallet-message"
+          type="button"
+          disabled={opening}
+          aria-label={`Message ${label}`}
+          onClick={() => {
+            void (async () => {
+              setOpening(true);
+              try {
+                const opened = await openOrStartDm(runtime.chat, session.accountId, wallet.account);
+                if (opened.ok) navigate(`/chats/${opened.accountId}`);
+              } finally {
+                setOpening(false);
+              }
+            })();
+          }}
+        >
+          Message
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -198,7 +225,9 @@ export function SidebarSearchResults({ query }: { query: string }) {
 
   if (!session) return null;
 
-  const groups = runtime.chat.listGroups();
+  const groups = runtime.chat
+    .listGroups()
+    .filter((group) => !isPhantomSelfGroup(group, session.accountId));
   const servers = runtime.chat.listServers();
   const dmIds = Object.keys(threads).filter(
     (id) => !id.startsWith("group:") && id !== session.accountId,
@@ -216,67 +245,69 @@ export function SidebarSearchResults({ query }: { query: string }) {
 
   return (
     <div className="sidebar-scroll search-results">
-      {walletError ? (
-        <p className="hint err" role="alert">
-          {walletError}
-        </p>
-      ) : null}
-      {channels.length > 0 ? (
-        <section className="search-section" aria-label="CHANNELS">
-          <h2 className="search-section-title">CHANNELS</h2>
-          {channels.map((channel) => (
-            <NavLink
-              key={channel.id}
-              className="thread-row"
-              to={channel.href}
-              aria-label={channel.name}
-            >
-              <span className="avatar thread-avatar" aria-hidden="true">
-                {channel.name.slice(0, 1).toUpperCase()}
-              </span>
-              <span className="thread-row-copy">
-                <b>{channel.name}</b>
-                <small>{channel.preview}</small>
-              </span>
-            </NavLink>
-          ))}
-        </section>
-      ) : null}
-      {chats.length > 0 ? (
-        <section className="search-section" aria-label="CHATS">
-          <h2 className="search-section-title">CHATS</h2>
-          {chats.map((chat) => (
-            <SearchChatRow key={chat.id} chat={chat} />
-          ))}
-        </section>
-      ) : null}
-      {wallets.length > 0 ? (
-        <section className="search-section" aria-label="WALLETS">
-          <h2 className="search-section-title">WALLETS</h2>
-          {wallets.map((wallet) => (
-            <SearchWalletRow key={wallet.account} wallet={wallet} />
-          ))}
-        </section>
-      ) : null}
-      {messages.length > 0 ? (
-        <section className="search-section" aria-label="MESSAGES">
-          <h2 className="search-section-title">MESSAGES</h2>
-          {messages.map((hit, index) => (
-            <NavLink
-              key={`${hit.threadId}-${index}`}
-              className="thread-row"
-              to={hit.href}
-              aria-label={`${hit.title}: ${hit.snippet}`}
-            >
-              <span className="thread-row-copy">
-                <b>{hit.title}</b>
-                <small>{hit.snippet}</small>
-              </span>
-            </NavLink>
-          ))}
-        </section>
-      ) : null}
+        <div className="chats-card chats-search-card">
+        {walletError ? (
+          <p className="hint err" role="alert">
+            {walletError}
+          </p>
+        ) : null}
+        {channels.length > 0 ? (
+          <section className="search-section" aria-label="CHANNELS">
+            <h2 className="search-section-title">CHANNELS</h2>
+            {channels.map((channel) => (
+              <NavLink
+                key={channel.id}
+                className="thread-row"
+                to={channel.href}
+                aria-label={channel.name}
+              >
+                <span className="avatar thread-avatar" aria-hidden="true">
+                  {channel.name.slice(0, 1).toUpperCase()}
+                </span>
+                <span className="thread-row-copy">
+                  <b>{channel.name}</b>
+                  <small>{channel.preview}</small>
+                </span>
+              </NavLink>
+            ))}
+          </section>
+        ) : null}
+        {chats.length > 0 ? (
+          <section className="search-section" aria-label="CHATS">
+            <h2 className="search-section-title">CHATS</h2>
+            {chats.map((chat) => (
+              <SearchChatRow key={chat.id} chat={chat} />
+            ))}
+          </section>
+        ) : null}
+        {wallets.length > 0 ? (
+          <section className="search-section" aria-label="WALLETS">
+            <h2 className="search-section-title">WALLETS</h2>
+            {wallets.map((wallet) => (
+              <SearchWalletRow key={wallet.account} wallet={wallet} />
+            ))}
+          </section>
+        ) : null}
+        {messages.length > 0 ? (
+          <section className="search-section" aria-label="MESSAGES">
+            <h2 className="search-section-title">MESSAGES</h2>
+            {messages.map((hit, index) => (
+              <NavLink
+                key={`${hit.threadId}-${index}`}
+                className="thread-row"
+                to={hit.href}
+                aria-label={`${hit.title}: ${hit.snippet}`}
+              >
+                <span className="thread-row-copy">
+                  <b>{hit.title}</b>
+                  <small>{hit.snippet}</small>
+                </span>
+              </NavLink>
+            ))}
+          </section>
+        ) : null}
       {empty ? <p className="note">{SEARCH_EMPTY_COPY}</p> : null}
+      </div>
     </div>
   );
 }

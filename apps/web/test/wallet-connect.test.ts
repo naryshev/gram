@@ -15,6 +15,8 @@ const h = vi.hoisted(() => {
     restartTransportCalls: 0,
     connected: true,
     openModalCalls: 0,
+    connectExtensionCalls: 0,
+    nextExtension: null as null | (() => Promise<string | null>),
     closeModalCalls: 0,
     initFails: false,
     /** Per openModal call behaviour. */
@@ -22,10 +24,14 @@ const h = vi.hoisted(() => {
     pendingRejects: [] as ((reason: Error) => void)[],
     account: "0.0.1234" as string,
     disconnectAllCalls: 0,
+    connectUriCalls: 0,
+    additionalAccount: "0.0.9690555",
     disconnectAllHangs: false,
     disconnectAllThrows: false,
     deferDisconnectAll: false,
     pendingDisconnectAll: [] as Array<() => void>,
+    executeCalls: 0,
+    pingGate: null as null | (() => Promise<void>),
   };
   return state;
 });
@@ -41,7 +47,10 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
         h.closeModalCalls += 1;
       },
     };
-    constructor() {
+    ctorArgs: unknown[];
+    signCalls: unknown[] = [];
+    constructor(...args: unknown[]) {
+      this.ctorArgs = args;
       h.instances.push(this);
     }
     async init() {
@@ -57,6 +66,9 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
             h.deletedSessions.push(topic);
             h.sessions = h.sessions.filter((s) => s.topic !== topic);
           },
+        },
+        ping: async () => {
+          if (h.pingGate) await h.pingGate();
         },
         core: {
           pairing: {
@@ -89,6 +101,15 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
         },
       };
     }
+    extensions = [{ id: "hashpack", availableInIframe: true, available: true }];
+    async connectExtension() {
+      h.connectExtensionCalls += 1;
+      const behaviour = h.nextExtension;
+      const account = behaviour ? await behaviour() : h.account;
+      if (account === null) throw new Error("iframe rejected");
+      this.signers = [{ getAccountId: () => ({ toString: () => account }) }];
+      return { topic: "iframe-session" };
+    }
     async openModal(_topic?: string, throwErrorOnReject = false) {
       h.openModalCalls += 1;
       // Each new modal creates a fresh wc: pairing proposal.
@@ -99,6 +120,26 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
       if (account === null) return undefined;
       this.signers = [{ getAccountId: () => ({ toString: () => account }) }];
       return { topic: "session" };
+    }
+    connectUriCalls = 0;
+    async connectURI() {
+      this.connectUriCalls += 1;
+      h.connectUriCalls += 1;
+      const account = h.additionalAccount;
+      return {
+        uri: "wc:pairing-" + h.connectUriCalls,
+        approval: async () => {
+          h.sessions = [...h.sessions, { topic: "session-new" }];
+          return {
+            topic: "session-new",
+            namespaces: { hedera: { accounts: ["hedera:mainnet:" + account] } },
+          };
+        },
+      };
+    }
+    async onSessionConnected(session: { namespaces?: { hedera?: { accounts?: string[] } } }) {
+      const acct = session.namespaces?.hedera?.accounts?.[0]?.split(":").pop() ?? "";
+      this.signers = [...this.signers, { getAccountId: () => ({ toString: () => acct }) }];
     }
     async disconnectAll() {
       h.disconnectAllCalls += 1;
@@ -117,6 +158,7 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
       return "AQID";
     }
     async signAndExecuteTransaction() {
+      h.executeCalls += 1;
       return { transactionId: "0.0.1@1.2" };
     }
   }
@@ -131,10 +173,13 @@ vi.mock("@hashgraph/hedera-wallet-connect", () => {
 import {
   WALLET_CONNECT_TIMEOUT_MESSAGE,
   cleanupStalePairings,
+  connectAdditionalWallet,
   createWalletConnectConnector,
+  prepareAdditionalWalletPairing,
   resetWalletConnectStateForTests,
 } from "../src/adapters/wallet-connect.js";
 import { EVM_ACCOUNT_MESSAGE } from "../src/lib/account.js";
+import { isHederaWalletSession } from "../src/adapters/hedera-session.js";
 
 function setVisibility(state: "visible" | "hidden") {
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
@@ -157,6 +202,8 @@ beforeEach(() => {
   h.restartTransportCalls = 0;
   h.connected = true;
   h.openModalCalls = 0;
+  h.connectExtensionCalls = 0;
+  h.nextExtension = null;
   h.closeModalCalls = 0;
   h.initFails = false;
   h.nextApproval = null;
@@ -166,6 +213,8 @@ beforeEach(() => {
   h.disconnectAllThrows = false;
   h.deferDisconnectAll = false;
   h.pendingDisconnectAll = [];
+  h.executeCalls = 0;
+  h.pingGate = null;
   localStorage.removeItem("gram-wc-logged-out");
   setVisibility("visible");
 });
@@ -594,9 +643,12 @@ describe("wallet-connect signMessage response formats and iOS relay resume", () 
     h.connected = false;
     h.transportOpenCalls = 0;
     const pending = session.signMessage("bind");
-    await Promise.resolve();
+    // signMessage first reopens a suspended relay before sending the request.
+    await vi.waitFor(() => expect(h.transportOpenCalls).toBe(1));
+    await vi.waitFor(() => expect(resolveSign).not.toBeNull());
+    h.connected = false;
     setVisibility("hidden");
-    expect(h.transportOpenCalls).toBe(0);
+    expect(h.transportOpenCalls).toBe(1);
     setVisibility("visible");
     await vi.waitFor(() => expect(h.transportOpenCalls).toBeGreaterThan(0));
     resolveSign!({ signatureMap: "AQID" });
@@ -604,3 +656,323 @@ describe("wallet-connect signMessage response formats and iOS relay resume", () 
   });
 });
 
+
+describe("HashPack dApp metadata and hedera_signMessage payload", () => {
+  it("advertises Gram with the page origin and an absolute HTTPS PNG icon", async () => {
+    const { gramWalletConnectMetadata } = await import("../src/adapters/wallet-connect.js");
+    expect(gramWalletConnectMetadata("https://app.usegram.app")).toEqual({
+      name: "Gram",
+      description: "Wallet-to-wallet chat on Hedera mainnet",
+      url: "https://app.usegram.app",
+      icons: ["https://app.usegram.app/icon-512-v2.png"],
+    });
+    // No origin at all (non-browser) falls back to production.
+    expect(gramWalletConnectMetadata("").url).toBe("https://app.usegram.app");
+    expect(gramWalletConnectMetadata("null").url).toBe("https://app.usegram.app");
+    expect(gramWalletConnectMetadata("http://localhost:5173").url).toBe("http://localhost:5173");
+    for (const icon of gramWalletConnectMetadata().icons) {
+      expect(icon).toMatch(/^https:\/\/.+\.png$/);
+    }
+  });
+
+  it("passes that metadata to DAppConnector, including when a stored session is restored", async () => {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [{ topic: "s1" }];
+    await createWalletConnectConnector("project").restore();
+    const inst = h.instances.at(-1) as { ctorArgs: unknown[] };
+    expect(inst.ctorArgs[0]).toEqual({
+      name: "Gram",
+      description: "Wallet-to-wallet chat on Hedera mainnet",
+      url: window.location.origin,
+      icons: ["https://app.usegram.app/icon-512-v2.png"],
+    });
+    expect(inst.ctorArgs[3]).toContain("hedera_signMessage");
+    expect(inst.ctorArgs[5]).toEqual(["hedera:mainnet"]);
+  });
+
+  it("sends hedera_signMessage with signerAccountId hedera:mainnet:0.0.x and the plain-text message", async () => {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [{ topic: "s1" }];
+    h.account = "0.0.10857167";
+    const session = await createWalletConnectConnector("project").restore();
+    const inst = h.instances.at(-1) as { signMessage: (p: unknown) => Promise<unknown>; signCalls: unknown[] };
+    inst.signMessage = async (p: unknown) => {
+      inst.signCalls.push(p);
+      return { signatureMap: "AQID" };
+    };
+    const message = "gram: link device\nv: 1\nnetwork: mainnet\naccount: 0.0.10857167";
+    await session!.signMessage(message);
+    expect(inst.signCalls).toEqual([{ signerAccountId: "hedera:mainnet:0.0.10857167", message }]);
+    const sent = inst.signCalls[0] as { message: string };
+    expect(sent.message).toBe(message);
+    expect(sent.message.startsWith("gram: link device")).toBe(true);
+  });
+
+  it("maps a HashPack rejection and a timeout to clear retry messages", async () => {
+    const { describeSignFailure, WALLET_SIGN_REJECTED_MESSAGE, WALLET_SIGN_TIMEOUT_MESSAGE } =
+      await import("../src/adapters/wallet-connect.js");
+    expect(describeSignFailure(new Error("USER_REJECT")).message).toBe(WALLET_SIGN_REJECTED_MESSAGE);
+    expect(describeSignFailure(new Error("User rejected the request")).message).toBe(WALLET_SIGN_REJECTED_MESSAGE);
+    expect(describeSignFailure(new Error(WALLET_CONNECT_TIMEOUT_MESSAGE)).message).toBe(WALLET_SIGN_TIMEOUT_MESSAGE);
+    expect(describeSignFailure(new Error("Request expired")).message).toBe(WALLET_SIGN_TIMEOUT_MESSAGE);
+  });
+
+  it("does not send a sign request when the restored connector has no signer", async () => {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [{ topic: "s1" }];
+    const session = await createWalletConnectConnector("project").restore();
+    const inst = h.instances.at(-1) as { signers: unknown[]; signMessage: () => Promise<unknown>; signCalls: unknown[] };
+    inst.signers = [];
+    let called = 0;
+    inst.signMessage = async () => {
+      called += 1;
+      return "AQID";
+    };
+    await expect(session!.signMessage("gram: link device")).rejects.toThrow(/not ready/);
+    expect(called).toBe(0);
+  });
+});
+
+describe("device-link retry: signer restore, relay reconnect, visibility", () => {
+  async function restoredSession() {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [{ topic: "s1" }];
+    const restored = await createWalletConnectConnector("project").restore();
+    expect(restored).not.toBeNull();
+    return restored!;
+  }
+
+  it("waits for a slowly restored signer instead of failing with 'not ready'", async () => {
+    const session = await restoredSession();
+    const inst = h.instances.at(-1) as { signers: unknown[]; signMessage: () => Promise<unknown> };
+    const saved = inst.signers;
+    inst.signers = [];
+    let calls = 0;
+    inst.signMessage = async () => {
+      calls += 1;
+      return { signatureMap: "AQID" };
+    };
+    setTimeout(() => {
+      inst.signers = saved;
+    }, 300);
+    await expect(session.signMessage("gram: link device")).resolves.toEqual({ signatureMapB64url: "AQID" });
+    expect(calls).toBe(1);
+  });
+
+  it("still reports 'not ready' when no signer ever appears, without sending a request", async () => {
+    const { SIGNER_RESTORE_WAIT_MS } = await import("../src/adapters/wallet-connect.js");
+    const session = await restoredSession();
+    const inst = h.instances.at(-1) as { signers: unknown[] };
+    inst.signers = [];
+    let calls = 0;
+    (inst as unknown as { signMessage: () => Promise<unknown> }).signMessage = async () => {
+      calls += 1;
+      return "AQID";
+    };
+    const started = Date.now();
+    await expect(session.signMessage("gram: link device")).rejects.toThrow(/not ready/);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(SIGNER_RESTORE_WAIT_MS - 50);
+    expect(calls).toBe(0);
+  }, 10_000);
+
+  it("keeps a pending signature alive across hide/show and a relay disconnect then reconnect", async () => {
+    const session = await restoredSession();
+    const inst = h.instances.at(-1) as { signMessage: () => Promise<unknown> };
+    let resolveSign: ((v: unknown) => void) | null = null;
+    let calls = 0;
+    inst.signMessage = () => {
+      calls += 1;
+      return new Promise((resolve) => {
+        resolveSign = resolve;
+      });
+    };
+    const pending = session.signMessage("gram: link device");
+    await vi.waitFor(() => expect(resolveSign).not.toBeNull());
+    // User switches to HashPack: page hidden, relay socket suspended.
+    setVisibility("hidden");
+    h.connected = false;
+    // User returns: relay reconnects, approval arrives.
+    setVisibility("visible");
+    await vi.waitFor(() => expect(h.transportOpenCalls).toBeGreaterThan(0));
+    resolveSign!({ signatureMap: "AQID" });
+    await expect(pending).resolves.toEqual({ signatureMapB64url: "AQID" });
+    expect(calls).toBe(1);
+  });
+
+  it("does not time out a signature while the page is hidden in HashPack past 120s", async () => {
+    vi.useFakeTimers();
+    const session = await restoredSession();
+    const inst = h.instances.at(-1) as { signMessage: () => Promise<unknown> };
+    let resolveSign: ((v: unknown) => void) | null = null;
+    inst.signMessage = () =>
+      new Promise((resolve) => {
+        resolveSign = resolve;
+      });
+    let outcome = "pending";
+    const pending = session.signMessage("gram: link device").then(
+      () => (outcome = "resolved"),
+      () => (outcome = "rejected"),
+    );
+    await vi.advanceTimersByTimeAsync(10);
+    setVisibility("hidden");
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(outcome).toBe("pending");
+    setVisibility("visible");
+    resolveSign!({ signatureMap: "AQID" });
+    await pending;
+    expect(outcome).toBe("resolved");
+  });
+
+  it("builds a HashPack deep link, falling back to the universal link", async () => {
+    const { hashPackDeepLink, HASHPACK_APP_LINK } = await import("../src/adapters/wallet-connect.js");
+    localStorage.removeItem("WALLETCONNECT_DEEPLINK_CHOICE");
+    expect(hashPackDeepLink(null)).toBe(HASHPACK_APP_LINK);
+    expect(
+      hashPackDeepLink({
+        signers: [],
+        walletConnectClient: {
+          session: {
+            getAll: () => [{ topic: "s", peer: { metadata: { redirect: { universal: "https://link.hashpack.app" } } } }],
+          },
+        },
+      } as never),
+    ).toBe("https://link.hashpack.app");
+  });
+});
+
+describe("fresh pairing from Reconnect wallet", () => {
+  it("drops an existing session and opens a new pairing", async () => {
+    h.restoreSessionsOnInit = true;
+    h.sessions = [{ topic: "stale" }];
+    const connector = createWalletConnectConnector("project");
+    await connector.restore();
+    expect(h.openModalCalls).toBe(0);
+    const next = await connector.reconnect!();
+    expect(next.accountId).toBe(h.account);
+    expect(h.openModalCalls).toBe(1);
+    expect(h.deletedSessions).toContain("stale");
+  });
+});
+
+describe("Add another wallet pairing", () => {
+  beforeEach(() => {
+    resetWalletConnectStateForTests();
+    vi.stubEnv("VITE_REOWN_PROJECT_ID", "test-project");
+    h.sessions = [];
+    h.pairings = [];
+    h.deletedSessions = [];
+    h.disconnectAllCalls = 0;
+    h.connectUriCalls = 0;
+    h.openModalCalls = 0;
+    h.restoreSessionsOnInit = false;
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("pairs a new account without reusing or disconnecting the current session", async () => {
+    const connector = createWalletConnectConnector("test-project");
+    const first = await connector.connect();
+    expect(first.accountId).toBe("0.0.1234");
+    h.sessions = [{ topic: "session-current" }];
+    const inst = h.instances[h.instances.length - 1] as { signers: Array<{ getAccountId(): { toString(): string } }> };
+    inst.signers = [{ getAccountId: () => ({ toString: () => "0.0.1234" }) }];
+
+    // connector.connect() reuses the existing session (the old Add-wallet bug).
+    expect((await connector.connect()).accountId).toBe("0.0.1234");
+
+    prepareAdditionalWalletPairing();
+    await vi.waitFor(() => expect(h.connectUriCalls).toBe(1));
+    const added = await connectAdditionalWallet();
+    expect(added.accountId).toBe("0.0.9690555");
+    expect(h.disconnectAllCalls).toBe(0);
+    expect(h.deletedSessions).toHaveLength(0);
+    expect(inst.signers.map((x) => x.getAccountId().toString())).toContain("0.0.1234");
+  });
+
+  it("does not request a wallet signature when the pre-request check aborts", async () => {
+    const connector = createWalletConnectConnector("project");
+    const session = await connector.connect();
+    if (!isHederaWalletSession(session)) throw new Error("expected a Hedera wallet session");
+    h.sessions = [
+      {
+        topic: "session",
+        namespaces: { hedera: { accounts: ["hedera:mainnet:0.0.1234"] } },
+      } as { topic: string },
+    ];
+    h.executeCalls = 0;
+    await expect(
+      session.executeTransaction(new Uint8Array([1, 2, 3]), {
+        beforeRequest: () => {
+          throw new Error("Payment NOT sent. No wallet request was made.");
+        },
+      }),
+    ).rejects.toThrow(/Payment NOT sent/);
+    expect(h.executeCalls).toBe(0);
+  });
+
+  it("starts a fresh pairing on tap when none was prepared", async () => {
+    const connector = createWalletConnectConnector("test-project");
+    await connector.connect();
+    const added = await connectAdditionalWallet();
+    expect(added.accountId).toBe("0.0.9690555");
+    expect(h.connectUriCalls).toBe(1);
+  });
+});
+
+describe("HashPack in-frame connect wrappers", () => {
+  const originalTop = Object.getOwnPropertyDescriptor(window, "top");
+
+  function frameAs(origin: string) {
+    Object.defineProperty(window, "top", { configurable: true, get: () => ({}) });
+    Object.defineProperty(window.location, "ancestorOrigins", {
+      configurable: true,
+      value: [origin],
+    });
+  }
+
+  afterEach(() => {
+    if (originalTop) Object.defineProperty(window, "top", originalTop);
+    vi.useRealTimers();
+  });
+
+  it("times out the in-frame connect through the shared approval timeout", async () => {
+    frameAs("https://wallet.hashpack.app");
+    vi.useFakeTimers();
+    h.nextExtension = () => new Promise<string | null>(() => undefined);
+    const connector = createWalletConnectConnector("project", { timeoutMs: 1_000 });
+    const pending = expect(connector.connect()).rejects.toThrow(WALLET_CONNECT_TIMEOUT_MESSAGE);
+    await vi.advanceTimersByTimeAsync(5_200);
+    await pending;
+    expect(h.connectExtensionCalls).toBe(1);
+    expect(h.openModalCalls).toBe(0);
+  });
+
+  it("shares one in-frame pairing between concurrent connect taps", async () => {
+    frameAs("https://wallet.hashpack.app");
+    const connector = createWalletConnectConnector("project");
+    const [a, b] = await Promise.all([connector.connect(), connector.connect()]);
+    expect(a.accountId).toBe("0.0.1234");
+    expect(b.accountId).toBe("0.0.1234");
+    expect(h.connectExtensionCalls).toBe(1);
+    expect(h.openModalCalls).toBe(0);
+  });
+
+  it("discards a late in-frame approval after logout", async () => {
+    const connector = createWalletConnectConnector("project", { timeoutMs: 120_000 });
+    const first = await connector.connect();
+    await first.disconnect();
+
+    frameAs("https://wallet.hashpack.app");
+    let approve: (value: string) => void = () => undefined;
+    h.nextExtension = () => new Promise<string | null>((resolve) => (approve = resolve));
+    const pending = connector.connect();
+    const rejected = expect(pending).rejects.toThrow(/cancelled by logging out/);
+    await vi.waitFor(() => expect(h.connectExtensionCalls).toBe(1));
+    await first.disconnect();
+    approve("0.0.7777");
+    await rejected;
+    const instance = h.instances.at(-1) as { signers: unknown[] };
+    expect(instance.signers).toEqual([]);
+  });
+});

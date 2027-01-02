@@ -1,15 +1,25 @@
 import { MAX_GROUP_ACCOUNTS } from "@gram/protocol";
-import { useEffect, useState, type FormEvent } from "react";
+import { useThreadScroll } from "../hooks/useThreadScroll.js";
+import { ThreadLog } from "../components/ThreadLog.js";
+import { Fragment, useEffect, useState, type FormEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router";
 import { AttachmentBubble } from "../components/AttachmentControls.js";
 import { ThreadAvatar } from "../components/ConversationSidebar.js";
+import { DeleteMessagesSheet } from "../components/DeleteMessagesSheet.js";
 import { MessageComposer } from "../components/MessageComposer.js";
-import { MessageRow } from "../components/MessageRow.js";
+import { MessageEditBar } from "../components/MessageEditBar.js";
+import { MessageInfoDialog } from "../components/MessageInfoDialog.js";
+import { MessageRow, MessageTimeSeparator } from "../components/MessageRow.js";
+import { SelectionBar } from "../components/SelectionBar.js";
+import { useMessageActions } from "../hooks/useMessageActions.js";
 import { useRuntime } from "../components/RuntimeProvider.js";
+import { useSplashRelease } from "../state/splash-release.js";
 import { ThreadHeader } from "../components/ThreadHeader.js";
 import { GroupInvitePanel } from "../components/GroupInvitePanel.js";
-import { resolveGroupDisplay } from "../lib/group-settings.js";
-import { parseMemberAccounts } from "../lib/groups.js";
+import { GroupShareSheet } from "../components/GroupShareSheet.js";
+import { GramIcon } from "../components/GramIcons.js";
+import { isGroupAdmin, resolveGroupDisplay } from "../lib/group-settings.js";
+import { isPhantomSelfGroup, parseMemberAccounts } from "../lib/groups.js";
 import { groupThreadKey, useSession } from "../state/session.js";
 import { useShell } from "../state/shell.js";
 import type { ChatBubble } from "../lib/chat-service.js";
@@ -23,15 +33,19 @@ export function GroupsPage() {
   const session = useSession((state) => state.session);
   const groupSettings = useSession((state) => state.groupSettings);
   const sessionGroups = useSession((state) => state.groups);
+  const threadActivity = useSession((state) => state.threadActivity);
   const [name, setName] = useState("");
   const [memberDraft, setMemberDraft] = useState("");
   const [message, setMessage] = useState("");
   const [error, setError] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [shareOpen, setShareOpen] = useState(false);
   const mergeThread = useSession((state) => state.mergeThread);
   const appendMessage = useSession((state) => state.appendMessage);
   const allGroups = sessionGroups.length > 0 ? sessionGroups : runtime.chat.listGroups();
-  const groups = allGroups.filter((group) => group.kind === "group");
+  const groups = allGroups.filter(
+    (group) => group.kind === "group" && !isPhantomSelfGroup(group, session?.accountId),
+  );
   const group = groupId
     ? (groups.find((item) => item.id === groupId) ??
       allGroups.find((item) => item.id === groupId))
@@ -49,8 +63,9 @@ export function GroupsPage() {
       .includes(needle);
   });
 
+  const splashReleased = useSplashRelease((state) => state.splashReleased);
   useEffect(() => {
-    if (!session || !group) return;
+    if (!session || !group || !splashReleased) return;
     let cancelled = false;
     const key = groupThreadKey(group.id);
     const tick = async () => {
@@ -64,9 +79,16 @@ export function GroupsPage() {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [group, mergeThread, runtime.chat, session]);
+  }, [group, mergeThread, runtime.chat, session, splashReleased]);
 
   const memberCount = group?.members.length ?? 0;
+
+  const msgActions = useMessageActions(group ? groupThreadKey(group.id) : null, visibleBubbles);
+  const threadScroll = useThreadScroll({
+    threadKey: threadKey || null,
+    messages: visibleBubbles,
+    selfId: session?.accountId,
+  });
 
   if (!session) {
     return (
@@ -106,6 +128,11 @@ export function GroupsPage() {
 
   if (group) {
     const display = resolveGroupDisplay(group, groupSettings[group.id]);
+    // Community group chats (attached groups and General) use the header share sheet
+    // instead of the inline "Invite people" panel.
+    const communityGroup =
+      Boolean(group.serverId) && group.kind === "group" && !group.isAnnouncement;
+    const canShare = communityGroup && isGroupAdmin(group, current.accountId);
     const subtitle = display.about
       ? `${memberCount} members · ${display.about}`
       : `${memberCount} members`;
@@ -113,21 +140,58 @@ export function GroupsPage() {
       <div className="stage-stack chat-stage">
         <section className="pane" aria-label={`Group ${display.name}`}>
           <ThreadHeader
+            typingThreadKey={threadKey}
             avatar={<ThreadAvatar imageUrl={display.avatarDataUrl} label={display.name} />}
             title={display.name}
             subtitle={subtitle}
+            selectionMode={msgActions.selectionMode}
+            onExitSelection={msgActions.exitSelection}
+            actions={
+              communityGroup && canShare ? (
+                <button
+                  className="icon-btn"
+                  type="button"
+                  aria-label="Share group"
+                  aria-haspopup="dialog"
+                  aria-expanded={shareOpen}
+                  onClick={() => setShareOpen(true)}
+                >
+                  <GramIcon name="share" size={20} />
+                </button>
+              ) : null
+            }
           />
-          <div className="log" role="log" tabIndex={0} aria-label="Group messages">
+          <ThreadLog
+            logRef={threadScroll.logRef}
+            showScrollDown={threadScroll.showScrollDown}
+            unreadBelow={threadScroll.unreadBelow}
+            onJumpToLatest={threadScroll.jumpToLatest}
+            className="log"
+            role="log"
+            tabIndex={0}
+            aria-label="Group messages"
+          >
             <p className="encrypt-pill">Messages are end-to-end encrypted</p>
-            {group.members.length <= 1 && group.owner === current.accountId ? (
+            {runtime.chat.hasUndecryptableMessages?.(threadKey) ||
+            (visibleBubbles.length === 0 && (threadActivity[threadKey]?.messageCount ?? 0) > 0) ? (
+              <p className="encrypt-pill undecryptable-notice" role="status">
+                Messages from before this device was linked can&apos;t be shown
+              </p>
+            ) : null}
+            {!communityGroup && group.members.length <= 1 && group.owner === current.accountId ? (
               <GroupInvitePanel group={group} accountId={current.accountId} />
             ) : null}
             {visibleBubbles.map((bubble, index) => (
-              <MessageRow
-                key={bubble.id ?? `${bubble.from}-${index}`}
+              <Fragment key={bubble.id ?? `${bubble.from}-${index}`}>
+                <MessageTimeSeparator messages={visibleBubbles} index={index} />
+                <MessageRow
                 threadKey={threadKey}
                 message={bubble}
                 mine={bubble.from === current.accountId}
+                actions={msgActions.callbacks}
+                selectionMode={msgActions.selectionMode}
+                selected={msgActions.isSelected(bubble)}
+                onToggleSelect={msgActions.toggleSelect}
               >
                 {bubble.attachment ? (
                   <AttachmentBubble message={bubble} mine={bubble.from === current.accountId} />
@@ -137,30 +201,67 @@ export function GroupsPage() {
                   </div>
                 )}
               </MessageRow>
+              </Fragment>
             ))}
-          </div>
-          <MessageComposer
-            key={group.id}
-            conversationId={group.id}
-            placeholder="Type a message"
-            inputAriaLabel="Group message"
-            disabled={busy}
-            allowPayment={false}
-            balanceTinybars={null}
-            onSendText={async (text) => {
-              const target = group.id;
-              await runtime.chat.sendGroupText(target, text);
-              appendMessage(groupThreadKey(target), { from: current.accountId, text });
-            }}
-            onSendAttachment={async (file, onProgress) => {
-              const target = group.id;
-              const sent = await runtime.chat.sendAttachment(
-                { kind: "group", groupId: target },
-                file,
-                onProgress,
-              );
-              appendMessage(groupThreadKey(target), sent);
-            }}
+          </ThreadLog>
+          {msgActions.editingMessage ? (
+            <MessageEditBar
+              message={msgActions.editingMessage}
+              busy={msgActions.editBusy}
+              error={msgActions.actionError}
+              onCancel={msgActions.cancelEdit}
+              onSave={msgActions.saveEdit}
+            />
+          ) : msgActions.selectionMode ? (
+            <SelectionBar
+              count={msgActions.selectedMessages.length}
+              onDelete={msgActions.openDeleteSelected}
+            />
+          ) : (
+            <MessageComposer
+              key={group.id}
+              conversationId={group.id}
+              typingThreadKey={threadKey}
+              placeholder="Type a message"
+              inputAriaLabel="Group message"
+              disabled={busy}
+              allowPayment={false}
+              balanceTinybars={null}
+              onSendText={async (text) => {
+                const target = group.id;
+                const sent = await runtime.chat.sendGroupText(target, text);
+                appendMessage(groupThreadKey(target), sent ?? { from: current.accountId, text });
+              }}
+              onSendAttachment={async (file, onProgress) => {
+                const target = group.id;
+                const sent = await runtime.chat.sendAttachment(
+                  { kind: "group", groupId: target },
+                  file,
+                  onProgress,
+                );
+                appendMessage(groupThreadKey(target), sent);
+              }}
+            />
+          )}
+          {shareOpen && communityGroup && canShare ? (
+            <GroupShareSheet
+              group={group}
+              accountId={current.accountId}
+              onClose={() => setShareOpen(false)}
+            />
+          ) : null}
+          <DeleteMessagesSheet
+            messages={msgActions.deleteSheetMessages}
+            canDeleteForEveryone={msgActions.canDeleteSheetForEveryone}
+            busy={msgActions.deleteBusy}
+            onDeleteForEveryone={msgActions.confirmDeleteForEveryone}
+            onDeleteForMe={msgActions.confirmDeleteForMe}
+            onClose={msgActions.closeDeleteSheet}
+          />
+          <MessageInfoDialog
+            message={msgActions.infoMessage}
+            threadKey={threadKey}
+            onClose={msgActions.closeInfo}
           />
         </section>
       </div>

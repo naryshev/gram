@@ -100,6 +100,7 @@ export async function setupApi(options?: { mirror?: MirrorFetcher }) {
       hcs_cache,
       idempotency,
       auth_challenges,
+      wallet_signin_challenges,
       refresh_tokens,
       push_subs,
       relay_state,

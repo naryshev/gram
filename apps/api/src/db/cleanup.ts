@@ -1,10 +1,12 @@
 import { lt, lte, or } from "drizzle-orm";
 import type { Database } from "./client.js";
+import { sweepExpiredPendingDms } from "../pending-dms/service.js";
 import {
   authChallenges,
   devicePrepares,
   idempotency,
   refreshTokens,
+  walletSigninChallenges,
   wsTickets,
 } from "./schema.js";
 
@@ -13,10 +15,12 @@ const REVOKED_TOKEN_RETENTION_MS = 24 * 60 * 60 * 1000;
 
 export interface CleanupCounts {
   authChallenges: number;
+  walletSigninChallenges: number;
   wsTickets: number;
   devicePrepares: number;
   refreshTokens: number;
   idempotency: number;
+  pendingDms: number;
 }
 
 export async function cleanupEphemeralTables(
@@ -26,7 +30,7 @@ export async function cleanupEphemeralTables(
   const idempotencyCutoff = new Date(now.getTime() - IDEMPOTENCY_TTL_MS);
   const revokedCutoff = new Date(now.getTime() - REVOKED_TOKEN_RETENTION_MS);
 
-  const [challenges, tickets, prepares, tokens, idemp] = await Promise.all([
+  const [challenges, tickets, prepares, tokens, idemp, sweptPendingDms, walletChallenges] = await Promise.all([
     db
       .delete(authChallenges)
       .where(lte(authChallenges.expiresAt, now))
@@ -47,14 +51,21 @@ export async function cleanupEphemeralTables(
       .delete(idempotency)
       .where(lt(idempotency.createdAt, idempotencyCutoff))
       .returning({ id: idempotency.key }),
+    sweepExpiredPendingDms(db, now),
+    db
+      .delete(walletSigninChallenges)
+      .where(lte(walletSigninChallenges.expiresAt, now))
+      .returning({ id: walletSigninChallenges.nonce }),
   ]);
 
   return {
     authChallenges: challenges.length,
+    walletSigninChallenges: walletChallenges.length,
     wsTickets: tickets.length,
     devicePrepares: prepares.length,
     refreshTokens: tokens.length,
     idempotency: idemp.length,
+    pendingDms: sweptPendingDms,
   };
 }
 

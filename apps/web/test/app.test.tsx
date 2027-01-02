@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
+import { useShell } from "../src/state/shell.js";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -251,11 +252,11 @@ describe("Gram web shell", () => {
 
   it("toggles light and dark theme via data-theme from Settings", async () => {
     const user = userEvent.setup();
-    renderApp("/settings");
-    expect(screen.queryByRole("button", { name: /switch to dark theme/i })).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: /switch to dark theme/i }));
+    renderApp("/settings/chats");
+    expect(screen.queryByRole("radio", { name: "Dark" })).toBeInTheDocument();
+    await user.click(screen.getByRole("radio", { name: "Dark" }));
     expect(document.documentElement.getAttribute("data-theme")).toBe("dark");
-    await user.click(screen.getByRole("button", { name: /switch to light theme/i }));
+    await user.click(screen.getByRole("radio", { name: "Light" }));
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
   });
 
@@ -266,15 +267,14 @@ describe("Gram web shell", () => {
     expect(screen.queryByRole("button", { name: /switch to dark theme/i })).not.toBeInTheDocument();
     await user.click(screen.getByRole("link", { name: "Settings" }));
     expect(await screen.findByRole("heading", { name: "Settings" })).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /switch to dark theme/i })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Storage and data" })).toBeInTheDocument();
   });
 
-  it("shows the connected wallet profile in the bottom-left footer", async () => {
-    const user = userEvent.setup();
+  it("shows the connected wallet profile in the profile card", async () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/");
-    const footer = await screen.findByTestId("profile-footer");
-    await user.click(within(footer).getByRole("button", { name: "Your profile" }));
+    await screen.findByRole("navigation", { name: "App" });
+    act(() => useShell.getState().openProfileCard("0.0.1234"));
     const dialog = await screen.findByRole("dialog", { name: /profile/i });
     expect(await within(dialog).findByText("user.ħ")).toBeInTheDocument();
     expect(dialog).toHaveTextContent("0.0.1234");
@@ -314,8 +314,8 @@ describe("Gram web shell", () => {
   it("shows wallet profile metadata beside the verified account ID", async () => {
     useSession.getState().setSession(createMemorySession({ accountId: "0.0.1234" }));
     renderApp("/chats");
-    const footer = await screen.findByTestId("profile-footer");
-    await userEvent.setup().click(within(footer).getByRole("button", { name: "Your profile" }));
+    await screen.findByRole("navigation", { name: "App" });
+    act(() => useShell.getState().openProfileCard("0.0.1234"));
     const dialog = await screen.findByRole("dialog", { name: /profile/i });
     expect(await within(dialog).findByText("user.ħ")).toBeInTheDocument();
     expect(dialog).toHaveTextContent("0.0.1234");

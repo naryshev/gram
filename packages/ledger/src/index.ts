@@ -40,6 +40,15 @@ export {
   parseMirrorChunk,
   type MirrorReaderOptions,
 } from "./mirror.js";
+export {
+  normalizeMirrorTransactionId,
+  parseHederaTransactionId,
+  parseMirrorTransactionBody,
+  transactionIdsEqual,
+  type MirrorTransactionRecord,
+  type MirrorTransfer,
+  type ParsedTransactionId,
+} from "./transaction.js";
 export { FakeLedger, type FakeLedgerOptions } from "./fake-ledger.js";
 export type {
   AccountKey,

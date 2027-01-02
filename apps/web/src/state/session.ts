@@ -1,3 +1,43 @@
+import type { ChatThreadStatePatch } from "@gram/api-client";
+
+type ThreadStatePusher = (
+  threadKey: string,
+  patch: ChatThreadStatePatch,
+) => Promise<boolean | void> | void;
+let threadStatePusher: ThreadStatePusher | null = null;
+
+/** Registered by the app so chat-list actions reach the account's other devices. */
+export function setThreadStatePusher(pusher: ThreadStatePusher | null): void {
+  if (!pusher) flushAllReadSyncs();
+  threadStatePusher = pusher;
+}
+
+function sendReadState(accountId: string, threadKey: string, patch: ChatThreadStatePatch) {
+  if (useSession.getState().session?.accountId !== accountId) return;
+  return threadStatePusher?.(threadKey, patch);
+}
+
+function pushThreadState(threadKey: string, patch: ChatThreadStatePatch): void {
+  try {
+    const accountId = useSession.getState().session?.accountId;
+    const queued = accountId ? takePendingRead(accountId, threadKey) : null;
+    if (accountId && queued) {
+      const merged = { ...currentReadPatch(accountId, threadKey), ...patch };
+      watchReadWrite(accountId, threadKey, threadStatePusher?.(threadKey, merged), queued.revision);
+      return;
+    }
+    threadStatePusher?.(threadKey, patch);
+  } catch {
+    // Sync failures must not break the local action.
+  }
+}
+
+export function scheduleThreadReadSync(accountId: string, threadKey: string): void {
+  if (!threadStatePusher) return;
+  if (!/^(0\.0\.[0-9]{1,19}|group:[A-Za-z0-9_-]{1,128})$/.test(threadKey)) return;
+  queueReadSync(accountId, threadKey, (key, patch) => sendReadState(accountId, key, patch));
+}
+
 import { create } from "zustand";
 import type { FriendRequestsListResponse } from "@gram/api-client";
 import type { AccountId } from "@gram/protocol";
@@ -6,8 +46,18 @@ import type { WalletProfile } from "../lib/profile.js";
 import type { WalletSession } from "../adapters/interfaces.js";
 import type { ChatBubble, ThreadActivity } from "../lib/chat-service.js";
 import type { GroupRecord } from "../lib/groups.js";
+import type { ServerRecord } from "../lib/servers.js";
 import { useShell } from "./shell.js";
 import { mergeChatBubbles } from "../lib/bubbles.js";
+import { newestSequence, unsequencedReadIds } from "../lib/read-state.js";
+import {
+  currentReadPatch,
+  flushAllReadSyncs,
+  nextReadRevision,
+  queueReadSync,
+  takePendingRead,
+  watchReadWrite,
+} from "../lib/read-sync.js";
 import {
   createGroupSystemEventBubble,
   persistGroupSettings,
@@ -22,12 +72,21 @@ import {
   applyMessageUx,
   messageKey,
   persistMessageUx,
+  purgeDeletedBubble,
   stampChatBubble,
   toggleReactionList,
 } from "../lib/message-ux.js";
 import {
+  readStoredAccounts,
+  registerLiveWalletSession,
+  upsertStoredAccount,
+  writeActiveAccountId,
+  type StoredAccountEntry,
+} from "../lib/multi-account.js";
+import {
   readThreadPrefs,
   updateThreadPrefs,
+  type ThreadPrefsRecord,
   type ThreadPrefsStore,
 } from "../lib/thread-prefs.js";
 
@@ -42,15 +101,18 @@ export interface GroupSettingsEventInput {
 
 interface SessionState {
   session: WalletSession | null;
+  accounts: StoredAccountEntry[];
   profiles: Record<string, WalletProfile | null>;
   threads: Record<string, ChatBubble[]>;
   threadActivity: Record<string, ThreadActivity>;
   threadPrefs: ThreadPrefsStore;
   groupSettings: GroupSettingsStore;
   groups: GroupRecord[];
+  communities: ServerRecord[];
   friendRequests: FriendRequestsListResponse;
   setSession(session: WalletSession | null): void;
   setGroups(groups: GroupRecord[]): void;
+  setCommunities(communities: ServerRecord[]): void;
   setThreadActivity(activity: Record<string, ThreadActivity>): void;
   setFriendRequests(friendRequests: FriendRequestsListResponse): void;
   setProfile(accountId: string, profile: WalletProfile | null): void;
@@ -58,10 +120,13 @@ interface SessionState {
   setThread(peer: AccountId, messages: ChatBubble[]): void;
   appendMessage(peer: AccountId, message: ChatBubble): void;
   mergeThread(peer: AccountId, messages: ChatBubble[]): void;
-  deleteMessage(peer: AccountId, message: ChatBubble): void;
+  updateMessage(peer: AccountId, message: ChatBubble): void;
+  deleteMessage(peer: AccountId, message: ChatBubble, scope?: "everyone" | "me"): void;
+  refreshAccounts(): void;
   toggleReaction(peer: AccountId, message: ChatBubble, emoji: string): void;
   setThreadMuted(threadKey: string, muted: boolean): void;
   setThreadMarkedUnread(threadKey: string, markedUnread: boolean): void;
+  markThreadRead(threadKey: string, clearManual?: boolean): void;
   deleteThread(threadKey: string): void;
   updateGroupSettings(
     groupId: string,
@@ -88,22 +153,41 @@ function hydrate(peer: string, messages: ChatBubble[], accountId: string | undef
 
 export const useSession = create<SessionState>((set, get) => ({
   session: null,
+  accounts: readStoredAccounts(),
   profiles: {},
   threads: {},
   threadActivity: {},
   threadPrefs: {},
   groupSettings: {},
   groups: [],
+  communities: [],
   friendRequests: EMPTY_FRIEND_REQUESTS,
   setSession(session) {
     const prevAccount = get().session?.accountId ?? null;
     const nextAccount = session?.accountId ?? null;
+    let accounts = readStoredAccounts();
+    if (session) {
+      registerLiveWalletSession(session);
+      const profile = get().profiles[session.accountId];
+      accounts = upsertStoredAccount({
+        accountId: session.accountId,
+        network: session.network,
+        walletName: session.walletName,
+        ...(profile
+          ? { displayName: profile.displayName ?? null, avatarUrl: profile.avatarUrl ?? null }
+          : {}),
+      });
+      writeActiveAccountId(session.accountId);
+    } else {
+      writeActiveAccountId(null);
+    }
     set({
       session,
+      accounts,
       threadPrefs: session ? readThreadPrefs(session.accountId) : {},
       groupSettings: session ? readGroupSettings(session.accountId) : {},
       ...(prevAccount !== nextAccount
-        ? { threads: {}, threadActivity: {}, groups: [], friendRequests: EMPTY_FRIEND_REQUESTS }
+        ? { threads: {}, threadActivity: {}, groups: [], communities: [], friendRequests: EMPTY_FRIEND_REQUESTS }
         : {}),
     });
   },
@@ -113,6 +197,13 @@ export const useSession = create<SessionState>((set, get) => ({
       return;
     }
     set({ groups: [...groups], groupSettings: readGroupSettings(get().session!.accountId) });
+  },
+  setCommunities(communities) {
+    if (!get().session) {
+      set({ communities: [] });
+      return;
+    }
+    set({ communities: [...communities] });
   },
   setThreadActivity(activity) {
     if (!get().session) {
@@ -130,7 +221,21 @@ export const useSession = create<SessionState>((set, get) => ({
   },
   setProfile(accountId, profile) {
     if (!get().session) return;
-    set((state) => ({ profiles: { ...state.profiles, [accountId]: profile } }));
+    const existingAccount =
+      profile && readStoredAccounts().find((entry) => entry.accountId === accountId);
+    const accounts = existingAccount
+      ? upsertStoredAccount({
+          accountId: existingAccount.accountId,
+          network: existingAccount.network,
+          walletName: existingAccount.walletName,
+          ...(profile.displayName ? { displayName: profile.displayName } : {}),
+          ...(profile.avatarUrl ? { avatarUrl: profile.avatarUrl } : {}),
+        })
+      : get().accounts;
+    set((state) => ({
+      profiles: { ...state.profiles, [accountId]: profile },
+      accounts,
+    }));
   },
   openThread(peer) {
     const accountId = get().session?.accountId;
@@ -138,10 +243,12 @@ export const useSession = create<SessionState>((set, get) => ({
     const wasDeleted = Boolean(get().threadPrefs[peer]?.deleted);
     const nextPrefs =
       accountId && wasDeleted ? updateThreadPrefs(accountId, peer, { deleted: false }) : null;
+    if (wasDeleted) pushThreadState(peer, { hidden: false });
     set((state) => ({
       threads: state.threads[peer] ? state.threads : { ...state.threads, [peer]: [] },
       ...(nextPrefs ? { threadPrefs: nextPrefs } : {}),
     }));
+    get().markThreadRead(peer);
   },
   setThread(peer, messages) {
     const accountId = get().session?.accountId;
@@ -156,6 +263,7 @@ export const useSession = create<SessionState>((set, get) => ({
     const wasDeleted = Boolean(get().threadPrefs[peer]?.deleted);
     const nextPrefs =
       accountId && wasDeleted ? updateThreadPrefs(accountId, peer, { deleted: false }) : null;
+    if (wasDeleted) pushThreadState(peer, { hidden: false });
     set((state) => ({
       threads: {
         ...state.threads,
@@ -174,27 +282,47 @@ export const useSession = create<SessionState>((set, get) => ({
       },
     }));
   },
-  deleteMessage(peer, message) {
+  updateMessage(peer, message) {
     const accountId = get().session?.accountId;
     if (!accountId) return;
-    const deletedAt = new Date().toISOString();
     const key = messageKey(message);
     set((state) => ({
       threads: {
         ...state.threads,
         [peer]: (state.threads[peer] ?? []).map((item) =>
-          messageKey(item) === key
-            ? { ...item, deleted: true, deletedAt, deletedBy: accountId }
-            : item,
+          messageKey(item) === key ? stampChatBubble(message) : item,
         ),
       },
     }));
-    persistMessageUx(accountId, peer, message, {
+  },
+  deleteMessage(peer, message, scope = "me") {
+    const accountId = get().session?.accountId;
+    if (!accountId) return;
+    const deletedAt = message.deletedAt ?? new Date().toISOString();
+    const deletedBy = message.deletedBy ?? accountId;
+    const key = messageKey(message);
+    const purged = purgeDeletedBubble(message, {
+      deletedAt,
+      deletedBy,
+      deletedScope: scope,
+    });
+    set((state) => ({
+      threads: {
+        ...state.threads,
+        [peer]: (state.threads[peer] ?? []).map((item) =>
+          messageKey(item) === key ? purged : item,
+        ),
+      },
+    }));
+    persistMessageUx(accountId, peer, purged, {
       deleted: true,
       deletedAt,
-      deletedBy: accountId,
-      reactions: message.reactions,
+      deletedBy,
+      deletedScope: scope,
     });
+  },
+  refreshAccounts() {
+    set({ accounts: readStoredAccounts() });
   },
   toggleReaction(peer, message, emoji) {
     const accountId = get().session?.accountId;
@@ -221,18 +349,65 @@ export const useSession = create<SessionState>((set, get) => ({
     if (!accountId) return;
     const nextPrefs = updateThreadPrefs(accountId, threadKey, { muted });
     set({ threadPrefs: nextPrefs });
+    pushThreadState(threadKey, { muted });
   },
   setThreadMarkedUnread(threadKey, markedUnread) {
     const accountId = get().session?.accountId;
     if (!accountId) return;
-    const naturalPeerMessages = (get().threads[threadKey] ?? []).filter(
-      (message) => message.from !== accountId && !message.systemEvent,
-    ).length;
+    if (!markedUnread) {
+      get().markThreadRead(threadKey, true);
+      return;
+    }
+    const revision = nextReadRevision();
     const nextPrefs = updateThreadPrefs(accountId, threadKey, {
-      markedUnread,
-      readUpTo: markedUnread ? undefined : naturalPeerMessages,
+      markedUnread: true,
+      readPending: revision,
     });
     set({ threadPrefs: nextPrefs });
+    try {
+      const queuedRead = takePendingRead(accountId, threadKey);
+      watchReadWrite(
+        accountId,
+        threadKey,
+        threadStatePusher?.(threadKey, {
+          markedUnread: true,
+          // Carry forward a debounced read that this manual change replaced.
+          ...(queuedRead && typeof nextPrefs[threadKey]?.readUpTo === "number"
+            ? { readUpTo: nextPrefs[threadKey]!.readUpTo }
+            : {}),
+        }),
+        revision,
+      );
+    } catch {
+      // Sync failures must not break the local action.
+    }
+  },
+  markThreadRead(threadKey, clearManual = true) {
+    const accountId = get().session?.accountId;
+    if (!accountId) return;
+    const messages = get().threads[threadKey] ?? [];
+    const pref = readThreadPrefs(accountId)[threadKey] ?? {};
+    const newest = newestSequence(messages);
+    const previous = typeof pref.readUpTo === "number" ? pref.readUpTo : undefined;
+    const readUpTo = Math.max(previous ?? 0, newest);
+    const unsequenced = unsequencedReadIds(messages, accountId);
+    const previousUnsequenced = pref.readUnsequenced ?? [];
+    const changedUnsequenced = JSON.stringify(unsequenced) !== JSON.stringify(previousUnsequenced);
+    const clearFlag = clearManual && Boolean(pref.markedUnread);
+    const hasPeerMessages = messages.some((m) => m.from !== accountId && !m.systemEvent);
+    const initialRead = previous === undefined && hasPeerMessages;
+    if (!clearFlag && !initialRead && previous === readUpTo && !changedUnsequenced) return;
+    if (!clearFlag && messages.length === 0) return;
+
+    const serverChanged = clearFlag || initialRead || readUpTo > (previous ?? -1);
+    const patch: Partial<ThreadPrefsRecord> = {};
+    if (newest > 0 || previous !== undefined || hasPeerMessages) patch.readUpTo = readUpTo;
+    if (clearFlag) patch.markedUnread = false;
+    if (unsequenced.length > 0 || previousUnsequenced.length > 0) patch.readUnsequenced = unsequenced;
+    if (serverChanged) patch.readPending = nextReadRevision();
+    const nextPrefs = updateThreadPrefs(accountId, threadKey, patch);
+    set({ threadPrefs: nextPrefs });
+    if (serverChanged) scheduleThreadReadSync(accountId, threadKey);
   },
   deleteThread(threadKey) {
     const accountId = get().session?.accountId;
@@ -241,6 +416,7 @@ export const useSession = create<SessionState>((set, get) => ({
       deleted: true,
       markedUnread: false,
     });
+    pushThreadState(threadKey, { hidden: true, markedUnread: false });
     set((state) => {
       const nextThreads = { ...state.threads };
       delete nextThreads[threadKey];
@@ -272,12 +448,14 @@ export const useSession = create<SessionState>((set, get) => ({
   reset() {
     set({
       session: null,
+      accounts: readStoredAccounts(),
       profiles: {},
       threads: {},
       threadActivity: {},
       threadPrefs: {},
       groupSettings: {},
       groups: [],
+      communities: [],
       friendRequests: EMPTY_FRIEND_REQUESTS,
     });
     useShell.getState().reset();

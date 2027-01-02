@@ -50,7 +50,7 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     );
   });
 
-  it("renders a slim icon rail with Chats, Connect, Settings, and the user avatar", async () => {
+  it("renders a slim icon rail with Chats, Connect, and Settings", async () => {
     renderApp("/chats/0.0.1234", composerRuntime());
     const rail = await screen.findByRole("navigation", { name: "App" });
     expect(rail).toHaveClass("icon-rail");
@@ -60,7 +60,7 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
       "href",
       "/settings",
     );
-    expect(within(rail).getByRole("button", { name: "Your profile" })).toBeInTheDocument();
+    expect(within(rail).queryByRole("button", { name: "Your profile" })).not.toBeInTheDocument();
     expect(rail).not.toHaveTextContent("Servers");
     expect(screen.queryByRole("link", { name: /^gram$/i })).not.toBeInTheDocument();
     expect(document.querySelector(".logo")).toBeNull();
@@ -91,7 +91,7 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     expect(await within(rail).findByText("1")).toHaveClass("unread-badge");
   });
 
-  it("filters conversations with All, Unread, Friends, and Groups", async () => {
+  it("filters conversations with All, Friends, and Groups", async () => {
     const user = userEvent.setup();
     useSession.getState().openThread("0.0.5678");
     useSession.getState().openThread("0.0.9999");
@@ -105,11 +105,6 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     expect(within(list).getByRole("link", { name: "0.0.5678" })).toBeInTheDocument();
     expect(within(list).getByRole("link", { name: "0.0.9999" })).toBeInTheDocument();
     expect(within(list).getByRole("link", { name: "Crew" })).toBeInTheDocument();
-
-    await user.click(screen.getByRole("button", { name: "Unread" }));
-    expect(within(list).getByRole("link", { name: "0.0.5678" })).toBeInTheDocument();
-    expect(within(list).queryByRole("link", { name: "0.0.9999" })).not.toBeInTheDocument();
-    expect(within(list).queryByRole("link", { name: "Crew" })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "Friends" }));
     expect(within(list).getByRole("link", { name: "0.0.9999" })).toBeInTheDocument();
@@ -164,7 +159,7 @@ describe("WhatsApp-style edge-to-edge split layout", () => {
     const runtime = composerRuntime();
     runtime.directoryTopic = null;
     runtime.apiUrl = "https://gram-api.example";
-    renderApp("/settings", runtime);
+    renderApp("/settings/devices", runtime);
     expect(await screen.findByRole("heading", { name: "Devices" })).toBeInTheDocument();
     expect(screen.queryByText(MISSING_DIRECTORY_NOTICE)).not.toBeInTheDocument();
   });

@@ -1,7 +1,11 @@
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
-import type { ConversationSummary, ConversationsListResponse } from "@gram/api-client";
+import type {
+  ConversationPendingMember,
+  ConversationSummary,
+  ConversationsListResponse,
+} from "@gram/api-client";
 import type { Database } from "../db/client.js";
-import { acl, channels, conversations } from "../db/schema.js";
+import { acl, channels, conversationPendingMembers, conversations } from "../db/schema.js";
 
 type Kind = ConversationSummary["kind"];
 type Role = ConversationSummary["role"];
@@ -45,7 +49,10 @@ export async function listConversations(
       topicId: conversations.topicId,
       kind: conversations.kind,
       channelId: conversations.channelId,
+      serverId: conversations.serverId,
+      isAnnouncement: conversations.isAnnouncement,
       name: conversations.name,
+      avatarHash: sql<string | null>`CASE WHEN conversations.avatar IS NULL THEN NULL ELSE substr(encode(sha256(convert_to(conversations.avatar, 'UTF8')), 'hex'), 1, 16) END`,
       createdAt: conversations.createdAt,
       role: acl.role,
     })
@@ -56,18 +63,38 @@ export async function listConversations(
   if (mine.length === 0) return { conversations: [] };
 
   const ids = mine.map((row) => row.id);
+  // Pending invites (and who sent them) are visible only to owners and admins.
+  const managedIds = mine
+    .filter((row) => row.role === "owner" || row.role === "admin")
+    .map((row) => row.id);
   const topicIds = mine.map((row) => row.topicId);
   const channelIds = mine
     .map((row) => row.channelId)
     .filter((id): id is string => typeof id === "string" && id.length > 0);
 
   // Batched lookups (no per-conversation queries).
-  const [memberRows, latestRows, channelRows] = await Promise.all([
+  const [memberRows, pendingRows, latestRows, channelRows] = await Promise.all([
     db
       .select({ conversationId: acl.conversationId, account: acl.account })
       .from(acl)
       .where(inArray(acl.conversationId, ids))
       .orderBy(asc(acl.conversationId)),
+    managedIds.length > 0
+      ? db
+        .select({
+          conversationId: conversationPendingMembers.conversationId,
+          account: conversationPendingMembers.account,
+          invitedBy: conversationPendingMembers.invitedBy,
+          createdAt: conversationPendingMembers.createdAt,
+        })
+        .from(conversationPendingMembers)
+        .where(inArray(conversationPendingMembers.conversationId, managedIds))
+        .orderBy(
+          asc(conversationPendingMembers.conversationId),
+          asc(conversationPendingMembers.createdAt),
+          asc(conversationPendingMembers.account),
+        )
+      : Promise.resolve([]),
     db.execute(sql`
       SELECT topic_id,
              count(*)::int AS message_count,
@@ -89,6 +116,17 @@ export async function listConversations(
     const list = membersByConversation.get(row.conversationId) ?? [];
     list.push(row.account);
     membersByConversation.set(row.conversationId, list);
+  }
+
+  const pendingByConversation = new Map<string, ConversationPendingMember[]>();
+  for (const row of pendingRows) {
+    const list = pendingByConversation.get(row.conversationId) ?? [];
+    list.push({
+      account: row.account,
+      invitedBy: row.invitedBy,
+      createdAt: row.createdAt.toISOString(),
+    });
+    pendingByConversation.set(row.conversationId, list);
   }
 
   type LatestRow = { topic_id: string; message_count: number | string; consensus_ts: string };
@@ -122,12 +160,19 @@ export async function listConversations(
         kind: normalizeKind(row.kind),
         topicId: row.topicId,
         name,
+        avatarHash: row.avatarHash ?? null,
         role: normalizeRole(row.role),
         members,
+        pendingMembers:
+          row.role === "owner" || row.role === "admin"
+            ? (pendingByConversation.get(row.id) ?? [])
+            : [],
         createdAt: created.toISOString(),
         updatedAt: updated.toISOString(),
         messageCount,
         lastMessageAt: latest ? latest.toISOString() : null,
+        serverId: row.serverId ?? null,
+        isAnnouncement: row.isAnnouncement,
       } satisfies ConversationSummary,
       createdMs: created.getTime(),
       updatedMs: updated.getTime(),

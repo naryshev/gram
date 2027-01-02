@@ -29,6 +29,16 @@
           "key": "Content-Security-Policy",
           "value": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
         }
+      ],
+      "missing": [
+        {
+          "type": "host",
+          "value": "app.usegram.app"
+        },
+        {
+          "type": "host",
+          "value": "www.app.usegram.app"
+        }
       ]
     },
     {
@@ -49,10 +59,6 @@
           "value": "nosniff"
         },
         {
-          "key": "X-Frame-Options",
-          "value": "DENY"
-        },
-        {
           "key": "Referrer-Policy",
           "value": "strict-origin-when-cross-origin"
         },
@@ -62,7 +68,11 @@
         },
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; connect-src 'self' https://gram-api-production.up.railway.app wss://gram-api-production.up.railway.app https://mainnet-public.mirrornode.hedera.com https://*.mirrornode.hedera.com https://api.hashpack.app https://ipfs.io https://*.walletconnect.com https://*.walletconnect.org wss://*.walletconnect.com wss://*.walletconnect.org https://*.reown.com wss://*.reown.com https://*.web3modal.org https://*.web3modal.com https://*.amazonaws.com https://*.r2.cloudflarestorage.com; frame-src https://*.walletconnect.com https://*.walletconnect.org https://*.reown.com; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
+          "value": "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; connect-src 'self' https://gram-api-production.up.railway.app wss://gram-api-production.up.railway.app https://mainnet-public.mirrornode.hedera.com https://*.mirrornode.hedera.com https://api.hashpack.app https://ipfs.io https://*.walletconnect.com https://*.walletconnect.org wss://*.walletconnect.com wss://*.walletconnect.org https://*.reown.com wss://*.reown.com https://*.web3modal.org https://*.web3modal.com https://*.amazonaws.com https://*.r2.cloudflarestorage.com; frame-src https://*.walletconnect.com https://*.walletconnect.org https://*.reown.com; frame-ancestors https://wallet.hashpack.app; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests; report-uri https://gram-api-production.up.railway.app/v1/csp-report; report-to csp-endpoint"
+        },
+        {
+          "key": "Reporting-Endpoints",
+          "value": "csp-endpoint=\"https://gram-api-production.up.railway.app/v1/csp-report\""
         }
       ]
     },
@@ -84,10 +94,6 @@
           "value": "nosniff"
         },
         {
-          "key": "X-Frame-Options",
-          "value": "DENY"
-        },
-        {
           "key": "Referrer-Policy",
           "value": "strict-origin-when-cross-origin"
         },
@@ -97,12 +103,126 @@
         },
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; connect-src 'self' https://gram-api-production.up.railway.app wss://gram-api-production.up.railway.app https://mainnet-public.mirrornode.hedera.com https://*.mirrornode.hedera.com https://api.hashpack.app https://ipfs.io https://*.walletconnect.com https://*.walletconnect.org wss://*.walletconnect.com wss://*.walletconnect.org https://*.reown.com wss://*.reown.com https://*.web3modal.org https://*.web3modal.com https://*.amazonaws.com https://*.r2.cloudflarestorage.com; frame-src https://*.walletconnect.com https://*.walletconnect.org https://*.reown.com; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests"
+          "value": "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' https: data: blob:; connect-src 'self' https://gram-api-production.up.railway.app wss://gram-api-production.up.railway.app https://mainnet-public.mirrornode.hedera.com https://*.mirrornode.hedera.com https://api.hashpack.app https://ipfs.io https://*.walletconnect.com https://*.walletconnect.org wss://*.walletconnect.com wss://*.walletconnect.org https://*.reown.com wss://*.reown.com https://*.web3modal.org https://*.web3modal.com https://*.amazonaws.com https://*.r2.cloudflarestorage.com; frame-src https://*.walletconnect.com https://*.walletconnect.org https://*.reown.com; frame-ancestors https://wallet.hashpack.app; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests; report-uri https://gram-api-production.up.railway.app/v1/csp-report; report-to csp-endpoint"
+        },
+        {
+          "key": "Reporting-Endpoints",
+          "value": "csp-endpoint=\"https://gram-api-production.up.railway.app/v1/csp-report\""
+        }
+      ]
+    },
+    {
+      "source": "/frame-diag.html",
+      "has": [
+        {
+          "type": "host",
+          "value": "app.usegram.app"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=63072000; includeSubDomains; preload"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'none'; script-src 'self'; connect-src https://gram-api-production.up.railway.app; object-src 'none'; base-uri 'none'; form-action 'none'"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-store"
+        }
+      ]
+    },
+    {
+      "source": "/frame-diag.html",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.app.usegram.app"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Strict-Transport-Security",
+          "value": "max-age=63072000; includeSubDomains; preload"
+        },
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"
+        },
+        {
+          "key": "Content-Security-Policy",
+          "value": "default-src 'none'; script-src 'self'; connect-src https://gram-api-production.up.railway.app; object-src 'none'; base-uri 'none'; form-action 'none'"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "no-store"
         }
       ]
     }
   ],
   "rewrites": [
+    {
+      "source": "/frame-diag.html",
+      "has": [
+        {
+          "type": "host",
+          "value": "app.usegram.app"
+        }
+      ],
+      "destination": "/web/dist/frame-diag.html"
+    },
+    {
+      "source": "/frame-diag.js",
+      "has": [
+        {
+          "type": "host",
+          "value": "app.usegram.app"
+        }
+      ],
+      "destination": "/web/dist/frame-diag.js"
+    },
+    {
+      "source": "/frame-diag.html",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.app.usegram.app"
+        }
+      ],
+      "destination": "/web/dist/frame-diag.html"
+    },
+    {
+      "source": "/frame-diag.js",
+      "has": [
+        {
+          "type": "host",
+          "value": "www.app.usegram.app"
+        }
+      ],
+      "destination": "/web/dist/frame-diag.js"
+    },
     {
       "source": "/:file(theme-boot\\.js|favicon-v2\\.ico|favicon-v2\\.svg|apple-touch-icon-v2\\.png|icon-192-v2\\.png|icon-512-v2\\.png|icon-1024-v2\\.png|icon-512-maskable-v2\\.png|icon-1024-maskable-v2\\.png|favicon-32x32-v2\\.png|og-image-v2\\.png|favicon\\.ico|site\\.webmanifest|robots\\.txt|sitemap\\.xml)",
       "has": [
@@ -190,6 +310,32 @@
     {
       "source": "/:file(favicon-v2\\.ico|favicon-v2\\.svg|apple-touch-icon-v2\\.png|icon-192-v2\\.png|icon-512-v2\\.png|icon-1024-v2\\.png|icon-512-maskable-v2\\.png|icon-1024-maskable-v2\\.png|favicon-32x32-v2\\.png|og-image-v2\\.png|favicon\\.ico|logo-icon-v2\\.svg|logo-mark-v2\\.svg|site\\.webmanifest|robots\\.txt|sitemap\\.xml)",
       "destination": "/landing/:file"
+    },
+    {
+      "source": "/screenshots/:file",
+      "destination": "/landing/screenshots/:file"
+    }
+  ],
+  "redirects": [
+    {
+      "source": "/web/dist/:file(frame-diag\\.html|frame-diag\\.js)",
+      "destination": "/404.html",
+      "permanent": false
+    },
+    {
+      "source": "/:file(frame-diag\\.html|frame-diag\\.js)",
+      "missing": [
+        {
+          "type": "host",
+          "value": "app.usegram.app"
+        },
+        {
+          "type": "host",
+          "value": "www.app.usegram.app"
+        }
+      ],
+      "destination": "/404.html",
+      "permanent": false
     }
   ]
 }

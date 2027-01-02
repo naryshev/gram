@@ -71,10 +71,13 @@ describe("desktop viewport fit and header pill", () => {
     expect(await screen.findByRole("banner")).toHaveClass("thread-header");
   });
 
-  it("keeps the left profile footer inside the sidebar card", async () => {
+  it("keeps only Settings at the bottom of the left rail", async () => {
     renderApp("/chats/0.0.1234", composerRuntime());
-    const footer = await screen.findByTestId("profile-footer");
-    expect(footer.closest(".icon-rail")).not.toBeNull();
+    const rail = await screen.findByRole("navigation", { name: "App" });
+    const bottom = rail.querySelector(".icon-rail-bottom");
+    expect(bottom?.children).toHaveLength(1);
+    expect(bottom?.querySelector('[aria-label="Settings"]')).not.toBeNull();
+    expect(screen.queryByTestId("profile-footer")).toBeNull();
     expect(document.querySelector(".app-frame")).not.toBeNull();
     expect(document.querySelector(".split-shell")).not.toBeNull();
   });
