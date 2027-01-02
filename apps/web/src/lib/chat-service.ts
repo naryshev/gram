@@ -4875,6 +4875,10 @@ export function createChatService(
     }
   }
 
+  function activeDeviceLeafCount(state: ClientState): number {
+    return state.ratchetTree.filter((node) => node?.nodeType === "leaf").length;
+  }
+
   async function pollInboxInternal(interactive: boolean, options?: { skipPendingDms?: boolean }): Promise<AccountId[]> {
       const current = session;
       const mls = engine;
@@ -4934,7 +4938,12 @@ export function createChatService(
             if (prev?.mls) {
               if (sameGroupId(prev.mls, state)) {
                 if (prev.mls.groupContext.epoch >= state.groupContext.epoch) continue;
-              } else if (peer === current.accountId || hasActivePeerLeaf(prev.mls, peer)) {
+              } else if (peer === current.accountId) {
+                const prevLeaves = activeDeviceLeafCount(prev.mls);
+                const nextLeaves = activeDeviceLeafCount(state);
+                // Allow a verified multi-device self-chat Welcome to replace a local solo 1-leaf stub.
+                if (prevLeaves > 1 || nextLeaves <= prevLeaves) continue;
+              } else if (hasActivePeerLeaf(prev.mls, peer)) {
                 // Never replace a working DM group while the peer still has an active leaf in it.
                 continue;
               }
@@ -5051,7 +5060,11 @@ export function createChatService(
       if (openingSelf) return openingSelf;
       openingSelf = (async () => {
         const current = requireSession();
-        const existing = threads.get(current.accountId);
+        let existing = threads.get(current.accountId);
+        if (!existing?.mls && apiSession) {
+          await pollInboxInternal(explicit, { skipPendingDms: true }).catch(() => []);
+          existing = threads.get(current.accountId);
+        }
         if (existing?.mls) {
           const ready = await upgradeSelfTopic(current.accountId, existing, explicit);
           return { topicId: ready.topicId, status: "Saved Notes ready." };
@@ -7265,7 +7278,66 @@ export function createChatService(
       if (!current) throw new Error("Connect a wallet first.");
       if (peer === current.accountId) {
         markStartupStart("history-fetch");
-        const notes = dropClearedBubbles(current.accountId, current.accountId, readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []));
+        let storedNotes = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
+        if (thread.mls && isRemoteTopicId(thread.topicId)) {
+          await syncDirectory();
+          const remoteMessages = await readTopicPaginated(thread.topicId, thread.cursor, interactive);
+          const policy = commitPolicyFor(peer);
+          let mutated = false;
+          let notesChanged = false;
+          for (const message of remoteMessages) {
+            if (!thread.mls) break;
+            try {
+              const decoded = await mls.decryptApp(thread.mls, thread.topicId, message, policy);
+              thread.mls = decoded.state;
+              thread.cursor = Math.max(thread.cursor, message.lastSeq);
+              mutated = true;
+              if (!decoded.plaintext || !decoded.sender) continue;
+              const app = decodeAppMessage(decoded.plaintext);
+              if (!app || !("body" in app) || isGroupPhotoBody(app.body)) continue;
+              const bubble: ChatBubble = {
+                ...("id" in app && app.id ? { id: app.id } : {}),
+                from: decoded.sender,
+                text: app.body,
+                consensusTimestamp: message.consensusTimestamp,
+                sequence: message.lastSeq,
+                topicId: thread.topicId,
+              };
+              const dup = storedNotes.some(
+                (item) =>
+                  (bubble.id && item.id === bubble.id) ||
+                  (typeof item.sequence === "number" && item.sequence === bubble.sequence) ||
+                  (bubble.consensusTimestamp && item.consensusTimestamp === bubble.consensusTimestamp),
+              );
+              if (!dup) {
+                storedNotes = [...storedNotes, bubble].slice(-MAX_CACHED_BUBBLES);
+                notesChanged = true;
+              }
+            } catch (cause) {
+              if (cause instanceof MlsPolicyError) {
+                thread.cursor = Math.max(thread.cursor, message.lastSeq);
+                mutated = true;
+                continue;
+              }
+              const env = decodeEnvelope(message.payload);
+              if (env?.kind === EnvelopeKind.MLS_COMMIT && thread.mls) {
+                const peek = peekPrivateMessageEpoch(message.payload);
+                if (
+                  peek &&
+                  sameGroupIdBytes(peek.groupId, thread.mls.groupContext.groupId) &&
+                  peek.epoch > thread.mls.groupContext.epoch
+                ) {
+                  break;
+                }
+              }
+              thread.cursor = Math.max(thread.cursor, message.lastSeq);
+              mutated = true;
+            }
+          }
+          if (notesChanged) writeAccountJson(SELF_BUBBLE_KEY, current.accountId, storedNotes);
+          if (mutated) await persistThread(current.accountId, thread);
+        }
+        const notes = dropClearedBubbles(current.accountId, current.accountId, storedNotes);
         if (notes.length === 0 && (threadActivity.get(peer)?.messageCount ?? 0) > 0) {
           markThreadUndecryptable(current.accountId, peer);
         }
@@ -7821,7 +7893,19 @@ export function createChatService(
           writeAccountJson(SELF_BUBBLE_KEY, current.accountId, bubbles);
           if (apiSession && isRemoteTopicId(thread.topicId)) {
             try {
-              await submitEnvelope(thread.topicId, encrypted.envelope, true);
+              const posted = await submitEnvelope(thread.topicId, encrypted.envelope, true);
+              thread.cursor = Math.max(thread.cursor, posted.lastSeq);
+              const updatedNotes = readAccountJson<ChatBubble[]>(SELF_BUBBLE_KEY, current.accountId, []);
+              const idx = updatedNotes.findIndex((b) => b.id === msgId);
+              if (idx >= 0) {
+                updatedNotes[idx] = {
+                  ...updatedNotes[idx]!,
+                  consensusTimestamp: posted.consensusTimestamp,
+                  sequence: posted.lastSeq,
+                  topicId: thread.topicId,
+                };
+                writeAccountJson(SELF_BUBBLE_KEY, current.accountId, updatedNotes);
+              }
             } catch (cause) {
               const status = cause instanceof ApiError ? cause.status : 0;
               if (status === 404 || status === 403) {
