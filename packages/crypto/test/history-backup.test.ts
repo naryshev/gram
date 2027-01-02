@@ -13,6 +13,7 @@ import {
   deriveHistoryBackupRecoveryKek,
   encryptHistoryBackupChunk,
   encryptHistoryBackupManifest,
+  historyBackupChunkNonce,
   generateHistoryBackupDek,
   generateHistoryBackupRecoveryCode,
   isHistoryBackupUnlockText,
@@ -40,6 +41,30 @@ const GOLDEN = {
 
 function hex(bytes: Uint8Array): string {
   return Buffer.from(bytes).toString("hex");
+}
+
+function copyBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy;
+}
+
+async function sealRawManifest(key: Uint8Array, payload: Uint8Array): Promise<Uint8Array> {
+  const aad = new TextEncoder().encode(`gram/history-backup/v1/manifest|0.0.1|${KEY_ID}|1|1`);
+  const cryptoKey = await crypto.subtle.importKey("raw", copyBytes(key), { name: "AES-GCM" }, false, ["encrypt"]);
+  const nonce = crypto.getRandomValues(new Uint8Array(12));
+  const cipher = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv: nonce, additionalData: copyBytes(aad) },
+      cryptoKey,
+      copyBytes(payload),
+    ),
+  );
+  const sealed = new Uint8Array(1 + 12 + cipher.byteLength);
+  sealed[0] = 1;
+  sealed.set(nonce, 1);
+  sealed.set(cipher, 13);
+  return sealed;
 }
 
 function fromHex(value: string): Uint8Array {
@@ -151,7 +176,6 @@ describe("chunk encrypt/decrypt", () => {
       backupKey: dek,
       account: GOLDEN.account,
       conversationId: "0.0.42",
-      chunkIndex: 0,
       plaintext: {
         v: 1,
         conversationId: "0.0.42",
@@ -173,7 +197,6 @@ describe("chunk encrypt/decrypt", () => {
       backupKey: dek,
       account: GOLDEN.account,
       conversationId: "0.0.42",
-      chunkIndex: 0,
       ciphertext,
     });
     expect(opened.messages[0]?.text).toBe("hello");
@@ -186,22 +209,23 @@ describe("chunk encrypt/decrypt", () => {
     expect(withoutCallerIndex.messages[0]?.text).toBe("hello");
   });
 
-  it("rejects a wrong key, a reordered chunk index, and a tampered byte", async () => {
+  it("rejects a wrong key, a mismatched chunk nonce, and a tampered byte", async () => {
     const dek = generateHistoryBackupDek();
     const other = generateHistoryBackupDek();
+    const chunkNonce = new Uint8Array(16).fill(9);
     const ciphertext = await encryptHistoryBackupChunk({
       backupKey: dek,
       account: GOLDEN.account,
       conversationId: "0.0.42",
-      chunkIndex: 1,
+      chunkNonce,
       plaintext: { v: 1, conversationId: "0.0.42", messages: [] },
     });
+    expect(hex(historyBackupChunkNonce(ciphertext))).toBe(hex(chunkNonce));
     await expect(
       decryptHistoryBackupChunk({
         backupKey: other,
         account: GOLDEN.account,
         conversationId: "0.0.42",
-        chunkIndex: 1,
         ciphertext,
       }),
     ).rejects.toBeInstanceOf(HistoryBackupError);
@@ -210,7 +234,7 @@ describe("chunk encrypt/decrypt", () => {
         backupKey: dek,
         account: GOLDEN.account,
         conversationId: "0.0.42",
-        chunkIndex: 0,
+        chunkNonce: new Uint8Array(16).fill(8),
         ciphertext,
       }),
     ).rejects.toBeInstanceOf(HistoryBackupError);
@@ -221,8 +245,28 @@ describe("chunk encrypt/decrypt", () => {
         backupKey: dek,
         account: GOLDEN.account,
         conversationId: "0.0.42",
-        chunkIndex: 1,
         ciphertext: tampered,
+      }),
+    ).rejects.toBeInstanceOf(HistoryBackupError);
+  });
+
+  it("mutation: chunk AAD binds the header nonce", async () => {
+    const dek = generateHistoryBackupDek();
+    const ciphertext = await encryptHistoryBackupChunk({
+      backupKey: dek,
+      account: GOLDEN.account,
+      conversationId: "0.0.42",
+      chunkNonce: new Uint8Array(16).fill(3),
+      plaintext: { v: 1, conversationId: "0.0.42", messages: [] },
+    });
+    const swapped = new Uint8Array(ciphertext);
+    swapped[1] = (swapped[1] ?? 0) ^ 1;
+    await expect(
+      decryptHistoryBackupChunk({
+        backupKey: dek,
+        account: GOLDEN.account,
+        conversationId: "0.0.42",
+        ciphertext: swapped,
       }),
     ).rejects.toBeInstanceOf(HistoryBackupError);
   });
@@ -314,9 +358,10 @@ describe("merge and resumable restore", () => {
       keyId: KEY_ID,
       generation: 1,
       manifestSeq: 1,
-      chunkCount: 2,
-      lastIndex: 2,
-      nextIndex: 3,
+      chunks: [
+        { chunkId: "aa", chunkNonce: "n1", ctLen: 40 },
+        { chunkId: "bb", chunkNonce: "n2", ctLen: 41 },
+      ],
     });
     await expect(
       decryptHistoryBackupManifest({
@@ -356,7 +401,93 @@ describe("merge and resumable restore", () => {
       manifestSeq: 1,
       ciphertext: manifest,
     });
-    expect(opened.lastIndex).toBe(2);
+    expect(opened.chunks).toHaveLength(2);
+  });
+
+  it("rejects a manifest with a duplicate chunkId", async () => {
+    const key = generateHistoryBackupDek();
+    await expect(
+      encryptHistoryBackupManifest({
+        backupKey: key,
+        account: "0.0.1",
+        keyId: KEY_ID,
+        generation: 1,
+        manifestSeq: 1,
+        chunks: [
+          { chunkId: "aa", chunkNonce: "n1", ctLen: 40 },
+          { chunkId: "aa", chunkNonce: "n2", ctLen: 41 },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(HistoryBackupError);
+  });
+
+  it("rejects a manifest with a duplicate chunkNonce", async () => {
+    const key = generateHistoryBackupDek();
+    await expect(
+      encryptHistoryBackupManifest({
+        backupKey: key,
+        account: "0.0.1",
+        keyId: KEY_ID,
+        generation: 1,
+        manifestSeq: 1,
+        chunks: [
+          { chunkId: "aa", chunkNonce: "same", ctLen: 40 },
+          { chunkId: "bb", chunkNonce: "same", ctLen: 41 },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(HistoryBackupError);
+  });
+
+  it("mutation: decrypt rejects a sealed manifest that lists a duplicate chunkNonce", async () => {
+    const key = generateHistoryBackupDek();
+    const payload = new TextEncoder().encode(
+      JSON.stringify({
+        v: 1,
+        manifestSeq: 1,
+        chunkCount: 2,
+        chunks: [
+          { chunkId: "aa", chunkNonce: "same", ctLen: 40 },
+          { chunkId: "bb", chunkNonce: "same", ctLen: 41 },
+        ],
+      }),
+    );
+    const sealed = await sealRawManifest(key, payload);
+    await expect(
+      decryptHistoryBackupManifest({
+        backupKey: key,
+        account: "0.0.1",
+        keyId: KEY_ID,
+        generation: 1,
+        manifestSeq: 1,
+        ciphertext: sealed,
+      }),
+    ).rejects.toBeInstanceOf(HistoryBackupError);
+  });
+
+  it("mutation: decrypt rejects a sealed manifest that lists a duplicate chunkId", async () => {
+    const key = generateHistoryBackupDek();
+    const payload = new TextEncoder().encode(
+      JSON.stringify({
+        v: 1,
+        manifestSeq: 1,
+        chunkCount: 2,
+        chunks: [
+          { chunkId: "aa", chunkNonce: "n1", ctLen: 40 },
+          { chunkId: "aa", chunkNonce: "n2", ctLen: 41 },
+        ],
+      }),
+    );
+    const sealed = await sealRawManifest(key, payload);
+    await expect(
+      decryptHistoryBackupManifest({
+        backupKey: key,
+        account: "0.0.1",
+        keyId: KEY_ID,
+        generation: 1,
+        manifestSeq: 1,
+        ciphertext: sealed,
+      }),
+    ).rejects.toBeInstanceOf(HistoryBackupError);
   });
 
   it("is idempotent and skips chunks already covered by the cursor", () => {

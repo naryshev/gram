@@ -68,9 +68,10 @@ All routes use the access-token account. Account ids are `0.0.N`. No IP or user-
 | PUT | `/v1/me/history-backup/chunks` | Idempotent content-addressed put `{ ciphertext, sha256, keyId }` |
 | GET | `/v1/me/history-backup/chunks` | List `chunkId`, `keyId`, `seq`, `size`, `createdAt` |
 | GET | `/v1/me/history-backup/chunks/:chunkId` | Get one chunk, ETag is the chunk id |
+| DELETE | `/v1/me/history-backup/chunks/:chunkId` | Delete one chunk. A missing chunk returns 204 |
 | PUT | `/v1/me/history-backup/wrappers/:slot` | Upsert one wrapper slot |
 | GET | `/v1/me/history-backup/wrappers` | List current wrapper slots |
-| DELETE | `/v1/me/history-backup/wrappers/:slot` | Delete one slot. A missing slot returns 204, including a second delete |
+| DELETE | `/v1/me/history-backup/wrappers/:slot` | Delete one slot. A missing slot returns 204. A `manifest:<generation>` slot returns 409 |
 | GET | `/v1/me/history-backup/wrappers/:wrapperId` | Get one wrapper by content id |
 | PUT | `/v1/me/history-backup/wrap-key` | Publish this device's signed X25519 public key |
 | GET | `/v1/me/history-backup/wrap-keys` | List active devices' wrap public keys and signatures |
@@ -99,17 +100,36 @@ A wrapper PUT upserts one slot under the account lock. The server swaps the live
 
 Reservations release quota only when their generation is still current. DELETE bumps the generation, so a stale release is a no-op. Sweep collects keys under the account lock, deletes them in S3 outside the lock, then rechecks and finalizes under the lock. Sweep runs once at boot from the cleanup worker.
 
-Chunk AEAD binds a stable per-chunk index stored in the ciphertext header and AAD, plus `keyId` and `generation`. Restore reads that header index and does not use the server seq. Concurrent uploads and re-enable keep encrypt and decrypt in agreement because the index travels with the blob. A restored device reuses the existing `keyId` and `K`. The client rejects a server generation lower than the last generation it has seen.
+Each chunk has a random 16-byte `chunkNonce`. The ciphertext is `version[1] || chunkNonce[16] || nonce[12] || ct`. Chunk AEAD binds `(version, account, keyId, generation, chunkNonce)`. The chunk id is `sha256(ciphertext)`. A restored device reuses the existing `keyId` and `K`. The client rejects a server generation lower than the last generation it has seen.
 
-Each generation has one manifest slot, `manifest:<generation>`. The server accepts that slot only for the current generation, and the generation has at most 9 digits. The slot carries a revision. The first write sends `If-None-Match: *`. Later writes send `If-Match` with the current revision or ETag. A stale revision returns 412.
+Each generation has one manifest slot, `manifest:<generation>`. The server accepts that slot only for the current generation, and the generation has at most 9 digits. The slot carries a revision. The first write sends `If-None-Match: *`. Later writes send a strong `If-Match` of the form `"<revision>"`. A weak tag such as `W/"2"`, an unquoted revision, or a stale revision returns 412. Direct `DELETE` of a manifest slot returns 409. Manifest slots are removed only by `DELETE /v1/me/history-backup`. Revision stays monotonic for that generation.
 
-The manifest binds `(account, keyId, generation, manifestSeq)` and records `lastIndex` and `nextIndex`. A device writes the manifest by compare-and-swap: read and verify the remote manifest, merge so `lastIndex` and `nextIndex` never move backward, set `manifestSeq` to one more than the greater of the remote sequence and the local floor, and retry on 412. Re-enable without restore syncs the remote manifest first.
+The manifest binds `(account, keyId, generation, manifestSeq)` and stores an ordered list of `{ chunkId, chunkNonce, ctLen }`. A device uploads the chunk first, then compare-and-swaps the manifest: read and verify the remote list, keep remote order, append local entries that are not already present, set `manifestSeq` to one more than the greater of the remote sequence and the local floor, and retry on 412 up to 5 times with jittered backoff. The local uploaded flag for a conversation is set only after that append commits. Re-enable without restore reads the remote manifest first.
 
-Chunk indices are allocated by that same compare-and-swap. A reservation records the owner device and an expiry, and advances `nextIndex` before the chunk is uploaded. `lastIndex` advances only across a contiguous run of committed chunks or authenticated skips. After a reservation expires, a later writer records that index in the encrypted `skipped` list. Restore treats an authenticated skip as contiguous and rejects a silently missing index. A device that returns after its reservation was skipped reserves new indexes instead of uploading the old ones. Namespacing indexes per device would break that single contiguous range, so allocation stays on the shared manifest.
+`manifestSeq` increases within a generation. Restore walks the manifest list, fetches each chunk, checks `sha256(ct) == chunkId` and `len == ctLen`, then decrypts with that entry's `chunkNonce`. A missing chunk, hash or length mismatch, AEAD failure, duplicate `chunkId`, duplicate `chunkNonce`, or rolled-back manifest fails with a clear error. A device that has uploaded or restored keeps a floor of `(generation, manifestSeq, listLen)` and the known chunk ids. It rejects a lower generation, a lower sequence, a shorter list, or a list that neither prefixes nor contains those ids. The floor is never cleared or lowered on a failed restore or a lower-generation response. It moves up only after a fully verified restore or backup, in one write. A verified higher generation may reset the manifest part of the floor. The restore UI shows the generation and last backup time.
 
-`manifestSeq` increases within a generation. Restore requires indexes `1..N` in order, with no gaps or duplicates, and a manifest that matches. A device that has uploaded or restored keeps a floor of `(generation, manifestSeq, lastIndex)` and rejects a lower manifest. A missing manifest, omitted chunk, reorder, duplicate, or rolled-back manifest fails with a clear error. The restore UI shows the generation and last backup time.
+After a successful manifest write, the client lists server chunks and deletes unreferenced chunks whose `createdAt` is older than 24 hours. Chunks younger than 24 hours stay, so a device that uploaded but has not yet appended is not collected by another device. Before appending, the client checks that every chunk it is about to append still exists. If a gap ran past 24 hours and another device collected the chunk, the client re-uploads and retries. It does not append a deleted id.
 
-Wrapper count and wrapper bytes are recomputed at commit from the live slot rows. Identical ciphertext may be stored in two slots.
+## Security invariants
+
+| # | Invariant | Test | Mutation test |
+| --- | --- | --- | --- |
+| 1 | Chunk AEAD binds the random `chunkNonce` in the header and AAD. | `packages/crypto/test/history-backup.test.ts` rejects a mismatched nonce | `mutation: chunk AAD binds the header nonce` |
+| 2 | Manifest entries are `{ chunkId, chunkNonce, ctLen }`. Restore checks hash and length before decrypt. | `apps/web/test/history-backup-flow.test.ts` rejects a swapped ciphertext | omitted-chunk restore in the same file |
+| 3 | A manifest with a duplicate `chunkId` is rejected. | `rejects a manifest with a duplicate chunkId` | `mutation: decrypt rejects a sealed manifest that lists a duplicate chunkId` |
+| 4 | A manifest with a duplicate `chunkNonce` is rejected. | `rejects a manifest with a duplicate chunkNonce` | `mutation: decrypt rejects a sealed manifest that lists a duplicate chunkNonce` |
+| 5 | CAS append keeps remote order and retries on 412. | API test `returns 412 to the loser of two manifest writes and accepts the merged retry` | web restore after two devices upload |
+| 6 | Floor is `(generation, manifestSeq, listLen)` plus known ids. | `rejects an older same-generation manifest served with a chunk prefix` | same test fails if the floor check is removed |
+| 7 | Uploaded flag is set only after the CAS append commits. | abandoned upload restore does not include the uncommitted conversation | same test |
+| 8 | Client GC deletes only unreferenced chunks older than 24 h. | mid-upload GC test | `mutation: GC must keep an unreferenced chunk younger than 24 h` |
+| 9 | Mid-upload protection: a chunk under 24 h is not collected. | `does not let another device GC a chunk that is still inside the 24 h grace window` | `mutation: GC must keep an unreferenced chunk younger than 24 h` |
+| 10 | Long gap: before append, missing chunks are re-uploaded. A deleted id is never appended. | `re-uploads a chunk that another device GC'd after a gap longer than 24 h` | `mutation: append must re-upload a chunk that disappeared before CAS` |
+| 11 | `If-Match` is a strict strong tag. | `rejects a weak or unquoted If-Match on a manifest write` | `mutation: weak If-Match must stay rejected` |
+| 12 | Manifest revision is monotonic and the slot cannot be deleted directly. | `refuses to delete a manifest slot and keeps its revision monotonic` | `mutation: deleting a manifest slot must stay blocked` |
+| 13 | Floors never clear or move down on a failed restore, a lower generation, or any error. They move up only after a fully verified restore or backup, in one write. A higher generation may reset the manifest floor only after that generation is verified. | `keeps the floor unchanged after a lower generation and a later older manifest` | `mutation: a failed lower-generation restore must not clear the manifest floor` |
+| 14 | Wrapper DELETE and replacement PUT take the same account lock and recompute slot count and bytes from live rows. | `keeps wrapper counters equal to live rows when DELETE races a replacement PUT` | `mutation: wrapper DELETE and replacement PUT must recompute live slot counters` |
+
+Wrapper count and wrapper bytes are recomputed from the live slot rows inside the same account-locked transaction as a slot PUT or DELETE. Identical ciphertext may be stored in two slots.
 
 A fresh device that restores only from the server still trusts the first generation and the first manifest the server reports. Device handoff carries `(generation, keyId)` inside the AEAD wrap. That protects the payload from modification, and it does not stop the server from replaying an older authentic wrap to a fresh device. A device with a stored floor rejects a lower generation. The recommended follow-up is to anchor `(generation, keyId, manifestSeq)` in a signed record on the account HCS directory topic and verify it with the directory bindings.
 
@@ -141,7 +161,7 @@ A malicious dApp can ask for the same backup signature. The `gram: history-backu
 - The wrap secret and `K` are wrapped under non-extractable IndexedDB keys.
 - Device wraps bind version, account, recipient device id, and key id.
 - Re-enable reuses `K` and `keyId` and uploads only new local history.
-- Chunk decrypt uses the index stored in the blob, not the server seq.
+- Chunk decrypt uses the `chunkNonce` stored in the blob and listed in the manifest.
 - A signature unwraps `K` only for the exact backup message bytes.
 - Cancelling the second tap leaves device handoff in place and offers a recovery code. It does not create a signature wrapper.
 - Two HashPack approvals are required only on first enable. Restore defaults to device handoff with zero prompts.

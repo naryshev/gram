@@ -265,16 +265,31 @@ function concat(parts: Uint8Array[]): Uint8Array {
   return out;
 }
 
-function u32be(value: number): Uint8Array {
-  const out = new Uint8Array(4);
-  new DataView(out.buffer).setUint32(0, value);
-  return out;
-}
-
 function manifestAad(account: string, keyId: string, generation: number, manifestSeq: number): Uint8Array {
   return textEncoder.encode(
     `${HISTORY_BACKUP_APP_TAG}/manifest|${account}|${keyId}|${generation}|${manifestSeq}`,
   );
+}
+
+export type HistoryBackupManifestChunk = {
+  chunkId: string;
+  chunkNonce: string;
+  ctLen: number;
+};
+
+function assertManifestChunks(chunks: HistoryBackupManifestChunk[]): void {
+  const ids = new Set<string>();
+  const nonces = new Set<string>();
+  for (const chunk of chunks) {
+    if (!chunk.chunkId || !chunk.chunkNonce || !Number.isInteger(chunk.ctLen) || chunk.ctLen < 1) {
+      throw new HistoryBackupError("malformed", "backup manifest is not valid");
+    }
+    if (ids.has(chunk.chunkId) || nonces.has(chunk.chunkNonce)) {
+      throw new HistoryBackupError("malformed", "backup manifest lists a duplicate chunk");
+    }
+    ids.add(chunk.chunkId);
+    nonces.add(chunk.chunkNonce);
+  }
 }
 
 export async function encryptHistoryBackupManifest(input: {
@@ -283,21 +298,15 @@ export async function encryptHistoryBackupManifest(input: {
   keyId: string;
   generation: number;
   manifestSeq: number;
-  chunkCount: number;
-  lastIndex: number;
-  nextIndex: number;
-  skipped?: number[];
-  reservations?: Array<{ index: number; owner: string; expiresAt: number }>;
+  chunks: HistoryBackupManifestChunk[];
 }): Promise<Uint8Array> {
+  assertManifestChunks(input.chunks);
   const plain = textEncoder.encode(
     JSON.stringify({
       v: 1,
       manifestSeq: input.manifestSeq,
-      chunkCount: input.chunkCount,
-      lastIndex: input.lastIndex,
-      nextIndex: input.nextIndex,
-      skipped: input.skipped ?? [],
-      reservations: input.reservations ?? [],
+      chunkCount: input.chunks.length,
+      chunks: input.chunks,
     }),
   );
   return seal(
@@ -317,10 +326,7 @@ export async function decryptHistoryBackupManifest(input: {
 }): Promise<{
   manifestSeq: number;
   chunkCount: number;
-  lastIndex: number;
-  nextIndex: number;
-  skipped: number[];
-  reservations: Array<{ index: number; owner: string; expiresAt: number }>;
+  chunks: HistoryBackupManifestChunk[];
 }> {
   const plain = await open(
     input.backupKey,
@@ -331,54 +337,33 @@ export async function decryptHistoryBackupManifest(input: {
     v?: number;
     manifestSeq?: number;
     chunkCount?: number;
-    lastIndex?: number;
-    nextIndex?: number;
-    skipped?: number[];
-    reservations?: Array<{ index: number; owner: string; expiresAt: number }>;
+    chunks?: HistoryBackupManifestChunk[];
   };
-  const nextIndex = parsed.nextIndex ?? (parsed.lastIndex ?? 0) + 1;
-  const skipped = Array.isArray(parsed.skipped) ? parsed.skipped : [];
-  const reservations = Array.isArray(parsed.reservations) ? parsed.reservations : [];
   if (
     parsed.v !== 1 ||
     !Number.isInteger(parsed.manifestSeq) ||
     !Number.isInteger(parsed.chunkCount) ||
-    !Number.isInteger(parsed.lastIndex) ||
-    !Number.isInteger(nextIndex) ||
-    nextIndex < (parsed.lastIndex ?? 0) + 1
+    !Array.isArray(parsed.chunks) ||
+    parsed.chunkCount !== parsed.chunks.length
   ) {
     throw new HistoryBackupError("malformed", "backup manifest is not valid");
   }
   if (parsed.manifestSeq !== input.manifestSeq) {
     throw new HistoryBackupError("malformed", "backup manifest sequence does not match");
   }
-  if (
-    skipped.some((index) => !Number.isInteger(index) || index < 1) ||
-    reservations.some(
-      (row) =>
-        !Number.isInteger(row.index) ||
-        row.index < 1 ||
-        typeof row.owner !== "string" ||
-        !Number.isFinite(row.expiresAt),
-    )
-  ) {
-    throw new HistoryBackupError("malformed", "backup manifest is not valid");
-  }
+  assertManifestChunks(parsed.chunks);
   return {
     manifestSeq: parsed.manifestSeq!,
     chunkCount: parsed.chunkCount!,
-    lastIndex: parsed.lastIndex!,
-    nextIndex,
-    skipped,
-    reservations,
+    chunks: parsed.chunks,
   };
 }
 
-function chunkAad(account: string, chunkIndex: number, keyId = "", generation = 1): Uint8Array {
+function chunkAad(account: string, chunkNonce: Uint8Array, keyId = "", generation = 1): Uint8Array {
   return concat([
     new Uint8Array([HISTORY_BACKUP_VERSION]),
     textEncoder.encode(`|${account}|${keyId}|${generation}|`),
-    u32be(chunkIndex),
+    chunkNonce,
     textEncoder.encode(`|${HISTORY_BACKUP_APP_TAG}`),
   ]);
 }
@@ -504,22 +489,29 @@ export function unpadHistoryBackupPlaintext(padded: Uint8Array): Uint8Array {
   return padded.subarray(4, 4 + length);
 }
 
-function readChunkIndex(sealed: Uint8Array): number {
-  if (sealed.byteLength < 1 + 4 + 12 + 16 || sealed[0] !== HISTORY_BACKUP_VERSION) {
-    throw new HistoryBackupError("malformed", "backup blob has a bad version or length");
-  }
-  return new DataView(sealed.buffer, sealed.byteOffset + 1, 4).getUint32(0);
+function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.byteLength !== right.byteLength) return false;
+  let diff = 0;
+  for (let i = 0; i < left.byteLength; i++) diff |= (left[i] ?? 0) ^ (right[i] ?? 0);
+  return diff === 0;
 }
 
-export function historyBackupChunkIndex(ciphertext: Uint8Array): number {
-  return readChunkIndex(ciphertext);
+function readChunkNonce(sealed: Uint8Array): Uint8Array {
+  if (sealed.byteLength < 1 + 16 + 12 + 16 || sealed[0] !== HISTORY_BACKUP_VERSION) {
+    throw new HistoryBackupError("malformed", "backup blob has a bad version or length");
+  }
+  return sealed.subarray(1, 17);
+}
+
+export function historyBackupChunkNonce(ciphertext: Uint8Array): Uint8Array {
+  return readChunkNonce(ciphertext);
 }
 
 export async function encryptHistoryBackupChunk(input: {
   backupKey: Uint8Array;
   account: string;
   conversationId: string;
-  chunkIndex: number;
+  chunkNonce?: Uint8Array;
   keyId?: string;
   generation?: number;
   plaintext: HistoryBackupChunkPlaintext;
@@ -527,39 +519,40 @@ export async function encryptHistoryBackupChunk(input: {
   if (input.plaintext.conversationId !== input.conversationId) {
     throw new HistoryBackupError("malformed", "chunk conversation id mismatch");
   }
-  if (!Number.isInteger(input.chunkIndex) || input.chunkIndex < 0 || input.chunkIndex > 0xffffffff) {
-    throw new HistoryBackupError("malformed", "chunk index is out of range");
+  const chunkNonce = input.chunkNonce ?? crypto.getRandomValues(new Uint8Array(16));
+  if (chunkNonce.byteLength !== 16) {
+    throw new HistoryBackupError("malformed", "chunk nonce must be 16 bytes");
   }
   const json = textEncoder.encode(JSON.stringify(input.plaintext));
   const padded = padHistoryBackupPlaintext(json);
   const sealed = await seal(
     input.backupKey,
     padded,
-    chunkAad(input.account, input.chunkIndex, input.keyId ?? "", input.generation ?? 1),
+    chunkAad(input.account, chunkNonce, input.keyId ?? "", input.generation ?? 1),
   );
-  return concat([sealed.subarray(0, 1), u32be(input.chunkIndex), sealed.subarray(1)]);
+  return concat([sealed.subarray(0, 1), chunkNonce, sealed.subarray(1)]);
 }
 
 export async function decryptHistoryBackupChunk(input: {
   backupKey: Uint8Array;
   account: string;
   conversationId: string;
-  chunkIndex?: number;
+  chunkNonce?: Uint8Array;
   keyId?: string;
   generation?: number;
   ciphertext: Uint8Array;
 }): Promise<HistoryBackupChunkPlaintext> {
-  const storedIndex = readChunkIndex(input.ciphertext);
-  if (input.chunkIndex !== undefined && input.chunkIndex !== storedIndex) {
+  const chunkNonce = readChunkNonce(input.ciphertext);
+  if (input.chunkNonce && !bytesEqual(chunkNonce, input.chunkNonce)) {
     throw new HistoryBackupError("tampered", "backup chunk failed authentication");
   }
-  const sealed = concat([input.ciphertext.subarray(0, 1), input.ciphertext.subarray(5)]);
+  const sealed = concat([input.ciphertext.subarray(0, 1), input.ciphertext.subarray(17)]);
   let padded: Uint8Array;
   try {
     padded = await open(
       input.backupKey,
       sealed,
-      chunkAad(input.account, storedIndex, input.keyId ?? "", input.generation ?? 1),
+      chunkAad(input.account, chunkNonce, input.keyId ?? "", input.generation ?? 1),
     );
   } catch (cause) {
     if (cause instanceof HistoryBackupError) {

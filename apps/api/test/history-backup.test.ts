@@ -1150,6 +1150,235 @@ describe("history backup API", () => {
     expect(counted[0]?.wrapper_count).toBe(live.json().wrappers.length);
   });
 
+  it("deletes a chunk for the owning account and returns 204 when it is already gone", async () => {
+    const alice = await token("0.0.8270");
+    const bob = await token("0.0.8271");
+    const bytes = new TextEncoder().encode("chunk-delete");
+    const put = await putChunk(alice, bytes);
+    expect(put.statusCode).toBe(200);
+    const bobDelete = await ctx.app.inject({
+      method: "DELETE",
+      url: "/v1/me/history-backup/chunks/" + put.json().chunkId,
+      headers: { authorization: "Bearer " + bob },
+    });
+    expect(bobDelete.statusCode).toBe(204);
+    const stillThere = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/history-backup/chunks/" + put.json().chunkId,
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(stillThere.statusCode).toBe(200);
+    const deleted = await ctx.app.inject({
+      method: "DELETE",
+      url: "/v1/me/history-backup/chunks/" + put.json().chunkId,
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(deleted.statusCode).toBe(204);
+    const missing = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/history-backup/chunks/" + put.json().chunkId,
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(missing.statusCode).toBe(404);
+    const again = await ctx.app.inject({
+      method: "DELETE",
+      url: "/v1/me/history-backup/chunks/" + put.json().chunkId,
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(again.statusCode).toBe(204);
+    const meta = await ctx.app.inject({
+      method: "GET",
+      url: "/v1/me/history-backup",
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(meta.json().chunkCount).toBe(0);
+    expect(meta.json().totalBytes).toBe(0);
+  });
+
+  it("rejects a weak or unquoted If-Match on a manifest write", async () => {
+    const alice = await token("0.0.8272");
+    const created = await putWrapper(alice, new TextEncoder().encode("m1"), "manifest:1", {
+      "if-none-match": "*",
+    });
+    expect(created.statusCode).toBe(200);
+    const weak = await putWrapper(alice, new TextEncoder().encode("m2"), "manifest:1", {
+      "if-match": 'W/"1"',
+    });
+    expect(weak.statusCode).toBe(412);
+    const unquoted = await putWrapper(alice, new TextEncoder().encode("m2"), "manifest:1", {
+      "if-match": "1",
+    });
+    expect(unquoted.statusCode).toBe(412);
+    const strong = await putWrapper(alice, new TextEncoder().encode("m2"), "manifest:1", {
+      "if-match": '"1"',
+    });
+    expect(strong.statusCode).toBe(200);
+  });
+
+  it("mutation: weak If-Match must stay rejected", async () => {
+    const alice = await token("0.0.8273");
+    await putWrapper(alice, new TextEncoder().encode("m1"), "manifest:1", { "if-none-match": "*" });
+    const weak = await putWrapper(alice, new TextEncoder().encode("m2"), "manifest:1", {
+      "if-match": 'W/"1"',
+    });
+    expect(weak.statusCode).toBe(412);
+  });
+
+  it("refuses to delete a manifest slot and keeps its revision monotonic", async () => {
+    const alice = await token("0.0.8274");
+    const first = await putWrapper(alice, new TextEncoder().encode("m1"), "manifest:1", {
+      "if-none-match": "*",
+    });
+    expect(first.statusCode).toBe(200);
+    const kept = await putWrapper(alice, new TextEncoder().encode("keep"), "recovery");
+    expect(kept.statusCode).toBe(200);
+    const deleted = await ctx.app.inject({
+      method: "DELETE",
+      url: "/v1/me/history-backup/wrappers/" + encodeURIComponent("manifest:1"),
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(deleted.statusCode).toBe(409);
+    const stale = await putWrapper(alice, new TextEncoder().encode("m2"), "manifest:1", {
+      "if-match": '"1"',
+    });
+    expect(stale.statusCode).toBe(200);
+    expect(stale.json().revision).toBe(2);
+  });
+
+  it("mutation: deleting a manifest slot must stay blocked", async () => {
+    const alice = await token("0.0.8275");
+    await putWrapper(alice, new TextEncoder().encode("m1"), "manifest:1", { "if-none-match": "*" });
+    await putWrapper(alice, new TextEncoder().encode("keep"), "recovery");
+    const deleted = await ctx.app.inject({
+      method: "DELETE",
+      url: "/v1/me/history-backup/wrappers/" + encodeURIComponent("manifest:1"),
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(deleted.statusCode).toBe(409);
+  });
+
+  async function liveWrapperCounters(account: string) {
+    const live = await ctx.sql<{ n: number; bytes: number }[]>`
+      SELECT count(*)::int AS n, coalesce(sum(size), 0)::int AS bytes
+      FROM history_backup_wrappers WHERE account = ${account}
+    `;
+    const chunks = await ctx.sql<{ bytes: number }[]>`
+      SELECT coalesce(sum(size), 0)::int AS bytes
+      FROM history_backup_chunks WHERE account = ${account}
+    `;
+    const pending = await ctx.sql<{ bytes: number }[]>`
+      SELECT coalesce(sum(reserved_bytes), 0)::int AS bytes
+      FROM history_backup_objects WHERE account = ${account} AND state = 'pending'
+    `;
+    const counted = await ctx.sql<{ wrapper_count: number; total_bytes: number }[]>`
+      SELECT wrapper_count, total_bytes FROM history_backup_accounts WHERE account = ${account}
+    `;
+    const liveBytes =
+      Number(live[0]?.bytes ?? 0) + Number(chunks[0]?.bytes ?? 0) + Number(pending[0]?.bytes ?? 0);
+    return {
+      live: { n: Number(live[0]?.n ?? 0), bytes: liveBytes },
+      counted: {
+        wrapper_count: Number(counted[0]?.wrapper_count ?? 0),
+        total_bytes: Number(counted[0]?.total_bytes ?? 0),
+      },
+    };
+  }
+
+  it("keeps wrapper counters equal to live rows when DELETE races a replacement PUT", async () => {
+    const alice = await token("0.0.8280");
+    expect((await putWrapper(alice, new TextEncoder().encode("keep"), wrapperSlot(1))).statusCode).toBe(200);
+    expect((await putWrapper(alice, new TextEncoder().encode("slot-a"), "recovery")).statusCode).toBe(200);
+
+    let releasePut: () => void = () => undefined;
+    const putGate = new Promise<void>((resolve) => {
+      releasePut = resolve;
+    });
+    let putWaiting = false;
+    setHistoryBackupTestHooks({
+      beforeWrapperCommit: async () => {
+        putWaiting = true;
+        await putGate;
+      },
+    });
+    const replacing = putWrapper(alice, new TextEncoder().encode("slot-b"), "recovery");
+    await vi.waitFor(() => expect(putWaiting).toBe(true));
+    const deleted = await ctx.app.inject({
+      method: "DELETE",
+      url: "/v1/me/history-backup/wrappers/recovery",
+      headers: { authorization: "Bearer " + alice },
+    });
+    expect(deleted.statusCode).toBe(204);
+    let counters = await liveWrapperCounters("0.0.8280");
+    expect(counters.counted.wrapper_count).toBe(counters.live.n);
+    expect(counters.counted.total_bytes).toBe(counters.live.bytes);
+    releasePut();
+    expect((await replacing).statusCode).toBe(200);
+    counters = await liveWrapperCounters("0.0.8280");
+    expect(counters.counted.wrapper_count).toBe(counters.live.n);
+    expect(counters.counted.total_bytes).toBe(counters.live.bytes);
+
+    setHistoryBackupTestHooks({});
+    expect((await putWrapper(alice, new TextEncoder().encode("slot-c"), "recovery")).statusCode).toBe(200);
+    let releaseDelete: () => void = () => undefined;
+    const deleteGate = new Promise<void>((resolve) => {
+      releaseDelete = resolve;
+    });
+    let deleteWaiting = false;
+    setHistoryBackupTestHooks({
+      beforeWrapperDelete: async () => {
+        deleteWaiting = true;
+        await deleteGate;
+      },
+    });
+    const deleting = ctx.app.inject({
+      method: "DELETE",
+      url: "/v1/me/history-backup/wrappers/recovery",
+      headers: { authorization: "Bearer " + alice },
+    });
+    await vi.waitFor(() => expect(deleteWaiting).toBe(true));
+    expect((await putWrapper(alice, new TextEncoder().encode("slot-d"), "recovery")).statusCode).toBe(200);
+    releaseDelete();
+    expect((await deleting).statusCode).toBe(204);
+    counters = await liveWrapperCounters("0.0.8280");
+    expect(counters.counted.wrapper_count).toBe(counters.live.n);
+    expect(counters.counted.total_bytes).toBe(counters.live.bytes);
+  });
+
+  it("mutation: wrapper DELETE and replacement PUT must recompute live slot counters", async () => {
+    const alice = await token("0.0.8281");
+    expect((await putWrapper(alice, new TextEncoder().encode("keep"), wrapperSlot(1))).statusCode).toBe(200);
+    expect((await putWrapper(alice, new TextEncoder().encode("slot-a"), "recovery")).statusCode).toBe(200);
+    let releasePut: () => void = () => undefined;
+    const putGate = new Promise<void>((resolve) => {
+      releasePut = resolve;
+    });
+    let putWaiting = false;
+    setHistoryBackupTestHooks({
+      beforeWrapperCommit: async () => {
+        putWaiting = true;
+        await putGate;
+      },
+    });
+    const replacing = putWrapper(alice, new TextEncoder().encode("slot-b"), "recovery");
+    await vi.waitFor(() => expect(putWaiting).toBe(true));
+    expect(
+      (
+        await ctx.app.inject({
+          method: "DELETE",
+          url: "/v1/me/history-backup/wrappers/recovery",
+          headers: { authorization: "Bearer " + alice },
+        })
+      ).statusCode,
+    ).toBe(204);
+    const mid = await liveWrapperCounters("0.0.8281");
+    expect(mid.counted.wrapper_count).toBe(mid.live.n);
+    expect(mid.counted.total_bytes).toBe(mid.live.bytes);
+    releasePut();
+    expect((await replacing).statusCode).toBe(200);
+    const counters = await liveWrapperCounters("0.0.8281");
+    expect(counters.counted.wrapper_count).toBe(counters.live.n);
+  });
+
   it("allows the same wrapper bytes in two slots", async () => {
     const alice = await token("0.0.8263");
     const bytes = new TextEncoder().encode("shared-wrapper");

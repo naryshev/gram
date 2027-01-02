@@ -295,6 +295,7 @@ export interface ApiClient {
   historyBackupPutChunk(body: HistoryBackupPutChunkRequest): Promise<HistoryBackupChunkRef>;
   historyBackupListChunks(): Promise<HistoryBackupListChunksResponse>;
   historyBackupGetChunk(chunkId: string): Promise<HistoryBackupGetChunkResponse>;
+  historyBackupDeleteChunk(chunkId: string): Promise<void>;
   historyBackupPutWrapper(
     slot: string,
     body: { ciphertext: string; sha256: string },
@@ -593,6 +594,10 @@ export function createApiClient(options: ApiClientOptions): ApiClient {
     historyBackupGetChunk: (chunkId) =>
       request("GET", `/v1/me/history-backup/chunks/${encodeURIComponent(chunkId)}`, {
         schema: HistoryBackupGetChunkResponseSchema,
+      }),
+    historyBackupDeleteChunk: (chunkId) =>
+      request("DELETE", `/v1/me/history-backup/chunks/${encodeURIComponent(chunkId)}`, {
+        expectEmpty: true,
       }),
     historyBackupPutWrapper: (slot, body, options) =>
       request("PUT", `/v1/me/history-backup/wrappers/${encodeURIComponent(slot)}`, {

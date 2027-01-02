@@ -11,9 +11,11 @@ import {
   handoffHistoryBackupKey,
   requireVerifiedBinding,
   resetHistoryBackupConfirmForTests,
+  readHistoryBackupFloorForTests,
   restoreHistoryBackupWithTap,
   setHistoryBackupClockForTests,
-  setHistoryBackupReservationTtlForTests,
+  setHistoryBackupBeforeAppendForTests,
+  setHistoryBackupOrphanGraceForTests,
   setHistoryBackupStoreNamespaceForTests,
   trySilentHistoryBackupRestore,
   verifyWrapKeyBinding,
@@ -69,14 +71,16 @@ function memoryApi(): ApiClient & {
   wrappers: Uint8Array[];
   slots: Map<string, Uint8Array>;
   wrapKeys: Map<string, { wrapPk: string; wrapSig: string; keyId: string }>;
-  chunks: Map<string, { ciphertext: string; keyId: string }>;
+  chunks: Map<string, { ciphertext: string; keyId: string; createdAt: string }>;
   deviceId: string;
+  now: () => number;
+  generation: number;
 } {
   const slots = new Map<string, Uint8Array>();
   const revisions = new Map<string, number>();
   const wrappers: Uint8Array[] = [];
   const wrapKeys = new Map<string, { wrapPk: string; wrapSig: string; keyId: string }>();
-  const chunks = new Map<string, { ciphertext: string; keyId: string }>();
+  const chunks = new Map<string, { ciphertext: string; keyId: string; createdAt: string }>();
   const api = {
     wrappers,
     slots,
@@ -84,6 +88,7 @@ function memoryApi(): ApiClient & {
     chunks,
     deviceId: "local",
     generation: 1,
+    now: () => Date.now(),
     async historyBackupGet() {
       return {
         enabled: true,
@@ -105,8 +110,9 @@ function memoryApi(): ApiClient & {
       return api.historyBackupGet();
     },
     async historyBackupPutChunk(body: { ciphertext: string; sha256: string; keyId: string }) {
-      chunks.set(body.sha256, { ciphertext: body.ciphertext, keyId: body.keyId });
-      return { chunkId: body.sha256, seq: chunks.size, size: 1, createdAt: "2027-01-02T00:00:00.000Z", keyId: body.keyId };
+      const createdAt = new Date(api.now()).toISOString();
+      chunks.set(body.sha256, { ciphertext: body.ciphertext, keyId: body.keyId, createdAt });
+      return { chunkId: body.sha256, seq: chunks.size, size: 1, createdAt, keyId: body.keyId };
     },
     async historyBackupListChunks() {
       return {
@@ -115,7 +121,7 @@ function memoryApi(): ApiClient & {
           keyId: row.keyId,
           seq: 99,
           size: 1,
-          createdAt: "2027-01-02T00:00:00.000Z",
+          createdAt: row.createdAt,
         })),
       };
     },
@@ -127,9 +133,12 @@ function memoryApi(): ApiClient & {
         keyId: found.keyId,
         seq: 1,
         size: 1,
-        createdAt: "2027-01-02T00:00:00.000Z",
+        createdAt: found.createdAt,
         ciphertext: found.ciphertext,
       };
+    },
+    async historyBackupDeleteChunk(chunkId: string) {
+      chunks.delete(chunkId);
     },
     async historyBackupPutWrapper(
       slot: string,
@@ -212,7 +221,8 @@ describe("history backup flow guards", () => {
     resetHistoryBackupConfirmForTests();
     setHistoryBackupStoreNamespaceForTests("");
     setHistoryBackupClockForTests(() => Date.now());
-    setHistoryBackupReservationTtlForTests(15 * 60 * 1000);
+    setHistoryBackupOrphanGraceForTests(24 * 60 * 60 * 1000);
+    setHistoryBackupBeforeAppendForTests(null);
     localStorage.clear();
     Object.defineProperty(navigator, "userActivation", {
       configurable: true,
@@ -536,7 +546,10 @@ describe("history backup flow guards", () => {
       device: deviceSigner(),
     });
     setHistoryBackupStoreNamespaceForTests("fresh-94");
-    localStorage.setItem("gram-history-backup-generation:" + accountId + ":fresh-94", "2");
+    localStorage.setItem(
+      "gram-history-backup-manifest-floor:" + accountId + ":fresh-94",
+      JSON.stringify({ generation: 2, manifestSeq: 1, listLen: 0, chunkIds: [] }),
+    );
     await expect(
       restoreHistoryBackupWithTap({
         api,
@@ -625,28 +638,30 @@ describe("history backup flow guards", () => {
     const order = [...reordered.chunks.entries()].reverse();
     reordered.chunks.clear();
     for (const [id, row] of order) reordered.chunks.set(id, row);
-    await expect(
-      restoreHistoryBackupWithTap({
-        api: reordered,
-        signer: fakeSigner(),
-        gesture: createWalletGesture("0.0.302"),
-        accountId: "0.0.302",
-        device: deviceSigner(),
-      }),
-    ).rejects.toThrow(/reordered|missing|gap/);
+    const restoredOrder = await restoreHistoryBackupWithTap({
+      api: reordered,
+      signer: fakeSigner(),
+      gesture: createWalletGesture("0.0.302"),
+      accountId: "0.0.302",
+      device: deviceSigner(),
+    });
+    expect(restoredOrder["0.0.201"]?.[0]?.text).toBe("one");
+    expect(restoredOrder["0.0.203"]?.[0]?.text).toBe("three");
 
-    const duplicated = await seedThreeChunks("0.0.303");
-    const listed = await duplicated.historyBackupListChunks();
-    duplicated.historyBackupListChunks = async () => ({ chunks: [...listed.chunks, ...listed.chunks] });
+    const swapped = await seedThreeChunks("0.0.303");
+    const swappedEntries = [...swapped.chunks.entries()];
+    const first = swappedEntries[0]!;
+    const second = swappedEntries[1]!;
+    swapped.chunks.set(first[0], second[1]);
     await expect(
       restoreHistoryBackupWithTap({
-        api: duplicated,
+        api: swapped,
         signer: fakeSigner(),
         gesture: createWalletGesture("0.0.303"),
         accountId: "0.0.303",
         device: deviceSigner(),
       }),
-    ).rejects.toThrow(/duplicate/);
+    ).rejects.toThrow(/does not match|authentication|missing|manifest/);
 
     const missing = await seedThreeChunks("0.0.304");
     for (const [slot, bytes] of [...missing.slots.entries()]) {
@@ -940,14 +955,14 @@ describe("history backup flow guards", () => {
     expect(again["0.0.442"]?.[0]?.text).toBe("two");
   });
 
-  it("restores committed messages after an abandoned reservation expires", async () => {
+  it("restores committed messages after an abandoned upload", async () => {
     const api = memoryApi();
     const accountId = "0.0.450";
     const deviceA = deviceSigner();
     const deviceB = deviceSigner();
     let now = 1_000_000;
     setHistoryBackupClockForTests(() => now);
-    setHistoryBackupReservationTtlForTests(1_000);
+    setHistoryBackupOrphanGraceForTests(1_000);
     api.deviceId = deviceA.deviceId;
     setHistoryBackupStoreNamespaceForTests("reserve-a");
     localStorage.setItem(
@@ -1172,5 +1187,552 @@ describe("history backup flow guards", () => {
     stop();
     expect(seen).toEqual(["139e3940e64b5491"]);
     expect(calls).toBe(0);
+  });
+
+  async function pauseAfterUpload(): Promise<{ resume: () => void; uploaded: Promise<void> }> {
+    let resume: () => void = () => undefined;
+    let uploaded: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const seen = new Promise<void>((resolve) => {
+      uploaded = resolve;
+    });
+    let paused = false;
+    setHistoryBackupBeforeAppendForTests(async () => {
+      if (paused) return;
+      paused = true;
+      uploaded();
+      await gate;
+    });
+    return { resume, uploaded: seen };
+  }
+
+  it("does not let another device GC a chunk that is still inside the 24 h grace window", async () => {
+    const api = memoryApi();
+    const accountId = "0.0.460";
+    const deviceA = deviceSigner();
+    const deviceB = deviceSigner();
+    const now = Date.parse("2027-01-02T00:00:00.000Z");
+    api.now = () => now;
+    setHistoryBackupClockForTests(() => now);
+    api.deviceId = deviceA.deviceId;
+    setHistoryBackupStoreNamespaceForTests("mid-a");
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({ "0.0.461": [{ from: "0.0.461", text: "kept", id: "a1" }] }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceA,
+    });
+    await confirmHistoryBackupEnable({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+    });
+    const before = new Set(api.chunks.keys());
+    const pause = await pauseAfterUpload();
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.461": [{ from: "0.0.461", text: "kept", id: "a1" }],
+        "0.0.462": [{ from: "0.0.462", text: "pending-a", id: "a2" }],
+      }),
+    );
+    const uploading = enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceA,
+    });
+    await pause.uploaded;
+    const pendingId = [...api.chunks.keys()].find((id) => !before.has(id));
+    expect(pendingId).toBeTruthy();
+
+    api.deviceId = deviceB.deviceId;
+    setHistoryBackupStoreNamespaceForTests("mid-b");
+    await restoreHistoryBackupWithTap({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceB,
+    });
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.461": [{ from: "0.0.461", text: "kept", id: "a1" }],
+        "0.0.463": [{ from: "0.0.463", text: "from-b", id: "b1" }],
+      }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceB,
+    });
+    expect(api.chunks.has(pendingId!)).toBe(true);
+
+    api.deviceId = deviceA.deviceId;
+    setHistoryBackupStoreNamespaceForTests("mid-a");
+    pause.resume();
+    await uploading;
+    setHistoryBackupBeforeAppendForTests(null);
+    setHistoryBackupStoreNamespaceForTests("mid-fresh");
+    localStorage.removeItem("gram-bubbles:" + accountId);
+    const restored = await restoreHistoryBackupWithTap({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceSigner(),
+    });
+    expect(restored["0.0.462"]?.[0]?.text).toBe("pending-a");
+    expect(restored["0.0.463"]?.[0]?.text).toBe("from-b");
+  });
+
+  it("mutation: GC must keep an unreferenced chunk younger than 24 h", async () => {
+    const api = memoryApi();
+    const accountId = "0.0.470";
+    const deviceA = deviceSigner();
+    const deviceB = deviceSigner();
+    const now = Date.parse("2027-01-02T00:00:00.000Z");
+    api.now = () => now;
+    setHistoryBackupClockForTests(() => now);
+    api.deviceId = deviceA.deviceId;
+    setHistoryBackupStoreNamespaceForTests("mut-mid-a");
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({ "0.0.471": [{ from: "0.0.471", text: "kept", id: "a1" }] }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceA,
+    });
+    await confirmHistoryBackupEnable({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+    });
+    const before = new Set(api.chunks.keys());
+    const pause = await pauseAfterUpload();
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.471": [{ from: "0.0.471", text: "kept", id: "a1" }],
+        "0.0.472": [{ from: "0.0.472", text: "young", id: "a2" }],
+      }),
+    );
+    const uploading = enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceA,
+    });
+    await pause.uploaded;
+    const pendingId = [...api.chunks.keys()].find((id) => !before.has(id));
+    api.deviceId = deviceB.deviceId;
+    setHistoryBackupStoreNamespaceForTests("mut-mid-b");
+    await restoreHistoryBackupWithTap({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceB,
+    });
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.471": [{ from: "0.0.471", text: "kept", id: "a1" }],
+        "0.0.473": [{ from: "0.0.473", text: "from-b", id: "b1" }],
+      }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceB,
+    });
+    expect(pendingId && api.chunks.has(pendingId)).toBe(true);
+    api.deviceId = deviceA.deviceId;
+    setHistoryBackupStoreNamespaceForTests("mut-mid-a");
+    pause.resume();
+    await uploading;
+    setHistoryBackupBeforeAppendForTests(null);
+  });
+
+  it("re-uploads a chunk that another device GC'd after a gap longer than 24 h", async () => {
+    const api = memoryApi();
+    const accountId = "0.0.480";
+    const deviceA = deviceSigner();
+    const deviceB = deviceSigner();
+    let now = Date.parse("2027-01-02T00:00:00.000Z");
+    api.now = () => now;
+    setHistoryBackupClockForTests(() => now);
+    api.deviceId = deviceA.deviceId;
+    setHistoryBackupStoreNamespaceForTests("gap-a");
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({ "0.0.481": [{ from: "0.0.481", text: "kept", id: "a1" }] }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceA,
+    });
+    await confirmHistoryBackupEnable({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+    });
+    const before = new Set(api.chunks.keys());
+    const pause = await pauseAfterUpload();
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.481": [{ from: "0.0.481", text: "kept", id: "a1" }],
+        "0.0.482": [{ from: "0.0.482", text: "late-a", id: "a2" }],
+      }),
+    );
+    const uploading = enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceA,
+    });
+    await pause.uploaded;
+    const pendingId = [...api.chunks.keys()].find((id) => !before.has(id));
+    expect(pendingId).toBeTruthy();
+    now += 25 * 60 * 60 * 1000;
+
+    api.deviceId = deviceB.deviceId;
+    setHistoryBackupStoreNamespaceForTests("gap-b");
+    await restoreHistoryBackupWithTap({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceB,
+    });
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.481": [{ from: "0.0.481", text: "kept", id: "a1" }],
+        "0.0.483": [{ from: "0.0.483", text: "from-b", id: "b1" }],
+      }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceB,
+    });
+    expect(api.chunks.has(pendingId!)).toBe(false);
+
+    api.deviceId = deviceA.deviceId;
+    setHistoryBackupStoreNamespaceForTests("gap-a");
+    pause.resume();
+    await uploading;
+    setHistoryBackupBeforeAppendForTests(null);
+    expect([...api.chunks.keys()].some((id) => id !== pendingId)).toBe(true);
+    setHistoryBackupStoreNamespaceForTests("gap-fresh");
+    localStorage.removeItem("gram-bubbles:" + accountId);
+    const restored = await restoreHistoryBackupWithTap({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceSigner(),
+    });
+    expect(restored["0.0.482"]?.[0]?.text).toBe("late-a");
+    expect(restored["0.0.483"]?.[0]?.text).toBe("from-b");
+  });
+
+  it("mutation: append must re-upload a chunk that disappeared before CAS", async () => {
+    const api = memoryApi();
+    const accountId = "0.0.490";
+    const deviceA = deviceSigner();
+    const deviceB = deviceSigner();
+    let now = Date.parse("2027-01-02T00:00:00.000Z");
+    api.now = () => now;
+    setHistoryBackupClockForTests(() => now);
+    api.deviceId = deviceA.deviceId;
+    setHistoryBackupStoreNamespaceForTests("mut-gap-a");
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({ "0.0.491": [{ from: "0.0.491", text: "kept", id: "a1" }] }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceA,
+    });
+    await confirmHistoryBackupEnable({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+    });
+    const pause = await pauseAfterUpload();
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.491": [{ from: "0.0.491", text: "kept", id: "a1" }],
+        "0.0.492": [{ from: "0.0.492", text: "late-a", id: "a2" }],
+      }),
+    );
+    const uploading = enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceA,
+    });
+    await pause.uploaded;
+    now += 25 * 60 * 60 * 1000;
+    api.deviceId = deviceB.deviceId;
+    setHistoryBackupStoreNamespaceForTests("mut-gap-b");
+    await restoreHistoryBackupWithTap({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceB,
+    });
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.491": [{ from: "0.0.491", text: "kept", id: "a1" }],
+        "0.0.493": [{ from: "0.0.493", text: "from-b", id: "b1" }],
+      }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceB,
+    });
+    api.deviceId = deviceA.deviceId;
+    setHistoryBackupStoreNamespaceForTests("mut-gap-a");
+    pause.resume();
+    await uploading;
+    setHistoryBackupBeforeAppendForTests(null);
+    setHistoryBackupStoreNamespaceForTests("mut-gap-fresh");
+    localStorage.removeItem("gram-bubbles:" + accountId);
+    const restored = await restoreHistoryBackupWithTap({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device: deviceSigner(),
+    });
+    expect(restored["0.0.492"]?.[0]?.text).toBe("late-a");
+  });
+
+  it("keeps the floor unchanged after a lower generation and a later older manifest", async () => {
+    const api = memoryApi();
+    const accountId = "0.0.500";
+    const device = deviceSigner();
+    api.deviceId = device.deviceId;
+    setHistoryBackupStoreNamespaceForTests(device.deviceId);
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.501": [{ from: "0.0.501", text: "one", id: "m1" }],
+        "0.0.502": [{ from: "0.0.502", text: "two", id: "m2" }],
+      }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device,
+    });
+    await confirmHistoryBackupEnable({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+    });
+    const gen1Slots = new Map(api.slots);
+    const gen1Chunks = new Map(api.chunks);
+    await api.historyBackupDelete();
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device,
+    });
+    await confirmHistoryBackupEnable({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+    });
+    const olderManifest = api.slots.get("manifest:2");
+    const olderChunks = new Map(api.chunks);
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.501": [{ from: "0.0.501", text: "one", id: "m1" }],
+        "0.0.502": [{ from: "0.0.502", text: "two", id: "m2" }],
+        "0.0.503": [{ from: "0.0.503", text: "three", id: "m3" }],
+      }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device,
+    });
+    const floor = readHistoryBackupFloorForTests(accountId);
+    expect(floor?.generation).toBe(2);
+    expect(floor?.listLen).toBe(3);
+    const gen2Slots = new Map(api.slots);
+    const gen2Chunks = new Map(api.chunks);
+
+    api.generation = 1;
+    api.slots.clear();
+    for (const [slot, bytes] of gen1Slots) api.slots.set(slot, bytes);
+    api.chunks.clear();
+    for (const [id, row] of gen1Chunks) api.chunks.set(id, row);
+    localStorage.removeItem("gram-bubbles:" + accountId);
+    await expect(
+      restoreHistoryBackupWithTap({
+        api,
+        signer: fakeSigner(),
+        gesture: createWalletGesture(accountId),
+        accountId,
+        device,
+      }),
+    ).rejects.toThrow(/generation rolled back/);
+    expect(readHistoryBackupFloorForTests(accountId)).toEqual(floor);
+
+    api.generation = 2;
+    api.slots.clear();
+    for (const [slot, bytes] of gen2Slots) api.slots.set(slot, bytes);
+    if (olderManifest) api.slots.set("manifest:2", olderManifest);
+    api.chunks.clear();
+    for (const [id, row] of olderChunks) api.chunks.set(id, row);
+    await expect(
+      restoreHistoryBackupWithTap({
+        api,
+        signer: fakeSigner(),
+        gesture: createWalletGesture(accountId),
+        accountId,
+        device,
+      }),
+    ).rejects.toThrow(/manifest rolled back/);
+    expect(readHistoryBackupFloorForTests(accountId)).toEqual(floor);
+    expect(gen2Chunks.size).toBeGreaterThan(olderChunks.size);
+  });
+
+  it("mutation: a failed lower-generation restore must not clear the manifest floor", async () => {
+    const api = memoryApi();
+    const accountId = "0.0.510";
+    const device = deviceSigner();
+    api.deviceId = device.deviceId;
+    setHistoryBackupStoreNamespaceForTests(device.deviceId);
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.511": [{ from: "0.0.511", text: "one", id: "m1" }],
+        "0.0.512": [{ from: "0.0.512", text: "two", id: "m2" }],
+      }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device,
+    });
+    await confirmHistoryBackupEnable({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+    });
+    await api.historyBackupDelete();
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device,
+    });
+    await confirmHistoryBackupEnable({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+    });
+    const olderManifest = api.slots.get("manifest:2");
+    const olderChunks = new Map(api.chunks);
+    localStorage.setItem(
+      "gram-bubbles:" + accountId,
+      JSON.stringify({
+        "0.0.511": [{ from: "0.0.511", text: "one", id: "m1" }],
+        "0.0.512": [{ from: "0.0.512", text: "two", id: "m2" }],
+        "0.0.513": [{ from: "0.0.513", text: "three", id: "m3" }],
+      }),
+    );
+    await enableHistoryBackup({
+      api,
+      signer: fakeSigner(),
+      gesture: createWalletGesture(accountId),
+      accountId,
+      device,
+    });
+    const floor = readHistoryBackupFloorForTests(accountId);
+    api.generation = 1;
+    localStorage.removeItem("gram-bubbles:" + accountId);
+    await expect(
+      restoreHistoryBackupWithTap({
+        api,
+        signer: fakeSigner(),
+        gesture: createWalletGesture(accountId),
+        accountId,
+        device,
+      }),
+    ).rejects.toThrow(/generation rolled back|manifest|missing/);
+    api.generation = 2;
+    if (olderManifest) api.slots.set("manifest:2", olderManifest);
+    api.chunks.clear();
+    for (const [id, row] of olderChunks) api.chunks.set(id, row);
+    await expect(
+      restoreHistoryBackupWithTap({
+        api,
+        signer: fakeSigner(),
+        gesture: createWalletGesture(accountId),
+        accountId,
+        device,
+      }),
+    ).rejects.toThrow(/manifest rolled back/);
+    expect(readHistoryBackupFloorForTests(accountId)).toEqual(floor);
   });
 });

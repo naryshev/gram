@@ -37,6 +37,7 @@ import {
   putHistoryBackupEnabled,
   putHistoryBackupWrapKey,
   putHistoryBackupWrapper,
+  deleteHistoryBackupChunk,
   deleteHistoryBackupWrapper,
 } from "../history-backup/service.js";
 
@@ -157,6 +158,18 @@ export const historyBackupRoutes: FastifyPluginAsync<{
         return chunk;
       }
       return chunk;
+    },
+  );
+
+  typed.delete(
+    "/v1/me/history-backup/chunks/:chunkId",
+    {
+      preValidation: accessThenLimit(guards, "write"),
+      schema: { params: HistoryBackupChunkParamsSchema },
+    },
+    async (request, reply) => {
+      await deleteHistoryBackupChunk(opts.db, opts.runtime.blobs, request.device!.account, request.params.chunkId);
+      return reply.status(204).send();
     },
   );
 

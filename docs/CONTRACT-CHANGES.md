@@ -102,6 +102,8 @@ New devices can restore chat history from before they were linked. See `docs/his
 
 `@gram/crypto` exports the backup message builder, signature comparison, chunk AEAD, wrapper helpers, merge, and restore helpers. The backup message starts with `gram: history-backup v1`. The adapter signs that text only through `signHistoryBackupMessage`.
 
-`@gram/api-client` adds content-addressed `/v1/me/history-backup` chunk and wrapper routes. Every route is scoped to the access-token account.
+`@gram/api-client` adds content-addressed `/v1/me/history-backup` chunk and wrapper routes. Every route is scoped to the access-token account. Chunks can be deleted with `DELETE /v1/me/history-backup/chunks/:chunkId`. Manifest writes use `If-None-Match: *` or a strong `If-Match: "<revision>"`. `DELETE` of `manifest:<generation>` returns 409.
+
+`@gram/crypto` chunk ciphertext is `version || chunkNonce[16] || nonce[12] || ct`. The manifest payload is `{ v, manifestSeq, chunkCount, chunks: [{ chunkId, chunkNonce, ctLen }] }`. Duplicate chunk ids or chunk nonces are rejected.
 
 The backup key is random. A signature wrapper is stored only after two matching signatures. The signature is never sent to the server.

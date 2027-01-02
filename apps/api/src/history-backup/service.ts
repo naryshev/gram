@@ -38,6 +38,8 @@ export type HistoryBackupTestHooks = {
   beforePutObject?: (key: string) => Promise<void>;
   afterPutObject?: (key: string) => Promise<void>;
   beforeSweepDelete?: (key: string) => Promise<void>;
+  beforeWrapperCommit?: () => Promise<void>;
+  beforeWrapperDelete?: () => Promise<void>;
 };
 
 let testHooks: HistoryBackupTestHooks = {};
@@ -283,11 +285,6 @@ async function releaseReservation(
       .where(and(eq(historyBackupObjects.account, account), eq(historyBackupObjects.objectKey, key)));
     return { ...row, refcount: nextRef };
   }
-  if (current && row.reservedBytes > 0) {
-    const count = row.kind === "wrapper" ? 0 : -1;
-    await adjustQuota(tx, account, row.kind === "wrapper" ? "wrapper" : "chunk", -row.reservedBytes, count);
-    if (row.kind === "wrapper") await reconcileWrapperQuota(tx, account);
-  }
   await tx
     .insert(historyBackupObjects)
     .values({
@@ -316,6 +313,11 @@ async function releaseReservation(
         updatedAt: new Date(),
       },
     });
+  if (current && row.reservedBytes > 0) {
+    const count = row.kind === "wrapper" ? 0 : -1;
+    await adjustQuota(tx, account, row.kind === "wrapper" ? "wrapper" : "chunk", -row.reservedBytes, count);
+    if (row.kind === "wrapper") await reconcileWrapperQuota(tx, account);
+  }
   return { ...row, state: "deleting", refcount: 0, reservedBytes: 0 };
 }
 
@@ -645,8 +647,7 @@ function manifestGeneration(slot: string): number | null {
 
 function revisionMatches(header: string | undefined, revision: number): boolean {
   if (!header) return false;
-  const trimmed = header.trim().replace(/^W\//, "").replaceAll('"', "");
-  return trimmed === String(revision);
+  return header.trim() === `"${revision}"`;
 }
 
 async function reconcileWrapperQuota(tx: Tx, account: string): Promise<void> {
@@ -763,6 +764,7 @@ export async function putHistoryBackupWrapper(
   }
   try {
     await putObjectWithHooks(store, prepared.key, bytes);
+    if (testHooks.beforeWrapperCommit) await testHooks.beforeWrapperCommit();
     const inserted = await db.transaction(async (tx) => {
       await lockAccount(tx, account);
       const row = await loadAccount(tx, account);
@@ -915,6 +917,37 @@ export async function getHistoryBackupWrapper(
   };
 }
 
+export async function deleteHistoryBackupChunk(
+  db: Database,
+  store: BlobStore,
+  account: string,
+  chunkId: string,
+): Promise<void> {
+  const key = await db.transaction(async (tx) => {
+    await lockAccount(tx, account);
+    const rows = await tx
+      .select()
+      .from(historyBackupChunks)
+      .where(and(eq(historyBackupChunks.account, account), eq(historyBackupChunks.chunkId, chunkId)))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return null;
+    const object = await loadObject(tx, account, row.objectKey, true);
+    await tx
+      .delete(historyBackupChunks)
+      .where(and(eq(historyBackupChunks.account, account), eq(historyBackupChunks.chunkId, chunkId)));
+    if (object) {
+      await markDeleting(tx, account, row.objectKey, object.generation, "chunk", object.attemptId);
+    }
+    await adjustQuota(tx, account, "chunk", -row.size, -1);
+    return row.objectKey;
+  });
+  if (!key) return;
+  void sweepHistoryBackupDeletes(db, store, [key]).catch((cause) => {
+    console.error("history backup chunk delete sweep failed", cause);
+  });
+}
+
 export async function deleteHistoryBackupWrapper(
   db: Database,
   store: BlobStore,
@@ -924,6 +957,10 @@ export async function deleteHistoryBackupWrapper(
   if (!isHistoryBackupWrapperSlot(slot)) {
     throw new HttpError(400, ErrorCode.INVALID_REQUEST, "wrapper slot is not valid");
   }
+  if (slot.startsWith("manifest:")) {
+    throw new HttpError(409, ErrorCode.CONFLICT, "manifest slots can only be deleted with the backup");
+  }
+  if (testHooks.beforeWrapperDelete) await testHooks.beforeWrapperDelete();
   const key = await db.transaction(async (tx) => {
     await lockAccount(tx, account);
     const rows = await tx
@@ -1052,12 +1089,6 @@ export async function sweepHistoryBackupDeletes(
         const row = await loadObject(tx, account, queued.objectKey);
         if (!row || !sweepable(row, now)) continue;
         if (row.state === "pending" && row.refcount > 0 && row.notBefore <= now) {
-          const accountRow = await loadAccount(tx, account);
-          if (accountRow?.generation === row.generation && row.reservedBytes > 0) {
-            const count = row.kind === "wrapper" ? 0 : -1;
-            await adjustQuota(tx, account, row.kind === "wrapper" ? "wrapper" : "chunk", -row.reservedBytes, count);
-            if (row.kind === "wrapper") await reconcileWrapperQuota(tx, account);
-          }
           await markDeleting(
             tx,
             account,
@@ -1066,6 +1097,12 @@ export async function sweepHistoryBackupDeletes(
             row.kind === "wrapper" ? "wrapper" : "chunk",
             row.attemptId,
           );
+          const accountRow = await loadAccount(tx, account);
+          if (accountRow?.generation === row.generation && row.reservedBytes > 0) {
+            const count = row.kind === "wrapper" ? 0 : -1;
+            await adjustQuota(tx, account, row.kind === "wrapper" ? "wrapper" : "chunk", -row.reservedBytes, count);
+            if (row.kind === "wrapper") await reconcileWrapperQuota(tx, account);
+          }
         }
         const fresh = await loadObject(tx, account, queued.objectKey);
         if (!fresh || fresh.state === "live" || (fresh.state === "pending" && fresh.refcount > 0)) continue;
